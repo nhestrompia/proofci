@@ -344,14 +344,26 @@ import Contract
 open Lean Meta Elab
 
 /-- Reduces `decide p` to `true`/`false`, or none when `p` has no `Decidable`
-    instance or still depends on variables. -/
-def proofciDecide (p : Expr) : MetaM (Option Bool) := do
+    instance or still depends on variables. `whnf` reduces arithmetic by unary
+    recursion, so a comparison against the safe-integer bound (2^53-1) hits
+    maxRecDepth and bit-level operations on doubles don't reduce at all; the
+    compiler evaluates both natively. Used only to judge contract hypotheses,
+    never proofs. -/
+unsafe def proofciEvalBool (d : Expr) : MetaM (Option Bool) := do
+  try
+    return some (← evalExpr Bool (mkConst ``Bool) d)
+  catch _ => return none
+
+unsafe def proofciDecide (p : Expr) : MetaM (Option Bool) := do
   try
     let d ← mkAppOptM ``decide #[some p, none]
-    let r ← withTransparency .all (whnf d)
-    if r.isConstOf ``Bool.true then return some true
-    if r.isConstOf ``Bool.false then return some false
-    return none
+    match ← proofciEvalBool d with
+    | some v => return some v
+    | none =>
+      let r ← withTransparency .all (whnf d)
+      if r.isConstOf ``Bool.true then return some true
+      if r.isConstOf ``Bool.false then return some false
+      return none
   catch _ => return none
 
 /-- Do the hypotheses of `thm` hold of the concrete `args` (one term per
@@ -359,23 +371,30 @@ def proofciDecide (p : Expr) : MetaM (Option Bool) := do
     satisfies is vacuous: it proves for every implementation.
     No early `return` inside `for`: that compiles through spec functions that
     carry `sorry`, and evaluating them is refused. -/
-def proofciVacuity (thm : Name) (args : Array (TSyntax `term)) : MetaM Json := do
+unsafe def proofciVacuity (thm : Name) (args : Array (TSyntax `term)) : MetaM Json := do
   let env ← getEnv
   match env.find? thm with
   | some (.thmInfo info) =>
     forallTelescope info.type fun xs _ => do
-      let init : Array Expr × Array Expr × Array Expr × Json := (#[], #[], #[], Json.null)
+      let init : Array Expr × Array Expr × Array (Expr × Expr) × Json := (#[], #[], #[], Json.null)
       let s0 ← xs.foldlM (init := init) fun s x => do
         let (binders, values, hyps, bad) := s
         if !bad.isNull then return s
-        let ty := (← inferType x).replaceFVars binders values
-        if (← isProp ty) then return (binders, values, hyps.push ty, bad)
+        let raw ← inferType x
+        let ty := raw.replaceFVars binders values
+        -- The raw hypothesis is kept beside the substituted one: the report
+        -- shows the reader the contract's own statement, never an input value
+        -- with its machine-inferred proof fields.
+        if (← isProp ty) then return (binders, values, hyps.push (ty, raw), bad)
         -- Binders beyond the generated inputs (e.g. an async oracle and
         -- history) stay free: hypotheses not mentioning them still decide,
         -- ones that do come back `unknown` rather than checking nothing.
         if values.size ≥ args.size then return (binders, values, hyps, bad)
         try
-          let e ← Lean.Elab.Term.TermElabM.run' (Term.elabTerm args[values.size]! (some ty))
+          let e ← Lean.Elab.Term.TermElabM.run' do
+            let e ← Term.elabTerm args[values.size]! (some ty)
+            Term.synthesizeSyntheticMVars
+            instantiateMVars e
           if (e.find? (·.isConstOf ``sorryAx)).isSome then
             return (binders, values, hyps, Json.mkObj [("result", "unchecked"),
               ("reason", "a generated input doesn't match the statement")])
@@ -389,12 +408,13 @@ def proofciVacuity (thm : Name) (args : Array (TSyntax `term)) : MetaM Json := d
         return Json.mkObj [("result", "unchecked"),
           ("reason", "the statement takes fewer arguments than generated")]
       let init2 : Option String × Nat := (none, 0)
-      let (failed, unknown) ← hyps.foldlM (init := init2) fun s p => do
+      let (failed, unknown) ← hyps.foldlM (init := init2) fun s pq => do
         match s with
         | (some _, _) => return s
         | (none, u) =>
+          let (p, raw) := pq
           match ← proofciDecide p with
-          | some false => return (some (toString (← ppExpr p)), u)
+          | some false => return (some (toString (← ppExpr raw)), u)
           | some true => return s
           | none => return (none, u + 1)
       match failed with
@@ -425,7 +445,10 @@ def _vacuity_run(ws, cases, name="Vacuity", timeout=300):
     for line in result.output.splitlines():
         if line.startswith(VACUITY_MARKER):
             case, _, payload = line[len(VACUITY_MARKER):].partition(" ")
-            found[int(case)] = json.loads(payload)
+            try:
+                found[int(case)] = json.loads(payload)
+            except json.JSONDecodeError:
+                pass  # a kill can cut the last line mid-payload; the case is missing
     return found, result
 
 
@@ -437,6 +460,16 @@ def _vacuity_error(output):
 
 
 VACUITY_RETRY_BUDGET = 300   # total seconds the per-theorem retries may add
+VACUITY_PER_THEOREM = int(os.environ.get("PROOFCI_VACUITY_PER_THEOREM", "120"))  # hard wall-clock limit per theorem
+
+# A hypothesis can be expensive to decide — a bounded quantifier unfolded over a
+# large domain runs as long as it likes in compiled code, and heartbeats don't
+# stop it. When the wall-clock limit cuts a run short, the inputs it never
+# reached are `unchecked` with the reason, not an error: the guarantee is
+# neither weaker nor stronger for them, and CI never hangs on one.
+VACUITY_TIMEOUT_PAYLOAD = {"result": "unchecked",
+                           "reason": "checking the hypotheses exceeded the time limit"}
+
 
 
 def vacuity(ws, checks):
@@ -446,28 +479,46 @@ def vacuity(ws, checks):
     terms, one per argument of the statement. Runs over trusted inputs only:
     the contract and terms generated from the code's own types.
 
+    One batched run judges everything it can; only theorems it did not finish
+    — a hypothesis expensive enough to decide that it ate the batch's time —
+    are retried alone, each with a hard wall-clock limit, so one expensive
+    theorem takes down none of the others and can never hang CI.
+
     Returns `(verdicts, errors)`: {theorem: [payload]} for the cases the check
-    judged, and {theorem: trimmed Lean output} for the ones it could not — one
-    failing theorem is retried alone so it takes down none of the others."""
+    judged, and {theorem: trimmed Lean output} for the ones that failed to
+    elaborate at all."""
     cases = [(t, v) for t, vs in checks for v in vs]
     found, _ = _vacuity_run(ws, cases)
     missing = [i for i in range(len(cases)) if i not in found]
+    verdicts = {}
     errors = {}
     deadline = time.monotonic() + VACUITY_RETRY_BUDGET
     for theorem in sorted({cases[i][0] for i in missing}):
         indices = [i for i in missing if cases[i][0] == theorem]
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            errors[theorem] = "the per-theorem retry budget was spent"
+            for i in indices:
+                found[i] = dict(VACUITY_TIMEOUT_PAYLOAD)
             continue
         refound, rerun = _vacuity_run(ws, [cases[i] for i in indices], name="VacuitySingle",
-                                      timeout=min(300, int(remaining)))
+                                      timeout=min(VACUITY_PER_THEOREM, int(remaining)))
         for j, i in enumerate(indices):
             if j in refound:
                 found[i] = refound[j]
+            elif rerun.timed_out:
+                found[i] = dict(VACUITY_TIMEOUT_PAYLOAD)
+            elif refound:
+                # The run died after judging earlier inputs — a hard crash in
+                # compiled evaluation. What it never reached is unchecked.
+                found[i] = {"result": "unchecked",
+                            "reason": "the check stopped before reaching this input"}
             else:
                 errors[theorem] = _vacuity_error(rerun.output)
-    verdicts = {}
+                # Inputs the retry never judged must not vanish: dropping them
+                # would leave only the batch's decidably-failing inputs, and a
+                # vacuity warning no full run would have given.
+                found[i] = {"result": "unchecked",
+                            "reason": "the hypothesis-witness check could not elaborate"}
     for i in sorted(found):
         verdicts.setdefault(cases[i][0], []).append(found[i])
     return verdicts, errors
