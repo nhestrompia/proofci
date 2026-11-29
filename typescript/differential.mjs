@@ -263,9 +263,12 @@ function boundNames(statement) {
     else clause.namedBindings?.elements.forEach(e => names.add(e.name.text));
   }
   if (ts.isExportAssignment(statement)) names.add("default");
-  // `export {x}`/`export {x as pub}` bind the public names; `export *` binds nothing known.
-  if (ts.isExportDeclaration(statement) && statement.exportClause)
-    for (const el of statement.exportClause.elements) names.add(el.name.text);
+  // `export {x}`/`export {x as pub}` bind the public names; `export *` binds nothing
+  // known; `export * as ns` binds the namespace.
+  if (ts.isExportDeclaration(statement) && statement.exportClause) {
+    if (ts.isNamedExports(statement.exportClause)) for (const el of statement.exportClause.elements) names.add(el.name.text);
+    else if (ts.isNamespaceExport(statement.exportClause)) names.add(statement.exportClause.name.text);
+  }
   return names;
 }
 
@@ -524,6 +527,35 @@ function isolate(statements, wanted, provided = new Set()) {
   return { keep, reason: null };
 }
 
+// The statement's text up to `from`, with its named clause pruned to the names
+// `required` actually reads — or null when nothing changes. A clause the provider
+// can't satisfy fails the whole module load, and the provider emits only what is
+// needed, so an unused sibling binding must not survive in the clause.
+function pruneClause(statement, required, parsed) {
+  // [kept element texts, whether any element was dropped]
+  const named = bindings => {
+    const keptEls = bindings.elements.filter(el => required.has(el.name.text));
+    return [keptEls.map(el => el.getText(parsed)), keptEls.length !== bindings.elements.length];
+  };
+  if (ts.isImportDeclaration(statement)) {
+    const clause = statement.importClause;
+    if (!clause || (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings))) return null;
+    const [els, dropped] = clause.namedBindings ? named(clause.namedBindings) : [[], false];
+    const keepDefault = !!clause.name && required.has(clause.name.text);
+    if (!dropped && keepDefault === !!clause.name) return null; // nothing changes
+    const head = els.length ? `{ ${els.join(", ")} }` : "";
+    const parts = [keepDefault ? clause.name.text : "", head].filter(x => x);
+    if (!parts.length) return null; // never drops the whole binding
+    return `import ${parts.join(", ")} from `;
+  }
+  if (ts.isExportDeclaration(statement) && statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+    const [els, dropped] = named(statement.exportClause);
+    if (!dropped || !els.length) return null;
+    return `export { ${els.join(", ")} } from `;
+  }
+  return null;
+}
+
 // Files reached by a target run for real. Anything else they import is replaced,
 // so the comparison runs only code that was translated, and doesn't depend on
 // packages being installed.
@@ -591,6 +623,9 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       // `export {x} from`/`export {x as pub} from`: the public name is read here, the source
       // name (propertyName when present) is what the other module declares.
       if (!statement.exportClause) return { all: true }; // export *
+      // `export * as ns` reads the whole module as a namespace, like a namespace import.
+      if (ts.isNamespaceExport(statement.exportClause))
+        return required.has(statement.exportClause.name.text) ? { all: true } : { names: [], all: false };
       statement.exportClause.elements.forEach(el => pairs.push([el.name.text, (el.propertyName ?? el.name).text]));
     }
     return { names: pairs.filter(([local]) => required.has(local)).map(([, remote]) => remote), all: false };
@@ -634,6 +669,30 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
     }
     return null;
   };
+  // Every public name a module exports, following `export *` chains into reached
+  // files: a namespace import can read any of them, so all of them propagate.
+  const publicExports = (file, seen = new Set()) => {
+    if (seen.has(file)) return new Set();
+    seen.add(file);
+    const out = new Set();
+    for (const s of parsedOf(file).statements) {
+      if (ts.isExportDeclaration(s)) {
+        // `export {x}`/`export {x as y}` (from here or elsewhere) names the public names;
+        // `export * as ns` names the namespace; `export *` hands on whatever the target has.
+        if (s.exportClause && ts.isNamedExports(s.exportClause)) s.exportClause.elements.forEach(el => out.add(el.name.text));
+        else if (s.exportClause && ts.isNamespaceExport(s.exportClause)) out.add(s.exportClause.name.text);
+        else if (!s.exportClause && s.moduleSpecifier) {
+          const t = resolvedModule(file, s.moduleSpecifier.text);
+          if (t) for (const n of publicExports(t, seen)) out.add(n);
+        }
+      } else if (ts.isExportAssignment(s)) {
+        out.add("default");
+      } else if (ts.getModifiers?.(s)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) {
+        for (const n of boundNames(s)) out.add(n);
+      }
+    }
+    return out;
+  };
   // file -> { public name: [provider file, provider name] } for names the file
   // re-exports without declaring; emitted as an explicit re-export per name.
   const reexports = {};
@@ -667,7 +726,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
         if (!target) continue;
         if (!wanted.has(target)) wanted.set(target, new Set());
         const { names, all } = importNeeds(statement, required);
-        const add = all ? [...exported.keys()].filter(n => exported.get(n) === target) : names;
+        const add = all ? [...publicExports(target)] : names;
         for (const n of add) if (!wanted.get(target).has(n)) { wanted.get(target).add(n); grew = true; }
       }
     }
@@ -678,6 +737,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
     // Emit only what this file's targets reach: a construct they don't need (a class the
     // runtime can't evaluate, one-off setup code) can't crash the run.
     const wantedNames = [...(wanted.get(file) ?? [])];
+    let required = new Set(wantedNames);
     if (wantedNames.length) {
       const { keep, reason } = isolate([...parsed.statements], wantedNames, new Set(Object.keys(reexports[file] ?? {})));
       if (reason) { reasons[file] = reason; continue; }
@@ -689,9 +749,17 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       const exportNeeded = s => {
         if (ts.isExportAssignment(s)) return needed.has("default");
         if (!ts.isExportDeclaration(s) || !s.exportClause) return false;
+        if (ts.isNamespaceExport(s.exportClause)) return needed.has(s.exportClause.name.text);
+        if (!ts.isNamedExports(s.exportClause)) return false;
         return s.exportClause.elements.some(el => s.moduleSpecifier ? needed.has(el.name.text) : kept.has((el.propertyName ?? el.name).text));
       };
       js = [...parsed.statements].filter((s, i) => keep[i] || exportNeeded(s)).map(s => s.getText(parsed)).join("\n");
+      // The names kept code actually reads: an import/re-export clause is pruned
+      // to them, because the provider emits only what they need — a sibling name
+      // the clause still asked for would fail the module load.
+      parsed.statements.forEach((st, i) => {
+        if (keep[i]) dependencies(st).needs.forEach(n => required.add(n));
+      });
       parsed = ts.createSourceFile("out.mjs", js, ts.ScriptTarget.ES2022, true);
     }
     const path = join(out, module_(file));
@@ -715,7 +783,13 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
         replacement = posix.relative(dirname(module_(file)), stub);
       }
       if (!replacement.startsWith(".")) replacement = `./${replacement}`;
-      rewritten = `${rewritten.slice(0, specifier.getStart(parsed))}${JSON.stringify(replacement)}${rewritten.slice(specifier.end)}`;
+      const quoted = JSON.stringify(replacement);
+      const pruned = pruneClause(statement, required, parsed);
+      if (pruned !== null) {
+        rewritten = `${rewritten.slice(0, statement.getStart(parsed))}${pruned}${quoted};${rewritten.slice(statement.end)}`;
+      } else {
+        rewritten = `${rewritten.slice(0, specifier.getStart(parsed))}${quoted}${rewritten.slice(specifier.end)}`;
+      }
     }
     // Names the file only re-exports: one explicit re-export per name, pointed
     // at the provider, so the rest of the chain never loads.

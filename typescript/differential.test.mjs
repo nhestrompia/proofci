@@ -567,3 +567,86 @@ test("generator small mode emits boundary shapes", () => {
   const numbers = [...Array(20).keys()].map(s => generator(s, {}, true)({ kind: "number" }));
   assert.ok(numbers.every(n => [0, 1, -1, 2].includes(n)), numbers.join());
 });
+
+test("a grouped import is pruned to the names kept code reads", async () => {
+  const dir = project({
+    "b.ts": `export function helper(x: number): number { return x + 1; }
+export function other(x: number): number { return x - 1; }
+`,
+    "a.ts": `import { helper, other } from "./b";
+export function t(x: number): number { return helper(x); }
+export function u(x: number): number { return other(x); }
+` });
+  const reasons = compile(dir, ["a.ts", "b.ts"], { "a.ts": { "./b": join(dir, "b.ts") } }, join(dir, "out"), [],
+    { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const emitted = readFileSync(join(dir, "out/a.mjs"), "utf8");
+  assert.ok(!emitted.includes("other"), emitted);
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(1), 2);
+});
+
+test("a grouped re-export is pruned the same way", async () => {
+  const dir = project({
+    "b.ts": `export function helper(x: number): number { return x + 1; }
+export function other(x: number): number { return x - 1; }
+`,
+    "index.ts": `export { helper, other } from "./b";
+`,
+    "a.ts": `import { helper } from "./index";
+export function t(x: number): number { return helper(x); }
+` });
+  const imports = {
+    "a.ts": { "./index": join(dir, "index.ts") },
+    "index.ts": { "./b": join(dir, "b.ts") },
+  };
+  const reasons = compile(dir, ["a.ts", "index.ts", "b.ts"], imports, join(dir, "out"), [], { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(1), 2);
+});
+
+test("a namespace re-export in the barrel neither crashes nor loads when unused", async () => {
+  const dir = project({
+    "shared/index.ts": `export * as schema from "./schema";
+export { LIMIT } from "./consts";
+`,
+    "shared/consts.ts": `export const LIMIT: number = 3;
+`,
+    "shared/schema.ts": `const boom: number = (() => { throw new Error("schema init"); })();
+export const schema: number = boom;
+`,
+    "app/gate.ts": `import { LIMIT } from "../shared/index";
+export function gate(v: number): number { return v >= LIMIT ? 1 : 0; }
+`,
+  });
+  const imports = {
+    "app/gate.ts": { "../shared/index": join(dir, "shared/index.ts") },
+    "shared/index.ts": { "./consts": join(dir, "shared/consts.ts"), "./schema": join(dir, "shared/schema.ts") },
+  };
+  const files = ["app/gate.ts", "shared/index.ts", "shared/consts.ts", "shared/schema.ts"];
+  const reasons = compile(dir, files, imports, join(dir, "out"), [], { "app/gate.ts": ["gate"] });
+  assert.deepEqual(reasons, {});
+  const { gate } = await import(join(dir, "out/app/gate.mjs"));
+  assert.equal(gate(5), 1);
+});
+
+test("a namespace import reaches a star-exported name", async () => {
+  const dir = project({
+    "leaf.ts": `export function deep(x: number): number { return x * 2; }
+`,
+    "index.ts": `export * from "./leaf";
+export const LOCAL: number = 1;
+`,
+    "a.ts": `import * as ns from "./index";
+export function t(x: number): number { return ns.deep(x); }
+` });
+  const imports = {
+    "a.ts": { "./index": join(dir, "index.ts") },
+    "index.ts": { "./leaf": join(dir, "leaf.ts") },
+  };
+  const reasons = compile(dir, ["a.ts", "index.ts", "leaf.ts"], imports, join(dir, "out"), [], { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(3), 6);
+});
