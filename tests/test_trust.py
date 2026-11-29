@@ -352,19 +352,17 @@ class VacuityTests(unittest.TestCase):
         return f"{lean.VACUITY_MARKER}{i} " + json.dumps({"result": result, "hypothesis": "h"}) + "\n"
 
     def test_one_bad_theorem_does_not_disable_the_check(self):
-        # The batch reports only case 0; the per-theorem retry of thm_b judges it.
+        # Each theorem runs alone: thm_a elaborates nothing, thm_b is judged.
         verdicts, errors, calls = self.vacuity([
-            sandbox.Result(0, self.marker(0)),
+            sandbox.Result(1, "error: elaboration failed\n  deep error"),
             sandbox.Result(0, self.marker(0)),
         ])
-        self.assertEqual(verdicts, {"thm_a": [{"result": "satisfied", "hypothesis": "h"}],
-                                  "thm_b": [{"result": "satisfied", "hypothesis": "h"}]})
-        self.assertEqual(errors, {})
-        self.assertEqual(calls, ["Vacuity.lean", "VacuitySingle.lean"])
+        self.assertEqual(verdicts, {"thm_b": [{"result": "satisfied", "hypothesis": "h"}]})
+        self.assertIn("deep error", errors["thm_a"])
+        self.assertEqual(calls, ["VacuitySingle.lean", "VacuitySingle.lean"])
 
     def test_the_lean_error_is_carried_and_named(self):
         verdicts, errors, _ = self.vacuity([
-            sandbox.Result(1, "error: tactic failed\n"),
             sandbox.Result(1, "error: tactic failed\n"),
             sandbox.Result(1, "error: elaboration failed\n  deep error"),
         ])
@@ -373,10 +371,39 @@ class VacuityTests(unittest.TestCase):
         self.assertIn("thm_b", errors)
         self.assertIn("deep error", errors["thm_b"])
 
+    def test_a_timed_out_run_marks_inputs_unchecked(self):
+        # An expensive hypothesis hangs the compiled evaluation; the wall-clock
+        # limit cuts the run and the inputs are `unchecked`, never an error.
+        verdicts, errors, _ = self.vacuity([
+            sandbox.Result(124, "", timed_out=True),
+            sandbox.Result(124, "", timed_out=True),
+        ])
+        self.assertEqual(errors, {})
+        for thm in ("thm_a", "thm_b"):
+            self.assertEqual(verdicts[thm][0]["result"], "unchecked")
+            self.assertIn("time limit", verdicts[thm][0]["reason"])
+
+    def test_a_partial_run_keeps_the_inputs_it_judged(self):
+        # Input 0 printed before the run died; what it never reached is unchecked.
+        verdicts, errors, _ = self.vacuity([
+            sandbox.Result(124, self.marker(0), timed_out=True),
+            sandbox.Result(0, self.marker(0)),
+        ])
+        self.assertEqual(verdicts["thm_a"][0]["result"], "satisfied")
+        self.assertEqual(errors, {})
+
+    def test_a_crash_after_partial_output_marks_the_rest_unchecked(self):
+        verdicts, errors, _ = self.vacuity([
+            sandbox.Result(1, self.marker(0) + "crashed\n"),
+            sandbox.Result(0, self.marker(0)),
+        ])
+        self.assertEqual(verdicts["thm_a"][0]["result"], "satisfied")
+        self.assertEqual(verdicts["thm_a"][0]["hypothesis"], "h")
+        self.assertEqual(errors, {})
+
     def test_missing_marker_means_error(self):
         verdicts, errors, _ = self.vacuity([
             sandbox.Result(0, "nothing printed\n"),
-            sandbox.Result(0, "still nothing\n"),
             sandbox.Result(0, "still nothing\n"),
         ])
         self.assertEqual(verdicts, {})

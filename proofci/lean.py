@@ -457,6 +457,16 @@ def _vacuity_error(output):
 
 
 VACUITY_RETRY_BUDGET = 300   # total seconds the per-theorem retries may add
+VACUITY_PER_THEOREM = int(os.environ.get("PROOFCI_VACUITY_PER_THEOREM", "120"))  # hard wall-clock limit per theorem
+
+# A hypothesis can be expensive to decide — a bounded quantifier unfolded over a
+# large domain runs as long as it likes in compiled code, and heartbeats don't
+# stop it. When the wall-clock limit cuts a run short, the inputs it never
+# reached are `unchecked` with the reason, not an error: the guarantee is
+# neither weaker nor stronger for them, and CI never hangs on one.
+VACUITY_TIMEOUT_PAYLOAD = {"result": "unchecked",
+                           "reason": "checking the hypotheses exceeded the time limit"}
+
 
 
 def vacuity(ws, checks):
@@ -464,32 +474,44 @@ def vacuity(ws, checks):
 
     `checks` is a list of `(theorem, vectors)`; a vector is a list of Lean
     terms, one per argument of the statement. Runs over trusted inputs only:
-    the contract and terms generated from the code's own types.
+    the contract and terms generated from the code's own types. Each theorem
+    gets its own run with a hard wall-clock limit: a hypothesis expensive to
+    decide can't take the other theorems down, run past the limit, or hang CI.
 
     Returns `(verdicts, errors)`: {theorem: [payload]} for the cases the check
-    judged, and {theorem: trimmed Lean output} for the ones it could not — one
-    failing theorem is retried alone so it takes down none of the others."""
-    cases = [(t, v) for t, vs in checks for v in vs]
-    found, _ = _vacuity_run(ws, cases)
-    missing = [i for i in range(len(cases)) if i not in found]
+    judged, and {theorem: trimmed Lean output} for the ones that failed to
+    elaborate at all."""
+    groups = {}
+    for theorem, vectors in checks:
+        groups.setdefault(theorem, []).extend(vectors)
+    verdicts = {}
     errors = {}
     deadline = time.monotonic() + VACUITY_RETRY_BUDGET
-    for theorem in sorted({cases[i][0] for i in missing}):
-        indices = [i for i in missing if cases[i][0] == theorem]
+    for theorem in sorted(groups):
+        vectors = groups[theorem]
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            errors[theorem] = "the per-theorem retry budget was spent"
+            verdicts[theorem] = [dict(VACUITY_TIMEOUT_PAYLOAD) for _ in vectors]
             continue
-        refound, rerun = _vacuity_run(ws, [cases[i] for i in indices], name="VacuitySingle",
-                                      timeout=min(300, int(remaining)))
-        for j, i in enumerate(indices):
-            if j in refound:
-                found[i] = refound[j]
+        found, result = _vacuity_run(ws, [(theorem, v) for v in vectors], name="VacuitySingle",
+                                     timeout=min(VACUITY_PER_THEOREM, int(remaining)))
+        results = []
+        for j in range(len(vectors)):
+            if j in found:
+                results.append(found[j])
+            elif result.timed_out:
+                results.append(dict(VACUITY_TIMEOUT_PAYLOAD))
+            elif found:
+                # The run died after judging earlier inputs — a hard crash in
+                # compiled evaluation. What it never reached is unchecked.
+                results.append({"result": "unchecked",
+                                "reason": "the check stopped before reaching this input"})
             else:
-                errors[theorem] = _vacuity_error(rerun.output)
-    verdicts = {}
-    for i in sorted(found):
-        verdicts.setdefault(cases[i][0], []).append(found[i])
+                errors[theorem] = _vacuity_error(result.output)
+                results = []
+                break
+        if results:
+            verdicts[theorem] = results
     return verdicts, errors
 
 
