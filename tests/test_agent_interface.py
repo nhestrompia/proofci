@@ -390,6 +390,13 @@ class LocalTests(unittest.TestCase):
         self.assertIn("deadbeef", "\n".join(errs))            # printed to stderr
         self.assertEqual(json.loads(out.getvalue())["base"], "deadbeef")
 
+    def test_json_flag_stdout_parses_as_json(self):
+        out, errs = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(errs):
+            status = cli.main(["local", "--repo", str(self.repo), "--json"])
+        self.assertEqual(status, 0)
+        self.assertTrue(json.loads(out.getvalue())["passed"])
+
     def test_policy_head_says_it_is_not_ci(self):
         errs = []
         with redirect_stdout(io.StringIO()):

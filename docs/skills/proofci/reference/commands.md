@@ -23,8 +23,8 @@ instead (see "In the image" below).
 # List which exported functions translate; each refusal has reason + hint +
 # a stable `code`; `summary.by_code` counts them. Per-function: a refusal or a
 # file-level translator crash (`translator-crash`) blocks only the functions
-# that reach it. Output is the JSON document (`--json` accepted, it is the
-# default). (exit 2 = fatal failure.)
+# that reach it. The JSON document goes to stdout; logs stay on stderr.
+# (exit 2 = fatal failure.)
 proofci scan --repo <dir> [--package <subdir>] [--vendor <dir>] [--json]
 
 # Fast iteration: translate + typecheck the contract, print Lean errors.
@@ -36,8 +36,9 @@ proofci dev --repo <dir> --show      # full Lean errors + the view
 # The real CI check, in the toolchain image. Runs on the host from anywhere
 # (it shells out to docker); scan/dev still need bwrap on the host — without
 # it, run them inside the image ("In the image" below).
-# The JSON report goes to stdout (`--json` accepted, it is the default); the
-# readable summary stays on stderr. `--scan` runs scan inside the image.
+# `--json`: the JSON report goes to stdout; the readable summary stays on
+# stderr — don't pipe them together (`2>&1`) when a tool consumes stdout.
+# `--scan` runs scan inside the image.
 proofci local --repo <dir> [--image proofci-toolchain:dev] [--scan [--package <subdir>]] [--json] [--fetch]
 ```
 

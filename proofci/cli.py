@@ -68,7 +68,7 @@ def main(argv=None):
     l.add_argument("--package", type=str, default=None,
                    help="with --scan: package directory when there is no proofci.yaml")
     l.add_argument("--json", action="store_true",
-                   help="print the JSON document (the default; kept for symmetry with `dev`/`gaps`)")
+                   help="JSON report to stdout; the human summary goes to stderr")
     l.add_argument("--fetch", action="store_true", help="install dependencies first (needs network)")
     g = sub.add_parser("gaps", help="aggregate proofci/gaps.jsonl logs from one or more repos into a ranked table")
     g.add_argument("files", nargs="*", type=Path,
