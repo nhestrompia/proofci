@@ -906,6 +906,27 @@ test("equivalence: a caller-name collision is reported, not overwritten", async 
     `unexpected state: ${JSON.stringify(caller)}`);
 });
 
+test("equivalence: a private caller named toString still gets compared", async () => {
+  const base = project({
+    "usage.ts": "function toString(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n"
+      + "export function report(limit: number, used: number): boolean { return toString(limit, used); }\n",
+  });
+  const head = project({
+    "usage.ts": `import { isBudgetExceeded } from "./core";\n`
+      + "function toString(limit: number, used: number): boolean {\n"
+      + "  return isBudgetExceeded(limit, used);\n}\n"
+      + "export function report(limit: number, used: number): boolean { return toString(limit, used); }\n",
+    "core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 60 });
+  assert.equal(result.equivalence["usage.ts::toString"].state, "differ");
+});
+
 test("equivalence: awaiting a handle does not hang the comparison", async () => {
   // `await db` probes `then` on the stand-in: fabricated, it would be a promise that never settles.
   const body = "export async function f(db: any): Promise<number> { const x = await db; return x === undefined ? 1 : 0; }\n";

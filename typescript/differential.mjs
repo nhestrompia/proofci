@@ -737,7 +737,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
         const bound = [...parsedOf(file).statements].some(s => boundNames(s).has(name)
           && (ts.isImportDeclaration(s) || ts.isExportDeclaration(s) || ts.isExportAssignment(s)
               || ts.getModifiers?.(s)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)));
-        if (bound || (reexports[file] ?? {})[name]) continue;
+        if (bound || Object.hasOwn(reexports[file] ?? {}, name)) continue;
         const hit = chaseReexport(file, name);
         if (!hit) continue; // nothing provides it — isolate below says so
         (reexports[file] ??= {})[name] = hit;
@@ -812,7 +812,8 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       // own `export { n } from <provider>` line below, and writing `export { n }`
       // for it too is a duplicate export.
       const local = new Set(parsed.statements.flatMap(s => [...boundNames(s)]));
-      const missing = wantedNames.filter(n => !exposed.has(n) && local.has(n) && !(reexports[file] ?? {})[n]);
+      const missing = wantedNames.filter(n => !exposed.has(n) && local.has(n)
+        && !Object.hasOwn(reexports[file] ?? {}, n));
       if (missing.length) js += `\nexport { ${missing.join(", ")} };\n`;
     }
     const path = join(out, module_(file));
@@ -1305,23 +1306,27 @@ const isAsyncFn = node => (node.modifiers ?? []).some(m => m.kind === ts.SyntaxK
 // A few boundary values per input kind — the first case every comparison runs.
 // A change like `limit &&` → `limit !== null` only differs at an edge (0, empty),
 // and the generated cases may not draw one.
-function edgeValues(type) {
+function edgeValues(type, generate) {
   switch (type?.kind) {
     case "number": return [0, 1, -1];
     case "double": return [0, 0.5, -1];
     case "bigint": return [0n, 1n, -1n];
     case "boolean": return [false, true];
     case "string": return ["", "a"];
-    case "optional": return [null, ...edgeValues(type.inner).slice(0, 2)];
-    case "array": return [[], edgeValues(type.item).slice(0, 1)];
-    case "record": return [Object.fromEntries(type.fields.map(f => [f.name, edgeValues(f.type)[0]]))];
+    case "optional":
+      return [type.nothing === "undefined" ? undefined : null, ...edgeValues(type.inner, generate).slice(0, 2)];
+    case "array": return [[], edgeValues(type.item, generate).slice(0, 1)];
+    case "record": return [Object.fromEntries(type.fields.map(f => [f.name, edgeValues(f.type, generate)[0]]))];
     case "dict": return [{}];
-    default: return [{}];
+    // A kind this table cannot type: take a generated value rather than guess —
+    // an input outside the declared type could differ on both sides without
+    // meaning the refactor changed a valid call.
+    default: return [generate(type)];
   }
 }
 
-function* edgeInputs(params) {
-  const rows = params.map(edgeValues);
+function* edgeInputs(params, generate) {
+  const rows = params.map(t => edgeValues(t, generate));
   let total = rows.reduce((n, r) => n * r.length, 1);
   if (total > 32) total = 32;
   for (let index = 0; index < total; index += 1) {
@@ -1492,7 +1497,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     let count = 0;
     // Boundary inputs first: a change that only differs at an edge (a `0` where the
     // old guard was falsy) must not depend on the generator drawing it.
-    const inputs_ = [...edgeInputs(signature.params)];
+    const inputs_ = [...edgeInputs(signature.params, value)];
     for (let index = 0; index < cases + inputs_.length; index += 1) {
       const inputs = index < inputs_.length ? inputs_[index] : signature.params.map(value);
       let headText, baseText;
