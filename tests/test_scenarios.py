@@ -978,11 +978,13 @@ def ts_expensive_hypothesis(checkout):
     # the same proof still checks.
     # The quantifier mentions an input, so the contract audit (which only
     # decides closed propositions) leaves it alone; the witness check meets it
-    # with concrete values, where it is slow to decide per input.
+    # with concrete values, where it is slow to decide per input. On fee_capped
+    # because its other hypotheses hold of essentially every generated input,
+    # so no input is decidable evidence either way.
     for f in ("proofci/Contract.lean", "proofci/Proofs.lean"):
         edit(checkout / f,
-             "(hfrom : 0 ≤ a.from.val)",
-             "(hbig : ∀ i, i < a.from.val + 400000000 → i + 0 = i) (hfrom : 0 ≤ a.from.val)")
+             "(h : amount.val * rate.val ≤ 9007199254740991)",
+             "(hbig : ∀ i, i < amount.val + 400000000 → i + 0 = i) (h : amount.val * rate.val ≤ 9007199254740991)")
 
 
 ts_expensive_hypothesis.also_base = ts_expensive_hypothesis
@@ -1374,12 +1376,12 @@ SCENARIOS.update({
     # A hypothesis equating two inputs is satisfied by the correlated small
     # cases: no vacuity warning, nothing else either.
     "ts-correlated-hypothesis": (ts_correlated_hypothesis, ts_results(), 0, {"only_warnings": set()}),
-    # The expensive hypothesis never decides within the limit: no vacuity
-    # warning, and the reader is told the hypotheses were never checked.
+    # The expensive hypothesis decides no input within the limit: no vacuity
+    # warning, no infrastructure failure, and the run finishes — the verdicts
+    # are `unchecked`/`unknown`, which veto the warning rather than feeding it.
     "ts-expensive-hypothesis": (ts_expensive_hypothesis, ts_results(), 0, {
-        "env": {"PROOFCI_VACUITY_PER_THEOREM": "25", "PROOFCI_MUTATION_FULL": "1"},
-        "warnings": {"transfer/conservation": "could not be checked"},
-        "only_warnings": {"transfer/conservation"}}),
+        "env": {"PROOFCI_VACUITY_PER_THEOREM": "25"},
+        "only_warnings": set()}),
     # The weakened postcondition survives every behavioural mutant — the
     # guarantee doesn't constrain the function's result enough to catch one.
     "ts-vacuous-postcondition": (ts_vacuous_postcondition, ts_results(), 0, {
