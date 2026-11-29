@@ -1862,7 +1862,8 @@ export class Scope {
     if (!ts.isNewExpression(thrown)) throw this.t.fail(statement, "only `throw new SomeError(...)` is supported for now");
     let writes = false;
     const walk = node => {
-      if (writeTarget(node)) writes = true;
+      const write = writeTarget(node);
+      if (write && !this.isBuiltinReceiver(node, write)) writes = true;
       ts.forEachChild(node, walk);
     };
     walk(thrown);
@@ -2800,16 +2801,21 @@ export class Scope {
       // or checks it at the value (`x as number` on `number | undefined`
       // unwraps, like `x!`).
       const operand = unwrap(node.expression);
+      const asserted = this.checker.getTypeFromTypeNode(node.type);
       // A literal keeps only the fields it writes — `({x: 1} as {x, y}).y` is
       // `undefined` in JavaScript but has no value in the asserted shape.
-      if (ts.isObjectLiteralExpression(operand) || ts.isArrayLiteralExpression(operand) || ts.isNewExpression(operand)) {
+      // (`satisfies` can't reach this: the literal has to have the type already.)
+      if ((ts.isObjectLiteralExpression(operand) || ts.isArrayLiteralExpression(operand) || ts.isNewExpression(operand))
+        && !this.checker.isTypeAssignableTo(this.typeOf(operand), asserted)) {
         throw this.t.fail(node, "a type assertion on a literal is not supported yet");
       }
-      const asserted = this.checker.getTypeFromTypeNode(node.type);
-      // `none` stands for exactly one nullish value; `x as number | null` on
-      // `x: number | undefined` would read `undefined` as `null`.
-      if (this.nothing(this.typeOf(operand)) && this.nothing(asserted)
-        && this.nothing(this.typeOf(operand)) !== this.nothing(asserted)) {
+      // `none` stands for one nullish value; an assertion that drops or swaps
+      // it — `x as number | null` on `x: number | undefined` — would read
+      // `undefined` as `null`. `| null | undefined` is safe to add: a strict
+      // `=== null`/`=== undefined` on it is refused elsewhere already.
+      const fromKinds = this.nothing(this.typeOf(operand));
+      const toKinds = this.nothing(asserted);
+      if (fromKinds && toKinds && toKinds !== "both" && fromKinds !== toKinds) {
         throw this.t.fail(node, "a type assertion can't trade `null` for `undefined` or the other way");
       }
       return this.convert(node.expression, asserted, env, lines);

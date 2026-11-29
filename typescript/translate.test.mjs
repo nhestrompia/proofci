@@ -113,10 +113,14 @@ test("`as` and `satisfies` are accepted where the value converts, refused otherw
   emits("export function f(idx: number) { return (idx !== -1 ? idx : 0) as 0 | 1 | 2 | 3 | 4 | 5 | 6; }", "def a.f");
   emits("export function f(x?: number) { return (x as number) + 1; }", "Js.unwrap");
   emits("export function f(a: number) { return a satisfies number; }", "def a.f");
+  emits("export function f() { return ([1, 2] satisfies number[]).length; }", "def a.f");
+  emits("export function f() { const m = new Map() as Map<string, number>; return m.size; }", "def a.f");
   rejects("export function f(o: { x: number }) { return (o as { x: number, y: number }).y; }", /used as/);
   rejects("export function f() { const o = { x: 1 } as { x: number, y: number }; return o.y; }", /assertion on a literal/);
   rejects("export function f(x?: number) { return (x as number | null) ?? 0; }", /trade `null` for `undefined`/);
+  rejects("export function f(x: number | null | undefined) { return (x as number | undefined) ?? 0; }", /trade `null` for `undefined`/);
   emits("export function f(x?: number) { return (x as number | undefined) ?? 0; }", "def a.f");
+  emits("export function f(x?: number) { return (x satisfies number | null | undefined) ?? 0; }", "def a.f");
 });
 
 test("assignment to an outer variable inside `every`/`some` names the callback", () => {
