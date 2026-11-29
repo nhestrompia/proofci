@@ -123,8 +123,8 @@
       "construct": "assignment to an outer variable inside an `every`/`some` callback",
       "workaround": "return `false` (or `true` for `some`) from the callback and set the variable from the result, or use a `for...of` loop or `forEach`",
       "source": "export function f(xs: number[]): boolean { let bad = false; xs.every(x => { bad = x < 0; return true; }); return bad; }",
-      "reason": "inside an `every` callback is not supported",
-      "code": "unsupported-assignment-inside-an-callback-is-not-supported-yet"
+      "reason": "inside an array callback is not supported",
+      "code": "unsupported-assignment-inside-an-array-callback-is-not-supported-yet"
     },
     {
       "construct": "`any` in a signature",

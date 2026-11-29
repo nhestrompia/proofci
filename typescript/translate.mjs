@@ -1531,7 +1531,7 @@ export class Scope {
       const call = nested.parent;
       const callback = ts.isCallExpression(call) && ts.isPropertyAccessExpression(unwrap(call.expression)) ? unwrap(call.expression).name.text : undefined;
       if (callback === "every" || callback === "some") {
-        throw this.t.fail(target, `assignment inside an \`${callback}\` callback is not supported yet`);
+        throw this.t.fail(target, "assignment inside an array callback is not supported yet");
       }
       throw this.t.fail(target, "assignment inside a nested function is not supported yet");
     }
@@ -1860,15 +1860,32 @@ export class Scope {
     // A write inside them can't be skipped the same way — `xs.push(1)` in the
     // message still changes `xs` for the `catch` in JavaScript.
     if (!ts.isNewExpression(thrown)) throw this.t.fail(statement, "only `throw new SomeError(...)` is supported for now");
-    let writes = false;
+    let writes = false, calls = false;
     const walk = node => {
       const write = writeTarget(node);
       if (write && !this.isBuiltinReceiver(node, write)) writes = true;
+      if (ts.isCallExpression(node) && !this.pureCall(node)) calls = true;
       ts.forEachChild(node, walk);
     };
     walk(thrown);
     if (writes) throw this.t.fail(statement, "a write inside a thrown error's arguments is not supported yet");
+    if (calls) throw this.t.fail(statement, "a call inside a thrown error's arguments is not supported yet");
     return ["Result.fail .panic"];
+  }
+
+  // The only calls that can appear inside a thrown error's arguments: ones that
+  // can't touch the world — conversions, `Math`/`JSON.stringify`, and methods on
+  // a primitive receiver. Anything else (a project function, a declared effect,
+  // a lookalike method) could run an effect, write, or never return, and the
+  // model doesn't see it.
+  pureCall(node) {
+    const callee = unwrap(node.expression);
+    if (ts.isIdentifier(callee)) return ["String", "Number", "Boolean", "BigInt", "Symbol"].includes(callee.text);
+    if (!ts.isPropertyAccessExpression(callee)) return false;
+    const receiver = unwrap(callee.expression);
+    if (ts.isIdentifier(receiver) && (receiver.text === "Math" || (receiver.text === "JSON" && callee.name.text === "stringify"))) return true;
+    return Boolean(this.typeOf(receiver).flags
+      & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike));
   }
 
   // In `async` code a thrown error is an outcome: the promise rejects with it, and a `catch`
@@ -2803,11 +2820,18 @@ export class Scope {
       const operand = unwrap(node.expression);
       const asserted = this.checker.getTypeFromTypeNode(node.type);
       // A literal keeps only the fields it writes — `({x: 1} as {x, y}).y` is
-      // `undefined` in JavaScript but has no value in the asserted shape.
+      // `undefined` in JavaScript but has no value in the asserted shape. An
+      // array or `new` operand is emitted under the asserted type, which must
+      // therefore be a collection — `new Set([1]) as {size: number}` is
+      // assignable but has no collection shape to model.
       // (`satisfies` can't reach this: the literal has to have the type already.)
-      if ((ts.isObjectLiteralExpression(operand) || ts.isArrayLiteralExpression(operand) || ts.isNewExpression(operand))
-        && !this.checker.isTypeAssignableTo(this.typeOf(operand), asserted)) {
-        throw this.t.fail(node, "a type assertion on a literal is not supported yet");
+      if (ts.isObjectLiteralExpression(operand) || ts.isArrayLiteralExpression(operand) || ts.isNewExpression(operand)) {
+        const unwrapped = this.nullable(asserted) ? this.checker.getNonNullableType(asserted) : asserted;
+        const shaped = ts.isObjectLiteralExpression(operand) || this.checker.isArrayType(unwrapped)
+          || this.checker.isTupleType(unwrapped) || Boolean(this.t.collection(unwrapped));
+        if (!shaped || !this.checker.isTypeAssignableTo(this.typeOf(operand), asserted)) {
+          throw this.t.fail(node, "a type assertion on a literal is not supported yet");
+        }
       }
       // `none` stands for one nullish value; an assertion that drops or swaps
       // it — `x as number | null` on `x: number | undefined` — would read

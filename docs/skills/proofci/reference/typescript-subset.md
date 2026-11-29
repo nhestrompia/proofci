@@ -41,7 +41,9 @@ Design around them when a guarantee must reach `verified`.
 - `e as T` / `e satisfies T` exactly where an implicit conversion to `T` works:
   a literal union (`x as 0 | 1 | 2`), a compatible widening (`'x' | 'y'` →
   `string`), or a nullable value asserted present (`x as number` on
-  `number | undefined`, checked like `x!`).
+  `number | undefined`, checked like `x!`). A cast that unwraps `| undefined`/
+  `| null` emits `Js.unwrap`: an `undefined`/`null` input leaves the model
+  rather than producing a result, so the guarantee doesn't cover it.
 - `async`/`await` in a narrow form (listed `effects`, sequential awaits only —
   no `Promise.all`, loops/`finally` downgrade the bridge to `tested`).
 

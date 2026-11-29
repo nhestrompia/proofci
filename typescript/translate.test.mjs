@@ -117,15 +117,17 @@ test("`as` and `satisfies` are accepted where the value converts, refused otherw
   emits("export function f() { const m = new Map() as Map<string, number>; return m.size; }", "def a.f");
   rejects("export function f(o: { x: number }) { return (o as { x: number, y: number }).y; }", /used as/);
   rejects("export function f() { const o = { x: 1 } as { x: number, y: number }; return o.y; }", /assertion on a literal/);
+  // `{size: number}` is assignable but is no collection shape the model knows.
+  rejects("export function f() { const s = new Set([1]) as { size: number }; return s.size; }", /assertion on a literal/);
   rejects("export function f(x?: number) { return (x as number | null) ?? 0; }", /trade `null` for `undefined`/);
   rejects("export function f(x: number | null | undefined) { return (x as number | undefined) ?? 0; }", /trade `null` for `undefined`/);
   emits("export function f(x?: number) { return (x as number | undefined) ?? 0; }", "def a.f");
   emits("export function f(x?: number) { return (x satisfies number | null | undefined) ?? 0; }", "def a.f");
 });
 
-test("assignment to an outer variable inside `every`/`some` names the callback", () => {
-  rejects("export function f(xs: number[]) { let bad = false; xs.every(x => { bad = x < 0; return true; }); return bad; }", /inside an `every` callback/);
-  rejects("export function f(xs: number[]) { let bad = false; xs.some(x => { bad = true; return false; }); return bad; }", /inside an `some` callback/);
+test("assignment to an outer variable inside `every`/`some` is refused", () => {
+  rejects("export function f(xs: number[]) { let bad = false; xs.every(x => { bad = x < 0; return true; }); return bad; }", /inside an array callback/);
+  rejects("export function f(xs: number[]) { let bad = false; xs.some(x => { bad = true; return false; }); return bad; }", /inside an array callback/);
   rejects("export function f(xs: number[]) { let bad = false; const g = () => { bad = true; }; xs.every(g); return bad; }", /nested function/);
 });
 
@@ -278,10 +280,16 @@ test("catch runs for throws, and can't see what it can't model", () => {
 test("only what can be modelled can be thrown", () => {
   rejects("export function f(a: number) { throw a; }", /throw new/);
   rejects("export function f(a: number) { throw \"bad\"; }", /throw new/);
-  emits("function g() { return 1; } export function f(a: number) { throw new Error(String(g())); }", "panic");
   emits("export function f(size: number) { if (size <= 0) { throw new RangeError(`Invalid size: ${size.toString()}`); } return size; }", "panic");
+  emits("export function f(a: number, o: { x: number }) { throw new Error(`${String(a)} ${JSON.stringify(o)} ${Math.abs(a)}`); }", "panic");
   rejects("export function f() { const xs = [1]; throw new Error(String(xs.push(2))); }", /write inside a thrown/);
   rejects("export function f(a: number) { let b = 0; throw new Error(`${b = 1}`); }", /write inside a thrown/);
+  // A call the model doesn't see — a project function, an outside one, a
+  // lookalike method — can run an effect or never return, so it stays refused.
+  rejects("function g() { return 1; } export function f(a: number) { throw new Error(String(g())); }", /call inside a thrown/);
+  rejects("interface L { format(x: number): string } declare const logger: L; export function f(a: number) { throw new Error(logger.format(a)); }", /call inside a thrown/);
+  emits("export function f(a: number) { throw new Error(a.toExponential().padStart(2)); }", "panic");
+  rejects("export function f(a: number) { throw new Error(`${Date.now()}`); }", /call inside a thrown/);
 });
 
 test("writes that could reach shared state are rejected", () => {

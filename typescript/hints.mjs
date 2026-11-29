@@ -224,7 +224,7 @@ export const HINTS = [
   [/changing an array while looping over it/, "loop over a copy (`for (const x of [...xs])`), or collect the changes in a new array"],
   [/must start as a new array or object/, `start it as a literal or a copy: ${COPY}`],
   [/can't be passed around or stored here/, "store or pass a copy (`[...xs]`, `{ ...obj }`), made after the last change"],
-  [/assignment inside an? `\w+` callback/, "return `false` (or `true` for `some`) from the callback and set the variable from the result (`const bad = !xs.every(x => …)`), or use a `for...of` loop or `forEach`, which can update an outer variable"],
+  [/assignment inside an array callback/, "return `false` (or `true` for `some`) from an `every`/`some` callback and set the variable from the result (`const bad = !xs.every(x => …)`), or use a `for...of` loop or `forEach`, which can update an outer variable"],
   [/assignment inside a nested function/, "move the assignment out of the nested function: a `for...of` loop or a `forEach` callback can update an outer variable, and `reduce` can carry a running value"],
   [/assignment to module-level state/, "keep the state in a local variable and return the new value"],
   [/changing a nested array/, "assign a new array to the field (`c.items = [...c.items, v]`)"],
@@ -246,7 +246,7 @@ export const HINTS = [
 
   // errors
   [/only `throw new SomeError|only `throw new Error\(message\)`/, "throw `new Error(message)` or another built-in error class"],
-  [/a write inside a thrown error's arguments/, "compute the message first (`const m = f(xs)`), then `throw new Error(m)`"],
+  [/a (write|call) inside a thrown error's arguments/, "compute the message first (`const m = f(xs)`), then `throw new Error(m)`"],
   [/an error with options/, "drop the second argument (`new Error(message)`)"],
   [/the message of a thrown error must be a string/, "pass a string (`new Error(`bad ${x}`)`)"],
   [/`finally` that returns, jumps or assigns/, "keep `return`, `break` and assignments to outer variables out of `finally`"],
