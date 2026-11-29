@@ -124,7 +124,21 @@
       "workaround": "return `false` (or `true` for `some`) from the callback and set the variable from the result, or use a `for...of` loop or `forEach`",
       "source": "export function f(xs: number[]): boolean { let bad = false; xs.every(x => { bad = x < 0; return true; }); return bad; }",
       "reason": "inside an array callback is not supported",
-      "code": "unsupported-assignment-inside-an-array-callback-is-not-supported-yet"
+      "code": "assignment-in-array-callback"
+    },
+    {
+      "construct": "a call inside a thrown error's arguments",
+      "workaround": "compute the message first (`const m = f(xs)`), then `throw new Error(m)`",
+      "source": "function g(): number { return 1; } export function f(a: number): number { throw new Error(String(g())); }",
+      "reason": "a call inside a thrown error's arguments is not supported",
+      "code": "throw-argument-call"
+    },
+    {
+      "construct": "a write inside a thrown error's arguments",
+      "workaround": "compute the message first (`const m = f(xs)`), then `throw new Error(m)`",
+      "source": "export function f(): number { const xs = [1]; throw new Error(String(xs.push(2))); }",
+      "reason": "a write inside a thrown error's arguments is not supported",
+      "code": "throw-argument-write"
     },
     {
       "construct": "`any` in a signature",

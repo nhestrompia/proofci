@@ -281,7 +281,7 @@ test("only what can be modelled can be thrown", () => {
   rejects("export function f(a: number) { throw a; }", /throw new/);
   rejects("export function f(a: number) { throw \"bad\"; }", /throw new/);
   emits("export function f(size: number) { if (size <= 0) { throw new RangeError(`Invalid size: ${size.toString()}`); } return size; }", "panic");
-  emits("export function f(a: number, o: { x: number }) { throw new Error(`${String(a)} ${JSON.stringify(o)} ${Math.abs(a)}`); }", "panic");
+  emits("export function f(a: number) { throw new Error(`${String(a)} ${Math.abs(a)}`); }", "panic");
   rejects("export function f() { const xs = [1]; throw new Error(String(xs.push(2))); }", /write inside a thrown/);
   rejects("export function f(a: number) { let b = 0; throw new Error(`${b = 1}`); }", /write inside a thrown/);
   // A call the model doesn't see — a project function, an outside one, a
@@ -290,6 +290,10 @@ test("only what can be modelled can be thrown", () => {
   rejects("interface L { format(x: number): string } declare const logger: L; export function f(a: number) { throw new Error(logger.format(a)); }", /call inside a thrown/);
   emits("export function f(a: number) { throw new Error(a.toExponential().padStart(2)); }", "panic");
   rejects("export function f(a: number) { throw new Error(`${Date.now()}`); }", /call inside a thrown/);
+  // `String`/`JSON.stringify` on an object run `toString`/`toJSON` — user code.
+  rejects("export function f(o: { x: number }) { throw new Error(String(o)); }", /call inside a thrown/);
+  rejects("export function f(o: { x: number }) { throw new Error(JSON.stringify(o)); }", /call inside a thrown/);
+  emits("export function f(a: number, n?: number) { throw new Error(`${String(n)} ${a}`); }", "panic");
 });
 
 test("writes that could reach shared state are rejected", () => {

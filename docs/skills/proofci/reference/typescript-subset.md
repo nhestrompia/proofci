@@ -18,8 +18,11 @@ Design around them when a guarantee must reach `verified`.
   `Record<string, V>` as a dynamic-key record (`r[k]`, `k in r`, `Object.keys`).
   ⚠ bridge: record parameters often STUCK — pass the plain fields instead.
 - `if`/early return, `switch`, `for`, `for...of`, `while`, `break`, `continue`,
-  `throw`, `try`/`catch`. `throw new SomeError(...)` accepts any message — a
-  template or method call included — since the thrown value isn't modelled.
+  `throw`, `try`/`catch`. `throw new SomeError(...)` accepts a message built
+  from templates, arithmetic and built-in pure calls (`String`, `Math`,
+  `JSON.stringify`, string/number methods) — since the thrown value isn't
+  modelled. Calls the model can't see (project or outside functions, object
+  arguments that can run `toString`/`toJSON`) stay refused.
 - `??`, `?.`, `||`, `&&`; `===`/`!==`/`==`/`!=` null/undefined narrowing,
   including a check and its narrowed use in one `&&`/`||`/ternary condition
   (`min !== undefined && v < min`, `a != null && b != null ? a + b : 0`,
@@ -57,7 +60,8 @@ named class/interface; `other` means the reason text carries the detail.
 |---|---|---|
 | `typeof-expression` | `typeof x === "string"` guard | Test for `null`/`undefined` (`x == null`); the declared type already says it. |
 | `null-check` | A null check remembered in a variable (`const ok = x !== undefined && …`) | Test `x` where it's used — the narrowing doesn't survive the alias. |
-| `unsupported-*` | Assignment to an outer variable inside `every`/`some`/`map` callbacks | `const bad = !xs.every(x => …)`, a `for...of` loop, `forEach`, or `reduce` to carry the running value. |
+| `assignment-in-array-callback` | Assignment to an outer variable inside `every`/`some`/`map` callbacks | `const bad = !xs.every(x => …)`, a `for...of` loop, `forEach`, or `reduce` to carry the running value. |
+| `throw-argument-call`, `throw-argument-write` | Call or write inside `throw new ...` arguments | Compute the message first (`const m = f(xs)`), then `throw new Error(m)`. |
 | `type-any`, `type-unknown` | `any`, `unknown` | Write the real type (or `narrowed` on an `effects` entry). |
 | `type-date` | `Date` param/field | Split at the boundary: pass the `string`/`number` the pure core needs; `.toISOString()` in a thin wrapper. |
 | `module-level-mutable` | `enum` / Prisma enum import (`Type as ActivityType`) | String-literal union `type T = "a" \| "b"`, compare strings. |

@@ -428,6 +428,9 @@ const FIXED_STRING_CODES = [
   [/isn't to a function the translator can see/, "unknown-callee"],
   [/`Math\.\w+` is not supported/, "math-member"],
   [/record of dynamic keys is only built empty/, "record-literal"],
+  [/assignment inside an array callback/, "assignment-in-array-callback"],
+  [/a write inside a thrown error's arguments/, "throw-argument-write"],
+  [/a call inside a thrown error's arguments/, "throw-argument-call"],
   [/^translator crash: /, "translator-crash"],
 ];
 

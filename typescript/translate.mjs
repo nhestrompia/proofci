@@ -1860,32 +1860,38 @@ export class Scope {
     // A write inside them can't be skipped the same way — `xs.push(1)` in the
     // message still changes `xs` for the `catch` in JavaScript.
     if (!ts.isNewExpression(thrown)) throw this.t.fail(statement, "only `throw new SomeError(...)` is supported for now");
-    let writes = false, calls = false;
+    let writes = false, calls = null;
     const walk = node => {
       const write = writeTarget(node);
       if (write && !this.isBuiltinReceiver(node, write)) writes = true;
-      if (ts.isCallExpression(node) && !this.pureCall(node)) calls = true;
+      if (ts.isCallExpression(node) && !this.pureCall(node)) calls ??= node;
       ts.forEachChild(node, walk);
     };
     walk(thrown);
     if (writes) throw this.t.fail(statement, "a write inside a thrown error's arguments is not supported yet");
-    if (calls) throw this.t.fail(statement, "a call inside a thrown error's arguments is not supported yet");
+    if (calls) throw this.t.fail(calls, "a call inside a thrown error's arguments is not supported yet");
     return ["Result.fail .panic"];
   }
 
   // The only calls that can appear inside a thrown error's arguments: ones that
   // can't touch the world — conversions, `Math`/`JSON.stringify`, and methods on
-  // a primitive receiver. Anything else (a project function, a declared effect,
-  // a lookalike method) could run an effect, write, or never return, and the
-  // model doesn't see it.
+  // a primitive receiver, with primitive arguments (an object argument's
+  // `toString`/`toJSON` can be user code). Anything else (a project function, a
+  // declared effect, a lookalike method) could run an effect, write, or never
+  // return, and the model doesn't see it.
   pureCall(node) {
+    const primitive = type => Boolean(type.flags
+      & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike
+        | ts.TypeFlags.Undefined | ts.TypeFlags.Null))
+      || (type.isUnion() && type.types.every(primitive));
+    if (!node.arguments.every(arg => primitive(this.typeOf(arg)))) return false;
     const callee = unwrap(node.expression);
     if (ts.isIdentifier(callee)) return ["String", "Number", "Boolean", "BigInt", "Symbol"].includes(callee.text);
     if (!ts.isPropertyAccessExpression(callee)) return false;
     const receiver = unwrap(callee.expression);
     if (ts.isIdentifier(receiver) && (receiver.text === "Math" || (receiver.text === "JSON" && callee.name.text === "stringify"))) return true;
-    return Boolean(this.typeOf(receiver).flags
-      & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike));
+    const type = this.typeOf(receiver);
+    return Boolean(type.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike));
   }
 
   // In `async` code a thrown error is an outcome: the promise rejects with it, and a `catch`
