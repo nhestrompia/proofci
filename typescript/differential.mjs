@@ -959,6 +959,10 @@ function localNames(source, abs, target, name, resolve) {
       for (const d of barrel.statements) {
         if (!ts.isExportDeclaration(d) || !d.moduleSpecifier || resolve(d.moduleSpecifier.text, spec) !== target) continue;
         if (!d.exportClause) { reExported = "*"; break; }        // `export *` passes names through
+        if (ts.isNamespaceExport(d.exportClause)) {              // `export * as ns` names the module
+          reExported.set(d.exportClause.name.text, name);
+          continue;
+        }
         for (const el of d.exportClause.elements) reExported.set(el.name.text, (el.propertyName ?? el.name).text);
       }
       if (reExported !== "*" && !reExported.size) continue;
@@ -1004,7 +1008,7 @@ function callersOf(packageRoot, repository, file, name, resolve) {
         && ts.isIdentifier(parent.expression)
         && (namespaces.get(parent.expression.text)?.has(id.text) ?? false);
     };
-    for (const hit of referencing(source, matches)) found.push({ file: rel, inside, ...hit });
+    for (const hit of referencing(source, matches)) found.push({ file: rel, abs, inside, ...hit });
   }
   return found;
 }
@@ -1048,6 +1052,7 @@ function paramKinds(fn) {
       return { kind: "array", item: describe(t.typeArguments?.[0]) };
     if (ts.isUnionTypeNode(t)) {
       const nothing = x => (ts.isLiteralTypeNode(x) && x.literal.kind === ts.SyntaxKind.NullKeyword)
+        || x.kind === ts.SyntaxKind.UndefinedKeyword
         || (ts.isTypeReferenceNode(x) && x.typeName.getText() === "undefined");
       const rest = t.types.filter(x => !nothing(x)), nullish = t.types.filter(nothing);
       if (rest.length === 1 && nullish.length)
@@ -1149,11 +1154,29 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   // existing function's logic into it. Each base-declared function that now calls it and
   // whose body changed is compared base-against-PR; one that cannot be isolated (a class
   // member, say) is reported instead of silently skipped.
+  // Two functions can print to the same `file::name` key — a caller outside the package
+  // carries its repository-relative path, which can match a key inside it. Reporting one
+  // under the other's name would hide whichever came second, so a real collision is
+  // reported instead.
+  const reported = new Map(Object.keys(results).map(k => [k, null]));
   for (const [target, signature] of Object.entries(signatures)) {
     if (results[target].state !== "new") continue;
     for (const caller of callersOf(root, repository ?? root, signature.file, signature.name, headResolve)) {
       const key = `${caller.file}::${caller.name}`;
-      if (key in results) continue;
+      if (key in results) {
+        if (reported.get(key) === caller.abs) continue;      // one caller, several targets
+        // A clean-looking entry under a different file's name gets marked: its caller
+        // could not be compared, and printing it under the same key would hide that.
+        // An entry already flagged (differ, uncomparable, a target) stays — it is
+        // already in front of the reader.
+        if (reported.get(key) !== null && results[key].state === "same") {
+          results[key] = { state: "uncomparable", for: target,
+            reason: `${key} calls the new ${target}, but another function is already reported under that name` };
+          reported.set(key, caller.abs);
+        }
+        continue;
+      }
+      reported.set(key, caller.abs);
       const before = baseDecl(caller.inside ? base : (baseRepository ?? base), caller.file, caller.name);
       if (!before) continue;                                // the caller itself is new
       if (caller.kind !== "function" || !caller.inside) {
@@ -1222,7 +1245,12 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         // A caller can return a promise without `async` on its signature: settle it,
         // or the two handles compare equal whatever they resolve to.
         const outcome = async fn => {
-          try { const v = fn(...structuredClone(inputs)); return `returned ${text_(v?.then ? await v : v)}`; }
+          try {
+            const v = fn(...structuredClone(inputs));
+            // A promise reports `resolved` — wrapping a value changes what the caller's
+            // consumers receive even when it settles to the same result.
+            return v?.then ? `resolved ${text_(await v)}` : `returned ${text_(v)}`;
+          }
           catch (error) { return `threw ${error?.name ?? "Error"}: ${error?.message ?? error}`; }
         };
         baseText = await outcome(baseFn); headText = await outcome(headFn);

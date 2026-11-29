@@ -797,6 +797,97 @@ test("equivalence: a caller returning a promise without async is still compared"
   assert.equal(result.equivalence["usage.ts::overBudget"].state, "differ");
 });
 
+test("equivalence: an `export * as` barrel does not abort the caller scan", async () => {
+  const base = project({
+    "usage.ts": "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const head = project({
+    "index.ts": 'export * as core from "./core";\n',
+    "usage.ts": `import { core } from "./index";\n`
+      + "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return core.isBudgetExceeded(limit, used);\n}\n",
+    "core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["index.ts", "core.ts", "usage.ts"], imports: {}, cases: 200 });
+  assert.equal(result.equivalence["usage.ts::overBudget"].state, "differ");
+});
+
+test("equivalence: a `T | undefined` caller gets optional inputs", async () => {
+  const base = project({
+    "usage.ts": "export function label(prefix: string | undefined): string {\n"
+      + "  return (prefix ?? \"none\") + \"!\";\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { tagged } from "./core";\n`
+      + "export function label(prefix: string | undefined): string {\n"
+      + "  return tagged(prefix) + \"!\";\n}\n",
+    "core.ts": "export function tagged(prefix: string | undefined): string {\n"
+      + "  return prefix ?? \"none\";\n}\n",
+  });
+  const signatures = { "core.ts::tagged": { file: "core.ts", name: "tagged",
+    params: [{ kind: "optional", nothing: "undefined", inner: { kind: "string" } }],
+    async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 60 });
+  assert.equal(result.equivalence["usage.ts::label"].state, "same");
+});
+
+test("equivalence: wrapping a result in a promise is a difference", async () => {
+  const base = project({
+    "usage.ts": "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { isBudgetExceeded } from "./core";\n`
+      + "export function overBudget(limit: number, used: number) {\n"
+      + "  return Promise.resolve(isBudgetExceeded(limit, used));\n}\n",
+    "core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 40 });
+  const caller = result.equivalence["usage.ts::overBudget"];
+  assert.equal(caller.state, "differ");
+  assert.match(caller.differences[0], /returned .* resolved|resolved .* returned/s);
+});
+
+test("equivalence: a caller-name collision is reported, not overwritten", async () => {
+  const repo = project({
+    "pkg/usage.ts": "export function f(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+    "usage.ts": "export function f(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const head = project({
+    "pkg/core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+    "pkg/usage.ts": `import { isBudgetExceeded } from "./core";\n`
+      + "export function f(limit: number, used: number): boolean {\n"
+      + "  return isBudgetExceeded(limit, used);\n}\n",
+    "usage.ts": `import { isBudgetExceeded } from "./pkg/core";\n`
+      + "export function f(limit: number, used: number): boolean {\n"
+      + "  return isBudgetExceeded(limit, used);\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: join(head, "pkg"), repository: head,
+    base: join(repo, "pkg"), baseRepository: repo, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 40 });
+  const caller = result.equivalence["usage.ts::f"];
+  // The key can only carry one of the two `f`s — whichever wins, the entry must
+  // not read as a clean comparison of the other.
+  assert.ok(caller.state === "differ"
+    || (caller.state === "uncomparable" && /another function is already reported/.test(caller.reason)),
+    `unexpected state: ${JSON.stringify(caller)}`);
+});
+
 test("equivalence: awaiting a handle does not hang the comparison", async () => {
   // `await db` probes `then` on the stand-in: fabricated, it would be a promise that never settles.
   const body = "export async function f(db: any): Promise<number> { const x = await db; return x === undefined ? 1 : 0; }\n";
