@@ -3236,7 +3236,9 @@ export class Scope {
   nullish(node, env, lines, target) {
     // A left side that can't be missing (`s ?? fb`, `t?.trim() ?? fb` with a
     // non-nullable `t`) is no Option — the fallback is dead code, emit `a`.
-    if (!this.nullable(this.typeOf(node.left))) {
+    // `xs[i]` is the exception: its type is `T`, but the emitted `Js.at_` read
+    // is still an Option — the index may be out of bounds.
+    if (!this.nullable(this.typeOf(node.left)) && !ts.isElementAccessExpression(unwrap(node.left))) {
       return this.convert(node.left, target ?? this.typeOf(node), env, lines);
     }
     const left = this.expression(node.left, env, lines);
@@ -3589,9 +3591,13 @@ export class Scope {
     const present = this.fresh(), arm = [];
     let value = present;
     for (const link of links) value = this.stringCall(value, unwrap(link.expression).name.text, link, env, arm);
+    // `v?.at(0)` yields `undefined` both on a missing `v` and past the end: a
+    // nullable chain result means the last link is an Option already — wrap it
+    // in `some` once and `Option.isNone` would stay false out of bounds.
+    const wrapped = this.nullable(this.typeOf(node)) ? `Result.ok ${value}` : `Result.ok (some ${value})`;
     const fresh = this.fresh();
     lines.push(`let ${fresh} ← match ${this.expression(base, env, lines)} with`, `  | some ${present} => do`,
-      ...arm.map(line => `    ${line}`), `    Result.ok (some ${value})`, "  | none => Result.ok none");
+      ...arm.map(line => `    ${line}`), `    ${wrapped}`, "  | none => Result.ok none");
     return fresh;
   }
 

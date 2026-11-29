@@ -1532,6 +1532,11 @@ test("library models: Number(), Array.isArray, padStart and padEnd", () => {
   emits("export function f(a: string): string { return a?.trim(); }", "Js.trim");
   // `??` on a left that can't be missing emits it plainly — no `some`/`none` match.
   emits("export function f(t: string, fb: string) { return t?.trim() ?? fb; }", "Js.trim t");
+  // An index read types as `string` but still emits `Js.at_`, an Option: `??` keeps the match.
+  emits("export function f(xs: string[], fb: string) { return xs[0] ?? fb; }", "match (Js.at_ xs", "| some value");
+  // `v?.at(0)` is `undefined` both on a missing `v` and out of bounds: the
+  // `Js.strAt` Option is the result itself, not wrapped in another `some`.
+  emits("export function f(v?: string): boolean { return v!?.at(0) === undefined; }", "Js.strAt", "| none => Result.ok none");
   // `x!?.trim()`: the `!` doesn't lift the `?.` — a missing value still skips.
   emits("export function f(v?: string) { return v!?.trim(); }", "match v", "Js.trim");
   rejects("export function f(a?: string) { return Number(a); }", /isn't to a function/);
