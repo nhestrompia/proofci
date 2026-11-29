@@ -57,6 +57,7 @@ class Outcome:
     statement: str = None           # the contract theorem's statement, in one line
     hypotheses: list = None         # named hypotheses of the contract theorem: what it only holds under
     scope: str = None               # "example" when the statement applies the function to fixed arguments only
+    inputs: str = None              # "integers" when the generated inputs are safe integers only (Js.Num)
     infrastructure: bool = False    # the guarantee is unjudged because tooling failed, not because of the code
 
 
@@ -76,8 +77,10 @@ class Report:
     stale_accepts: list = field(default_factory=list)  # `accept_downgrades` entries that are no downgrade here
     first_adoption: bool = False  # the base checkout has no proofci.yaml at all: the change introduces ProofCI
     escapes: list = field(default_factory=list)      # TypeScript only: verified guarantees a planted defect escaped
+    behavior: list = field(default_factory=list)     # TypeScript only: functions behaving differently from the base
     strength_required: bool = False                  # from the policy's `require_strength`: escapes block
     general_required: bool = False                   # from the policy's `require_general`: example-scope guarantees block
+    doubles_required: bool = False                   # from the policy's `require_doubles`: integer-modelled guarantees block
 
     @property
     def passed(self):
@@ -86,8 +89,10 @@ class Report:
         return (policy_ok and not self.invalid_contract and bool(required)
                 and all(o.status == VERIFIED for o in required)
                 and all(d["accepted"] for d in self.downgrades)
+                and all(b["accepted"] for b in self.behavior)
                 and (not self.escapes or not self.strength_required)
-                and not (self.general_required and any(o.scope == "example" for o in self.outcomes)))
+                and not (self.general_required and any(o.scope == "example" for o in self.outcomes))
+                and not (self.doubles_required and any(o.inputs == "integers" for o in self.outcomes)))
 
     def to_json(self):
         return {
@@ -107,8 +112,10 @@ class Report:
             "stale_accepts": self.stale_accepts,
             "first_adoption": self.first_adoption,
             "escapes": self.escapes,
+            "behavior": self.behavior,
             "require_strength": self.strength_required,
             "require_general": self.general_required,
+            "require_doubles": self.doubles_required,
             "notes": self.notes,
             "timings_seconds": self.timings,
         }
@@ -210,6 +217,12 @@ def policy_changes(base_checkout, base, head_checkout, head):
         changes.append(f"`require_strength` changed from `{old['require_strength']}` to `{new['require_strength']}`")
     if old["require_general"] != new["require_general"]:
         changes.append(f"`require_general` changed from `{old['require_general']}` to `{new['require_general']}`")
+    if old["accept_changes"] != new["accept_changes"]:
+        added = ", ".join(f"`{f}`" for f in sorted(set(new["accept_changes"]) - set(old["accept_changes"])))
+        removed = ", ".join(f"`{f}`" for f in sorted(set(old["accept_changes"]) - set(new["accept_changes"])))
+        changes.append(f"`accept_changes` changed (added: {added or 'none'}; removed: {removed or 'none'})")
+    if old["require_doubles"] != new["require_doubles"]:
+        changes.append(f"`require_doubles` changed from `{old['require_doubles']}` to `{new['require_doubles']}`")
     if _tree_digest(base_checkout, base.lean, "Contract") != _tree_digest(head_checkout, head.lean, "Contract"):
         changes.append(f"the contract `{head.contract}` changed")
     return changes
@@ -262,6 +275,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
         active, policy_checkout = base, base_checkout
     report.strength_required = getattr(active, "require_strength", False)
     report.general_required = getattr(active, "require_general", False)
+    report.doubles_required = getattr(active, "require_doubles", False)
 
     outcomes = {}
     for target, guarantee in active.guarantees():
@@ -405,6 +419,26 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     for f in functions if f not in failures]
                 _attach(report)
                 return report
+
+            # 2b. Refactor equivalence: a target that existed on the protected base must
+            # behave the same. Base and PR versions run in Node on the same generated
+            # inputs; every differing input is reported and needs `accept_changes`.
+            t0 = time.monotonic()
+            if base.language == "typescript" and not report.first_adoption:
+                tracked = [f for f in functions if f in {t.function for t in base.targets}]
+                if tracked:
+                    report.behavior, eq_notes = typescript.equivalence(
+                        base_checkout, active.crate, base.crate, work, extraction, tracked,
+                        literals=_literals(report.outcomes))
+                    report.notes += eq_notes
+                    accepted_changes = set(active.accept_changes or ())
+                    for entry in report.behavior:
+                        entry["accepted"] = entry["function"] in accepted_changes
+            report.timings["equivalence"] = round(time.monotonic() - t0, 1)
+
+            for o in report.outcomes:
+                if _integer_inputs((extraction.signatures or {}).get(o.function)):
+                    o.inputs = "integers"
 
             # 3. The bridge: is the view the same as the JavaScript semantics, or only tested against Node?
             t0 = time.monotonic()
@@ -673,6 +707,26 @@ def _literals(outcomes):
             if len(entry["strings"]) < MAX_LITERALS and value not in entry["strings"]:
                 entry["strings"].append(value)
     return literals
+
+
+def _integer_inputs(signature):
+    """Whether the signature's inputs are generated as safe integers only (`Js.Num`):
+    a `number` — or a generic instantiated at `number` — anywhere in the parameter
+    types. `double`-modelled inputs don't count: those already cover fractions."""
+    found = False
+
+    def has(node):
+        nonlocal found
+        if isinstance(node, dict):
+            if node.get("kind") in ("number", "generic"):
+                found = True
+            else:
+                for value in node.values():
+                    has(value)
+
+    for param in (signature or {}).get("params", []):
+        has(param)
+    return found
 
 
 def _no_conclusion_reason(o):

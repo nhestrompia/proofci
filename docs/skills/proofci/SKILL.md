@@ -61,7 +61,7 @@ yourself first.)
 
 - Never weaken a contract, edit `proofci.yaml` policy (`targets`, `assumes`,
   `effects`, `require_bridge`, `require_strength`, `require_general`,
-  `accept_downgrades`) to make a check pass, or
+  `require_doubles`, `accept_downgrades`, `accept_changes`) to make a check pass, or
   remove a `/--` doc comment. Those changes are reported to a human approver.
 - Every contract theorem needs a `/-- ... -/` doc comment: the plain-English
   claim a reviewer reads.
@@ -71,6 +71,12 @@ yourself first.)
 - Refactor the *code* to fit the supported subset (extract a pure core), never
   the statement to fit the code. The original code must call the extracted
   function; a parallel copy it never calls is dead code ProofCI will flag.
+  The extraction must keep behaviour **identical**: CI runs the base version
+  and your version in Node on the same generated inputs and reports every
+  differing input. If the behaviour change is intended, mark it with
+  `accept_changes` in `proofci.yaml` — that is a policy change, shown in the
+  report, and blocks until a maintainer approves it. When the change is not
+  intended, fix the extraction instead.
 - If a proof only goes through by making the statement false or vacuous, stop —
   that's a real bug in the code. Report it.
 
@@ -108,6 +114,7 @@ interface: they're added but never renamed — don't invent your own):
 | `bridge-stuck` | a bridge proof times out or comes back STUCK |
 | `bridge-refusal` | bridge generation refuses or crashes |
 | `node-crash` | the Node comparison crashes, runs out of memory, or times out |
+| `behavior-diff` | the base-vs-PR behaviour comparison reports differing inputs, or can't run |
 | `report-gap` | the report misleads or omits something a reader needs |
 | `docs-gap` | the skill or other docs were wrong or missing the needed step |
 

@@ -5,7 +5,7 @@
 // Usage: node differential.mjs <config.json>
 //   config: { root, out, module, signatures, files, imports, cases }
 
-import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, posix, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -827,7 +827,142 @@ export async function differential({ root, out, module, signatures, files, impor
   return { skipped };
 }
 
+// The repo files a base target reaches through relative imports, and their specifier map.
+// Base checkouts don't go through the translator, so resolution happens here.
+function walkModules(root, entries) {
+  const realRoot = realpathSync(root);
+  const extensions = [".ts", ".tsx", ".mts", ".cts"];
+  const resolveModule = spec => {
+    const base = join(realRoot, spec);
+    const candidates = extensions.some(e => base.endsWith(e)) ? [base]
+      : [...extensions.map(e => base + e), ...extensions.map(e => join(base, "index" + e))];
+    return candidates.find(c => existsSync(c));
+  };
+  const files = [], imports = {}, seen = new Set(), queue = [...entries];
+  while (queue.length) {
+    const file = queue.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    files.push(file);
+    const source = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"), ts.ScriptTarget.ES2022, true);
+    const specifiers = {};
+    for (const statement of source.statements) {
+      const spec = statement.moduleSpecifier?.text;
+      if (!spec?.startsWith(".")) continue;
+      const abs = resolveModule(join(dirname(file), spec));
+      if (!abs || relative(realRoot, realpathSync(abs)).startsWith("..")) continue;
+      specifiers[spec] = realpathSync(abs);
+      queue.push(relative(realRoot, realpathSync(abs)));
+    }
+    imports[file] = specifiers;
+  }
+  return { files, imports };
+}
+
+// Every .mjs a compile emitted, relative path -> text.
+function emitted(dir) {
+  const all = {};
+  const walk = sub => {
+    for (const entry of readdirSync(join(dir, sub), { withFileTypes: true })) {
+      const path = join(sub, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.name.endsWith(".mjs")) all[path] = readFileSync(join(dir, path), "utf8");
+    }
+  };
+  walk(".");
+  return all;
+}
+
+// A call result (or effect-world outcome) as text: the difference report shows TypeScript values.
+const text_ = v => {
+  try { return show(v); } catch { return "<unserializable>"; }
+};
+const syncOutcome = (fn, inputs) => {
+  try { return `returned ${text_(fn(...structuredClone(inputs)))}`; }
+  catch (error) { return `threw ${error?.name ?? "Error"}: ${error?.message ?? error}`; }
+};
+const asyncOutcome = ({ outcome, trace }) => JSON.stringify({
+  calls: trace.map(c => [c.id, c.args]),
+  result: "value" in outcome ? `fulfilled ${text_(outcome.value)}` : `rejected ${outcome.error?.name ?? "Error"}: ${outcome.error?.message ?? outcome.error}`,
+});
+
+// The refactor-equivalence check: for every PR target that the protected base already had,
+// run the base version and the PR version on the same generated inputs. Each differing input
+// is reported; a target the base cannot supply or run counts as uncompared (fail closed).
+export async function equivalence({ root, out, base, signatures, files, imports = {}, cases = 200, effects = [], literals = {} }) {
+  const named = effects.filter(e => e.call.includes("::"));
+  const names = named.map(e => e.call.split("::").at(-1));
+  const ambiguous = new Set(names.filter((n, i) => names.indexOf(n) !== i));
+  const usable = named.filter(e => !ambiguous.has(e.call.split("::").at(-1)));
+  // Base side: which PR targets existed there, and which file declares each.
+  const results = {}, wanted = {};
+  for (const [target, signature] of Object.entries(signatures)) {
+    const path = join(base, signature.file);
+    const declared = existsSync(path)
+      && ts.createSourceFile(signature.file, readFileSync(path, "utf8"), ts.ScriptTarget.ES2022, true)
+        .statements.some(s => boundNames(s).has(signature.name));
+    if (!declared) { results[target] = { state: "new" }; continue; }
+    (wanted[signature.file] ??= []).push(signature.name);
+    results[target] = { state: "same" };
+  }
+  if (!Object.keys(wanted).length) return { equivalence: results };
+  const walk = walkModules(base, Object.keys(wanted));
+  const headNeeds = {};
+  for (const signature of Object.values(signatures)) (headNeeds[signature.file] ??= []).push(signature.name);
+  const headDir = join(out, "js"), baseDir = join(out, "js-base");
+  const headReasons = compile(root, files, imports, headDir, usable, headNeeds);
+  const baseReasons = compile(base, walk.files, walk.imports, baseDir, usable, wanted);
+  // Identical emitted modules prove the refactor kept behaviour; nothing else to run.
+  const headEmitted = emitted(headDir), baseEmitted = emitted(baseDir);
+  if (Object.keys(headEmitted).length === Object.keys(baseEmitted).length
+    && Object.entries(headEmitted).every(([f, t]) => baseEmitted[f] === t)) return { equivalence: results };
+  let seed = 1;
+  for (const [target, signature] of Object.entries(signatures)) {
+    const entry = results[target];
+    if (!entry || entry.state === "new") continue;
+    if (!signature.exported) { results[target] = { state: "uncomparable", reason: `${target} is not exported` }; continue; }
+    if (headReasons[signature.file]) { results[target] = { state: "uncomparable", reason: `${target}: ${headReasons[signature.file]}` }; continue; }
+    if (baseReasons[signature.file]) { results[target] = { state: "uncomparable", reason: `${target} on the base: ${baseReasons[signature.file]}` }; continue; }
+    const [headLoaded, baseLoaded] = await Promise.all([
+      import(pathToFileURL(join(headDir, module_(signature.file))))
+        .catch(error => `the pull request's module could not be run: ${error?.message ?? error}`),
+      import(pathToFileURL(join(baseDir, module_(signature.file))))
+        .catch(error => `the base module could not be run: ${error?.message ?? error}`),
+    ]);
+    if (typeof headLoaded === "string") { results[target] = { state: "uncomparable", reason: `${target}: ${headLoaded}` }; continue; }
+    if (typeof baseLoaded === "string") { results[target] = { state: "uncomparable", reason: `${target}: ${baseLoaded}` }; continue; }
+    const headFn = headLoaded[signature.name], baseFn = baseLoaded[signature.name];
+    if (typeof headFn !== "function" || typeof baseFn !== "function") {
+      results[target] = { state: "uncomparable", reason: `${target} no longer exposes a callable function` };
+      continue;
+    }
+    if (signature.async && ambiguous.size) { results[target] = { state: "uncomparable", reason: `${target}: two effects have the same function name` }; continue; }
+    const value = generator(seed++, literals[target] ?? {});
+    const differences = [];
+    let count = 0;
+    for (let index = 0; index < cases; index += 1) {
+      const inputs = signature.params.map(value);
+      let headText, baseText;
+      if (signature.async) {
+        const caseSeed = seed * 1000 + index;
+        // The effect world is a process-global stand-in; the two runs must not overlap.
+        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed);
+        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed);
+        baseText = asyncOutcome(b); headText = asyncOutcome(h);
+      } else {
+        baseText = syncOutcome(baseFn, inputs); headText = syncOutcome(headFn, inputs);
+      }
+      if (baseText === headText) continue;
+      count += 1;
+      if (differences.length < 5) differences.push(`${target}(${inputs.map(text_).join(", ")}) — base ${baseText}, pull request ${headText}`);
+    }
+    results[target] = count ? { state: "differ", count, differences } : entry;
+  }
+  return { equivalence: results };
+}
+
 if (process.argv[1]?.endsWith("differential.mjs")) {
   const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
-  console.log(JSON.stringify(await differential(config)));
+  const run = config.base === undefined ? differential : equivalence;
+  console.log(JSON.stringify(await run(config)));
 }

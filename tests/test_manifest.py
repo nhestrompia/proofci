@@ -212,6 +212,24 @@ targets:
                             .replace(b"src/fees.ts::calculateFee", b"ledger::calculate_fee")
                             + b"require_general: true\n", "only available for TypeScript")
 
+    def test_accept_changes(self):
+        self.assertEqual(manifest.parse(self.TS_SIMPLE).accept_changes, ())
+        m = manifest.parse(self.TS_SIMPLE + b"accept_changes:\n  - src/fees.ts::calculateFee\n")
+        self.assertEqual(m.accept_changes, ("src/fees.ts::calculateFee",))
+        self.assertRejected(self.TS_SIMPLE + b"accept_changes: src/fees.ts::calculateFee\n", "must be a list")
+        self.assertRejected(self.TS_SIMPLE + b"accept_changes:\n  - src/other.ts::f\n", "not the function of any target")
+        self.assertRejected(self.TS_SIMPLE.replace(b"language: typescript\n", b"")
+                            .replace(b"src/fees.ts::calculateFee", b"ledger::calculate_fee")
+                            + b"accept_changes:\n  - ledger::calculate_fee\n", "only available for TypeScript")
+
+    def test_require_doubles(self):
+        self.assertEqual(manifest.parse(self.TS_SIMPLE).require_doubles, False)
+        self.assertTrue(manifest.parse(self.TS_SIMPLE + b"require_doubles: true\n").require_doubles)
+        self.assertRejected(self.TS_SIMPLE + b'require_doubles: "yes"\n', "must be true or false")
+        self.assertRejected(self.TS_SIMPLE.replace(b"language: typescript\n", b"")
+                            .replace(b"src/fees.ts::calculateFee", b"ledger::calculate_fee")
+                            + b"require_doubles: true\n", "only available for TypeScript")
+
     def test_lean_function_name(self):
         self.assertEqual(lean_function("ledger::Accounts::deposit"), "ledger.Accounts.deposit")
 
@@ -291,6 +309,10 @@ targets:""")
                          ["`require_strength` changed from `False` to `True`"])
         self.assertEqual(self.compare(base_ts, ManifestTests.TS_SIMPLE + b"require_general: true\n"),
                          ["`require_general` changed from `False` to `True`"])
+        self.assertEqual(self.compare(base_ts, ManifestTests.TS_SIMPLE + b"require_doubles: true\n"),
+                         ["`require_doubles` changed from `False` to `True`"])
+        self.assertEqual(self.compare(base_ts, ManifestTests.TS_SIMPLE + b"accept_changes:\n  - src/fees.ts::calculateFee\n"),
+                         ["`accept_changes` changed (added: `src/fees.ts::calculateFee`; removed: none)"])
 
 
 if __name__ == "__main__":

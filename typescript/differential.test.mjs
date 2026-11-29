@@ -459,3 +459,39 @@ if (typeof window !== "undefined") throw new Error("browser only");
   const reasons = compile(dir, ["a.ts"], {}, join(dir, "out"), [], { "a.ts": ["f"] });
   assert.deepEqual(reasons, {});
 });
+
+import { equivalence } from "./differential.mjs";
+
+const sig = params => ({ "a.ts::f": { file: "a.ts", name: "f", params, result: { kind: "number" }, exported: true, async: false } });
+const run = (root, base, signatures) =>
+  equivalence({ root, base, out: join(root, "eq"), signatures, files: ["a.ts"], imports: {}, cases: 60 });
+
+test("equivalence: an identical refactor compares clean", async () => {
+  const base = project({ "a.ts": "function h(x: number): number { return x + 1; }\nexport function f(x: number): number { return h(x); }\n" });
+  const head = project({ "a.ts": "export function f(x: number): number { return x + 1; }\n" });
+  assert.equal((await run(head, base, sig([{ kind: "number" }]))).equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: a changed condition is reported with the differing inputs", async () => {
+  const base = project({ "a.ts": "export function f(x: number): number { return x > 0 ? x : 0; }\n" });
+  const head = project({ "a.ts": "export function f(x: number): number { return x > 0 ? x : 1; }\n" });
+  const entry = (await run(head, base, sig([{ kind: "number" }]))).equivalence["a.ts::f"];
+  assert.equal(entry.state, "differ");
+  assert.ok(entry.count >= 1);
+  assert.match(entry.differences[0], /^a\.ts::f\(.+\) — base returned .+, pull request returned .+$/);
+});
+
+test("equivalence: a function the base never had is skipped, not compared", async () => {
+  const base = project({ "a.ts": "export const k = 1;\n" });
+  const head = project({ "a.ts": "export function f(x: number): number { return x; }\n" });
+  assert.equal((await run(head, base, sig([{ kind: "number" }]))).equivalence["a.ts::f"].state, "new");
+});
+
+test("equivalence: a target Node can't call fails closed instead of guessing", async () => {
+  const base = project({ "a.ts": "export function f(x: number): number { return x + 1; }\n" });
+  const head = project({ "a.ts": "export function f(x: number): number { return x + 2; }\n" });
+  const signatures = { "a.ts::f": { file: "a.ts", name: "f", params: [{ kind: "number" }], result: { kind: "number" }, exported: false, async: false } };
+  const entry = (await run(head, base, signatures)).equivalence["a.ts::f"];
+  assert.equal(entry.state, "uncomparable");
+  assert.ok(entry.reason);
+});

@@ -519,6 +519,21 @@ def function_problems(data, options):
             problems.append(f"downgrade {found[0]} != expected {wanted}")
     if "stale_accepts" in options and sorted(data.get("stale_accepts", [])) != sorted(options["stale_accepts"]):
         problems.append(f"stale accepts {data.get('stale_accepts')} != {options['stale_accepts']}")
+    if "behavior" in options:
+        got = data.get("behavior", [])
+        if len(got) != len(options["behavior"]):
+            problems.append(f"behaviour entries {got} != expected {options['behavior']}")
+        else:
+            for wanted in options["behavior"]:
+                found = [b for b in got if b["function"] == wanted["function"]]
+                if not found:
+                    problems.append(f"no behaviour entry for {wanted['function']}: {got}")
+                elif any(found[0].get(key) != value for key, value in wanted.items()):
+                    problems.append(f"behaviour entry {found[0]} != expected {wanted}")
+    for key, inputs in options.get("inputs", {}).items():
+        got = [g.get("inputs") for g in data["guarantees"] if f"{g['target']}/{g['guarantee']}" == key]
+        if got != [inputs]:
+            problems.append(f"inputs of {key}: {got}, expected {inputs!r}")
     return problems
 
 
@@ -913,6 +928,50 @@ def ts_sum_skips_an_item(head):
     edit(head / TS_LEDGER, "    total += amount;\n", "    if (amount === 7) continue;\n    total += amount;\n")
 
 
+SUM_ORIGINAL = ("export function sumAmounts(amounts: readonly number[]): number {\n"
+                "  let total = 0;\n  for (const amount of amounts) {\n    total += amount;\n  }"
+                "\n  return total;\n}")
+
+
+def ts_sum_extracted_same(head):
+    # The pilot refactor, done right: the loop moves into an extracted core the
+    # target now calls, with the condition kept — the behaviour is identical.
+    edit(head / TS_LEDGER, SUM_ORIGINAL,
+         "function sumCore(amounts: readonly number[]): number {\n"
+         "  let total = 0;\n  for (const amount of amounts) {\n    total += amount;\n  }"
+         "\n  return total;\n}\n\n"
+         "export function sumAmounts(amounts: readonly number[]): number {\n  return sumCore(amounts);\n}")
+
+
+def ts_sum_extracted_changed(head):
+    # The same extraction, but the core's condition differs — non-positive
+    # amounts are silently skipped. The pilot shape that verification missed.
+    edit(head / TS_LEDGER, SUM_ORIGINAL,
+         "function sumCore(amounts: readonly number[]): number {\n"
+         "  let total = 0;\n  for (const amount of amounts) {\n    if (amount > 0) total += amount;\n  }"
+         "\n  return total;\n}\n\n"
+         "export function sumAmounts(amounts: readonly number[]): number {\n  return sumCore(amounts);\n}")
+
+
+def ts_sum_change_marked(head):
+    # An intended behaviour change is marked with `accept_changes` — a policy
+    # change, so the mark itself needs approval like `accept_downgrades`.
+    ts_sum_skips_an_item(head)
+    with open(head / "proofci.yaml", "a") as manifest:
+        manifest.write("\naccept_changes:\n  - src/ledger.ts::sumAmounts\n")
+
+
+def ts_requires_doubles(base):
+    edit(base / "proofci.yaml", "version: 1\n", "version: 1\nrequire_doubles: true\n")
+
+
+def ts_relaxes_doubles(head):
+    edit(head / "proofci.yaml", "version: 1\n", "version: 1\nrequire_doubles: false\n")
+
+
+ts_relaxes_doubles.also_base = ts_requires_doubles
+
+
 def ts_mutates_callers_array(head):
     edit(head / TS_LEDGER, "export function transfer(", """export function audit(log: number[]): number {
   log.push(1);
@@ -1111,7 +1170,9 @@ def pr_replaces_the_bridge_and_breaks_a_function(head):
 
 
 SCENARIOS.update({
-    "ts-baseline": (None, ts_results(), 0, {"functions": BR_ALL_PROVED, "summary": {"proved": 3, "tested": 0, "failed": 0}}),
+    "ts-baseline": (None, ts_results(), 0, {"functions": BR_ALL_PROVED,
+        "summary": {"proved": 3, "tested": 0, "failed": 0},
+        "inputs": dict.fromkeys(TS_GUARANTEES, "integers"), "behavior": []}),
     "ts-bridge-required-and-proved": (policy_requires_bridge, ts_results(), 0, {"functions": BR_ALL_PROVED}),
     # The view says `amount = 4242` is refused; the code moves the money. No sample finds that, the bridge does.
     # The proof of rejects-overdraft is written for the view's exact shape, so the extra condition breaks it.
@@ -1323,7 +1384,32 @@ SCENARIOS.update({
     "ts-proof-uses-sorry": (ts_proof_uses_sorry, {**ts_results(), TS_CONSERVES: U}, 1),
     "ts-function-removed": (ts_function_removed, {TS_FEE: S, TS_CONSERVES: X, TS_OVERDRAFT: X, TS_SUM: S}, 1),
     "ts-module-throws-when-loaded": (ts_module_throws_when_loaded, dict.fromkeys(TS_GUARANTEES, X), 1),
-    "ts-sum-skips-an-item": (ts_sum_skips_an_item, {**ts_results(), TS_SUM: U}, 1),
+    "ts-sum-skips-an-item": (ts_sum_skips_an_item, {**ts_results(), TS_SUM: U}, 1, {
+        "behavior": [{"function": BR_SUM, "compared": True, "accepted": False}]}),
+    # The refactor-equivalence check: an extraction that keeps every output
+    # compares clean; one that quietly changes a condition is caught and named
+    # in the report even though the guarantee was rewritten to match.
+    "ts-refactor-keeps-behaviour": (ts_sum_extracted_same, {**ts_results(), TS_SUM: U}, 1, {
+        "behavior": []}),
+    "ts-refactor-changes-behaviour": (ts_sum_extracted_changed, {**ts_results(), TS_SUM: U}, 1, {
+        "behavior": [{"function": BR_SUM, "compared": True, "accepted": False}]}),
+    # Marking a change with `accept_changes` is a policy change: the difference
+    # is still reported and still blocks until a maintainer approves it.
+    "ts-behaviour-marked-by-pr": (ts_sum_change_marked, {**ts_results(), TS_SUM: U}, 1, {
+        "policy_changes": ["`accept_changes` changed"],
+        "behavior": [{"function": BR_SUM, "compared": True, "accepted": False}]}),
+    # After approval the mark applies: the entry is shown as accepted.
+    "ts-behaviour-marked-approved": (ts_sum_change_marked, {**ts_results(), TS_SUM: U}, 1, {
+        "policy": "head",
+        "behavior": [{"function": BR_SUM, "compared": True, "accepted": True}]}),
+    # Every guarantee on the ts-bank example is modelled on integer inputs only
+    # (`Js.Num`), so under `require_doubles` on the base the run blocks.
+    "ts-require-doubles-blocks": (ts_requires_doubles, ts_results(), 1, {
+        "inputs": dict.fromkeys(TS_GUARANTEES, "integers"),
+        "policy_changes": ["`require_doubles` changed"]}),
+    # A pull request can't relax `require_doubles` for itself.
+    "ts-require-doubles-relaxed": (ts_relaxes_doubles, ts_results(), 1, {
+        "policy_changes": ["`require_doubles` changed"]}),
     "ts-mutates-callers-array": (ts_mutates_callers_array, {**ts_results(), TS_CONSERVES: X, TS_OVERDRAFT: X}, 1),
     "ts-alias-hides-a-write": (ts_alias_hides_a_write, {**ts_results(), TS_CONSERVES: X, TS_OVERDRAFT: X}, 1),
     "ts-contract-weakened": (ts_contract_weakened, ts_results(), 1),

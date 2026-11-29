@@ -39,6 +39,20 @@ claims, and how far each function's translation is trusted.
   one input, not the general case. A warning, not a failure, unless
   `require_general: true` is set; a function whose guarantees are ALL examples
   is called out under its name.
+- `inputs: integers` labels a guarantee whose number inputs are modelled as
+  safe integers (`Js.Num`) — generated inputs are integer-valued only, so a
+  fractional argument at a real call site (e.g. `12.5` from a decimal
+  promotion) is outside what the guarantee covers. A label, not a failure,
+  unless `require_doubles: true` is set.
+- `Behaviour changes against the base` lists every target that already existed
+  on the protected base whose PR version returns or throws differently on the
+  same generated inputs — each differing input is shown as a TypeScript call.
+  A `could not be compared` row means the base side (or the PR module) could
+  not be isolated or loaded; the reason is printed and it still blocks — fail
+  closed. A difference is marked `accepted: yes` only when `accept_changes` in
+  `proofci.yaml` names the function; a PR that adds itself to `accept_changes`
+  is reported as a policy change and blocks until a maintainer approves it
+  (then the column reads `yes`).
 - Function warnings sit next to each target: `nothing in the repository calls
   f; these guarantees don't cover shipped code` means no other source file
   imports the function (a proved parallel copy of shipped code does not count),
