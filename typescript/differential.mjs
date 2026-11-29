@@ -841,31 +841,32 @@ export async function differential({ root, out, module, signatures, files, impor
   return { skipped };
 }
 
-// The `baseUrl` a tsconfig in `dir` declares, if any. Only what the repo itself declares
-// applies — a bare specifier must never resolve to a root-named file on its own.
-function declaredBaseUrl(dir) {
-  if (!existsSync(dir)) return undefined;
-  for (const name of readdirSync(dir).sort()) {
-    if (!/^tsconfig.*\.json$/.test(name)) continue;
-    const config = ts.readConfigFile(join(dir, name), p => readFileSync(p, "utf8")).config;
-    const baseUrl = config?.compilerOptions?.baseUrl;
-    if (typeof baseUrl === "string") return baseUrl;
-  }
-  return undefined;
+// The resolution settings the checkout's own `tsconfig.json` declares — `baseUrl` and
+// `paths`. Only the canonical file counts: a test config (`tsconfig.jest.json` and the
+// like) can point imports at mocks, which are not what production resolves.
+function declaredConfig(dir) {
+  const path = join(dir, "tsconfig.json");
+  if (!existsSync(path)) return {};
+  return ts.readConfigFile(path, p => readFileSync(p, "utf8")).config?.compilerOptions ?? {};
 }
 
 // Module-resolution options for one side of the comparison. Both sides resolve under the
-// protected checkout's configuration — its `paths` mapping (via `protectedPaths`, like the
-// translator) and the `baseUrl` its tsconfig declares — applied to that side's own tree, so
-// a specifier the real build resolves never becomes a stand-in on one side only.
+// protected checkout's configuration — its workspace `paths` mapping (via `protectedPaths`,
+// like the translator) plus the `baseUrl` and `paths` aliases its tsconfig declares —
+// applied to that side's own tree, so a specifier the real build resolves never becomes a
+// stand-in on one side only. The policy mapping wins any key it also declares.
 function sideOptions(policyRepo, policyPackage, repository, packageRoot) {
   const options = { moduleResolution: ts.ModuleResolutionKind.Bundler,
     paths: protectedPaths(policyRepo, repository), allowImportingTsExtensions: true };
-  const pkgUrl = declaredBaseUrl(policyPackage);
-  if (pkgUrl !== undefined) options.baseUrl = join(packageRoot, pkgUrl);
-  else {
-    const repoUrl = declaredBaseUrl(policyRepo);
-    if (repoUrl !== undefined) options.baseUrl = join(repository, repoUrl);
+  const pkg = declaredConfig(policyPackage);
+  const packageLevel = pkg.baseUrl !== undefined || pkg.paths !== undefined;
+  const conf = packageLevel ? pkg : declaredConfig(policyRepo);
+  const anchor = packageLevel ? packageRoot : repository;
+  const pathsBase = join(anchor, typeof conf.baseUrl === "string" ? conf.baseUrl : ".");
+  if (typeof conf.baseUrl === "string") options.baseUrl = pathsBase;
+  for (const [pattern, targets] of Object.entries(conf.paths ?? {})) {
+    if (pattern in options.paths || !Array.isArray(targets)) continue;
+    options.paths[pattern] = targets.map(t => join(pathsBase, t));
   }
   return options;
 }

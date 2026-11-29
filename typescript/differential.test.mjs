@@ -576,6 +576,42 @@ test("equivalence: a declared baseUrl resolves on the candidate too", async () =
   assert.equal(result.equivalence["a.ts::f"].state, "same");
 });
 
+test("equivalence: a declared paths alias resolves on the base too", async () => {
+  // The base imports through its tsconfig `paths` alias; the pull request switched to a
+  // relative import — again a style refactor, not a behaviour change.
+  const cfg = `{ "compilerOptions": { "baseUrl": ".", "paths": { "@lib/*": ["lib/*"] } } }`;
+  const base = project({
+    "tsconfig.json": cfg,
+    "a.ts": `import { h } from "@lib/helper";\nexport function f(x: number): number { return h(x); }\n`,
+    "lib/helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  });
+  const head = project({
+    "a.ts": `import { h } from "./lib/helper";\nexport function f(x: number): number { return h(x); }\n`,
+    "lib/helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  });
+  const imports = { "a.ts": { "./lib/helper": realpathSync(join(head, "lib/helper.ts")) } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: ["a.ts", "lib/helper.ts"], imports, cases: 60 });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: a test tsconfig's resolution does not apply", async () => {
+  // Only `tsconfig.jest.json` declares the baseUrl that points at mocks — production
+  // never resolves it, so neither side may. Otherwise the base runs the mock while the
+  // candidate keeps its stand-in, faking a difference.
+  const files = {
+    "tsconfig.json": `{ "compilerOptions": {} }`,
+    "tsconfig.jest.json": `{ "compilerOptions": { "baseUrl": "test" } }`,
+    "a.ts": `import { d } from "db";\nexport function f(x: number): number { return d() + x; }\n`,
+    "test/mocks/db.ts": "export function d(): number { return -1; }\n",
+  };
+  const base = project(files), head = project(files);
+  const imports = { "a.ts": { "db": realpathSync(join(head, "test/mocks/db.ts")) + ".missing" } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: ["a.ts"], imports, cases: 60 });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
 test("equivalence: awaiting a handle does not hang the comparison", async () => {
   // `await db` probes `then` on the stand-in: fabricated, it would be a promise that never settles.
   const body = "export async function f(db: any): Promise<number> { const x = await db; return x === undefined ? 1 : 0; }\n";
