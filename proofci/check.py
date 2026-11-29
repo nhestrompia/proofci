@@ -503,6 +503,8 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
         if active.language == "typescript":
             inputs_file = work / "differential" / "inputs.json"
             witness = json.loads(inputs_file.read_text()) if inputs_file.is_file() else {}
+            ts_file = work / "differential" / "inputs-ts.json"
+            ts_inputs = json.loads(ts_file.read_text()) if ts_file.is_file() else {}
             checks = [(o.theorem, witness[o.function][:60]) for o in pending if witness.get(o.function)]
             if checks:
                 t0 = time.monotonic()
@@ -513,14 +515,23 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                                         f"{vacuity_errors[theorem]}")
                 for o in pending:
                     results = verdicts.get(o.theorem, [])
-                    if (results and not any(v["result"] == "satisfied" for v in results)
-                            and (failed := [v for v in results if v["result"] == "unsatisfied"])):
-                        undecided = len(results) - len(failed)
+                    # The warning is evidence-based: every generated input must
+                    # decidably fail. An input the check "could not decide" may
+                    # satisfy the hypotheses for all it knows, so it vetoes the
+                    # warning rather than counting as failure evidence; a genuinely
+                    # contradictory hypothesis is reported by the contract audit.
+                    if (results and all(v["result"] == "unsatisfied" for v in results)):
+                        first = next((i for i, v in enumerate(results) if v["result"] == "unsatisfied"), 0)
+                        example = (ts_inputs.get(o.function) or [])[first] \
+                            if first < len(ts_inputs.get(o.function) or []) else None
+                        if example and len(example) > 200:
+                            example = example[:200] + "…"
+                        detail = f"; e.g. input {example} fails `{results[first].get('hypothesis', '?')}`" \
+                            if example else f"; e.g. `{results[first].get('hypothesis', '?')}` fails"
                         o.strength.append(
-                            f"none of the {len(results)} generated inputs satisfies the hypotheses of "
-                            f"`{o.theorem}` ({len(failed)} fail{'' if not undecided else f', {undecided} could not be decided'}; "
-                            f"e.g. {failed[0].get('hypothesis', '?')} fails); if no input can satisfy them "
-                            "the guarantee is vacuous — relax or remove the hypothesis")
+                            f"no input satisfying the hypotheses of `{o.theorem}` was found among "
+                            f"the {len(results)} generated inputs{detail}, so the comparison never "
+                            "exercised the guarantee's conclusion")
 
         # 4. Judge the proofs. `ws` has only built trusted code; proof code
         # only ever runs in disposable copies of it.

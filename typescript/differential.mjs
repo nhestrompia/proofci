@@ -37,7 +37,11 @@ const mustRecur = type => type.kind === "recursive"
 // How deep a recursive value is generated: below this, a recursive field is empty where it can be.
 const DEPTH = 3;
 
-export function generator(seed, literals = {}) {
+// `small` generates boundary-shaped values (empty arrays and strings, 0/1,
+// literal-hypothesis values): the first cases of a target are small, so a
+// hypothesis with a trivial witness (`xs = []`, two empty strings) is
+// exercised even when random generation would never hit it.
+export function generator(seed, literals = {}, small = false) {
   let state = seed >>> 0;
   const next = () => {
     state = (state + 0x6d2b79f5) >>> 0;
@@ -52,6 +56,7 @@ export function generator(seed, literals = {}) {
   const numberLiterals = (literals.numbers ?? []).filter(Number.isSafeInteger);
   const stringLiterals = (literals.strings ?? []).filter(s => typeof s === "string");
   const number = () => {
+    if (small) return pick([0, 1, -1, 2]);
     const shape = next();
     if (shape < 0.45) return Math.floor(next() * 2001) - 1000;
     if (shape < 0.75) return pick(EDGES);
@@ -59,6 +64,7 @@ export function generator(seed, literals = {}) {
     return Math.floor((next() - 0.5) * 2 * MAX);
   };
   const dbl = () => {
+    if (small) return pick([0, 1, -1, 0.5, -0]);
     const shape = next();
     if (shape < 0.3) return number();
     if (shape < 0.5) return pick(DBL_EDGES);
@@ -68,20 +74,39 @@ export function generator(seed, literals = {}) {
   const defs = new Map();
   let depth = 0;
   const deep = type => depth >= DEPTH && recurs(type);
+  // Hypotheses often equate two parts of the input (`a.type = b.type`,
+  // `e.entity1.teamId = e.entity2.teamId`). Independent random values almost
+  // never satisfy them, so a leaf value already generated in this case is
+  // sometimes reused for the next leaf of the same kind.
+  const pool = new Map();
+  const POOLED = new Set(["number", "double", "string", "bigint", "enum"]);
+  const pooled = (type, make) => {
+    if (!POOLED.has(type.kind)) return make();
+    const key = type.kind === "enum" ? `enum:${type.lean ?? ""}` : type.kind;
+    const seen = pool.get(key) ?? [];
+    // Small cases collapse each kind to one value, so a hypothesis equating
+    // two inputs or fields (`a.type = b.type`) always has a witness there.
+    if (seen.length && next() < (small ? 1 : 0.4)) return pick(seen);
+    const made = make();
+    seen.push(made);
+    pool.set(key, seen);
+    return made;
+  };
   const value = type => {
     switch (type.kind) {
-      case "number": return numberLiterals.length && next() < 0.35 ? pick(numberLiterals) : number();
-      case "double": return numberLiterals.length && next() < 0.15 ? pick(numberLiterals) : dbl();
+      case "number": return pooled(type, () => numberLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(numberLiterals) : number());
+      case "double": return pooled(type, () => numberLiterals.length && next() < 0.15 ? pick(numberLiterals) : dbl());
       case "boolean": return next() < 0.5;
-      case "bigint": return BigInt(number()) * (next() < 0.2 ? 1000000007n : 1n);
+      case "bigint": return pooled(type, () => BigInt(number()) * (next() < 0.2 && !small ? 1000000007n : 1n));
       case "void": return undefined;
-      case "generic": return number();
-      case "string": return stringLiterals.length && next() < 0.35 ? pick(stringLiterals)
-        : next() < 0.5 ? pick(TEXTS) : Array.from({ length: Math.floor(next() * 9) }, () => pick(UNITS)).join("");
-      case "map": return new Map(Array.from({ length: Math.floor(next() * 5) }, () => [value(type.key), value(type.value)]));
-      case "dict": return Object.fromEntries(Array.from({ length: Math.floor(next() * 5) }, () => [pick(KEYS), value(type.value)]));
-      case "set": return new Set(Array.from({ length: Math.floor(next() * 5) }, () => value(type.item)));
-      case "array": return Array.from({ length: deep(type.item) || next() < 0.15 ? 0 : Math.floor(next() * (depth ? 4 : 7)) }, () => value(type.item));
+      case "generic": return pooled({ kind: "number" }, number);
+      case "string": return pooled(type, () => stringLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(stringLiterals)
+        : small ? pick(["", "a", "b"])
+        : next() < 0.5 ? pick(TEXTS) : Array.from({ length: Math.floor(next() * 9) }, () => pick(UNITS)).join(""));
+      case "map": return new Map(Array.from({ length: small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [value(type.key), value(type.value)]));
+      case "dict": return Object.fromEntries(Array.from({ length: small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [pick(KEYS), value(type.value)]));
+      case "set": return new Set(Array.from({ length: small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => value(type.item)));
+      case "array": return Array.from({ length: deep(type.item) || next() < (small ? 0.6 : 0.15) ? 0 : Math.floor(next() * (depth ? 4 : small ? 2 : 7)) }, () => value(type.item));
       case "optional": return next() < 0.45 || deep(type.inner) ? (type.nothing === "null" ? null : undefined) : value(type.inner);
       case "recursive": {
         depth += 1;
@@ -411,7 +436,9 @@ const GLOBALS = new Set(["undefined", "NaN", "Infinity", "globalThis", "argument
   "window", "document", "self", "navigator", "location", "history", "indexedDB",
   "customElements", "HTMLElement", "Worker", "requestAnimationFrame", "cancelAnimationFrame"]);
 
-function isolate(statements, wanted) {
+// `provided` names are supplied from outside the module's own statements (a
+// re-export the run resolves and emits itself), so they are not undeclared.
+function isolate(statements, wanted, provided = new Set()) {
   const bound = statements.map(boundNames);
   const deps = statements.map(s => dependencies(s));
   const keep = statements.map(() => false);
@@ -423,7 +450,7 @@ function isolate(statements, wanted) {
     if (!seen.has(name)) {
       seen.add(name);
       if (!statements.some((_, i) => bound[i].has(name))) {
-        if (!GLOBALS.has(name))
+        if (!GLOBALS.has(name) && !provided.has(name))
           return { keep, reason: `${JSON.stringify(name)} is needed but is not declared at the module level or a known global` };
       } else {
         for (const i of statements.keys()) {
@@ -523,8 +550,12 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
   const transpiled = new Map();
   const parsedOf = file => {
     if (!transpiled.has(file)) {
+      // The real file name decides the parse mode: without it every file is a
+      // `.ts` nameless input parsed with the `jsx` option as TSX, and a generic
+      // arrow like `<T>(xs: T[]) => ...` misreads as a React element.
       let js = ts.transpileModule(readFileSync(join(root, file), "utf8"), {
         compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React },
+        fileName: file,
       }).outputText;
       // A project function listed as an effect is never run: its declaration is replaced.
       for (const e of effects) {
@@ -564,12 +595,66 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
     }
     return { names: pairs.filter(([local]) => required.has(local)).map(([, remote]) => remote), all: false };
   };
+  // The reached module a file's import/export specifier resolves to, or null.
+  const resolvedModule = (file, spec) => {
+    const resolved = imports[file]?.[spec];
+    const target = resolved && relative(realRoot, resolved);
+    return target && reached.has(target) ? target : null;
+  };
+  // `name` is bound by the file's own statements — a declaration or an import —
+  // not only passed through a re-export.
+  const locallyBound = (file, name) =>
+    [...parsedOf(file).statements].some(s =>
+      boundNames(s).has(name) && !(ts.isExportDeclaration(s) && s.moduleSpecifier));
+  // The [file, name] ultimately providing a name a module only re-exports
+  // (`export {x as n} from` or `export *` chains), or null when the chain leaves
+  // the reached files or can't be followed. The run then emits the re-export
+  // itself, pointed at the provider, and only what the name needs ever loads:
+  // a barrel's other re-exports (an Effect `Schema` module that crashes at
+  // load) are never in the graph.
+  const chaseReexport = (file, name, seen = new Set()) => {
+    if (seen.has(file)) return null;
+    seen.add(file);
+    if (locallyBound(file, name)) return [file, name];
+    const stars = [];
+    for (const s of parsedOf(file).statements) {
+      if (!ts.isExportDeclaration(s) || !s.moduleSpecifier) continue;
+      const target = resolvedModule(file, s.moduleSpecifier.text);
+      if (!target) continue;
+      if (!s.exportClause) { stars.push(target); continue; }
+      for (const el of s.exportClause.elements) {
+        if (el.name.text !== name) continue;
+        const hit = chaseReexport(target, (el.propertyName ?? el.name).text, seen);
+        if (hit) return hit;
+      }
+    }
+    for (const target of stars) {
+      const hit = chaseReexport(target, name, seen);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  // file -> { public name: [provider file, provider name] } for names the file
+  // re-exports without declaring; emitted as an explicit re-export per name.
+  const reexports = {};
   for (let grew = true; grew;) {
     grew = false;
     for (const [file, want] of wanted) {
       if (reasons[file]) continue;
+      for (const name of want) {
+        // A name any statement binds — a declaration, an import, a named
+        // re-export — is already followed through the kept statements; only a
+        // name that reaches the file through `export *` needs the chase.
+        const bound = [...parsedOf(file).statements].some(s => boundNames(s).has(name));
+        if (bound || (reexports[file] ?? {})[name]) continue;
+        const hit = chaseReexport(file, name);
+        if (!hit) continue; // nothing provides it — isolate below says so
+        (reexports[file] ??= {})[name] = hit;
+        if (!wanted.has(hit[0])) wanted.set(hit[0], new Set());
+        if (!wanted.get(hit[0]).has(hit[1])) { wanted.get(hit[0]).add(hit[1]); grew = true; }
+      }
       const parsed = parsedOf(file);
-      const { keep, reason } = isolate([...parsed.statements], [...want]);
+      const { keep, reason } = isolate([...parsed.statements], [...want], new Set(Object.keys(reexports[file] ?? {})));
       if (reason) { reasons[file] = reason; continue; }
       // Names this file requires: its wanted set plus whatever kept statements read.
       const required = new Set(want);
@@ -578,9 +663,9 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       });
       for (const [i, statement] of parsed.statements.entries()) {
         if (!keep[i] || !statement.moduleSpecifier) continue;
-        const resolved = imports[file]?.[statement.moduleSpecifier.text];
-        const target = resolved && relative(realRoot, resolved);
-        if (!target || !reached.has(target) || !wanted.has(target)) continue;
+        const target = resolvedModule(file, statement.moduleSpecifier.text);
+        if (!target) continue;
+        if (!wanted.has(target)) wanted.set(target, new Set());
         const { names, all } = importNeeds(statement, required);
         const add = all ? [...exported.keys()].filter(n => exported.get(n) === target) : names;
         for (const n of add) if (!wanted.get(target).has(n)) { wanted.get(target).add(n); grew = true; }
@@ -594,7 +679,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
     // runtime can't evaluate, one-off setup code) can't crash the run.
     const wantedNames = [...(wanted.get(file) ?? [])];
     if (wantedNames.length) {
-      const { keep, reason } = isolate([...parsed.statements], wantedNames);
+      const { keep, reason } = isolate([...parsed.statements], wantedNames, new Set(Object.keys(reexports[file] ?? {})));
       if (reason) { reasons[file] = reason; continue; }
       const kept = new Set();
       parsed.statements.forEach((s, i) => { if (keep[i]) boundNames(s).forEach(n => kept.add(n)); });
@@ -631,6 +716,14 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       }
       if (!replacement.startsWith(".")) replacement = `./${replacement}`;
       rewritten = `${rewritten.slice(0, specifier.getStart(parsed))}${JSON.stringify(replacement)}${rewritten.slice(specifier.end)}`;
+    }
+    // Names the file only re-exports: one explicit re-export per name, pointed
+    // at the provider, so the rest of the chain never loads.
+    for (const [name, [provider, providerName]] of Object.entries(reexports[file] ?? {})) {
+      let rel = posix.relative(dirname(module_(file)), module_(provider));
+      if (!rel.startsWith(".")) rel = `./${rel}`;
+      const clause = providerName === name ? `{ ${name} }` : `{ ${providerName} as ${name} }`;
+      rewritten += `\nexport ${clause} from ${JSON.stringify(rel)};`;
     }
     writeFileSync(path, rewritten);
   }
@@ -756,14 +849,18 @@ export async function differential({ root, out, module, signatures, files, impor
   [`import ${module}`, ...(signatures && Object.values(signatures).some(s => s.async) ? ["import ProofciAsync"] : []),
     "open Aeneas Aeneas.Std Result", ""].forEach(emit);
   const witnessOut = openSync(join(out, "inputs.json"), "w");
+  const tsOut = openSync(join(out, "inputs-ts.json"), "w");
   writeSync(witnessOut, "{");
+  writeSync(tsOut, "{");
   let openTarget = null;
-  const witness = (target, args) => {
+  const witness = (target, args, inputs) => {
     if (openTarget !== target) {
       writeSync(witnessOut, `${openTarget === null ? "" : "],"}${JSON.stringify(target)}:[`);
+      writeSync(tsOut, `${openTarget === null ? "" : "],"}${JSON.stringify(target)}:[`);
       openTarget = target;
-    } else writeSync(witnessOut, ",");
+    } else writeSync(witnessOut, ","), writeSync(tsOut, ",");
     writeSync(witnessOut, JSON.stringify(args));
+    writeSync(tsOut, JSON.stringify(show(inputs)));
   };
   const skipped = [];
   const labels = [];
@@ -777,16 +874,29 @@ export async function differential({ root, out, module, signatures, files, impor
     if (generics.some(g => !g.numbers)) { skipped.push(`${target}: generic with a bound that \`number\` doesn't meet`); continue; }
     const typeArgs = [...new Set(generics.map(g => g.lean))].map(g => `(${g} := Js.Num) `).join("");
     // Only the target's dependencies were emitted; if the module still fails to load, that is
-    // this target's failure, not everyone's.
+    // this target's failure, not everyone's. The reason names the import that crashed — the
+    // deepest emitted module in the error's stack — so the reader knows what to move or split.
     const loaded = await import(pathToFileURL(join(compiled, module_(signature.file))))
-      .catch(error => { skipped.push(`${target}: the module could not be run: ${error?.message ?? error}`); return null; });
+      .catch(error => {
+        const stack = String(error?.stack ?? "");
+        const blame = files.filter(f => stack.includes(`/${module_(f)}`)).sort((a, b) => module_(b).length - module_(a).length)[0];
+        const source = blame ?? null;
+        skipped.push(`${target}: the module could not be run${source ? ` — the import of \`${source}\` failed` : ""}: ${error?.message ?? error}`);
+        return null;
+      });
     if (!loaded) continue;
     const fn = loaded[signature.name];
-    const value = generator(seed++, literals[target] ?? {});
+    // A fresh generator per case: the first cases are small (empty arrays, 0/1,
+    // hypothesis literals), so hypotheses with a trivial or boundary witness are
+    // actually exercised; later cases are random. Correlated generation inside a
+    // case (see `pooled`) covers hypotheses that equate two inputs.
+    const targetSeed = seed++;
+    const SMALL = 4;
+    const valueFor = index => generator(targetSeed * 1000 + index, literals[target] ?? {}, index < SMALL);
     if (signature.async) {
       if ([...ambiguous].length) { skipped.push(`${target}: two effects have the same function name`); continue; }
       for (let index = 0; index < cases; index += 1) {
-        const inputs = signature.params.map(value);
+        const inputs = signature.params.map(valueFor(index));
         const { outcome, trace } = await runAsync(fn, structuredClone(inputs), effects, seed * 1000 + index);
         let expected;
         if ("value" in outcome) {
@@ -799,14 +909,14 @@ export async function differential({ root, out, module, signatures, files, impor
         const run = replay(trace, effects);
         labels.push(`${target} ${show(inputs)}`);
         if (args.includes(undefined) || !run) { emit(`#eval IO.println "PROOFCI_DIFF failed ${labels.length - 1}"`); continue; }
-        witness(target, args);
+        witness(target, args, inputs);
         emit(`#eval Js.agreeAsync "${labels.length - 1}" (_root_.${signature.lean} ${typeArgs}${args.join(" ")} ${run.oracle} ([] : Proofci.Effects.world.Hist)) `
           + `${expected === undefined ? "none" : `(some ${expected})`} ${run.trace}`);
       }
       continue;
     }
     for (let index = 0; index < cases; index += 1) {
-      const inputs = signature.params.map(value);
+      const inputs = signature.params.map(valueFor(index));
       let expected, threw = false;
       try {
         expected = term(signature.result, fn(...structuredClone(inputs)));
@@ -816,13 +926,14 @@ export async function differential({ root, out, module, signatures, files, impor
       const args = signature.params.map((type, i) => term(type, inputs[i]));
       labels.push(`${target} ${show(inputs)}`);
       if (args.includes(undefined)) { emit(`#eval IO.println "PROOFCI_DIFF failed ${labels.length - 1}"`); continue; }
-      witness(target, args);
+      witness(target, args, inputs);
       emit(`#eval Js.agree "${labels.length - 1}" (_root_.${signature.lean} ${typeArgs}${args.join(" ")}) `
         + (expected === undefined ? "none" : `(some ${expected})`) + ` ${threw}`);
     }
   }
   writeSync(witnessOut, `${openTarget === null ? "" : "]"}}`);
-  closeSync(leanOut); closeSync(witnessOut);
+  writeSync(tsOut, `${openTarget === null ? "" : "]"}}`);
+  closeSync(leanOut); closeSync(witnessOut); closeSync(tsOut);
   writeFileSync(join(out, "cases.json"), JSON.stringify(labels));
   return { skipped };
 }

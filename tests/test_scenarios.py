@@ -955,6 +955,20 @@ def ts_vacuous_hypothesis(head):
 ts_vacuous_hypothesis.also_base = vacuous_fee_hypothesis
 
 
+def ts_correlated_hypothesis(checkout):
+    # Pilot-3 shapes (cal.com, medusa): a hypothesis equating two parts of the
+    # input. Small cases collapse each kind to one value, so a witness exists
+    # and the guarantee must not be flagged. Planted on both sides, so no
+    # mutation sweep runs either.
+    for f in ("proofci/Contract.lean", "proofci/Proofs.lean"):
+        edit(checkout / f,
+             "(hfrom : 0 ≤ a.from.val) (hto : 0 ≤ a.to.val)",
+             "(hfrom : 0 ≤ a.from.val) (hto : 0 ≤ a.to.val) (hsame : a.from.val = a.to.val)")
+
+
+ts_correlated_hypothesis.also_base = ts_correlated_hypothesis
+
+
 def unconstrained_to_contract(checkout):
     # Pins only `to`: every planted defect elsewhere keeps it true — the
     # mutation check warns that it doesn't constrain the function.
@@ -1334,10 +1348,13 @@ SCENARIOS.update({
     "ts-vacuous-hypothesis": (ts_vacuous_hypothesis, ts_results(), 0, {
         # the contract is planted on both sides, so opt in to the full sweep
         "env": {"PROOFCI_MUTATION_FULL": "1"},
-        "warnings": {"fees/capped": "none of the",
+        "warnings": {"fees/capped": "no input satisfying",
                      "transfer/conservation": "still verifies",
                      "transfer/rejects-overdraft": "still verifies"},
         "only_warnings": {"fees/capped", "transfer/conservation", "transfer/rejects-overdraft"}}),
+    # A hypothesis equating two inputs is satisfied by the correlated small
+    # cases: no vacuity warning, nothing else either.
+    "ts-correlated-hypothesis": (ts_correlated_hypothesis, ts_results(), 0, {"only_warnings": set()}),
     # The weakened postcondition survives every behavioural mutant — the
     # guarantee doesn't constrain the function's result enough to catch one.
     "ts-vacuous-postcondition": (ts_vacuous_postcondition, ts_results(), 0, {

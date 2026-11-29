@@ -344,14 +344,26 @@ import Contract
 open Lean Meta Elab
 
 /-- Reduces `decide p` to `true`/`false`, or none when `p` has no `Decidable`
-    instance or still depends on variables. -/
-def proofciDecide (p : Expr) : MetaM (Option Bool) := do
+    instance or still depends on variables. `whnf` reduces arithmetic by unary
+    recursion, so a comparison against the safe-integer bound (2^53-1) hits
+    maxRecDepth and bit-level operations on doubles don't reduce at all; the
+    compiler evaluates both natively. Used only to judge contract hypotheses,
+    never proofs. -/
+unsafe def proofciEvalBool (d : Expr) : MetaM (Option Bool) := do
+  try
+    return some (← evalExpr Bool (mkConst ``Bool) d)
+  catch _ => return none
+
+unsafe def proofciDecide (p : Expr) : MetaM (Option Bool) := do
   try
     let d ← mkAppOptM ``decide #[some p, none]
-    let r ← withTransparency .all (whnf d)
-    if r.isConstOf ``Bool.true then return some true
-    if r.isConstOf ``Bool.false then return some false
-    return none
+    match ← proofciEvalBool d with
+    | some v => return some v
+    | none =>
+      let r ← withTransparency .all (whnf d)
+      if r.isConstOf ``Bool.true then return some true
+      if r.isConstOf ``Bool.false then return some false
+      return none
   catch _ => return none
 
 /-- Do the hypotheses of `thm` hold of the concrete `args` (one term per
@@ -359,23 +371,30 @@ def proofciDecide (p : Expr) : MetaM (Option Bool) := do
     satisfies is vacuous: it proves for every implementation.
     No early `return` inside `for`: that compiles through spec functions that
     carry `sorry`, and evaluating them is refused. -/
-def proofciVacuity (thm : Name) (args : Array (TSyntax `term)) : MetaM Json := do
+unsafe def proofciVacuity (thm : Name) (args : Array (TSyntax `term)) : MetaM Json := do
   let env ← getEnv
   match env.find? thm with
   | some (.thmInfo info) =>
     forallTelescope info.type fun xs _ => do
-      let init : Array Expr × Array Expr × Array Expr × Json := (#[], #[], #[], Json.null)
+      let init : Array Expr × Array Expr × Array (Expr × Expr) × Json := (#[], #[], #[], Json.null)
       let s0 ← xs.foldlM (init := init) fun s x => do
         let (binders, values, hyps, bad) := s
         if !bad.isNull then return s
-        let ty := (← inferType x).replaceFVars binders values
-        if (← isProp ty) then return (binders, values, hyps.push ty, bad)
+        let raw ← inferType x
+        let ty := raw.replaceFVars binders values
+        -- The raw hypothesis is kept beside the substituted one: the report
+        -- shows the reader the contract's own statement, never an input value
+        -- with its machine-inferred proof fields.
+        if (← isProp ty) then return (binders, values, hyps.push (ty, raw), bad)
         -- Binders beyond the generated inputs (e.g. an async oracle and
         -- history) stay free: hypotheses not mentioning them still decide,
         -- ones that do come back `unknown` rather than checking nothing.
         if values.size ≥ args.size then return (binders, values, hyps, bad)
         try
-          let e ← Lean.Elab.Term.TermElabM.run' (Term.elabTerm args[values.size]! (some ty))
+          let e ← Lean.Elab.Term.TermElabM.run' do
+            let e ← Term.elabTerm args[values.size]! (some ty)
+            Term.synthesizeSyntheticMVars
+            instantiateMVars e
           if (e.find? (·.isConstOf ``sorryAx)).isSome then
             return (binders, values, hyps, Json.mkObj [("result", "unchecked"),
               ("reason", "a generated input doesn't match the statement")])
@@ -389,12 +408,13 @@ def proofciVacuity (thm : Name) (args : Array (TSyntax `term)) : MetaM Json := d
         return Json.mkObj [("result", "unchecked"),
           ("reason", "the statement takes fewer arguments than generated")]
       let init2 : Option String × Nat := (none, 0)
-      let (failed, unknown) ← hyps.foldlM (init := init2) fun s p => do
+      let (failed, unknown) ← hyps.foldlM (init := init2) fun s pq => do
         match s with
         | (some _, _) => return s
         | (none, u) =>
+          let (p, raw) := pq
           match ← proofciDecide p with
-          | some false => return (some (toString (← ppExpr p)), u)
+          | some false => return (some (toString (← ppExpr raw)), u)
           | some true => return s
           | none => return (none, u + 1)
       match failed with

@@ -459,3 +459,111 @@ if (typeof window !== "undefined") throw new Error("browser only");
   const reasons = compile(dir, ["a.ts"], {}, join(dir, "out"), [], { "a.ts": ["f"] });
   assert.deepEqual(reasons, {});
 });
+
+// Pilot regression: remeda — a `.ts` file's generic arrow `<T>(xs) => ...` was
+// parsed as TSX (no file name reached the transpiler), became a React element,
+// and isolation reported the type parameter as undeclared.
+test("pilot: a generic arrow in a .ts file is not parsed as JSX", () => {
+  const dir = project({
+    "chunk.ts": `export const chunkCore = <T>(data: readonly T[], size: number): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i + size <= data.length; i += size) out.push(data.slice(i, i + size) as T[]);
+  return out;
+};
+`,
+  });
+  const reasons = compile(dir, ["chunk.ts"], {}, join(dir, "out"), [], { "chunk.ts": ["chunkCore"] });
+  assert.deepEqual(reasons, {});
+  const emitted = readFileSync(join(dir, "out/chunk.mjs"), "utf8");
+  assert.ok(emitted.includes("chunkCore"), emitted);
+  assert.ok(!emitted.includes("React"), emitted);
+});
+
+test("a .tsx file still parses as JSX", () => {
+  const dir = project({
+    "view.tsx": `const React = { createElement: (...args: unknown[]): unknown => args };
+export const view = (n: number): unknown => <div>{n}</div>;
+`,
+  });
+  const reasons = compile(dir, ["view.tsx"], {}, join(dir, "out"), [], { "view.tsx": ["view"] });
+  assert.deepEqual(reasons, {});
+  assert.ok(readFileSync(join(dir, "out/view.mjs"), "utf8").includes("React.createElement"));
+});
+
+// Pilot regression: t3code — one constant imported through a workspace barrel
+// whose other re-exports crash at load. Only the constant's own chain may load.
+test("pilot: a constant through a barrel does not load the barrel's other re-exports", async () => {
+  const dir = project({
+    "shared/index.ts": `export * from "./consts";
+export * from "./schema";
+`,
+    "shared/consts.ts": `export const LIMIT: number = 3;
+`,
+    "shared/schema.ts": `const boom: number = (() => { throw new Error("schema init"); })();
+export const schema: number = boom;
+`,
+    "app/gate.ts": `import { LIMIT } from "../shared/index";
+export function gate(v: number): number { return v >= LIMIT ? 1 : 0; }
+`,
+  });
+  const imports = {
+    "app/gate.ts": { "../shared/index": join(dir, "shared/index.ts") },
+    "shared/index.ts": { "./consts": join(dir, "shared/consts.ts"), "./schema": join(dir, "shared/schema.ts") },
+  };
+  const files = ["app/gate.ts", "shared/index.ts", "shared/consts.ts", "shared/schema.ts"];
+  const reasons = compile(dir, files, imports, join(dir, "out"), [], { "app/gate.ts": ["gate"] });
+  assert.deepEqual(reasons, {});
+  const barrel = readFileSync(join(dir, "out/shared/index.mjs"), "utf8");
+  assert.ok(!barrel.includes("schema"), barrel);
+  const { gate } = await import(join(dir, "out/app/gate.mjs"));
+  assert.equal(gate(5), 1);
+});
+
+test("pilot: a named re-export through a barrel resolves to the provider", async () => {
+  const dir = project({
+    "shared/index.ts": `export { LIMIT as CAP } from "./consts";
+export { schema } from "./schema";
+`,
+    "shared/consts.ts": `export const LIMIT: number = 4;
+`,
+    "shared/schema.ts": `const boom: number = (() => { throw new Error("schema init"); })();
+export const schema: number = boom;
+`,
+    "app/gate.ts": `import { CAP } from "../shared/index";
+export function gate(v: number): number { return v >= CAP ? 1 : 0; }
+`,
+  });
+  const imports = {
+    "app/gate.ts": { "../shared/index": join(dir, "shared/index.ts") },
+    "shared/index.ts": { "./consts": join(dir, "shared/consts.ts"), "./schema": join(dir, "shared/schema.ts") },
+  };
+  const files = ["app/gate.ts", "shared/index.ts", "shared/consts.ts", "shared/schema.ts"];
+  const reasons = compile(dir, files, imports, join(dir, "out"), [], { "app/gate.ts": ["gate"] });
+  assert.deepEqual(reasons, {});
+  const { gate } = await import(join(dir, "out/app/gate.mjs"));
+  assert.equal(gate(5), 1);
+});
+
+// Correlated generation: hypotheses like `a.type = b.type` are satisfiable —
+// values of one kind generated earlier in a case are sometimes reused.
+test("generator reuses leaf values within a case so equated fields can match", () => {
+  const type = {
+    kind: "record", lean: "R",
+    fields: [
+      { name: "a", type: { kind: "record", lean: "E", fields: [{ name: "type", type: { kind: "string" } }] } },
+      { name: "b", type: { kind: "record", lean: "E", fields: [{ name: "type", type: { kind: "string" } }] } },
+    ],
+  };
+  const matches = [...Array(40).keys()].filter(s => {
+    const v = generator(s)(type);
+    return v.a.type === v.b.type;
+  }).length;
+  assert.ok(matches >= 4, `only ${matches}/40 cases had equal type fields`);
+});
+
+test("generator small mode emits boundary shapes", () => {
+  const empty = [...Array(10).keys()].map(s => generator(s, {}, true)({ kind: "array", item: { kind: "number" } }));
+  assert.ok(empty.some(v => v.length === 0));
+  const numbers = [...Array(20).keys()].map(s => generator(s, {}, true)({ kind: "number" }));
+  assert.ok(numbers.every(n => [0, 1, -1, 2].includes(n)), numbers.join());
+});
