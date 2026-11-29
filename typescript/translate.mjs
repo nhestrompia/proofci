@@ -1455,10 +1455,10 @@ export class Scope {
 
   // The receiver of `r.m(...)`, deciding which family the method dispatches
   // to. `T | undefined` receivers (an indexed read under
-  // `noUncheckedIndexedAccess`) assert the value is present — `Js.unwrap`, as
-  // in `property` and `convert`: a missing value stops the model. A named
-  // string-literal union is a Lean enumeration; its text is the generated
-  // `toJsStr`.
+  // `noUncheckedIndexedAccess`) unwrap as `Js.unwrapPanic`: a method call on a
+  // missing value throws in JS (`.panic`), unlike `!`/`as` (`Js.unwrap`,
+  // `.undef`), where JavaScript carries on. A named string-literal union is a
+  // Lean enumeration; its text is the generated `toJsStr`.
   receiver(node, env, lines) {
     let type = this.typeOf(node);
     const optional = this.nullable(type);
@@ -1478,7 +1478,7 @@ export class Scope {
     // Only once the family is known: emitting the receiver (and any unwrap)
     // here and again on the generic path would duplicate its `let` bindings.
     let value = this.expression(node, env, lines);
-    if (optional) value = this.bind(`Js.unwrap ${value}`, lines);
+    if (optional) value = this.bind(`Js.unwrapPanic ${value}`, lines);
     if (enumText) value = `(${enumText}.toJsStr ${value})`;
     return { kind, type, value };
   }
@@ -3234,6 +3234,11 @@ export class Scope {
 
   // `a ?? b`: `b` only runs when `a` is null or undefined.
   nullish(node, env, lines, target) {
+    // A left side that can't be missing (`s ?? fb`, `t?.trim() ?? fb` with a
+    // non-nullable `t`) is no Option — the fallback is dead code, emit `a`.
+    if (!this.nullable(this.typeOf(node.left))) {
+      return this.convert(node.left, target ?? this.typeOf(node), env, lines);
+    }
     const left = this.expression(node.left, env, lines);
     const type = target ?? this.typeOf(node);
     const inner = [];
@@ -3308,12 +3313,17 @@ export class Scope {
     }
     const builtin = this.builtin(callee, node, env, lines);
     if (builtin) return builtin;
-    if (ts.isPropertyAccessExpression(callee)
-        && (!callee.questionDotToken || !this.nullable(this.typeOf(callee.expression)))) {
-      const receiver = this.receiver(callee.expression, env, lines);
-      if (receiver?.kind === "array") return this.arrayMethod(callee, node, env, lines, receiver);
-      if (receiver?.kind === "string") return this.stringCall(receiver.value, callee.name.text, node, env, lines);
-      if (receiver?.kind === "collection") return this.collectionMethod(callee, node, env, lines, receiver);
+    if (ts.isPropertyAccessExpression(callee)) {
+      // `x!?.m()`: the `!` is compile-time only — measure the receiver without
+      // it, so the call goes back to the optional chain it belongs to.
+      const peeled = unwrap(callee.expression);
+      const recv = ts.isNonNullExpression(peeled) ? unwrap(peeled.expression) : peeled;
+      if (!callee.questionDotToken || !this.nullable(this.typeOf(recv))) {
+        const receiver = this.receiver(callee.expression, env, lines);
+        if (receiver?.kind === "array") return this.arrayMethod(callee, node, env, lines, receiver);
+        if (receiver?.kind === "string") return this.stringCall(receiver.value, callee.name.text, node, env, lines);
+        if (receiver?.kind === "collection") return this.collectionMethod(callee, node, env, lines, receiver);
+      }
     }
     if (ts.isIdentifier(callee) && callee.text === "String" && !this.isLocal(callee) && node.arguments.length === 1) {
       return this.toText(node.arguments[0], env, lines);
@@ -3554,7 +3564,9 @@ export class Scope {
     }
     const first = links[0] && unwrap(links[0].expression);
     if (!first?.questionDotToken || links.at(-1) !== node) return undefined;
-    const base = unwrap(first.expression);
+    // `x!?.m()`: the `!` is compile-time only — the `?.` still skips the call.
+    const peeled = unwrap(first.expression);
+    const base = ts.isNonNullExpression(peeled) ? unwrap(peeled.expression) : peeled;
     const type = this.typeOf(base);
     if (!this.nullable(type)) return undefined;
     // `xs?.includes(v)` on an optional array of strings or numbers.

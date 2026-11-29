@@ -1530,6 +1530,10 @@ test("library models: Number(), Array.isArray, padStart and padEnd", () => {
   emits("export function f(a?: string) { return a?.trim().padStart(3, \"*\"); }", "Js.padStart");
   // A redundant `?.` on a receiver TypeScript knows is non-nullable still dispatches.
   emits("export function f(a: string): string { return a?.trim(); }", "Js.trim");
+  // `??` on a left that can't be missing emits it plainly — no `some`/`none` match.
+  emits("export function f(t: string, fb: string) { return t?.trim() ?? fb; }", "Js.trim t");
+  // `x!?.trim()`: the `!` doesn't lift the `?.` — a missing value still skips.
+  emits("export function f(v?: string) { return v!?.trim(); }", "match v", "Js.trim");
   rejects("export function f(a?: string) { return Number(a); }", /isn't to a function/);
   rejects("export function f(a: { x: number }) { return Array.isArray(a); }", /typed as arrays/);
   rejects("export function f(a: string) { return a.padStart(2, \"0\", 1 as never); }", /arguments/);
@@ -1653,14 +1657,18 @@ test("a string method dispatches on a string-literal union receiver via `toJsStr
     ".toJsStr k", "Js.split");
 });
 
-test("a method on an index read asserts the value is present", () => {
+test("a method on an index read throws like JS on a missing value", () => {
   // cal.com: `locationName[0].toUpperCase()` — `noUncheckedIndexedAccess` types
-  // the read `string | undefined`; compiled without index checks, a missing
-  // value stops the model (the same `Js.unwrap` as a nullable field read).
+  // the read `string | undefined`, and a method call on a missing receiver is a
+  // TypeError in JS: `Js.unwrapPanic` (`.panic`), not `Js.unwrap` (`.undef`,
+  // kept for `!`/`as`, where JS carries on).
   emits("export function f(locationName: string[]) { return locationName[0].toUpperCase(); }",
-    "Js.unwrap", "Js.toUpper");
+    "Js.unwrapPanic", "Js.toUpper");
+  // `""[0]` is `undefined` in JS: `.toUpperCase()` throws — `.panic`, agreed.
+  emits("export function f(s: string) { return s[0].toUpperCase(); }",
+    "Js.unwrapPanic", "Js.toUpper");
   emits("export function f(xs: string[][]) { return xs[0].includes(\"a\"); }",
-    "Js.unwrap", "Js.includes");
+    "Js.unwrapPanic", "Js.includes");
 });
 
 test("a string-literal union value converts to `Js.Str` for `includes` and `Set.has`", () => {

@@ -29,6 +29,7 @@ test("generator emits empty arrays sometimes", () => {
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { compile } from "./differential.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "differential-"));
@@ -458,4 +459,15 @@ if (typeof window !== "undefined") throw new Error("browser only");
   });
   const reasons = compile(dir, ["a.ts"], {}, join(dir, "out"), [], { "a.ts": ["f"] });
   assert.deepEqual(reasons, {});
+});
+
+test("a method call on a missing index receiver throws, like the model's .panic", async () => {
+  // `""[0]` is `undefined`: `.toUpperCase()` throws a TypeError in Node, which
+  // the translated `Js.unwrapPanic` reports as `.panic` — `Js.agree` counts it.
+  const dir = project({ "a.ts": `export function f(s: string): string { return s[0].toUpperCase(); }` });
+  const reasons = compile(dir, ["a.ts"], {}, join(dir, "out"), [], { "a.ts": ["f"] });
+  assert.deepEqual(reasons, {});
+  const mod = await import(pathToFileURL(join(dir, "out/a.mjs")));
+  assert.equal(mod.f("ok"), "O");
+  assert.throws(() => mod.f(""), TypeError);
 });
