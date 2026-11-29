@@ -19,6 +19,10 @@ MAX_MANIFEST_BYTES = 64 * 1024
 ID = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 RUST_PATH = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)+$")
 TS_PATH = re.compile(r"^(?!/)(?!.*\.\.)[A-Za-z0-9_./-]+\.ts::[A-Za-z_$][A-Za-z0-9_$]*$")
+# The behaviour report can also name a caller — a class member (`Class#method`), or a
+# function in a `.tsx`/`.mts`/`.cts` file — so `accept_changes` admits those shapes too.
+TS_CALLER = re.compile(r"^(?!/)(?!.*\.\.)[A-Za-z0-9_./-]+\.(?:ts|tsx|mts|cts)::"
+                       r"[A-Za-z_$][A-Za-z0-9_$]*(?:#[A-Za-z_$][A-Za-z0-9_$]*)?$")
 LANGUAGES = ("rust", "typescript")
 ASSUMED_CALL = re.compile(r"^(@[\w.-]+/)?[\w.-]+(/[\w.-]+)*::[A-Za-z_][A-Za-z0-9_]*$")
 LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
@@ -303,9 +307,10 @@ def _accept_changes(value, language, functions):
         raise ManifestError("accept_changes must be a list of function paths")
     if value and language != "typescript":
         raise ManifestError("accept_changes is only available for TypeScript")
-    # The behaviour report can name a caller that is not a target, so entries are only
-    # required to look like `file.ts::name` — the policy diff shows them for review.
-    bad = [x for x in value if not TS_PATH.match(x)]
+    # The behaviour report can name a caller that is not a target — a class member
+    # or a function in a `.tsx`/`.mts`/`.cts` file — so entries get the caller
+    # shape; the policy diff shows them for review.
+    bad = [x for x in value if not TS_CALLER.match(x)]
     if bad:
         raise ManifestError(f"accept_changes names {bad[0]!r}, which is not a path like src/file.ts::name")
     return tuple(sorted(set(value)))

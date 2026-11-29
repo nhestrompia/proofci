@@ -221,6 +221,15 @@ targets:
         m = manifest.parse(self.TS_SIMPLE + b"accept_changes:\n  - src/other.ts::f\n")
         self.assertEqual(m.accept_changes, ("src/other.ts::f",))
         self.assertRejected(self.TS_SIMPLE + b"accept_changes:\n  - not-a-path\n", "not a path")
+
+    def test_accept_changes_callers(self):
+        # The report names callers, not just targets: class members and files
+        # with `.tsx`/`.mts`/`.cts` extensions are valid entries.
+        m = manifest.parse(self.TS_SIMPLE + b"accept_changes:\n  - src/usage.ts::Budget#over\n"
+                           b"  - app/page.tsx::view\n  - pkg/mod.mts::helper\n")
+        self.assertEqual(m.accept_changes,
+                         ("app/page.tsx::view", "pkg/mod.mts::helper", "src/usage.ts::Budget#over"))
+        self.assertRejected(self.TS_SIMPLE + b"accept_changes:\n  - src/a.ts::Class#\n", "not a path")
         self.assertRejected(self.TS_SIMPLE.replace(b"language: typescript\n", b"")
                             .replace(b"src/fees.ts::calculateFee", b"ledger::calculate_fee")
                             + b"accept_changes:\n  - ledger::calculate_fee\n", "only available for TypeScript")
