@@ -1857,7 +1857,16 @@ export class Scope {
     // it carries. What the `new` expression's arguments compute doesn't have to
     // be translated: a call or a template there still ends in one thrown
     // exception, and any failure inside it is an exception in JavaScript too.
+    // A write inside them can't be skipped the same way — `xs.push(1)` in the
+    // message still changes `xs` for the `catch` in JavaScript.
     if (!ts.isNewExpression(thrown)) throw this.t.fail(statement, "only `throw new SomeError(...)` is supported for now");
+    let writes = false;
+    const walk = node => {
+      if (writeTarget(node)) writes = true;
+      ts.forEachChild(node, walk);
+    };
+    walk(thrown);
+    if (writes) throw this.t.fail(statement, "a write inside a thrown error's arguments is not supported yet");
     return ["Result.fail .panic"];
   }
 
@@ -2789,8 +2798,21 @@ export class Scope {
       // conversion to `T` already is: the model either proves the value has
       // `T`'s shape (a literal union `T` it can't tell from `number` is one),
       // or checks it at the value (`x as number` on `number | undefined`
-      // unwraps, like `x!`). Anything else stays refused.
-      return this.convert(node.expression, this.checker.getTypeFromTypeNode(node.type), env, lines);
+      // unwraps, like `x!`).
+      const operand = unwrap(node.expression);
+      // A literal keeps only the fields it writes — `({x: 1} as {x, y}).y` is
+      // `undefined` in JavaScript but has no value in the asserted shape.
+      if (ts.isObjectLiteralExpression(operand) || ts.isArrayLiteralExpression(operand) || ts.isNewExpression(operand)) {
+        throw this.t.fail(node, "a type assertion on a literal is not supported yet");
+      }
+      const asserted = this.checker.getTypeFromTypeNode(node.type);
+      // `none` stands for exactly one nullish value; `x as number | null` on
+      // `x: number | undefined` would read `undefined` as `null`.
+      if (this.nothing(this.typeOf(operand)) && this.nothing(asserted)
+        && this.nothing(this.typeOf(operand)) !== this.nothing(asserted)) {
+        throw this.t.fail(node, "a type assertion can't trade `null` for `undefined` or the other way");
+      }
+      return this.convert(node.expression, asserted, env, lines);
     }
     if (ts.isStringLiteralLike(node)) return this.text(node.text);
     if (ts.isTemplateExpression(node)) return this.template(node, env, lines);

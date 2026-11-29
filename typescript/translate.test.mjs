@@ -114,6 +114,9 @@ test("`as` and `satisfies` are accepted where the value converts, refused otherw
   emits("export function f(x?: number) { return (x as number) + 1; }", "Js.unwrap");
   emits("export function f(a: number) { return a satisfies number; }", "def a.f");
   rejects("export function f(o: { x: number }) { return (o as { x: number, y: number }).y; }", /used as/);
+  rejects("export function f() { const o = { x: 1 } as { x: number, y: number }; return o.y; }", /assertion on a literal/);
+  rejects("export function f(x?: number) { return (x as number | null) ?? 0; }", /trade `null` for `undefined`/);
+  emits("export function f(x?: number) { return (x as number | undefined) ?? 0; }", "def a.f");
 });
 
 test("assignment to an outer variable inside `every`/`some` names the callback", () => {
@@ -273,6 +276,8 @@ test("only what can be modelled can be thrown", () => {
   rejects("export function f(a: number) { throw \"bad\"; }", /throw new/);
   emits("function g() { return 1; } export function f(a: number) { throw new Error(String(g())); }", "panic");
   emits("export function f(size: number) { if (size <= 0) { throw new RangeError(`Invalid size: ${size.toString()}`); } return size; }", "panic");
+  rejects("export function f() { const xs = [1]; throw new Error(String(xs.push(2))); }", /write inside a thrown/);
+  rejects("export function f(a: number) { let b = 0; throw new Error(`${b = 1}`); }", /write inside a thrown/);
 });
 
 test("writes that could reach shared state are rejected", () => {

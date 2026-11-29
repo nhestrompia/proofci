@@ -246,6 +246,7 @@ export const HINTS = [
 
   // errors
   [/only `throw new SomeError|only `throw new Error\(message\)`/, "throw `new Error(message)` or another built-in error class"],
+  [/a write inside a thrown error's arguments/, "compute the message first (`const m = f(xs)`), then `throw new Error(m)`"],
   [/an error with options/, "drop the second argument (`new Error(message)`)"],
   [/the message of a thrown error must be a string/, "pass a string (`new Error(`bad ${x}`)`)"],
   [/`finally` that returns, jumps or assigns/, "keep `return`, `break` and assignments to outer variables out of `finally`"],
@@ -299,6 +300,8 @@ export const HINTS = [
   [/`\[\]` is only supported on arrays/, "use a `Map` and `m.get(k)`, or read the field by name"],
   [/`\?\.` is only supported on fields|optional calls|`\?\.` is not supported yet/, NULL_FIRST],
   [/type assertions/, "remove the `as` or `satisfies` and write the type where the value is created, or test it (`if (x.kind === ...)`); `as const`, a cast to a compatible type, or to a `| null`/`undefined` form the value can be checked against (like `x!`) is fine"],
+  [/a type assertion can't trade `null` for `undefined`/, "cast to the nullish value the type already has (`as number | undefined`), or assert presence with `x!`"],
+  [/a type assertion on a literal/, "write the full type where the literal is declared (`const o: T = { ... }`); a literal can't claim fields it doesn't set"],
   [/this operator is not supported/, "use `+ - * / %`, comparisons, `!`, `&&`, `||` and `??`; write `a ** 2` as `a * a`; bitwise operators, `in` and unary `+` have no model yet"],
   [/`\+` between a string and another type/, "use a template (`${text}${n}`)"],
   [/mixing `number` and `bigint`/, "keep both sides the same type"],
