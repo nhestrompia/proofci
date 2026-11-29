@@ -211,8 +211,8 @@ not an adoption.
 | Guarantee removed or contract weakened | blocked until an approver approves that exact commit |
 
 A proved guarantee can still be weak: its entry under "What each guarantee says"
-gets a **strength:** line when its hypotheses hold on none of the generated
-inputs (probably vacuous), when no defect could be planted in its function at
+gets a **strength:** line when no input satisfying its hypotheses is found among
+the generated ones (the guarantee's conclusion was never exercised), when no defect could be planted in its function at
 all, or when it still verifies against small defects planted in the translated
 code (it doesn't constrain the function; the line names the TypeScript location and what the wrong implementation does).
 An escape is also named in the verdict, and `require_strength: true` in

@@ -30,7 +30,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { compile } from "./differential.mjs";
+import { compile, differential } from "./differential.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "differential-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -470,4 +470,350 @@ test("a method call on a missing index receiver throws, like the model's .panic"
   const mod = await import(pathToFileURL(join(dir, "out/a.mjs")));
   assert.equal(mod.f("ok"), "O");
   assert.throws(() => mod.f(""), TypeError);
+});
+
+// Pilot regression: remeda — a `.ts` file's generic arrow `<T>(xs) => ...` was
+// parsed as TSX (no file name reached the transpiler), became a React element,
+// and isolation reported the type parameter as undeclared.
+test("pilot: a generic arrow in a .ts file is not parsed as JSX", () => {
+  const dir = project({
+    "chunk.ts": `export const chunkCore = <T>(data: readonly T[], size: number): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i + size <= data.length; i += size) out.push(data.slice(i, i + size) as T[]);
+  return out;
+};
+`,
+  });
+  const reasons = compile(dir, ["chunk.ts"], {}, join(dir, "out"), [], { "chunk.ts": ["chunkCore"] });
+  assert.deepEqual(reasons, {});
+  const emitted = readFileSync(join(dir, "out/chunk.mjs"), "utf8");
+  assert.ok(emitted.includes("chunkCore"), emitted);
+  assert.ok(!emitted.includes("React"), emitted);
+});
+
+test("a .tsx file still parses as JSX", () => {
+  const dir = project({
+    "view.tsx": `const React = { createElement: (...args: unknown[]): unknown => args };
+export const view = (n: number): unknown => <div>{n}</div>;
+`,
+  });
+  const reasons = compile(dir, ["view.tsx"], {}, join(dir, "out"), [], { "view.tsx": ["view"] });
+  assert.deepEqual(reasons, {});
+  assert.ok(readFileSync(join(dir, "out/view.mjs"), "utf8").includes("React.createElement"));
+});
+
+// Pilot regression: t3code — one constant imported through a workspace barrel
+// whose other re-exports crash at load. Only the constant's own chain may load.
+test("pilot: a constant through a barrel does not load the barrel's other re-exports", async () => {
+  const dir = project({
+    "shared/index.ts": `export * from "./consts";
+export * from "./schema";
+`,
+    "shared/consts.ts": `export const LIMIT: number = 3;
+`,
+    "shared/schema.ts": `const boom: number = (() => { throw new Error("schema init"); })();
+export const schema: number = boom;
+`,
+    "app/gate.ts": `import { LIMIT } from "../shared/index";
+export function gate(v: number): number { return v >= LIMIT ? 1 : 0; }
+`,
+  });
+  const imports = {
+    "app/gate.ts": { "../shared/index": join(dir, "shared/index.ts") },
+    "shared/index.ts": { "./consts": join(dir, "shared/consts.ts"), "./schema": join(dir, "shared/schema.ts") },
+  };
+  const files = ["app/gate.ts", "shared/index.ts", "shared/consts.ts", "shared/schema.ts"];
+  const reasons = compile(dir, files, imports, join(dir, "out"), [], { "app/gate.ts": ["gate"] });
+  assert.deepEqual(reasons, {});
+  const barrel = readFileSync(join(dir, "out/shared/index.mjs"), "utf8");
+  assert.ok(!barrel.includes("schema"), barrel);
+  const { gate } = await import(join(dir, "out/app/gate.mjs"));
+  assert.equal(gate(5), 1);
+});
+
+test("pilot: a named re-export through a barrel resolves to the provider", async () => {
+  const dir = project({
+    "shared/index.ts": `export { LIMIT as CAP } from "./consts";
+export { schema } from "./schema";
+`,
+    "shared/consts.ts": `export const LIMIT: number = 4;
+`,
+    "shared/schema.ts": `const boom: number = (() => { throw new Error("schema init"); })();
+export const schema: number = boom;
+`,
+    "app/gate.ts": `import { CAP } from "../shared/index";
+export function gate(v: number): number { return v >= CAP ? 1 : 0; }
+`,
+  });
+  const imports = {
+    "app/gate.ts": { "../shared/index": join(dir, "shared/index.ts") },
+    "shared/index.ts": { "./consts": join(dir, "shared/consts.ts"), "./schema": join(dir, "shared/schema.ts") },
+  };
+  const files = ["app/gate.ts", "shared/index.ts", "shared/consts.ts", "shared/schema.ts"];
+  const reasons = compile(dir, files, imports, join(dir, "out"), [], { "app/gate.ts": ["gate"] });
+  assert.deepEqual(reasons, {});
+  const { gate } = await import(join(dir, "out/app/gate.mjs"));
+  assert.equal(gate(5), 1);
+});
+
+// Correlated generation: hypotheses like `a.type = b.type` are satisfiable —
+// values of one kind generated earlier in a case are sometimes reused.
+test("generator reuses leaf values within a case so equated fields can match", () => {
+  const type = {
+    kind: "record", lean: "R",
+    fields: [
+      { name: "a", type: { kind: "record", lean: "E", fields: [{ name: "type", type: { kind: "string" } }] } },
+      { name: "b", type: { kind: "record", lean: "E", fields: [{ name: "type", type: { kind: "string" } }] } },
+    ],
+  };
+  const matches = [...Array(40).keys()].filter(s => {
+    const v = generator(s)(type);
+    return v.a.type === v.b.type;
+  }).length;
+  assert.ok(matches >= 4, `only ${matches}/40 cases had equal type fields`);
+});
+
+test("generator small mode emits boundary shapes", () => {
+  const empty = [...Array(10).keys()].map(s => generator(s, {}, true)({ kind: "array", item: { kind: "number" } }));
+  assert.ok(empty.some(v => v.length === 0));
+  const numbers = [...Array(20).keys()].map(s => generator(s, {}, true)({ kind: "number" }));
+  assert.ok(numbers.every(n => [0, 1, -1, 2].includes(n)), numbers.join());
+});
+
+test("a grouped import is pruned to the names kept code reads", async () => {
+  const dir = project({
+    "b.ts": `export function helper(x: number): number { return x + 1; }
+export function other(x: number): number { return x - 1; }
+`,
+    "a.ts": `import { helper, other } from "./b";
+export function t(x: number): number { return helper(x); }
+export function u(x: number): number { return other(x); }
+` });
+  const reasons = compile(dir, ["a.ts", "b.ts"], { "a.ts": { "./b": join(dir, "b.ts") } }, join(dir, "out"), [],
+    { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const emitted = readFileSync(join(dir, "out/a.mjs"), "utf8");
+  assert.ok(!emitted.includes("other"), emitted);
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(1), 2);
+});
+
+test("a grouped re-export is pruned the same way", async () => {
+  const dir = project({
+    "b.ts": `export function helper(x: number): number { return x + 1; }
+export function other(x: number): number { return x - 1; }
+`,
+    "index.ts": `export { helper, other } from "./b";
+`,
+    "a.ts": `import { helper } from "./index";
+export function t(x: number): number { return helper(x); }
+` });
+  const imports = {
+    "a.ts": { "./index": join(dir, "index.ts") },
+    "index.ts": { "./b": join(dir, "b.ts") },
+  };
+  const reasons = compile(dir, ["a.ts", "index.ts", "b.ts"], imports, join(dir, "out"), [], { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(1), 2);
+});
+
+test("a namespace re-export in the barrel neither crashes nor loads when unused", async () => {
+  const dir = project({
+    "shared/index.ts": `export * as schema from "./schema";
+export { LIMIT } from "./consts";
+`,
+    "shared/consts.ts": `export const LIMIT: number = 3;
+`,
+    "shared/schema.ts": `const boom: number = (() => { throw new Error("schema init"); })();
+export const schema: number = boom;
+`,
+    "app/gate.ts": `import { LIMIT } from "../shared/index";
+export function gate(v: number): number { return v >= LIMIT ? 1 : 0; }
+`,
+  });
+  const imports = {
+    "app/gate.ts": { "../shared/index": join(dir, "shared/index.ts") },
+    "shared/index.ts": { "./consts": join(dir, "shared/consts.ts"), "./schema": join(dir, "shared/schema.ts") },
+  };
+  const files = ["app/gate.ts", "shared/index.ts", "shared/consts.ts", "shared/schema.ts"];
+  const reasons = compile(dir, files, imports, join(dir, "out"), [], { "app/gate.ts": ["gate"] });
+  assert.deepEqual(reasons, {});
+  const { gate } = await import(join(dir, "out/app/gate.mjs"));
+  assert.equal(gate(5), 1);
+});
+
+test("a namespace import reaches a star-exported name", async () => {
+  const dir = project({
+    "leaf.ts": `export function deep(x: number): number { return x * 2; }
+`,
+    "index.ts": `export * from "./leaf";
+export const LOCAL: number = 1;
+`,
+    "a.ts": `import * as ns from "./index";
+export function t(x: number): number { return ns.deep(x); }
+` });
+  const imports = {
+    "a.ts": { "./index": join(dir, "index.ts") },
+    "index.ts": { "./leaf": join(dir, "leaf.ts") },
+  };
+  const reasons = compile(dir, ["a.ts", "index.ts", "leaf.ts"], imports, join(dir, "out"), [], { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(3), 6);
+});
+
+test("an import used outside a shadowing block survives", async () => {
+  const dir = project({
+    "b.ts": `export function helper(x: number): number { return x + 1; }
+`,
+    "a.ts": `import { helper, other } from "./b";
+export function t(x: number): number {
+  const y = helper(x);
+  if (x > 0) { const helper = (z: number): number => z; helper(0); }
+  return y;
+}
+` });
+  const reasons = compile(dir, ["a.ts", "b.ts"], { "a.ts": { "./b": join(dir, "b.ts") } }, join(dir, "out"), [],
+    { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(1), 2);
+});
+
+test("a star barrel next to a namespace re-export compiles", async () => {
+  const dir = project({
+    "leaf.ts": `export function deep(x: number): number { return x * 2; }
+`,
+    "shared/schema.ts": `export const schema: number = 1;
+`,
+    "index.ts": `export * as schema from "./shared/schema";
+export * from "./leaf";
+`,
+    "a.ts": `import * as ns from "./index";
+export function t(x: number): number { return ns.deep(x); }
+` });
+  const imports = {
+    "a.ts": { "./index": join(dir, "index.ts") },
+    "index.ts": { "./leaf": join(dir, "leaf.ts"), "./shared/schema": join(dir, "shared/schema.ts") },
+  };
+  const reasons = compile(dir, ["a.ts", "index.ts", "leaf.ts", "shared/schema.ts"], imports, join(dir, "out"), [],
+    { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(3), 6);
+});
+
+test("a private barrel name does not hide a star export", async () => {
+  const dir = project({
+    "leaf.ts": `export function deep(x: number): number { return x * 2; }
+`,
+    "index.ts": `const deep = (x: number): number => -x;
+export * from "./leaf";
+`,
+    "a.ts": `import * as ns from "./index";
+export function t(x: number): number { return ns.deep(x); }
+` });
+  const imports = {
+    "a.ts": { "./index": join(dir, "index.ts") },
+    "index.ts": { "./leaf": join(dir, "leaf.ts") },
+  };
+  const reasons = compile(dir, ["a.ts", "index.ts", "leaf.ts"], imports, join(dir, "out"), [], { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(3), 6);
+});
+
+test("a default export is reachable through a star barrel", async () => {
+  const dir = project({
+    "leaf.ts": `export default function twice(x: number): number { return x * 2; }
+export function deep(x: number): number { return x + 1; }
+`,
+    "index.ts": `export * from "./leaf";
+export { default as twice } from "./leaf";
+`,
+    "a.ts": `import * as ns from "./index";
+export function t(x: number): number { return ns.twice(x); }
+` });
+  const imports = {
+    "a.ts": { "./index": join(dir, "index.ts") },
+    "index.ts": { "./leaf": join(dir, "leaf.ts") },
+  };
+  const reasons = compile(dir, ["a.ts", "index.ts", "leaf.ts"], imports, join(dir, "out"), [], { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(3), 6);
+});
+
+test("a function declaration inside an initializer block is not a module need", async () => {
+  const dir = project({
+    "a.ts": `export function t(x: number): number { return x + base; }
+{
+  function helper(): number { return 41; }
+  globalThis.__proofci_scratch = helper();
+}
+const base: number = 1;
+` });
+  const reasons = compile(dir, ["a.ts"], {}, join(dir, "out"), [], { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(1), 2);
+});
+
+test("a var read after its declaring block is not a module need", async () => {
+  const dir = project({
+    "a.ts": `export function t(x: number): number { return x + read(); }
+function read(): number {
+  if (Math.random() >= 0) { var y = 1; }
+  return y;
+}
+` });
+  const reasons = compile(dir, ["a.ts"], {}, join(dir, "out"), [], { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(1), 2);
+});
+
+test("inputs.json and inputs-ts.json hold the same cases in the same order", async () => {
+  const dir = project({
+    "a.ts": `export function t(x: number): number { return x + 1; }
+` });
+  const out = join(dir, "diff");
+  const key = "a.ts::t";
+  await differential({
+    root: dir, out, module: "Ledger",
+    signatures: { [key]: { file: "a.ts", name: "t", params: [{ kind: "number" }], result: { kind: "number" }, exported: true, async: false, lean: "t" } },
+    files: ["a.ts"], imports: {}, cases: 12,
+  });
+  const leanInputs = JSON.parse(readFileSync(join(out, "inputs.json"), "utf8"));
+  const tsInputs = JSON.parse(readFileSync(join(out, "inputs-ts.json"), "utf8"));
+  assert.deepEqual(Object.keys(leanInputs), Object.keys(tsInputs));
+  assert.equal(leanInputs[key].length, tsInputs[key].length);
+  // The vacuity verdict at index i is for inputs.json[fn][i]: the TypeScript
+  // example shown beside it must be the same case, not just the same position.
+  leanInputs[key].forEach((args, i) => {
+    const m = /\(Js\.lit \((-?\d+)\)\)/.exec(args[0]);
+    assert.ok(m, args[0]);
+    assert.equal(Number(m[1]), JSON.parse(tsInputs[key][i])[0], `case ${i} differs`);
+  });
+});
+
+test("a namespace import of an empty barrel does not load its providers", async () => {
+  const dir = project({
+    "browser.ts": `const boom: number = (() => { throw new Error("browser only"); })();
+export {};
+`,
+    "index.ts": `export * from "./browser";
+`,
+    "a.ts": `import * as ns from "./index";
+export function t(x: number): number { return x + 1; }
+` });
+  const imports = {
+    "a.ts": { "./index": join(dir, "index.ts") },
+    "index.ts": { "./browser": join(dir, "browser.ts") },
+  };
+  const reasons = compile(dir, ["a.ts", "index.ts", "browser.ts"], imports, join(dir, "out"), [], { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(1), 2);
 });
