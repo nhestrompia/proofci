@@ -255,6 +255,8 @@ function boundNames(statement) {
     else if (ts.isObjectBindingPattern(pattern) || ts.isArrayBindingPattern(pattern)) pattern.elements.forEach(bind);
   };
   if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) && statement.name) names.add(statement.name.text);
+  // `export default function f` also binds the public name `default`.
+  if (ts.getModifiers?.(statement)?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) names.add("default");
   if (ts.isVariableStatement(statement)) statement.declarationList.declarations.forEach(d => bind(d.name));
   if (ts.isImportDeclaration(statement) && statement.importClause) {
     const clause = statement.importClause;

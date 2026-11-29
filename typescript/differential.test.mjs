@@ -711,3 +711,24 @@ export function t(x: number): number { return ns.deep(x); }
   const { t } = await import(join(dir, "out/a.mjs"));
   assert.equal(t(3), 6);
 });
+
+test("a default export is reachable through a star barrel", async () => {
+  const dir = project({
+    "leaf.ts": `export default function twice(x: number): number { return x * 2; }
+export function deep(x: number): number { return x + 1; }
+`,
+    "index.ts": `export * from "./leaf";
+export { default as twice } from "./leaf";
+`,
+    "a.ts": `import * as ns from "./index";
+export function t(x: number): number { return ns.twice(x); }
+` });
+  const imports = {
+    "a.ts": { "./index": join(dir, "index.ts") },
+    "index.ts": { "./leaf": join(dir, "leaf.ts") },
+  };
+  const reasons = compile(dir, ["a.ts", "index.ts", "leaf.ts"], imports, join(dir, "out"), [], { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(3), 6);
+});
