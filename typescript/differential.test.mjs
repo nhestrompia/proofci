@@ -650,3 +650,21 @@ export function t(x: number): number { return ns.deep(x); }
   const { t } = await import(join(dir, "out/a.mjs"));
   assert.equal(t(3), 6);
 });
+
+test("an import used outside a shadowing block survives", async () => {
+  const dir = project({
+    "b.ts": `export function helper(x: number): number { return x + 1; }
+`,
+    "a.ts": `import { helper, other } from "./b";
+export function t(x: number): number {
+  const y = helper(x);
+  if (x > 0) { const helper = (z: number): number => z; helper(0); }
+  return y;
+}
+` });
+  const reasons = compile(dir, ["a.ts", "b.ts"], { "a.ts": { "./b": join(dir, "b.ts") } }, join(dir, "out"), [],
+    { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(1), 2);
+});

@@ -301,16 +301,25 @@ function localBindings(root) {
     else if (ts.isBindingElement(pattern)) bind(pattern.name);
     else if (ts.isObjectBindingPattern(pattern) || ts.isArrayBindingPattern(pattern)) pattern.elements.forEach(el => bind(el.name ?? el));
   };
-  const walk = node => {
+  // Only the scope's own declarations hide a module-level name: a `const` in a
+  // nested block or inner function never reaches outside it, so a use there is
+  // local but a use anywhere else in the scope still reads the module-level one.
+  const walk = (node, inRoot) => {
+    if (!inRoot) return;
     if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name) bound.add(node.name.text);
     if ((ts.isClassDeclaration(node) || ts.isClassExpression(node)) && node.name) bound.add(node.name.text);
     if (ts.isVariableDeclaration(node)) bind(node.name);
     if (ts.isParameter(node)) bind(node.name);
     if (ts.isCatchClause(node) && node.variableDeclaration) bind(node.variableDeclaration.name);
     if (ts.isBindingElement(node)) bind(node.name);
-    ts.forEachChild(node, walk);
+    ts.forEachChild(node, child => {
+      // A function or catch body block is that scope itself; any other scoped
+      // construct inside starts a nested scope whose bindings stay within.
+      const bodyBlock = ts.isBlock(child) && (ts.isFunctionLike(node) || ts.isCatchClause(node));
+      walk(child, !SCOPED(child) || bodyBlock);
+    });
   };
-  walk(root);
+  walk(root, true);
   return bound;
 }
 
@@ -657,6 +666,8 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       const target = resolvedModule(file, s.moduleSpecifier.text);
       if (!target) continue;
       if (!s.exportClause) { stars.push(target); continue; }
+      // `export * as ns` is opaque here: the namespace object can't be chased to
+      // one provider name. It is bound locally, so the chase never looks for it.
       for (const el of s.exportClause.elements) {
         if (el.name.text !== name) continue;
         const hit = chaseReexport(target, (el.propertyName ?? el.name).text, seen);
