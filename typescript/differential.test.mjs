@@ -472,6 +472,17 @@ test("a method call on a missing index receiver throws, like the model's .panic"
   assert.throws(() => mod.f(""), TypeError);
 });
 
+test("a ?? fallback on an absent index-signature key returns the fallback", async () => {
+  // `m.missing` types as `number` but is `undefined` at runtime: the emitted
+  // `Js.recGet` Option takes the `none` arm, like Node takes the fallback.
+  const dir = project({ "a.ts": `export function f(m: Record<string, number>): number { return m.missing ?? 0; }` });
+  const reasons = compile(dir, ["a.ts"], {}, join(dir, "out"), [], { "a.ts": ["f"] });
+  assert.deepEqual(reasons, {});
+  const mod = await import(pathToFileURL(join(dir, "out/a.mjs")));
+  assert.equal(mod.f({}), 0);
+  assert.equal(mod.f({ missing: 7 }), 7);
+});
+
 // Pilot regression: remeda — a `.ts` file's generic arrow `<T>(xs) => ...` was
 // parsed as TSX (no file name reached the transpiler), became a React element,
 // and isolation reported the type parameter as undeclared.

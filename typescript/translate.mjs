@@ -3236,9 +3236,13 @@ export class Scope {
   nullish(node, env, lines, target) {
     // A left side that can't be missing (`s ?? fb`, `t?.trim() ?? fb` with a
     // non-nullable `t`) is no Option — the fallback is dead code, emit `a`.
-    // `xs[i]` is the exception: its type is `T`, but the emitted `Js.at_` read
-    // is still an Option — the index may be out of bounds.
-    if (!this.nullable(this.typeOf(node.left)) && !ts.isElementAccessExpression(unwrap(node.left))) {
+    // `xs[i]` and `r.foo`/`r.id` on an index signature are exceptions: their
+    // type is `T`, but the emitted `Js.at_`/`Js.recGet` read is still an
+    // Option — the key may be absent.
+    const lhs = unwrap(node.left);
+    const readMayMiss = ts.isElementAccessExpression(lhs)
+      || (ts.isPropertyAccessExpression(lhs) && this.isDict(lhs.expression));
+    if (!this.nullable(this.typeOf(node.left)) && !readMayMiss) {
       return this.convert(node.left, target ?? this.typeOf(node), env, lines);
     }
     const left = this.expression(node.left, env, lines);
