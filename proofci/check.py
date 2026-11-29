@@ -723,6 +723,9 @@ def _integer_inputs(signature):
             else:
                 for value in node.values():
                     has(value)
+        elif isinstance(node, list):
+            for item in node:
+                has(item)
 
     for param in (signature or {}).get("params", []):
         has(param)

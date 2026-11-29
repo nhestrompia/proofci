@@ -249,6 +249,21 @@ class ClaimTests(unittest.TestCase):
         self.assertIn(-424242, check._literals([o])["m::f"]["numbers"])
         self.assertIn(5, check._literals([o])["m::f"]["numbers"])
 
+    def test_integer_inputs_sees_through_records_and_unions(self):
+        record = {"params": [{"name": "a", "type": {"kind": "record", "fields": [
+            {"name": "x", "type": {"kind": "string"}},
+            {"name": "n", "type": {"kind": "number"}}]}}]}
+        tagged = {"params": [{"name": "u", "type": {"kind": "tagged", "variants": [
+            {"tag": "some", "fields": [{"name": "v", "type": {"kind": "number"}}]}]}}]}
+        strings = {"params": [{"name": "s", "type": {"kind": "record", "fields": [
+            {"name": "x", "type": {"kind": "string"}}]}}]}
+        doubles = {"params": [{"name": "d", "type": {"kind": "double"}}]}
+        self.assertTrue(check._integer_inputs(record))
+        self.assertTrue(check._integer_inputs(tagged))
+        self.assertFalse(check._integer_inputs(strings))
+        self.assertFalse(check._integer_inputs(doubles))
+        self.assertFalse(check._integer_inputs(None))
+
 
 if __name__ == "__main__":
     unittest.main()
