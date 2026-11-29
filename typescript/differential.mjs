@@ -769,7 +769,10 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
     // runtime can't evaluate, one-off setup code) can't crash the run.
     const wantedNames = [...(wanted.get(file) ?? [])];
     let required = new Set(wantedNames);
-    if (wantedNames.length) {
+    // A file in the wanted map is pruned even when the set is empty: a namespace
+    // import of a barrel whose chain yields no public names must not emit the
+    // barrel — and with it every provider it star-re-exports — unpruned.
+    if (wanted.has(file)) {
       const { keep, reason } = isolate([...parsed.statements], wantedNames, new Set(Object.keys(reexports[file] ?? {})));
       if (reason) { reasons[file] = reason; continue; }
       const kept = new Set();

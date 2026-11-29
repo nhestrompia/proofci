@@ -785,3 +785,23 @@ test("inputs.json and inputs-ts.json hold the same cases in the same order", asy
     assert.equal(Number(m[1]), JSON.parse(tsInputs[key][i])[0], `case ${i} differs`);
   });
 });
+
+test("a namespace import of an empty barrel does not load its providers", async () => {
+  const dir = project({
+    "browser.ts": `const boom: number = (() => { throw new Error("browser only"); })();
+export {};
+`,
+    "index.ts": `export * from "./browser";
+`,
+    "a.ts": `import * as ns from "./index";
+export function t(x: number): number { return x + 1; }
+` });
+  const imports = {
+    "a.ts": { "./index": join(dir, "index.ts") },
+    "index.ts": { "./browser": join(dir, "browser.ts") },
+  };
+  const reasons = compile(dir, ["a.ts", "index.ts", "browser.ts"], imports, join(dir, "out"), [], { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(1), 2);
+});
