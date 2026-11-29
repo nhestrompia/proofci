@@ -524,13 +524,53 @@ test("equivalence: tsconfig path aliases resolve on the base too", async () => {
 });
 
 test("equivalence: a bare import that matches a local filename stays a stand-in", async () => {
-  // No `baseUrl` on either side: `helper` resolves nowhere, so both sides stand it in
-  // and `h(x)` throws identically. (A baseUrl would load real code on the base only.)
+  // No `baseUrl` declared anywhere: `helper` resolves nowhere, so both sides stand it in
+  // and `h(x)` throws identically.
   const files = {
     "a.ts": `import { h } from "helper";\nexport function f(x: number): number { return h(x); }\n`,
     "helper.ts": "export function h(x: number): number { return x + 1; }\n",
   };
   const base = project(files), head = project(files);
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: ["a.ts"], imports: {}, cases: 60 });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: a declared baseUrl resolves on the base too", async () => {
+  // The base still imports by its tsconfig `baseUrl`, the pull request switched to a
+  // relative import — a style refactor must not read as a behaviour change.
+  const cfg = `{ "compilerOptions": { "baseUrl": "." } }`;
+  const base = project({
+    "tsconfig.json": cfg,
+    "a.ts": `import { h } from "helper";\nexport function f(x: number): number { return h(x); }\n`,
+    "helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  });
+  const head = project({
+    "a.ts": `import { h } from "./helper";\nexport function f(x: number): number { return h(x); }\n`,
+    "helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  });
+  const imports = { "a.ts": { "./helper": realpathSync(join(head, "helper.ts")) } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: ["a.ts", "helper.ts"], imports, cases: 60 });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: a declared baseUrl resolves on the candidate too", async () => {
+  // The other direction: the base is relative, the pull request switched to the baseUrl
+  // import the protected tsconfig already declared — which the translator does not resolve.
+  // The check fills it under the protected configuration.
+  const cfg = `{ "compilerOptions": { "baseUrl": "." } }`;
+  const base = project({
+    "tsconfig.json": cfg,
+    "a.ts": `import { h } from "./helper";\nexport function f(x: number): number { return h(x); }\n`,
+    "helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  });
+  const head = project({
+    "tsconfig.json": cfg,
+    "a.ts": `import { h } from "helper";\nexport function f(x: number): number { return h(x); }\n`,
+    "helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  });
+  // The translator's map lacks "helper" (its program has no baseUrl); the check fills it.
   const result = await equivalence({ root: head, base, out: join(head, "eq"),
     signatures: sig([{ kind: "number" }]), files: ["a.ts"], imports: {}, cases: 60 });
   assert.equal(result.equivalence["a.ts::f"].state, "same");

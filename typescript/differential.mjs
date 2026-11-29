@@ -9,7 +9,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, 
 import { dirname, join, posix, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
-import { workspacePaths } from "./paths.mjs";
+import { protectedPaths } from "./paths.mjs";
 
 const MAX = Number.MAX_SAFE_INTEGER;
 const DBL_EDGES = [NaN, Infinity, -Infinity, -0, 0.1, 0.2, 0.5, -0.5, 2 ** 53, 2 ** 53 - 1, -(2 ** 53), 5e-324,
@@ -841,37 +841,65 @@ export async function differential({ root, out, module, signatures, files, impor
   return { skipped };
 }
 
-// The repo files a base target reaches through its imports, and their specifier map.
-// Base checkouts don't go through the translator, so resolution happens here — with the
-// same machinery (module resolution, workspace paths) that mapped the candidate's imports,
-// or a specifier the candidate resolved would become a stand-in on the base side and fake
-// a behaviour difference.
-function walkModules(root, entries) {
-  const realRoot = realpathSync(root);
-  // No `baseUrl`: a bare specifier must not resolve to a root-named file — the candidate's
-  // program has no baseUrl either, so both sides stub what only `paths` can resolve.
+// The `baseUrl` a tsconfig in `dir` declares, if any. Only what the repo itself declares
+// applies — a bare specifier must never resolve to a root-named file on its own.
+function declaredBaseUrl(dir) {
+  if (!existsSync(dir)) return undefined;
+  for (const name of readdirSync(dir).sort()) {
+    if (!/^tsconfig.*\.json$/.test(name)) continue;
+    const config = ts.readConfigFile(join(dir, name), p => readFileSync(p, "utf8")).config;
+    const baseUrl = config?.compilerOptions?.baseUrl;
+    if (typeof baseUrl === "string") return baseUrl;
+  }
+  return undefined;
+}
+
+// Module-resolution options for one side of the comparison. Both sides resolve under the
+// protected checkout's configuration — its `paths` mapping (via `protectedPaths`, like the
+// translator) and the `baseUrl` its tsconfig declares — applied to that side's own tree, so
+// a specifier the real build resolves never becomes a stand-in on one side only.
+function sideOptions(policyRepo, policyPackage, repository, packageRoot) {
   const options = { moduleResolution: ts.ModuleResolutionKind.Bundler,
-    paths: workspacePaths(realRoot), allowImportingTsExtensions: true };
-  const files = [], imports = {}, seen = new Set(), queue = [...entries];
+    paths: protectedPaths(policyRepo, repository), allowImportingTsExtensions: true };
+  const pkgUrl = declaredBaseUrl(policyPackage);
+  if (pkgUrl !== undefined) options.baseUrl = join(packageRoot, pkgUrl);
+  else {
+    const repoUrl = declaredBaseUrl(policyRepo);
+    if (repoUrl !== undefined) options.baseUrl = join(repository, repoUrl);
+  }
+  return options;
+}
+
+const resolveIn = options => (spec, containing) => {
+  const { resolvedModule } = ts.resolveModuleName(spec, containing, options, ts.sys);
+  if (!resolvedModule) return undefined;
+  const abs = realpathSync(resolvedModule.resolvedFileName);
+  // Package code and declaration files stay stand-ins, exactly as on the candidate side.
+  return abs.includes("/node_modules/") || abs.endsWith(".d.ts") ? undefined : abs;
+};
+
+// The files a target's file reaches through its imports, and each file's specifier map.
+// `imports` may carry the translator's resolutions for the candidate side; specifiers it
+// could not resolve are filled here under the same rules. Base checkouts don't go through
+// the translator at all, so their map is built whole.
+function walkModules(root, entries, resolve, imports = {}) {
+  const realRoot = realpathSync(root);
+  const files = [], seen = new Set(), queue = [...entries];
   while (queue.length) {
     const file = queue.pop();
     if (seen.has(file)) continue;
     seen.add(file);
     files.push(file);
     const source = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"), ts.ScriptTarget.ES2022, true);
-    const specifiers = {};
+    const specifiers = imports[file] ??= {};
     for (const statement of source.statements) {
       const spec = statement.moduleSpecifier?.text;
-      if (!spec) continue;
-      const { resolvedModule } = ts.resolveModuleName(spec, join(root, file), options, ts.sys);
-      if (!resolvedModule) continue;
-      const abs = realpathSync(resolvedModule.resolvedFileName);
-      // Package code and declaration files stay stand-ins, exactly as on the candidate side.
-      if (abs.includes("/node_modules/") || abs.endsWith(".d.ts")) continue;
+      if (!spec || specifiers[spec] !== undefined) continue;
+      const abs = resolve(spec, join(root, file));
+      if (!abs) continue;
       specifiers[spec] = abs;
       queue.push(relative(realRoot, abs));
     }
-    imports[file] = specifiers;
   }
   return { files, imports };
 }
@@ -906,7 +934,7 @@ const asyncOutcome = ({ outcome, trace }) => JSON.stringify({
 // The refactor-equivalence check: for every PR target that the protected base already had,
 // run the base version and the PR version on the same generated inputs. Each differing input
 // is reported; a target the base cannot supply or run counts as uncompared (fail closed).
-export async function equivalence({ root, out, base, signatures, files, imports = {}, cases = 200, effects = [], literals = {} }) {
+export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {} }) {
   const named = effects.filter(e => e.call.includes("::"));
   const names = named.map(e => e.call.split("::").at(-1));
   const ambiguous = new Set(names.filter((n, i) => names.indexOf(n) !== i));
@@ -923,11 +951,19 @@ export async function equivalence({ root, out, base, signatures, files, imports 
     results[target] = { state: "same" };
   }
   if (!Object.keys(wanted).length) return { equivalence: results };
-  const walk = walkModules(base, Object.keys(wanted));
+  const policyRepo = baseRepository ?? base;
+  const walk = walkModules(base, Object.keys(wanted),
+    resolveIn(sideOptions(policyRepo, base, baseRepository ?? base, base)));
   const headNeeds = {};
   for (const signature of Object.values(signatures)) (headNeeds[signature.file] ??= []).push(signature.name);
+  // The translator's import map stands where it resolved; specifiers it could not are
+  // filled under the same rules, and the files they lead to join the emitted set.
+  const headImports = {};
+  for (const [file, map] of Object.entries(imports)) headImports[file] = { ...map };
+  const headWalk = walkModules(root, Object.keys(headNeeds),
+    resolveIn(sideOptions(policyRepo, base, repository ?? root, root)), headImports);
   const headDir = join(out, "js"), baseDir = join(out, "js-base");
-  const headReasons = compile(root, files, imports, headDir, usable, headNeeds);
+  const headReasons = compile(root, [...new Set([...files, ...headWalk.files])], headImports, headDir, usable, headNeeds);
   const baseReasons = compile(base, walk.files, walk.imports, baseDir, usable, wanted);
   // Identical emitted modules prove the refactor kept behaviour; nothing else to run.
   const headEmitted = emitted(headDir), baseEmitted = emitted(baseDir);

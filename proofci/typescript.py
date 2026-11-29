@@ -1031,6 +1031,7 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     config = out / "config.json"
     config.write_text(json.dumps({
         "root": str(checkout / package_rel), "base": str(base_checkout / base_package_rel),
+        "repository": str(checkout), "baseRepository": str(base_checkout),
         "out": str(out), "cases": cases, "signatures": signatures, "files": extraction.files,
         "imports": extraction.imports, "effects": extraction.effect_list or [],
         "literals": literals or {}}))
