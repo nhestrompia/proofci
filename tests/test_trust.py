@@ -352,17 +352,19 @@ class VacuityTests(unittest.TestCase):
         return f"{lean.VACUITY_MARKER}{i} " + json.dumps({"result": result, "hypothesis": "h"}) + "\n"
 
     def test_one_bad_theorem_does_not_disable_the_check(self):
-        # Each theorem runs alone: thm_a elaborates nothing, thm_b is judged.
+        # The batch reports only case 0; the per-theorem retry of thm_b judges it.
         verdicts, errors, calls = self.vacuity([
-            sandbox.Result(1, "error: elaboration failed\n  deep error"),
+            sandbox.Result(0, self.marker(0)),
             sandbox.Result(0, self.marker(0)),
         ])
-        self.assertEqual(verdicts, {"thm_b": [{"result": "satisfied", "hypothesis": "h"}]})
-        self.assertIn("deep error", errors["thm_a"])
-        self.assertEqual(calls, ["VacuitySingle.lean", "VacuitySingle.lean"])
+        self.assertEqual(verdicts, {"thm_a": [{"result": "satisfied", "hypothesis": "h"}],
+                                  "thm_b": [{"result": "satisfied", "hypothesis": "h"}]})
+        self.assertEqual(errors, {})
+        self.assertEqual(calls, ["Vacuity.lean", "VacuitySingle.lean"])
 
     def test_the_lean_error_is_carried_and_named(self):
         verdicts, errors, _ = self.vacuity([
+            sandbox.Result(1, "error: tactic failed\n"),
             sandbox.Result(1, "error: tactic failed\n"),
             sandbox.Result(1, "error: elaboration failed\n  deep error"),
         ])
@@ -371,10 +373,11 @@ class VacuityTests(unittest.TestCase):
         self.assertIn("thm_b", errors)
         self.assertIn("deep error", errors["thm_b"])
 
-    def test_a_timed_out_run_marks_inputs_unchecked(self):
+    def test_a_timed_out_retry_marks_inputs_unchecked(self):
         # An expensive hypothesis hangs the compiled evaluation; the wall-clock
-        # limit cuts the run and the inputs are `unchecked`, never an error.
+        # limit cuts the retry and the inputs are `unchecked`, never an error.
         verdicts, errors, _ = self.vacuity([
+            sandbox.Result(124, "", timed_out=True),
             sandbox.Result(124, "", timed_out=True),
             sandbox.Result(124, "", timed_out=True),
         ])
@@ -383,37 +386,31 @@ class VacuityTests(unittest.TestCase):
             self.assertEqual(verdicts[thm][0]["result"], "unchecked")
             self.assertIn("time limit", verdicts[thm][0]["reason"])
 
-    def test_a_partial_run_keeps_the_inputs_it_judged(self):
-        # Input 0 printed before the run died; what it never reached is unchecked.
+    def test_a_partial_retry_keeps_the_inputs_it_judged(self):
+        # The batch died before case 1; the retry judges input 0 then times out.
         verdicts, errors, _ = self.vacuity([
             sandbox.Result(124, self.marker(0), timed_out=True),
-            sandbox.Result(0, self.marker(0)),
+            sandbox.Result(124, "", timed_out=True),
         ])
-        self.assertEqual(verdicts["thm_a"][0]["result"], "satisfied")
-        self.assertEqual(errors, {})
-
-    def test_a_crash_after_partial_output_marks_the_rest_unchecked(self):
-        verdicts, errors, _ = self.vacuity([
-            sandbox.Result(1, self.marker(0) + "crashed\n"),
-            sandbox.Result(0, self.marker(0)),
-        ])
-        self.assertEqual(verdicts["thm_a"][0]["result"], "satisfied")
-        self.assertEqual(verdicts["thm_a"][0]["hypothesis"], "h")
+        self.assertEqual(verdicts["thm_a"], [{"result": "satisfied", "hypothesis": "h"}])
+        self.assertEqual(verdicts["thm_b"][0]["result"], "unchecked")
         self.assertEqual(errors, {})
 
     def test_a_verdict_cut_mid_line_is_skipped_not_crash(self):
         # The kill can land while a verdict line is being written: the partial
-        # JSON is not a verdict, and the run is judged from what is complete.
+        # JSON is not a verdict, and the case is retried as missing.
         verdicts, errors, _ = self.vacuity([
-            sandbox.Result(124, self.marker(0) + lean.VACUITY_MARKER + '1 {"result":"sat', timed_out=True),
+            sandbox.Result(0, self.marker(0) + lean.VACUITY_MARKER + '1 {"result":"sat'),
             sandbox.Result(0, self.marker(0)),
         ])
         self.assertEqual(verdicts["thm_a"], [{"result": "satisfied", "hypothesis": "h"}])
+        self.assertEqual(verdicts["thm_b"], [{"result": "satisfied", "hypothesis": "h"}])
         self.assertEqual(errors, {})
 
     def test_missing_marker_means_error(self):
         verdicts, errors, _ = self.vacuity([
             sandbox.Result(0, "nothing printed\n"),
+            sandbox.Result(0, "still nothing\n"),
             sandbox.Result(0, "still nothing\n"),
         ])
         self.assertEqual(verdicts, {})
@@ -437,6 +434,19 @@ class ScopeTests(unittest.TestCase):
         data = self.report("example", general=True).to_json()
         self.assertEqual(data["guarantees"][0]["scope"], "example")
         self.assertTrue(data["require_general"])
+
+
+class RequireStrengthTests(unittest.TestCase):
+    def test_a_never_checked_guarantee_does_not_block(self):
+        # The witness check timing out is tooling, not a weak guarantee: the
+        # note is not a strength finding, so `require_strength` stays green.
+        report = Report(language="typescript", strength_required=True)
+        report.outcomes = [Outcome("t", "g", "src/x.ts::f", "thm", True, VERIFIED)]
+        report.notes.append(
+            "the hypotheses of `thm` (t/g) could not be checked against any of the 60 generated inputs")
+        self.assertTrue(report.passed)
+        self.assertEqual(report.escapes, [])
+        self.assertEqual(report.outcomes[0].strength, [])
 
 
 class VerdictTests(unittest.TestCase):
