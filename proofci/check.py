@@ -532,6 +532,10 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                             f"no input satisfying the hypotheses of `{o.theorem}` was found among "
                             f"the {len(results)} generated inputs{detail}, so the comparison never "
                             "exercised the guarantee's conclusion")
+                    elif (results and all(v["result"] in ("unknown", "unchecked") for v in results)):
+                        o.strength.append(
+                            f"the hypotheses of `{o.theorem}` could not be checked against any "
+                            f"of the {len(results)} generated inputs")
 
         # 4. Judge the proofs. `ws` has only built trusted code; proof code
         # only ever runs in disposable copies of it.
