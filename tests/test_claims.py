@@ -258,10 +258,16 @@ class ClaimTests(unittest.TestCase):
         strings = {"params": [{"name": "s", "type": {"kind": "record", "fields": [
             {"name": "x", "type": {"kind": "string"}}]}}]}
         doubles = {"params": [{"name": "d", "type": {"kind": "double"}}]}
+        # `Box<string>`: the instantiated field is a string; only the generic template
+        # in `declared` still mentions the placeholder, and the placeholder is not an input.
+        generic = {"params": [{"name": "b", "type": {"kind": "record", "fields": [
+            {"name": "v", "type": {"kind": "string"}}],
+            "declared": [{"name": "v", "type": {"kind": "generic"}}]}}]}
         self.assertTrue(check._integer_inputs(record))
         self.assertTrue(check._integer_inputs(tagged))
         self.assertFalse(check._integer_inputs(strings))
         self.assertFalse(check._integer_inputs(doubles))
+        self.assertFalse(check._integer_inputs(generic))
         self.assertFalse(check._integer_inputs(None))
 
 

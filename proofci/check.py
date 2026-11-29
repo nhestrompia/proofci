@@ -721,8 +721,11 @@ def _integer_inputs(signature):
             if node.get("kind") in ("number", "generic"):
                 found = True
             else:
-                for value in node.values():
-                    has(value)
+                for key, value in node.items():
+                    # `declared` is the generic type's pre-substitution template: for `Box<string>`
+                    # it still holds the generic placeholder while the input itself is a string.
+                    if key != "declared":
+                        has(value)
         elif isinstance(node, list):
             for item in node:
                 has(item)
