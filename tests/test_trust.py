@@ -401,6 +401,16 @@ class VacuityTests(unittest.TestCase):
         self.assertEqual(verdicts["thm_a"][0]["hypothesis"], "h")
         self.assertEqual(errors, {})
 
+    def test_a_verdict_cut_mid_line_is_skipped_not_crash(self):
+        # The kill can land while a verdict line is being written: the partial
+        # JSON is not a verdict, and the run is judged from what is complete.
+        verdicts, errors, _ = self.vacuity([
+            sandbox.Result(124, self.marker(0) + lean.VACUITY_MARKER + '1 {"result":"sat', timed_out=True),
+            sandbox.Result(0, self.marker(0)),
+        ])
+        self.assertEqual(verdicts["thm_a"], [{"result": "satisfied", "hypothesis": "h"}])
+        self.assertEqual(errors, {})
+
     def test_missing_marker_means_error(self):
         verdicts, errors, _ = self.vacuity([
             sandbox.Result(0, "nothing printed\n"),

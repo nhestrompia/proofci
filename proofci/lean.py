@@ -445,7 +445,10 @@ def _vacuity_run(ws, cases, name="Vacuity", timeout=300):
     for line in result.output.splitlines():
         if line.startswith(VACUITY_MARKER):
             case, _, payload = line[len(VACUITY_MARKER):].partition(" ")
-            found[int(case)] = json.loads(payload)
+            try:
+                found[int(case)] = json.loads(payload)
+            except json.JSONDecodeError:
+                pass  # a kill can cut the last line mid-payload; the case is missing
     return found, result
 
 

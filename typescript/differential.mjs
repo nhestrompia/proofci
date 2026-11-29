@@ -708,7 +708,8 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
         else if (s.exportClause && ts.isNamespaceExport(s.exportClause)) out.add(s.exportClause.name.text);
         else if (!s.exportClause && s.moduleSpecifier) {
           const t = resolvedModule(file, s.moduleSpecifier.text);
-          if (t) for (const n of publicExports(t, seen)) out.add(n);
+          // `export *` never re-exports the provider's default.
+          if (t) for (const n of publicExports(t, seen)) if (n !== "default") out.add(n);
         }
       } else if (ts.isExportAssignment(s)) {
         out.add("default");
