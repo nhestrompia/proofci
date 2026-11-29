@@ -817,6 +817,27 @@ test("equivalence: an `export * as` barrel does not abort the caller scan", asyn
   assert.equal(result.equivalence["usage.ts::overBudget"].state, "differ");
 });
 
+test("equivalence: a namespace import's other members are not callers", async () => {
+  const base = project({
+    "usage.ts": "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const head = project({
+    "index.ts": 'export * as core from "./core";\n',
+    "usage.ts": `import { core } from "./index";\n`
+      + "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && core.helper(used));\n}\n",
+    "core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n"
+      + "export function helper(used: number): boolean { return used > 0; }\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["index.ts", "core.ts", "usage.ts"], imports: {}, cases: 40 });
+  assert.equal(result.equivalence["usage.ts::overBudget"], undefined);
+});
+
 test("equivalence: a `T | undefined` caller gets optional inputs", async () => {
   const base = project({
     "usage.ts": "export function label(prefix: string | undefined): string {\n"

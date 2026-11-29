@@ -952,6 +952,7 @@ function localNames(source, abs, target, name, resolve) {
     // `null` for a direct import of the target; otherwise the barrel's map of
     // exported name -> the name it was declared under in the target file.
     let reExported = spec === target ? null : new Map();
+    const moduleAliases = new Set();   // outer names `export * as ns` binds to the module
     if (reExported) {
       let barrel;
       try { barrel = ts.createSourceFile(spec, readFileSync(spec, "utf8"), ts.ScriptTarget.ES2022, true); }
@@ -961,6 +962,7 @@ function localNames(source, abs, target, name, resolve) {
         if (!d.exportClause) { reExported = "*"; break; }        // `export *` passes names through
         if (ts.isNamespaceExport(d.exportClause)) {              // `export * as ns` names the module
           reExported.set(d.exportClause.name.text, name);
+          moduleAliases.add(d.exportClause.name.text);
           continue;
         }
         for (const el of d.exportClause.elements) reExported.set(el.name.text, (el.propertyName ?? el.name).text);
@@ -972,6 +974,9 @@ function localNames(source, abs, target, name, resolve) {
     if (ts.isNamedImports(clause.namedBindings))
       for (const el of clause.namedBindings.elements) {
         const imported = (el.propertyName ?? el.name).text;
+        // Importing a module alias is not importing the target: only `ns.<name>`
+        // property uses reach it, so it goes to the namespace matcher.
+        if (moduleAliases.has(imported)) { namespaces.set(el.name.text, new Set([name])); continue; }
         const reached = reExported === null || reExported === "*" ? imported === name
           : reExported.get(imported) === name;
         if (reached) names.add(el.name.text);
