@@ -26,7 +26,7 @@ test("generator emits empty arrays sometimes", () => {
   assert.ok(hits([...Array(40).keys()], type).some(v => v.length === 0));
 });
 
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compile } from "./differential.mjs";
@@ -494,4 +494,45 @@ test("equivalence: a target Node can't call fails closed instead of guessing", a
   const entry = (await run(head, base, signatures)).equivalence["a.ts::f"];
   assert.equal(entry.state, "uncomparable");
   assert.ok(entry.reason);
+});
+
+// The base checkout doesn't go through the translator, so its imports are resolved in the
+// check — with the same rules the candidate's were, or real base code becomes a stand-in.
+test("equivalence: a `.js` import resolves to its `.ts` file on the base too", async () => {
+  const files = {
+    "a.ts": `import { h } from "./helper.js";\nexport function f(x: number): number { return h(x); }\n`,
+    "helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  };
+  const base = project(files), head = project(files);
+  const imports = { "a.ts": { "./helper.js": realpathSync(join(head, "helper.ts")) } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: Object.keys(files), imports, cases: 60 });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: tsconfig path aliases resolve on the base too", async () => {
+  const files = {
+    "tsconfig.json": `{ "compilerOptions": { "paths": { "@lib": ["lib/helper.ts"] } } }`,
+    "a.ts": `import { h } from "@lib";\nexport function f(x: number): number { return h(x); }\n`,
+    "lib/helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  };
+  const base = project(files), head = project(files);
+  const imports = { "a.ts": { "@lib": realpathSync(join(head, "lib/helper.ts")) } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: ["a.ts", "lib/helper.ts"], imports, cases: 60 });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: an effect call the pull request dropped still shows in the trace", async () => {
+  // The call sits in a try/catch, so on the base it throws silently — only the trace can tell.
+  const base = project({ "a.ts": `export async function f(db: any): Promise<string> {
+  try { await db.audit("x"); } catch { }
+  return "ok";
+}\n` });
+  const head = project({ "a.ts": `export async function f(db: any): Promise<string> { return "ok"; }\n` });
+  const signatures = { "a.ts::f": { file: "a.ts", name: "f",
+    params: [{ kind: "handle", name: "Db" }], result: { kind: "string" }, exported: true, async: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["a.ts"], imports: {}, cases: 10, effects: [] });
+  assert.equal(result.equivalence["a.ts::f"].state, "differ");
 });

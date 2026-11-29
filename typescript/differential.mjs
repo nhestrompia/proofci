@@ -9,6 +9,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, 
 import { dirname, join, posix, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { workspacePaths } from "./paths.mjs";
 
 const MAX = Number.MAX_SAFE_INTEGER;
 const DBL_EDGES = [NaN, Infinity, -Infinity, -0, 0.1, 0.2, 0.5, -0.5, 2 ** 53, 2 ** 53 - 1, -(2 ** 53), 5e-324,
@@ -670,11 +671,14 @@ function emptied(type, value, random) {
 // Runs an async function in Node against stand-ins for its outside calls. Each call is answered
 // from a random script (a value of the declared type, or a rejection), after a random number of
 // turns of the event loop, so the real scheduler is exercised. Returns what happened.
-export async function runAsync(fn, inputs, effects, seed) {
+// `strict` records a call to a method no declared effect covers — the equivalence run needs
+// those in the trace, or a call the pull request stopped declaring would disappear silently.
+export async function runAsync(fn, inputs, effects, seed, strict = false) {
   const random = chance(seed);
   // A handle is a stand-in object. A call on it, `h.method(...)`, is the outside call listed for its class
   // and that method, and it is answered like any other. Reading anything else from it gives `undefined`.
   const made = new Map();
+  const trace = [];
   const proxify = x => {
     if (Array.isArray(x)) return x.map(proxify);
     if (x instanceof Map) return new Map([...x].map(([k, v]) => [k, proxify(v)]));
@@ -686,8 +690,13 @@ export async function runAsync(fn, inputs, effects, seed) {
         made.set(x.__proofciHandle, new Proxy(target, {
           get: (_, key) => {
             if (key in target) return target[key];
-            const effect = typeof key === "string" && effects.find(e => e.call === `${target.__class}#${key}`);
-            return effect ? (...args) => globalThis.__proofciWorld(effect.id, [made.get(target.__proofciHandle), ...args]) : undefined;
+            const call = `${target.__class}#${key}`;
+            const effect = typeof key === "string" && effects.find(e => e.call === call);
+            if (effect) return (...args) => globalThis.__proofciWorld(effect.id, [made.get(target.__proofciHandle), ...args]);
+            if (strict && typeof key === "string") {
+              return (...args) => { trace.push({ id: call, args: args.map(a => text_(a)) }); };
+            }
+            return undefined;
           },
         }));
       }
@@ -696,7 +705,6 @@ export async function runAsync(fn, inputs, effects, seed) {
     return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, proxify(v)]));
   };
   const value = generator(seed + 7919);
-  const trace = [];
   globalThis.__proofciWorld = (id, args) => new Promise((resolve, reject) => {
     const effect = effects.find(e => e.id === id);
     const answer = random() < 0.2
@@ -827,17 +835,15 @@ export async function differential({ root, out, module, signatures, files, impor
   return { skipped };
 }
 
-// The repo files a base target reaches through relative imports, and their specifier map.
-// Base checkouts don't go through the translator, so resolution happens here.
+// The repo files a base target reaches through its imports, and their specifier map.
+// Base checkouts don't go through the translator, so resolution happens here — with the
+// same machinery (module resolution, workspace paths) that mapped the candidate's imports,
+// or a specifier the candidate resolved would become a stand-in on the base side and fake
+// a behaviour difference.
 function walkModules(root, entries) {
   const realRoot = realpathSync(root);
-  const extensions = [".ts", ".tsx", ".mts", ".cts"];
-  const resolveModule = spec => {
-    const base = join(realRoot, spec);
-    const candidates = extensions.some(e => base.endsWith(e)) ? [base]
-      : [...extensions.map(e => base + e), ...extensions.map(e => join(base, "index" + e))];
-    return candidates.find(c => existsSync(c));
-  };
+  const options = { moduleResolution: ts.ModuleResolutionKind.Bundler, baseUrl: realRoot,
+    paths: workspacePaths(realRoot), allowImportingTsExtensions: true };
   const files = [], imports = {}, seen = new Set(), queue = [...entries];
   while (queue.length) {
     const file = queue.pop();
@@ -848,11 +854,14 @@ function walkModules(root, entries) {
     const specifiers = {};
     for (const statement of source.statements) {
       const spec = statement.moduleSpecifier?.text;
-      if (!spec?.startsWith(".")) continue;
-      const abs = resolveModule(join(dirname(file), spec));
-      if (!abs || relative(realRoot, realpathSync(abs)).startsWith("..")) continue;
-      specifiers[spec] = realpathSync(abs);
-      queue.push(relative(realRoot, realpathSync(abs)));
+      if (!spec) continue;
+      const { resolvedModule } = ts.resolveModuleName(spec, join(root, file), options, ts.sys);
+      if (!resolvedModule) continue;
+      const abs = realpathSync(resolvedModule.resolvedFileName);
+      // Package code and declaration files stay stand-ins, exactly as on the candidate side.
+      if (abs.includes("/node_modules/") || abs.endsWith(".d.ts")) continue;
+      specifiers[spec] = abs;
+      queue.push(relative(realRoot, abs));
     }
     imports[file] = specifiers;
   }
@@ -946,8 +955,8 @@ export async function equivalence({ root, out, base, signatures, files, imports 
       if (signature.async) {
         const caseSeed = seed * 1000 + index;
         // The effect world is a process-global stand-in; the two runs must not overlap.
-        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed);
-        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed);
+        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true);
+        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true);
         baseText = asyncOutcome(b); headText = asyncOutcome(h);
       } else {
         baseText = syncOutcome(baseFn, inputs); headText = syncOutcome(headFn, inputs);
