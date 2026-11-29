@@ -29,7 +29,7 @@ test("generator emits empty arrays sometimes", () => {
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compile } from "./differential.mjs";
+import { compile, differential } from "./differential.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "differential-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -760,4 +760,28 @@ function read(): number {
   assert.deepEqual(reasons, {});
   const { t } = await import(join(dir, "out/a.mjs"));
   assert.equal(t(1), 2);
+});
+
+test("inputs.json and inputs-ts.json hold the same cases in the same order", async () => {
+  const dir = project({
+    "a.ts": `export function t(x: number): number { return x + 1; }
+` });
+  const out = join(dir, "diff");
+  const key = "a.ts::t";
+  await differential({
+    root: dir, out, module: "Ledger",
+    signatures: { [key]: { file: "a.ts", name: "t", params: [{ kind: "number" }], result: { kind: "number" }, exported: true, async: false, lean: "t" } },
+    files: ["a.ts"], imports: {}, cases: 12,
+  });
+  const leanInputs = JSON.parse(readFileSync(join(out, "inputs.json"), "utf8"));
+  const tsInputs = JSON.parse(readFileSync(join(out, "inputs-ts.json"), "utf8"));
+  assert.deepEqual(Object.keys(leanInputs), Object.keys(tsInputs));
+  assert.equal(leanInputs[key].length, tsInputs[key].length);
+  // The vacuity verdict at index i is for inputs.json[fn][i]: the TypeScript
+  // example shown beside it must be the same case, not just the same position.
+  leanInputs[key].forEach((args, i) => {
+    const m = /\(Js\.lit \((-?\d+)\)\)/.exec(args[0]);
+    assert.ok(m, args[0]);
+    assert.equal(Number(m[1]), JSON.parse(tsInputs[key][i])[0], `case ${i} differs`);
+  });
 });

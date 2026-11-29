@@ -969,6 +969,22 @@ def ts_correlated_hypothesis(checkout):
 ts_correlated_hypothesis.also_base = ts_correlated_hypothesis
 
 
+def ts_expensive_hypothesis(checkout):
+    # A bounded quantifier over a large domain decides in compiled code without
+    # heartbeats stopping it — here ~80s of wall-clock per input. The per-theorem
+    # limit (patched down for the test) cuts the run: every input comes back
+    # `unchecked`, no vacuity warning, and the report says plainly that the
+    # hypotheses could not be checked. The hypothesis is true and unused, so
+    # the same proof still checks.
+    for f in ("proofci/Contract.lean", "proofci/Proofs.lean"):
+        edit(checkout / f,
+             "(hfrom : 0 ≤ a.from.val)",
+             "(hbig : ∀ i, i < 400000000 → i + 0 = i) (hfrom : 0 ≤ a.from.val)")
+
+
+ts_expensive_hypothesis.also_base = ts_expensive_hypothesis
+
+
 def unconstrained_to_contract(checkout):
     # Pins only `to`: every planted defect elsewhere keeps it true — the
     # mutation check warns that it doesn't constrain the function.
@@ -1355,6 +1371,12 @@ SCENARIOS.update({
     # A hypothesis equating two inputs is satisfied by the correlated small
     # cases: no vacuity warning, nothing else either.
     "ts-correlated-hypothesis": (ts_correlated_hypothesis, ts_results(), 0, {"only_warnings": set()}),
+    # The expensive hypothesis never decides within the limit: no vacuity
+    # warning, and the reader is told the hypotheses were never checked.
+    "ts-expensive-hypothesis": (ts_expensive_hypothesis, ts_results(), 0, {
+        "env": {"PROOFCI_VACUITY_PER_THEOREM": "25"},
+        "warnings": {"transfer/conservation": "could not be checked"},
+        "only_warnings": {"transfer/conservation"}}),
     # The weakened postcondition survives every behavioural mutant — the
     # guarantee doesn't constrain the function's result enough to catch one.
     "ts-vacuous-postcondition": (ts_vacuous_postcondition, ts_results(), 0, {
