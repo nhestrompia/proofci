@@ -142,6 +142,10 @@ class Workspace:
 
 
 def assemble(root: Path, extracted_file: Path, crate_module: str, contract_dir: Path, proofs_dir: Path):
+    # Only an empty root is safe to fill: leftovers of an earlier run would be
+    # compiled alongside the new sources. `dev` resets its work dirs itself.
+    if root.exists() and any(root.iterdir()):
+        raise FileExistsError(f"workspace is not empty: {root}")
     root.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(extracted_file, root / f"{crate_module}.lean")
     _copy_lean_tree(contract_dir, "Contract", root)

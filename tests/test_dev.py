@@ -46,9 +46,30 @@ class AssembleTest(unittest.TestCase):
             (contract / "Contract.lean").write_text("theorem x : True := trivial\n")
             view = tmp / "View.lean"
             view.write_text("def f : Nat := 1\n")
-            for _ in range(2):
-                lean.assemble(tmp / "lean", view, "M", contract, tmp / "proofs")
+            (tmp / "lean").mkdir()   # exists, but empty
+            lean.assemble(tmp / "lean", view, "M", contract, tmp / "proofs")
             self.assertTrue((tmp / "lean" / "M.lean").is_file())
+
+    def test_assembling_over_leftovers_is_refused(self):
+        # A non-empty root means stale Proofs/Contract/.lake would be compiled
+        # alongside the new sources — fail loudly instead of mixing runs.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            aeneas = tmp / "aeneas"
+            aeneas.mkdir()
+            (aeneas / "lake-manifest.json").write_text('{"version": 1, "packages": []}\n')
+            os.environ["PROOFCI_AENEAS_LEAN"] = str(aeneas)
+            self.addCleanup(os.environ.pop, "PROOFCI_AENEAS_LEAN")
+            contract = tmp / "contract"
+            contract.mkdir()
+            (contract / "Contract.lean").write_text("theorem x : True := trivial\n")
+            view = tmp / "View.lean"
+            view.write_text("def f : Nat := 1\n")
+            stale = tmp / "lean"
+            stale.mkdir()
+            (stale / "stale.txt").write_text("leftover\n")
+            with self.assertRaises(FileExistsError):
+                lean.assemble(stale, view, "M", contract, tmp / "proofs")
 
 
 if __name__ == "__main__":
