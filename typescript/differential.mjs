@@ -649,7 +649,11 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
   // not only passed through a re-export.
   const locallyBound = (file, name) =>
     [...parsedOf(file).statements].some(s =>
-      boundNames(s).has(name) && !(ts.isExportDeclaration(s) && s.moduleSpecifier));
+      boundNames(s).has(name) && !(ts.isExportDeclaration(s) && s.moduleSpecifier)
+      // A private declaration does not satisfy the public name: `export *` still
+      // re-exports the provider's binding of the same name over it.
+      && (ts.isExportDeclaration(s) || ts.isExportAssignment(s)
+          || ts.getModifiers?.(s)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)));
   // The [file, name] ultimately providing a name a module only re-exports
   // (`export {x as n} from` or `export *` chains), or null when the chain leaves
   // the reached files or can't be followed. The run then emits the re-export
@@ -668,6 +672,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       if (!s.exportClause) { stars.push(target); continue; }
       // `export * as ns` is opaque here: the namespace object can't be chased to
       // one provider name. It is bound locally, so the chase never looks for it.
+      if (!ts.isNamedExports(s.exportClause)) continue;
       for (const el of s.exportClause.elements) {
         if (el.name.text !== name) continue;
         const hit = chaseReexport(target, (el.propertyName ?? el.name).text, seen);
@@ -699,7 +704,9 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       } else if (ts.isExportAssignment(s)) {
         out.add("default");
       } else if (ts.getModifiers?.(s)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) {
-        for (const n of boundNames(s)) out.add(n);
+        // `export default function f` exports `default` — its local name is not visible.
+        if (ts.getModifiers?.(s)?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) out.add("default");
+        else for (const n of boundNames(s)) out.add(n);
       }
     }
     return out;
@@ -712,10 +719,13 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
     for (const [file, want] of wanted) {
       if (reasons[file]) continue;
       for (const name of want) {
-        // A name any statement binds — a declaration, an import, a named
-        // re-export — is already followed through the kept statements; only a
-        // name that reaches the file through `export *` needs the chase.
-        const bound = [...parsedOf(file).statements].some(s => boundNames(s).has(name));
+        // A name an import, export or exported declaration binds is already
+        // followed through the kept statements. A private declaration binds the
+        // name only inside the module — `export *` still re-exports the
+        // provider's public binding over it — so that name needs the chase.
+        const bound = [...parsedOf(file).statements].some(s => boundNames(s).has(name)
+          && (ts.isImportDeclaration(s) || ts.isExportDeclaration(s) || ts.isExportAssignment(s)
+              || ts.getModifiers?.(s)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)));
         if (bound || (reexports[file] ?? {})[name]) continue;
         const hit = chaseReexport(file, name);
         if (!hit) continue; // nothing provides it — isolate below says so

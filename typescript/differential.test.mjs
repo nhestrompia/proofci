@@ -668,3 +668,46 @@ export function t(x: number): number {
   const { t } = await import(join(dir, "out/a.mjs"));
   assert.equal(t(1), 2);
 });
+
+test("a star barrel next to a namespace re-export compiles", async () => {
+  const dir = project({
+    "leaf.ts": `export function deep(x: number): number { return x * 2; }
+`,
+    "shared/schema.ts": `export const schema: number = 1;
+`,
+    "index.ts": `export * as schema from "./shared/schema";
+export * from "./leaf";
+`,
+    "a.ts": `import * as ns from "./index";
+export function t(x: number): number { return ns.deep(x); }
+` });
+  const imports = {
+    "a.ts": { "./index": join(dir, "index.ts") },
+    "index.ts": { "./leaf": join(dir, "leaf.ts"), "./shared/schema": join(dir, "shared/schema.ts") },
+  };
+  const reasons = compile(dir, ["a.ts", "index.ts", "leaf.ts", "shared/schema.ts"], imports, join(dir, "out"), [],
+    { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(3), 6);
+});
+
+test("a private barrel name does not hide a star export", async () => {
+  const dir = project({
+    "leaf.ts": `export function deep(x: number): number { return x * 2; }
+`,
+    "index.ts": `const deep = (x: number): number => -x;
+export * from "./leaf";
+`,
+    "a.ts": `import * as ns from "./index";
+export function t(x: number): number { return ns.deep(x); }
+` });
+  const imports = {
+    "a.ts": { "./index": join(dir, "index.ts") },
+    "index.ts": { "./leaf": join(dir, "leaf.ts") },
+  };
+  const reasons = compile(dir, ["a.ts", "index.ts", "leaf.ts"], imports, join(dir, "out"), [], { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(3), 6);
+});
