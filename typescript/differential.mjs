@@ -668,6 +668,12 @@ function emptied(type, value, random) {
   }
 }
 
+// Keys the runtime probes on any value it meets: `await` and Promise reads `then`,
+// JSON.stringify reads `toJSON`, coercion reads `valueOf`/`toString`, Node's inspect `inspect`.
+// A stand-in must not fabricate a call for one: a `then` that never settles hangs the run, and a
+// `toJSON` that answers undefined erases a receiver's identity in the trace.
+const PROBED = new Set(["then", "toJSON", "valueOf", "toString", "inspect"]);
+
 // Runs an async function in Node against stand-ins for its outside calls. Each call is answered
 // from a random script (a value of the declared type, or a rejection), after a random number of
 // turns of the event loop, so the real scheduler is exercised. Returns what happened.
@@ -693,7 +699,7 @@ export async function runAsync(fn, inputs, effects, seed, strict = false) {
             const call = `${target.__class}#${key}`;
             const effect = typeof key === "string" && effects.find(e => e.call === call);
             if (effect) return (...args) => globalThis.__proofciWorld(effect.id, [made.get(target.__proofciHandle), ...args]);
-            if (strict && typeof key === "string") {
+            if (strict && typeof key === "string" && !PROBED.has(key)) {
               return (...args) => { trace.push({ id: call, args: args.map(a => text_(a)) }); };
             }
             return undefined;
@@ -842,7 +848,9 @@ export async function differential({ root, out, module, signatures, files, impor
 // a behaviour difference.
 function walkModules(root, entries) {
   const realRoot = realpathSync(root);
-  const options = { moduleResolution: ts.ModuleResolutionKind.Bundler, baseUrl: realRoot,
+  // No `baseUrl`: a bare specifier must not resolve to a root-named file — the candidate's
+  // program has no baseUrl either, so both sides stub what only `paths` can resolve.
+  const options = { moduleResolution: ts.ModuleResolutionKind.Bundler,
     paths: workspacePaths(realRoot), allowImportingTsExtensions: true };
   const files = [], imports = {}, seen = new Set(), queue = [...entries];
   while (queue.length) {

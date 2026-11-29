@@ -523,6 +523,30 @@ test("equivalence: tsconfig path aliases resolve on the base too", async () => {
   assert.equal(result.equivalence["a.ts::f"].state, "same");
 });
 
+test("equivalence: a bare import that matches a local filename stays a stand-in", async () => {
+  // No `baseUrl` on either side: `helper` resolves nowhere, so both sides stand it in
+  // and `h(x)` throws identically. (A baseUrl would load real code on the base only.)
+  const files = {
+    "a.ts": `import { h } from "helper";\nexport function f(x: number): number { return h(x); }\n`,
+    "helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  };
+  const base = project(files), head = project(files);
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: ["a.ts"], imports: {}, cases: 60 });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: awaiting a handle does not hang the comparison", async () => {
+  // `await db` probes `then` on the stand-in: fabricated, it would be a promise that never settles.
+  const body = "export async function f(db: any): Promise<number> { const x = await db; return x === undefined ? 1 : 0; }\n";
+  const base = project({ "a.ts": body }), head = project({ "a.ts": body });
+  const signatures = { "a.ts::f": { file: "a.ts", name: "f",
+    params: [{ kind: "handle", name: "Db" }], result: { kind: "number" }, exported: true, async: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["a.ts"], imports: {}, cases: 10, effects: [] });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
 test("equivalence: an effect call the pull request dropped still shows in the trace", async () => {
   // The call sits in a try/catch, so on the base it throws silently — only the trace can tell.
   const base = project({ "a.ts": `export async function f(db: any): Promise<string> {
