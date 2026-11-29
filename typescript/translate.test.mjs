@@ -294,6 +294,7 @@ test("only what can be modelled can be thrown", () => {
   rejects("export function f(o: { x: number }) { throw new Error(String(o)); }", /call inside a thrown/);
   rejects("export function f(o: { x: number }) { throw new Error(JSON.stringify(o)); }", /call inside a thrown/);
   emits("export function f(a: number, n?: number) { throw new Error(`${String(n)} ${a}`); }", "panic");
+  emits("export function f(size: 0 | 1 | 2) { throw new RangeError(`Invalid size: ${size.toString()}`); }", "panic");
 });
 
 test("writes that could reach shared state are rejected", () => {

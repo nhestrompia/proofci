@@ -1890,8 +1890,7 @@ export class Scope {
     if (!ts.isPropertyAccessExpression(callee)) return false;
     const receiver = unwrap(callee.expression);
     if (ts.isIdentifier(receiver) && (receiver.text === "Math" || (receiver.text === "JSON" && callee.name.text === "stringify"))) return true;
-    const type = this.typeOf(receiver);
-    return Boolean(type.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike));
+    return primitive(this.typeOf(receiver));
   }
 
   // In `async` code a thrown error is an outcome: the promise rejects with it, and a `catch`
