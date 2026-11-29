@@ -368,10 +368,11 @@ class VacuityTests(unittest.TestCase):
             sandbox.Result(1, "error: tactic failed\n"),
             sandbox.Result(1, "error: elaboration failed\n  deep error"),
         ])
-        self.assertEqual(verdicts, {})
         self.assertIn("thm_a", errors)
         self.assertIn("thm_b", errors)
         self.assertIn("deep error", errors["thm_b"])
+        for thm in ("thm_a", "thm_b"):
+            self.assertEqual(verdicts[thm][0]["result"], "unchecked")
 
     def test_a_timed_out_retry_marks_inputs_unchecked(self):
         # An expensive hypothesis hangs the compiled evaluation; the wall-clock
@@ -413,8 +414,22 @@ class VacuityTests(unittest.TestCase):
             sandbox.Result(0, "still nothing\n"),
             sandbox.Result(0, "still nothing\n"),
         ])
-        self.assertEqual(verdicts, {})
         self.assertEqual(sorted(errors), ["thm_a", "thm_b"])
+        # The inputs are still there — unchecked, so no warning can be drawn
+        # from the absence of evidence.
+        for thm in ("thm_a", "thm_b"):
+            self.assertEqual(verdicts[thm][0]["result"], "unchecked")
+
+    def test_a_failed_retry_does_not_skew_the_batch_verdicts(self):
+        # The batch decidably failed thm_a's only input; the retry errors out
+        # entirely. The input keeps its verdict, but thm_b's unjudged input is
+        # unchecked rather than dropped.
+        verdicts, errors, _ = self.vacuity([
+            sandbox.Result(0, self.marker(0, "unsatisfied")),
+            sandbox.Result(1, "error: broken\n"),
+        ])
+        self.assertEqual(verdicts["thm_a"], [{"result": "unsatisfied", "hypothesis": "h"}])
+        self.assertEqual(verdicts["thm_b"][0]["result"], "unchecked")
 
 
 class ScopeTests(unittest.TestCase):

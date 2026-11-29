@@ -514,6 +514,11 @@ def vacuity(ws, checks):
                             "reason": "the check stopped before reaching this input"}
             else:
                 errors[theorem] = _vacuity_error(rerun.output)
+                # Inputs the retry never judged must not vanish: dropping them
+                # would leave only the batch's decidably-failing inputs, and a
+                # vacuity warning no full run would have given.
+                found[i] = {"result": "unchecked",
+                            "reason": "the hypothesis-witness check could not elaborate"}
     for i in sorted(found):
         verdicts.setdefault(cases[i][0], []).append(found[i])
     return verdicts, errors
