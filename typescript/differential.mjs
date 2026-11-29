@@ -906,15 +906,16 @@ function sourceFiles(dir) {
   return out;
 }
 
-// Top-level constructs whose body references `name`: functions (isolatable) and
-// class members (not — a method needs its class, which the run cannot rebuild).
-function referencing(source, name) {
+// Top-level constructs whose body references the matched identifiers: functions
+// (isolatable) and class members (not — a method needs its class, which the run
+// cannot rebuild).
+function referencing(source, matches) {
   const hits = [];
   const mentions = node => {
     let hit = false;
     const visit = n => {
       if (hit) return;
-      if (ts.isIdentifier(n) && n.text === name && isReference(n)) hit = true;
+      if (ts.isIdentifier(n) && matches(n)) hit = true;
       else n.forEachChild(visit);
     };
     visit(node);
@@ -939,20 +940,71 @@ function referencing(source, name) {
   return hits;
 }
 
-// The files under the package that call `name` and reach `file` for it — same-file
-// users and importers alike (the uncalled-target check's caller direction reversed).
-function callersOf(root, file, name, resolve) {
-  const realRoot = realpathSync(root);
+// The local names under which a file's imports reach `file::name`: named imports
+// (aliases included), namespace imports, and either resolved through a barrel —
+// a file re-exporting the target.
+function localNames(source, abs, target, name, resolve) {
+  const names = new Set(), namespaces = new Map();
+  for (const s of source.statements) {
+    if (!ts.isImportDeclaration(s) || !s.moduleSpecifier) continue;
+    const spec = resolve(s.moduleSpecifier.text, abs);
+    if (!spec) continue;
+    // `null` for a direct import of the target; otherwise the barrel's map of
+    // exported name -> the name it was declared under in the target file.
+    let reExported = spec === target ? null : new Map();
+    if (reExported) {
+      let barrel;
+      try { barrel = ts.createSourceFile(spec, readFileSync(spec, "utf8"), ts.ScriptTarget.ES2022, true); }
+      catch { continue; }
+      for (const d of barrel.statements) {
+        if (!ts.isExportDeclaration(d) || !d.moduleSpecifier || resolve(d.moduleSpecifier.text, spec) !== target) continue;
+        if (!d.exportClause) { reExported = "*"; break; }        // `export *` passes names through
+        for (const el of d.exportClause.elements) reExported.set(el.name.text, (el.propertyName ?? el.name).text);
+      }
+      if (reExported !== "*" && !reExported.size) continue;
+    }
+    const clause = s.importClause;
+    if (!clause?.namedBindings) continue;
+    if (ts.isNamedImports(clause.namedBindings))
+      for (const el of clause.namedBindings.elements) {
+        const imported = (el.propertyName ?? el.name).text;
+        const reached = reExported === null || reExported === "*" ? imported === name
+          : reExported.get(imported) === name;
+        if (reached) names.add(el.name.text);
+      }
+    if (ts.isNamespaceImport(clause.namedBindings)) {
+      const props = reExported === null || reExported === "*" ? [name]
+        : [...reExported].filter(([, inner]) => inner === name).map(([outer]) => outer);
+      namespaces.set(clause.namedBindings.name.text, new Set(props));
+    }
+  }
+  return { names, namespaces };
+}
+
+// The files in the repository that call `file::name` — same-file users, direct and
+// aliased imports, namespace calls and barrels. `inside` marks callers in the
+// target's own package; a caller outside it can be named but not isolated.
+function callersOf(packageRoot, repository, file, name, resolve) {
+  const realRoot = realpathSync(packageRoot), realRepo = realpathSync(repository);
   const target = realpathSync(join(realRoot, file));
   const found = [];
-  for (const abs of sourceFiles(realRoot)) {
-    const rel = relative(realRoot, abs);
-    const text = readFileSync(abs, "utf8");
-    if (!text.includes(name)) continue;
-    const source = ts.createSourceFile(rel, text, ts.ScriptTarget.ES2022, true);
-    const reaches = rel === file || source.statements.some(s =>
-      s.moduleSpecifier && resolve(s.moduleSpecifier.text, abs) === target);
-    if (reaches) for (const hit of referencing(source, name)) found.push({ file: rel, ...hit });
+  for (const abs of sourceFiles(realRepo)) {
+    const inside = abs === target || abs.startsWith(realRoot + "/");
+    const rel = inside ? relative(realRoot, abs) : relative(realRepo, abs);
+    const source = ts.createSourceFile(rel, readFileSync(abs, "utf8"), ts.ScriptTarget.ES2022, true,
+      rel.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    const { names, namespaces } = abs === target
+      ? { names: new Set([name]), namespaces: new Map() }
+      : localNames(source, abs, target, name, resolve);
+    if (!names.size && !namespaces.size) continue;
+    const matches = id => {
+      if (names.has(id.text)) return isReference(id);
+      const parent = id.parent;
+      return ts.isPropertyAccessExpression(parent) && parent.name === id
+        && ts.isIdentifier(parent.expression)
+        && (namespaces.get(parent.expression.text)?.has(id.text) ?? false);
+    };
+    for (const hit of referencing(source, matches)) found.push({ file: rel, inside, ...hit });
   }
   return found;
 }
@@ -979,20 +1031,41 @@ function baseDecl(root, file, name) {
   return undefined;
 }
 
-// A caller's signature is synthesized: scalar annotations map to the same input
-// kinds the translator's signatures use; anything else gets the generic numbers.
+// A caller's signature is synthesized from its annotations: scalars map to the
+// input kinds the translator's signatures use, arrays and `T | null`-style unions
+// keep their shape, and anything else falls back to the generic numbers.
 function paramKinds(fn) {
-  return fn.parameters.map(p => {
-    const t = p.type?.getText() ?? "";
-    if (/\bnumber\b/.test(t)) return { kind: "number" };
-    if (/\bboolean\b/.test(t)) return { kind: "boolean" };
-    if (/\bbigint\b/.test(t)) return { kind: "bigint" };
-    if (/\bstring\b/.test(t)) return { kind: "string" };
+  const describe = t => {
+    if (!t) return { kind: "generic" };
+    if (t.kind === ts.SyntaxKind.NumberKeyword) return { kind: "number" };
+    if (t.kind === ts.SyntaxKind.BooleanKeyword) return { kind: "boolean" };
+    if (t.kind === ts.SyntaxKind.BigintKeyword) return { kind: "bigint" };
+    if (t.kind === ts.SyntaxKind.StringKeyword) return { kind: "string" };
+    if (ts.isArrayTypeNode(t)) return { kind: "array", item: describe(t.elementType) };
+    if (ts.isTypeOperatorNode(t) && ts.isArrayTypeNode(t.type))
+      return { kind: "array", item: describe(t.type.elementType) };        // readonly T[]
+    if (ts.isTypeReferenceNode(t) && ["Array", "ReadonlyArray"].includes(t.typeName.getText()))
+      return { kind: "array", item: describe(t.typeArguments?.[0]) };
+    if (ts.isUnionTypeNode(t)) {
+      const nothing = x => (ts.isLiteralTypeNode(x) && x.literal.kind === ts.SyntaxKind.NullKeyword)
+        || (ts.isTypeReferenceNode(x) && x.typeName.getText() === "undefined");
+      const rest = t.types.filter(x => !nothing(x)), nullish = t.types.filter(nothing);
+      if (rest.length === 1 && nullish.length)
+        return { kind: "optional", nothing: nullish.some(ts.isLiteralTypeNode) ? "null" : "undefined",
+          inner: describe(rest[0]) };
+    }
     return { kind: "generic" };
+  };
+  return fn.parameters.map(p => {
+    const described = describe(p.type);
+    return p.initializer && described.kind !== "optional"
+      ? { kind: "optional", nothing: "undefined", inner: described }
+      : described;
   });
 }
 
-const isAsyncFn = node => (node.modifiers ?? []).some(m => m.kind === ts.SyntaxKind.AsyncKeyword);
+const isAsyncFn = node => (node.modifiers ?? []).some(m => m.kind === ts.SyntaxKind.AsyncKeyword)
+  || /^\s*Promise\s*</.test(node.type?.getText() ?? "");
 
 // The files a target's file reaches through its imports, and each file's specifier map.
 // `imports` may carry the translator's resolutions for the candidate side; specifiers it
@@ -1078,14 +1151,16 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   // member, say) is reported instead of silently skipped.
   for (const [target, signature] of Object.entries(signatures)) {
     if (results[target].state !== "new") continue;
-    for (const caller of callersOf(root, signature.file, signature.name, headResolve)) {
+    for (const caller of callersOf(root, repository ?? root, signature.file, signature.name, headResolve)) {
       const key = `${caller.file}::${caller.name}`;
       if (key in results) continue;
-      const before = baseDecl(base, caller.file, caller.name);
+      const before = baseDecl(caller.inside ? base : (baseRepository ?? base), caller.file, caller.name);
       if (!before) continue;                                // the caller itself is new
-      if (caller.kind !== "function") {
+      if (caller.kind !== "function" || !caller.inside) {
         results[key] = { state: "uncomparable", for: target,
-          reason: `${key} calls the new ${target}, but is a class member — only top-level functions can be isolated` };
+          reason: `${key} calls the new ${target}, but ` + (caller.kind !== "function"
+            ? "is a class member — only top-level functions can be isolated"
+            : "is outside the package — only callers inside it can be isolated") };
         continue;
       }
       if (before.text === caller.text) continue;            // its body did not move
@@ -1144,7 +1219,13 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true);
         baseText = asyncOutcome(b); headText = asyncOutcome(h);
       } else {
-        baseText = syncOutcome(baseFn, inputs); headText = syncOutcome(headFn, inputs);
+        // A caller can return a promise without `async` on its signature: settle it,
+        // or the two handles compare equal whatever they resolve to.
+        const outcome = async fn => {
+          try { const v = fn(...structuredClone(inputs)); return `returned ${text_(v?.then ? await v : v)}`; }
+          catch (error) { return `threw ${error?.name ?? "Error"}: ${error?.message ?? error}`; }
+        };
+        baseText = await outcome(baseFn); headText = await outcome(headFn);
       }
       if (baseText === headText) continue;
       count += 1;
