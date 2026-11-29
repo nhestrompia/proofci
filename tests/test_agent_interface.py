@@ -4,6 +4,7 @@ Node disagreements)."""
 
 import io
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -75,6 +76,23 @@ class ScanTests(unittest.TestCase):
                     self.assertRaises(typescript.Unsupported):
                 typescript.probe(Path(tmp), ".", Path(tmp) / "w")
 
+    def test_probe_answers_with_the_last_checkpoint_when_node_dies(self):
+        # A ~4,000-file package can exceed Node's heap: the probe checkpoints
+        # after every batch, so the scan still answers with files it never
+        # reached marked skipped.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "w"
+            progress = work / "probe" / "progress.json"
+            progress.parent.mkdir(parents=True)
+            progress.write_text(json.dumps(self.OUTCOME))
+            done = sandbox.Result(1, "node crashed")
+            with mock.patch.object(typescript.sandbox, "run", return_value=done):
+                outcome = typescript.probe(Path(tmp), ".", work)
+        self.assertTrue(outcome["functions"][0]["translated"])
+        nope = outcome["functions"][1]
+        self.assertEqual((nope["reason"], nope["hint"]),
+                         ("src/a.ts:3: `any` is not supported yet", "write the real type"))
+
     def _manifest(self, root):
         (root / "proofci.yaml").write_text(
             "version: 1\nlanguage: typescript\ntargets:\n"
@@ -114,6 +132,13 @@ class ScanTests(unittest.TestCase):
             with mock.patch("proofci.dev.run", return_value=0) as run:
                 cli.main(["dev", "--repo", tmp, "--json"])
             self.assertTrue(run.call_args.args[5])
+
+    def test_local_scan_flags_pass_through(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("proofci.local.run", return_value=0) as run:
+                status = cli.main(["local", "--repo", tmp, "--scan", "--package", "pkg", "--json"])
+            self.assertEqual(status, 0)
+            self.assertEqual(run.call_args.kwargs["package"], "pkg")
 
     def test_forall_on_result_rejection_shows_the_accepted_shapes(self):
         o = check.Outcome("t", "g", "a.ts::f", "g", True, check.CONTRACT_STALE)
@@ -164,6 +189,7 @@ class DevJsonTests(unittest.TestCase):
 
             def fake_assemble(ws_root, *args):
                 ws_root.mkdir(parents=True, exist_ok=True)
+                (ws_root / "lakefile.lean").write_text("x")
                 (ws_root / "Repo.lean").write_text("def Repo.ok := 1\n")
                 (ws_root / "Proofs.lean").write_text("theorem g : True := by sorry\n")
 
@@ -184,6 +210,40 @@ class DevJsonTests(unittest.TestCase):
                 captured = []
                 status = dev.run(root, work, out=captured.append, as_json=True)
             self.assertEqual(json.loads(captured[-1])["unsupported"]["src/a.ts::broken"], first)
+
+    def test_emptied_workspace_is_no_cache_hit(self):
+        """A run whose translation failed after the work dirs were reset leaves
+        an empty lean/ next to a matching state key; the next run retranslates."""
+        from proofci import dev
+        with tempfile.TemporaryDirectory() as tmp:
+            root, work = Path(tmp) / "repo", Path(tmp) / "work"
+            root.mkdir()
+            self._repo(root)
+            extraction = mock.Mock(failures={}, lean_file=root / "proofci" / "Contract.lean",
+                                   module="Repo", modelled=[], names={})
+            built = mock.Mock(status=0, output="")
+
+            def fake_assemble(ws_root, *args):
+                ws_root.mkdir(parents=True, exist_ok=True)
+                (ws_root / "lakefile.lean").write_text("x")
+                (ws_root / "Repo.lean").write_text("def Repo.ok := 1\n")
+                (ws_root / "Proofs.lean").write_text("theorem g : True := by sorry\n")
+
+            with mock.patch.object(dev.typescript, "extract", return_value=extraction), \
+                    mock.patch.object(dev.lean, "assemble", side_effect=fake_assemble), \
+                    mock.patch.object(dev.lean, "_copy_lean_tree"), \
+                    mock.patch.object(dev.lean, "_lake", return_value=built):
+                dev.run(root, work, out=lambda *a: None, as_json=True)
+            # The leftovers a failed run leaves after _fresh_dir.
+            for item in (work / "lean").iterdir():
+                shutil.rmtree(item) if item.is_dir() else item.unlink()
+            with mock.patch.object(dev.typescript, "extract", return_value=extraction) as ex, \
+                    mock.patch.object(dev.lean, "assemble", side_effect=fake_assemble), \
+                    mock.patch.object(dev.lean, "_copy_lean_tree"), \
+                    mock.patch.object(dev.lean, "_lake", return_value=built):
+                status = dev.run(root, work, out=lambda *a: None, as_json=True)
+            self.assertEqual(status, 0)
+            ex.assert_called_once()
 
     def test_export_view_never_clobbers_or_follows_links(self):
         from proofci import dev, manifest
@@ -229,6 +289,7 @@ class DevJsonTests(unittest.TestCase):
 
             def fake_assemble(ws_root, *args):
                 ws_root.mkdir(parents=True, exist_ok=True)
+                (ws_root / "lakefile.lean").write_text("x")
                 (ws_root / "Proofs.lean").write_text("x")
 
             with mock.patch.object(dev.typescript, "extract", return_value=extraction), \
@@ -297,6 +358,13 @@ class LocalTests(unittest.TestCase):
         self.assertNotIn("check", inner)
         self.assertFalse(any(c[0] == "git" for c, _ in self.calls))  # no base checkout needed
 
+    def test_scan_package_is_passed_inside(self):
+        status = local.run(self.repo, "HEAD", "base", "image:x", scan=True, package="packages/lib")
+        self.assertEqual(status, 0)
+        inner = next(c for c, _ in self.calls if "scan" in c)
+        at = inner.index("--package")
+        self.assertEqual(inner[at + 1], "packages/lib")
+
     def test_fetch_first(self):
         local.run(self.repo, "HEAD", "base", "image:x", fetch_deps=True)
         fetch = next(c for c, _ in self.calls if "fetch" in c)
@@ -321,6 +389,13 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(merge[-2:], ["HEAD", "origin/main"])
         self.assertIn("deadbeef", "\n".join(errs))            # printed to stderr
         self.assertEqual(json.loads(out.getvalue())["base"], "deadbeef")
+
+    def test_json_flag_stdout_parses_as_json(self):
+        out, errs = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(errs):
+            status = cli.main(["local", "--repo", str(self.repo), "--json"])
+        self.assertEqual(status, 0)
+        self.assertTrue(json.loads(out.getvalue())["passed"])
 
     def test_policy_head_says_it_is_not_ci(self):
         errs = []

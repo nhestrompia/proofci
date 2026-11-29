@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -29,6 +29,14 @@ test("export lists name their functions too", () => {
   assert.deepEqual(functions.map(f => f.function).sort(),
     ["src/a.ts::hidden", "src/a.ts::local"]);
   assert.ok(functions.every(f => f.translated));
+});
+
+test("a default-exported function is a target", () => {
+  // cal.com: `const isProblematicTimezone = (...) => ...; export default isProblematicTimezone`.
+  const { functions } = run(
+    "const isDefault = (n: number): number => n + 1\nexport default isDefault\n"
+    + "export function named(n: number): number { return n; }\nexport default function direct(n: number) { return n; }\n");
+  assert.deepEqual(functions.map(f => f.function), ["src/a.ts::direct", "src/a.ts::isDefault", "src/a.ts::named"]);
 });
 
 test("non-exported functions are not targets", () => {
@@ -114,6 +122,48 @@ test("a refusal naming a variable still has a stable code", () => {
   const bad = functions.find(f => f.function.endsWith("::bad"));
   assert.equal(bad.translated, false);
   assert.equal(bad.code, "in-place-mutation");
+});
+
+test("large packages translate in batches", () => {
+  const root = join(dir, `big${Math.random()}`);
+  mkdirSync(join(root, "src"), { recursive: true });
+  for (let i = 0; i < 45; i++) writeFileSync(join(root, `src/f${i}.ts`), `export function f${i}(x: number): number { return x; }\n`);
+  const sizes = [];
+  const spy = opts => { sizes.push(opts.targets.length); return { failures: {} } };
+  const { summary } = probe({ root, module: "M", translate: spy });
+  assert.deepEqual(sizes, [40, 5]);
+  assert.equal(summary.total, 45);
+  assert.equal(summary.translated, 45);
+});
+
+test("a checkpoint is written to the progress file after every batch", () => {
+  const root = join(dir, `prog${Math.random()}`);
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src/a.ts"), "export function good(x: number): number { return x; }\n");
+  const progress = join(root, "progress.json");
+  const { functions } = probe({ root, module: "M", progress });
+  const partial = JSON.parse(readFileSync(progress, "utf8"));
+  assert.deepEqual(partial.functions, functions);
+  assert.equal(partial.summary.skipped, undefined);
+});
+
+test("a batch a file never reached is reported as skipped", () => {
+  // The host-side scan answers with the last checkpoint when Node dies — here
+  // the document between batches shows the remaining files `skipped`.
+  const root = join(dir, `skip${Math.random()}`);
+  mkdirSync(join(root, "src"), { recursive: true });
+  for (let i = 0; i < 45; i++) writeFileSync(join(root, `src/f${i}.ts`), `export function f${i}(x: number): number { return x; }\n`);
+  const progress = join(root, "progress.json");
+  let batch = 0, partial;
+  const spy = opts => {
+    if (++batch === 2) { partial = JSON.parse(readFileSync(progress, "utf8")); throw new Error("heap out"); }
+    return { failures: {} };
+  };
+  probe({ root, module: "M", progress, translate: spy });
+  assert.equal(partial.files_skipped.length, 5);
+  assert.equal(partial.summary.skipped, 5);
+  assert.equal(partial.summary.translated, 40);
+  assert.ok(partial.functions.filter(f => f.skipped).every(f => !f.translated && !f.reason));
 });
 
 test("a translator crash on one file refuses only that file's functions", () => {

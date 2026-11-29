@@ -1528,6 +1528,20 @@ test("library models: Number(), Array.isArray, padStart and padEnd", () => {
   emits("export function f(a: string) { return a.padStart(2, \"0\"); }", "Js.padStart a", "js!\"0\"");
   emits("export function f(a: string, n: number) { return a.padEnd(n); }", "Js.padEnd a n (js!\" \")");
   emits("export function f(a?: string) { return a?.trim().padStart(3, \"*\"); }", "Js.padStart");
+  // A redundant `?.` on a receiver TypeScript knows is non-nullable still dispatches.
+  emits("export function f(a: string): string { return a?.trim(); }", "Js.trim");
+  // `??` on a left that can't be missing emits it plainly — no `some`/`none` match.
+  emits("export function f(t: string, fb: string) { return t?.trim() ?? fb; }", "Js.trim t");
+  // An index read types as `string` but still emits `Js.at_`, an Option: `??` keeps the match.
+  emits("export function f(xs: string[], fb: string) { return xs[0] ?? fb; }", "match (Js.at_ xs", "| some value");
+  // `m.missing` on an index signature types as `number` but emits `Js.recGet`,
+  // an Option — the key may be absent at runtime: `??` keeps the match.
+  emits("export function f(m: Record<string, number>): number { return m.missing ?? 0; }", "Js.recGet m", "match");
+  // `v?.at(0)` is `undefined` both on a missing `v` and out of bounds: the
+  // `Js.strAt` Option is the result itself, not wrapped in another `some`.
+  emits("export function f(v?: string): boolean { return v!?.at(0) === undefined; }", "Js.strAt", "| none => Result.ok none");
+  // `x!?.trim()`: the `!` doesn't lift the `?.` — a missing value still skips.
+  emits("export function f(v?: string) { return v!?.trim(); }", "match v", "Js.trim");
   rejects("export function f(a?: string) { return Number(a); }", /isn't to a function/);
   rejects("export function f(a: { x: number }) { return Array.isArray(a); }", /typed as arrays/);
   rejects("export function f(a: string) { return a.padStart(2, \"0\", 1 as never); }", /arguments/);
@@ -1637,4 +1651,42 @@ export function f(a: bigint): bigint { return a + SINCE; }
   const emitted = readFileSync(join(out, "js/src/a.mjs"), "utf8");
   assert.match(emitted, /from "\.\.\/__stand_in_\d+\.mjs"/);
   assert.ok(!emitted.includes("differential/differential"), emitted);
+});
+
+test("a string method dispatches on a string-literal union receiver via `toJsStr`", () => {
+  // cal.com: `key.split("_")` where `key: IntervalLimitKey` is
+  // `keyof IntervalLimit`; an explicit `type K = "a" | "b"` is a Lean enum,
+  // converted to text by its generated `toJsStr`.
+  emits("interface IntervalLimit { DAY: number; WEEK: number }\n"
+    + "type IntervalLimitKey = keyof IntervalLimit;\n"
+    + "export function f(key: IntervalLimitKey) { return key.split(\"_\"); }",
+    "Js.split");
+  emits("type K = \"a\" | \"b\";\nexport function f(k: K) { return k.split(\"_\"); }",
+    ".toJsStr k", "Js.split");
+});
+
+test("a method on an index read throws like JS on a missing value", () => {
+  // cal.com: `locationName[0].toUpperCase()` — `noUncheckedIndexedAccess` types
+  // the read `string | undefined`, and a method call on a missing receiver is a
+  // TypeError in JS: `Js.unwrapPanic` (`.panic`), not `Js.unwrap` (`.undef`,
+  // kept for `!`/`as`, where JS carries on).
+  emits("export function f(locationName: string[]) { return locationName[0].toUpperCase(); }",
+    "Js.unwrapPanic", "Js.toUpper");
+  // `""[0]` is `undefined` in JS: `.toUpperCase()` throws — `.panic`, agreed.
+  emits("export function f(s: string) { return s[0].toUpperCase(); }",
+    "Js.unwrapPanic", "Js.toUpper");
+  emits("export function f(xs: string[][]) { return xs[0].includes(\"a\"); }",
+    "Js.unwrapPanic", "Js.includes");
+});
+
+test("a string-literal union value converts to `Js.Str` for `includes` and `Set.has`", () => {
+  emits("type K = \"a\" | \"b\";\nexport function f(k: K) { return [\"a\", \"b\"].includes(k); }",
+    "Js.includes", ".toJsStr k");
+  emits("type K = \"a\" | \"b\";\nexport function f(k: K) { return new Set([\"a\", \"b\"]).has(k); }",
+    "Js.setHas", ".toJsStr k");
+});
+
+test("a method on any other union receiver is refused plainly", () => {
+  rejects("interface P { a: number }\nexport function f(xs: P[]) { return xs[0].toString(); }",
+    /a method call on a `P \| undefined` receiver is only supported/);
 });

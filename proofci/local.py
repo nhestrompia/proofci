@@ -126,7 +126,8 @@ def _docker(image, mounts, extra, inner):
             image, *inner]
 
 
-def run(repo: Path, base_ref, policy, image, scan=False, fetch_deps=False, err=lambda t: print(t, file=sys.stderr)):
+def run(repo: Path, base_ref, policy, image, scan=False, fetch_deps=False,
+        package=None, err=lambda t: print(t, file=sys.stderr)):
     repo = repo.resolve()
     if not repo.is_dir():
         raise check_mod.ConfigError(f"{repo} is not a directory")
@@ -140,6 +141,8 @@ def run(repo: Path, base_ref, policy, image, scan=False, fetch_deps=False, err=l
             raise check_mod.ConfigError("--scan lists supported functions of a TypeScript package; "
                                       "this repository's proofci.yaml is for Rust")
         inner = ["scan", "--repo", "/head", "--report", "/out/report.json"]
+        if package is not None:
+            inner += ["--package", package]
     else:
         inner = ["check", "--base", "/base", "--head", "/head", "--vendor", "/vendor",
                  "--policy", policy, "--report", "/out/report.json", "--summary", "/out/summary.md"]

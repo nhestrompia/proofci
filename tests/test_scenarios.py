@@ -1114,6 +1114,47 @@ def pr_requires_bridge(head):
     require_bridge(head)
 
 
+
+def ts_enum_key_split(head):
+    # cal.com's packages/lib/intervalLimits/intervalLimit.ts: `key.split("_")[1]
+    # .toLowerCase()` where the key is a literal union — the receiver converts
+    # through the enum's generated `toJsStr`, and the index read is a method
+    # call on a possibly-absent value (`Js.unwrapPanic`, not `Js.unwrap`).
+    with open(head / TS_LEDGER, "a") as source:
+        source.write(
+            "\ntype IntervalLimitKey = \"PER_DAY\" | \"PER_WEEK\" | \"PER_MONTH\" | \"PER_YEAR\";\n\n"
+            "export function intervalLimitKeyToUnit(key: IntervalLimitKey): string {\n"
+            "  const extracted = key.split(\"_\")[1].toLowerCase();\n"
+            "  return extracted;\n"
+            "}\n")
+    with open(head / "proofci.yaml", "a") as manifest:
+        manifest.write(
+            "  - id: interval-unit\n"
+            "    function: src/ledger.ts::intervalLimitKeyToUnit\n"
+            "    guarantees:\n"
+            "      - id: week\n"
+            "        theorem: intervalLimitKeyToUnit_week\n")
+    with open(head / "proofci/Contract.lean", "a") as contract:
+        contract.write(
+            "\n/-- `PER_WEEK` extracts to `\"week\"`. -/\n"
+            "theorem intervalLimitKeyToUnit_week :\n"
+            "    intervalLimitKeyToUnit .PER_WEEK ⦃ r => r = [119, 101, 101, 107] ⦄ := by sorry\n")
+    with open(head / "proofci/Proofs.lean", "a") as proofs:
+        proofs.write(
+            "\ntheorem intervalLimitKeyToUnit_week :\n"
+            "    intervalLimitKeyToUnit .PER_WEEK ⦃ r => r = [119, 101, 101, 107] ⦄ := by\n"
+            "  unfold intervalLimitKeyToUnit IntervalLimitKey.toJsStr\n"
+            "  apply WP.spec_bind (Pₘ := fun t => t = [87, 69, 69, 75])\n"
+            "  · exact Js.unwrapPanic_spec [87, 69, 69, 75]\n"
+            "  · intro t ht\n"
+            "    subst ht\n"
+            "    apply WP.spec_bind (Pₘ := fun t => t = [119, 101, 101, 107])\n"
+            "    · apply Js.toLower_spec\n"
+            "      decide\n"
+            "    · intro r hr\n"
+            "      subst hr\n"
+            "      simp [WP.spec_ok]\n")
+
 def pr_drops_require_bridge(head):
     pass  # the head is the example, which has no requirement; the base has one (below)
 
@@ -1174,6 +1215,12 @@ SCENARIOS.update({
     "ts-fractional-fee": (ts_fractional_fee, dict.fromkeys(TS_GUARANTEES, S), 1),
     "ts-cast-hides-a-type": (ts_cast_hides_a_type, {**ts_results(), TS_CONSERVES: X, TS_OVERDRAFT: X}, 1),
     "ts-return-type-not-written": (ts_return_type_not_written, {**ts_results(), TS_SUM: X}, 1),
+    # cal.com's intervalLimitKeyToUnit: `split`/`toLowerCase` on a literal-union
+    # (enum) receiver converts through `toJsStr`, and the index read unwraps
+    # with `Js.unwrapPanic`. The bridge coverage is the point of the scenario.
+    "ts-enum-key-split": (ts_enum_key_split, {**ts_results(), "interval-unit/week": V}, 0, {
+        "policy": "head",
+        "functions": {**BR_ALL_PROVED, f"{TS_LEDGER}::intervalLimitKeyToUnit": "tested"}}),
     # First adoption: no proofci.yaml on the base, so the candidate's manifest is used and
     # every guarantee counts as new. The run blocks as a policy change until approval; the
     # approved run (policy=head) passes. Deleting the manifest or swapping it for a symlink
