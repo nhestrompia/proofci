@@ -4,6 +4,7 @@ Node disagreements)."""
 
 import io
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -188,6 +189,7 @@ class DevJsonTests(unittest.TestCase):
 
             def fake_assemble(ws_root, *args):
                 ws_root.mkdir(parents=True, exist_ok=True)
+                (ws_root / "lakefile.lean").write_text("x")
                 (ws_root / "Repo.lean").write_text("def Repo.ok := 1\n")
                 (ws_root / "Proofs.lean").write_text("theorem g : True := by sorry\n")
 
@@ -208,6 +210,40 @@ class DevJsonTests(unittest.TestCase):
                 captured = []
                 status = dev.run(root, work, out=captured.append, as_json=True)
             self.assertEqual(json.loads(captured[-1])["unsupported"]["src/a.ts::broken"], first)
+
+    def test_emptied_workspace_is_no_cache_hit(self):
+        """A run whose translation failed after the work dirs were reset leaves
+        an empty lean/ next to a matching state key; the next run retranslates."""
+        from proofci import dev
+        with tempfile.TemporaryDirectory() as tmp:
+            root, work = Path(tmp) / "repo", Path(tmp) / "work"
+            root.mkdir()
+            self._repo(root)
+            extraction = mock.Mock(failures={}, lean_file=root / "proofci" / "Contract.lean",
+                                   module="Repo", modelled=[], names={})
+            built = mock.Mock(status=0, output="")
+
+            def fake_assemble(ws_root, *args):
+                ws_root.mkdir(parents=True, exist_ok=True)
+                (ws_root / "lakefile.lean").write_text("x")
+                (ws_root / "Repo.lean").write_text("def Repo.ok := 1\n")
+                (ws_root / "Proofs.lean").write_text("theorem g : True := by sorry\n")
+
+            with mock.patch.object(dev.typescript, "extract", return_value=extraction), \
+                    mock.patch.object(dev.lean, "assemble", side_effect=fake_assemble), \
+                    mock.patch.object(dev.lean, "_copy_lean_tree"), \
+                    mock.patch.object(dev.lean, "_lake", return_value=built):
+                dev.run(root, work, out=lambda *a: None, as_json=True)
+            # The leftovers a failed run leaves after _fresh_dir.
+            for item in (work / "lean").iterdir():
+                shutil.rmtree(item) if item.is_dir() else item.unlink()
+            with mock.patch.object(dev.typescript, "extract", return_value=extraction) as ex, \
+                    mock.patch.object(dev.lean, "assemble", side_effect=fake_assemble), \
+                    mock.patch.object(dev.lean, "_copy_lean_tree"), \
+                    mock.patch.object(dev.lean, "_lake", return_value=built):
+                status = dev.run(root, work, out=lambda *a: None, as_json=True)
+            self.assertEqual(status, 0)
+            ex.assert_called_once()
 
     def test_export_view_never_clobbers_or_follows_links(self):
         from proofci import dev, manifest
@@ -253,6 +289,7 @@ class DevJsonTests(unittest.TestCase):
 
             def fake_assemble(ws_root, *args):
                 ws_root.mkdir(parents=True, exist_ok=True)
+                (ws_root / "lakefile.lean").write_text("x")
                 (ws_root / "Proofs.lean").write_text("x")
 
             with mock.patch.object(dev.typescript, "extract", return_value=extraction), \

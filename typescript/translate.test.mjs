@@ -1528,6 +1528,8 @@ test("library models: Number(), Array.isArray, padStart and padEnd", () => {
   emits("export function f(a: string) { return a.padStart(2, \"0\"); }", "Js.padStart a", "js!\"0\"");
   emits("export function f(a: string, n: number) { return a.padEnd(n); }", "Js.padEnd a n (js!\" \")");
   emits("export function f(a?: string) { return a?.trim().padStart(3, \"*\"); }", "Js.padStart");
+  // A redundant `?.` on a receiver TypeScript knows is non-nullable still dispatches.
+  emits("export function f(a: string): string { return a?.trim(); }", "Js.trim");
   rejects("export function f(a?: string) { return Number(a); }", /isn't to a function/);
   rejects("export function f(a: { x: number }) { return Array.isArray(a); }", /typed as arrays/);
   rejects("export function f(a: string) { return a.padStart(2, \"0\", 1 as never); }", /arguments/);

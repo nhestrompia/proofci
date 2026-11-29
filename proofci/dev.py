@@ -149,7 +149,8 @@ def _run(repo: Path, work: Path, vendor=None, judge=False, show=False, as_json=F
     if vendor and (Path(vendor) / typescript.INDEX).is_file():
         crate_key += (Path(vendor) / typescript.INDEX).read_text()
     ws_root = work / "lean"
-    if state.get("crate") != crate_key or not ws_root.exists():
+    # An emptied work dir (left by a run whose translation failed) is no cache hit.
+    if state.get("crate") != crate_key or not (ws_root / "lakefile.lean").is_file():
         for name in ("translate", "lean"):
             _fresh_dir(work / name)
         try:

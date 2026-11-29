@@ -3308,7 +3308,8 @@ export class Scope {
     }
     const builtin = this.builtin(callee, node, env, lines);
     if (builtin) return builtin;
-    if (ts.isPropertyAccessExpression(callee) && !callee.questionDotToken) {
+    if (ts.isPropertyAccessExpression(callee)
+        && (!callee.questionDotToken || !this.nullable(this.typeOf(callee.expression)))) {
       const receiver = this.receiver(callee.expression, env, lines);
       if (receiver?.kind === "array") return this.arrayMethod(callee, node, env, lines, receiver);
       if (receiver?.kind === "string") return this.stringCall(receiver.value, callee.name.text, node, env, lines);
