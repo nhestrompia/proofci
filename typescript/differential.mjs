@@ -1316,7 +1316,12 @@ function edgeValues(type, generate) {
     case "optional":
       return [type.nothing === "undefined" ? undefined : null, ...edgeValues(type.inner, generate).slice(0, 2)];
     case "array": return [[], edgeValues(type.item, generate).slice(0, 1)];
-    case "record": return [Object.fromEntries(type.fields.map(f => [f.name, edgeValues(f.type, generate)[0]]))];
+    case "record": {
+      // Generating once registers the record (and the types it nests) so a
+      // recursive field below resolves instead of throwing in the generator.
+      generate(type);
+      return [Object.fromEntries(type.fields.map(f => [f.name, edgeValues(f.type, generate)[0]]))];
+    }
     case "dict": return [{}];
     // A kind this table cannot type: take a generated value rather than guess —
     // an input outside the declared type could differ on both sides without

@@ -927,6 +927,16 @@ test("equivalence: a private caller named toString still gets compared", async (
   assert.equal(result.equivalence["usage.ts::toString"].state, "differ");
 });
 
+test("equivalence: a recursive input type still gets compared", async () => {
+  const body = "export function depth(n: { next?: unknown }): number { return n.next ? 1 : 0; }\n";
+  const base = project({ "a.ts": body }), head = project({ "a.ts": body });
+  const node = { kind: "record", lean: "Node", fields: [{ name: "next", type: { kind: "optional", nothing: "undefined", inner: { kind: "recursive", lean: "Node" } } }] };
+  const signatures = { "a.ts::depth": { file: "a.ts", name: "depth", params: [node], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["a.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["a.ts::depth"].state, "same");
+});
+
 test("equivalence: awaiting a handle does not hang the comparison", async () => {
   // `await db` probes `then` on the stand-in: fabricated, it would be a promise that never settles.
   const body = "export async function f(db: any): Promise<number> { const x = await db; return x === undefined ? 1 : 0; }\n";
