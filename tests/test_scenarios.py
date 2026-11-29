@@ -1016,7 +1016,7 @@ def ts_medusa_extraction(head):
         contract.write("\n/-- With a limit present, exceeding it means the use passed it. -/\n"
                        "theorem budget_detects (limit : Option Js.Num) (l used : Js.Num)\n"
                        "    (h : limit = some l) (hl : l.val < used.val) :\n"
-                       "    isBudgetExceeded limit used ⦃ r => r = true ⦄ := by sorry\n")
+                       "    src.budget.isBudgetExceeded limit used ⦃ r => r = true ⦄ := by sorry\n")
 
 
 ts_medusa_extraction.also_base = ts_medusa_base
@@ -1062,6 +1062,41 @@ def ts_vacuous_hypothesis(head):
 
 
 ts_vacuous_hypothesis.also_base = vacuous_fee_hypothesis
+
+
+def ts_correlated_hypothesis(checkout):
+    # Pilot-3 shapes (cal.com, medusa): a hypothesis equating two parts of the
+    # input. Small cases collapse each kind to one value, so a witness exists
+    # and the guarantee must not be flagged. Planted on both sides, so no
+    # mutation sweep runs either.
+    for f in ("proofci/Contract.lean", "proofci/Proofs.lean"):
+        edit(checkout / f,
+             "(hfrom : 0 ≤ a.from.val) (hto : 0 ≤ a.to.val)",
+             "(hfrom : 0 ≤ a.from.val) (hto : 0 ≤ a.to.val) (hsame : a.from.val = a.to.val)")
+
+
+ts_correlated_hypothesis.also_base = ts_correlated_hypothesis
+
+
+def ts_expensive_hypothesis(checkout):
+    # A bounded quantifier over a large domain decides in compiled code without
+    # heartbeats stopping it — here ~80s of wall-clock per input. The per-theorem
+    # limit (patched down for the test) cuts the run: every input comes back
+    # `unchecked`, no vacuity warning, and the report says plainly that the
+    # hypotheses could not be checked. The hypothesis is true and unused, so
+    # the same proof still checks.
+    # The quantifier mentions an input, so the contract audit (which only
+    # decides closed propositions) leaves it alone; the witness check meets it
+    # with concrete values, where it is slow to decide per input. On fee_capped
+    # because its other hypotheses hold of essentially every generated input,
+    # so no input is decidable evidence either way.
+    for f in ("proofci/Contract.lean", "proofci/Proofs.lean"):
+        edit(checkout / f,
+             "(h : amount.val * rate.val ≤ 9007199254740991)",
+             "(hbig : ∀ i, i < amount.val + 400000000 → i + 0 = i) (h : amount.val * rate.val ≤ 9007199254740991)")
+
+
+ts_expensive_hypothesis.also_base = ts_expensive_hypothesis
 
 
 def unconstrained_to_contract(checkout):
@@ -1487,10 +1522,19 @@ SCENARIOS.update({
     "ts-vacuous-hypothesis": (ts_vacuous_hypothesis, ts_results(), 0, {
         # the contract is planted on both sides, so opt in to the full sweep
         "env": {"PROOFCI_MUTATION_FULL": "1"},
-        "warnings": {"fees/capped": "none of the",
+        "warnings": {"fees/capped": "no input satisfying",
                      "transfer/conservation": "still verifies",
                      "transfer/rejects-overdraft": "still verifies"},
         "only_warnings": {"fees/capped", "transfer/conservation", "transfer/rejects-overdraft"}}),
+    # A hypothesis equating two inputs is satisfied by the correlated small
+    # cases: no vacuity warning, nothing else either.
+    "ts-correlated-hypothesis": (ts_correlated_hypothesis, ts_results(), 0, {"only_warnings": set()}),
+    # The expensive hypothesis decides no input within the limit: no vacuity
+    # warning, no infrastructure failure, and the run finishes — the verdicts
+    # are `unchecked`/`unknown`, which veto the warning rather than feeding it.
+    "ts-expensive-hypothesis": (ts_expensive_hypothesis, ts_results(), 0, {
+        "env": {"PROOFCI_VACUITY_PER_THEOREM": "25"},
+        "only_warnings": set()}),
     # The weakened postcondition survives every behavioural mutant — the
     # guarantee doesn't constrain the function's result enough to catch one.
     "ts-vacuous-postcondition": (ts_vacuous_postcondition, ts_results(), 0, {

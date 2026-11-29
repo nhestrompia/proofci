@@ -368,10 +368,45 @@ class VacuityTests(unittest.TestCase):
             sandbox.Result(1, "error: tactic failed\n"),
             sandbox.Result(1, "error: elaboration failed\n  deep error"),
         ])
-        self.assertEqual(verdicts, {})
         self.assertIn("thm_a", errors)
         self.assertIn("thm_b", errors)
         self.assertIn("deep error", errors["thm_b"])
+        for thm in ("thm_a", "thm_b"):
+            self.assertEqual(verdicts[thm][0]["result"], "unchecked")
+
+    def test_a_timed_out_retry_marks_inputs_unchecked(self):
+        # An expensive hypothesis hangs the compiled evaluation; the wall-clock
+        # limit cuts the retry and the inputs are `unchecked`, never an error.
+        verdicts, errors, _ = self.vacuity([
+            sandbox.Result(124, "", timed_out=True),
+            sandbox.Result(124, "", timed_out=True),
+            sandbox.Result(124, "", timed_out=True),
+        ])
+        self.assertEqual(errors, {})
+        for thm in ("thm_a", "thm_b"):
+            self.assertEqual(verdicts[thm][0]["result"], "unchecked")
+            self.assertIn("time limit", verdicts[thm][0]["reason"])
+
+    def test_a_partial_retry_keeps_the_inputs_it_judged(self):
+        # The batch died before case 1; the retry judges input 0 then times out.
+        verdicts, errors, _ = self.vacuity([
+            sandbox.Result(124, self.marker(0), timed_out=True),
+            sandbox.Result(124, "", timed_out=True),
+        ])
+        self.assertEqual(verdicts["thm_a"], [{"result": "satisfied", "hypothesis": "h"}])
+        self.assertEqual(verdicts["thm_b"][0]["result"], "unchecked")
+        self.assertEqual(errors, {})
+
+    def test_a_verdict_cut_mid_line_is_skipped_not_crash(self):
+        # The kill can land while a verdict line is being written: the partial
+        # JSON is not a verdict, and the case is retried as missing.
+        verdicts, errors, _ = self.vacuity([
+            sandbox.Result(0, self.marker(0) + lean.VACUITY_MARKER + '1 {"result":"sat'),
+            sandbox.Result(0, self.marker(0)),
+        ])
+        self.assertEqual(verdicts["thm_a"], [{"result": "satisfied", "hypothesis": "h"}])
+        self.assertEqual(verdicts["thm_b"], [{"result": "satisfied", "hypothesis": "h"}])
+        self.assertEqual(errors, {})
 
     def test_missing_marker_means_error(self):
         verdicts, errors, _ = self.vacuity([
@@ -379,8 +414,22 @@ class VacuityTests(unittest.TestCase):
             sandbox.Result(0, "still nothing\n"),
             sandbox.Result(0, "still nothing\n"),
         ])
-        self.assertEqual(verdicts, {})
         self.assertEqual(sorted(errors), ["thm_a", "thm_b"])
+        # The inputs are still there — unchecked, so no warning can be drawn
+        # from the absence of evidence.
+        for thm in ("thm_a", "thm_b"):
+            self.assertEqual(verdicts[thm][0]["result"], "unchecked")
+
+    def test_a_failed_retry_does_not_skew_the_batch_verdicts(self):
+        # The batch decidably failed thm_a's only input; the retry errors out
+        # entirely. The input keeps its verdict, but thm_b's unjudged input is
+        # unchecked rather than dropped.
+        verdicts, errors, _ = self.vacuity([
+            sandbox.Result(0, self.marker(0, "unsatisfied")),
+            sandbox.Result(1, "error: broken\n"),
+        ])
+        self.assertEqual(verdicts["thm_a"], [{"result": "unsatisfied", "hypothesis": "h"}])
+        self.assertEqual(verdicts["thm_b"][0]["result"], "unchecked")
 
 
 class ScopeTests(unittest.TestCase):
@@ -400,6 +449,19 @@ class ScopeTests(unittest.TestCase):
         data = self.report("example", general=True).to_json()
         self.assertEqual(data["guarantees"][0]["scope"], "example")
         self.assertTrue(data["require_general"])
+
+
+class RequireStrengthTests(unittest.TestCase):
+    def test_a_never_checked_guarantee_does_not_block(self):
+        # The witness check timing out is tooling, not a weak guarantee: the
+        # note is not a strength finding, so `require_strength` stays green.
+        report = Report(language="typescript", strength_required=True)
+        report.outcomes = [Outcome("t", "g", "src/x.ts::f", "thm", True, VERIFIED)]
+        report.notes.append(
+            "the hypotheses of `thm` (t/g) could not be checked against any of the 60 generated inputs")
+        self.assertTrue(report.passed)
+        self.assertEqual(report.escapes, [])
+        self.assertEqual(report.outcomes[0].strength, [])
 
 
 class VerdictTests(unittest.TestCase):
