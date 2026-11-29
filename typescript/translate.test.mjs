@@ -1638,3 +1638,37 @@ export function f(a: bigint): bigint { return a + SINCE; }
   assert.match(emitted, /from "\.\.\/__stand_in_\d+\.mjs"/);
   assert.ok(!emitted.includes("differential/differential"), emitted);
 });
+
+test("a string method dispatches on a string-literal union receiver via `toJsStr`", () => {
+  // cal.com: `key.split("_")` where `key: IntervalLimitKey` is
+  // `keyof IntervalLimit`; an explicit `type K = "a" | "b"` is a Lean enum,
+  // converted to text by its generated `toJsStr`.
+  emits("interface IntervalLimit { DAY: number; WEEK: number }\n"
+    + "type IntervalLimitKey = keyof IntervalLimit;\n"
+    + "export function f(key: IntervalLimitKey) { return key.split(\"_\"); }",
+    "Js.split");
+  emits("type K = \"a\" | \"b\";\nexport function f(k: K) { return k.split(\"_\"); }",
+    ".toJsStr k", "Js.split");
+});
+
+test("a method on an index read asserts the value is present", () => {
+  // cal.com: `locationName[0].toUpperCase()` — `noUncheckedIndexedAccess` types
+  // the read `string | undefined`; compiled without index checks, a missing
+  // value stops the model (the same `Js.unwrap` as a nullable field read).
+  emits("export function f(locationName: string[]) { return locationName[0].toUpperCase(); }",
+    "Js.unwrap", "Js.toUpper");
+  emits("export function f(xs: string[][]) { return xs[0].includes(\"a\"); }",
+    "Js.unwrap", "Js.includes");
+});
+
+test("a string-literal union value converts to `Js.Str` for `includes` and `Set.has`", () => {
+  emits("type K = \"a\" | \"b\";\nexport function f(k: K) { return [\"a\", \"b\"].includes(k); }",
+    "Js.includes", ".toJsStr k");
+  emits("type K = \"a\" | \"b\";\nexport function f(k: K) { return new Set([\"a\", \"b\"]).has(k); }",
+    "Js.setHas", ".toJsStr k");
+});
+
+test("a method on any other union receiver is refused plainly", () => {
+  rejects("interface P { a: number }\nexport function f(xs: P[]) { return xs[0].toString(); }",
+    /a method call on a `P \| undefined` receiver is only supported/);
+});

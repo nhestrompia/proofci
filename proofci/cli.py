@@ -65,6 +65,10 @@ def main(argv=None):
                    help="toolchain image (default $PROOFCI_IMAGE or proofci-toolchain:dev)")
     l.add_argument("--scan", action="store_true",
                    help="only translate: which exported functions are supported, and why others aren't")
+    l.add_argument("--package", type=str, default=None,
+                   help="with --scan: package directory when there is no proofci.yaml")
+    l.add_argument("--json", action="store_true",
+                   help="print the JSON document (the default; kept for symmetry with `dev`/`gaps`)")
     l.add_argument("--fetch", action="store_true", help="install dependencies first (needs network)")
     g = sub.add_parser("gaps", help="aggregate proofci/gaps.jsonl logs from one or more repos into a ranked table")
     g.add_argument("files", nargs="*", type=Path,
@@ -79,7 +83,8 @@ def main(argv=None):
     if args.command == "local":
         from . import local
         try:
-            return local.run(args.repo, args.base, args.policy, args.image, args.scan, args.fetch)
+            return local.run(args.repo, args.base, args.policy, args.image, args.scan, args.fetch,
+                             package=args.package)
         except (check_mod.ConfigError, manifest.ManifestError, FileNotFoundError, ValueError) as error:
             print(f"proofci: {error}", file=sys.stderr)
             return 2

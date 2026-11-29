@@ -45,7 +45,7 @@ needs Python ≥ 3.11 and PyYAML); without installing, run
 
 ```sh
 proofci scan --repo <dir> [--package <subdir>] [--vendor <dir>] [--work-dir <dir>] [--json]
-proofci local --repo <dir> [--base <ref>] [--policy base|head] [--image <tag>] [--scan] [--fetch]
+proofci local --repo <dir> [--base <ref>] [--policy base|head] [--image <tag>] [--scan [--package <subdir>]] [--json] [--fetch]
 proofci dev  --repo <dir> --json
 proofci gaps [<gaps.jsonl> ...]
 ```
@@ -84,7 +84,10 @@ functions that don't use it.
 
 A file the translator crashes on (e.g. a TypeScript debug failure) is reported
 the same way with code `translator-crash`, and the rest of the package still
-scans.
+scans. If Node itself dies mid-scan (crash, OOM, timeout), the result is the
+last checkpoint: functions of files it never reached carry `"translated": false,
+"skipped": true`, `summary.skipped` counts them, and `files_skipped` lists those
+files.
 
 `code` is a stable, machine-readable name for the refusal, defined in
 `typescript/hints.mjs` (`type-<name>` for an unsupported built-in or well-known

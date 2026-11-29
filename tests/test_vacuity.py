@@ -419,5 +419,19 @@ class SuspectsTest(unittest.TestCase):
         self.assertEqual(check.mutation_suspects(outcomes, base, head), [outcomes[1]])
 
 
+class VacuityErrorTest(unittest.TestCase):
+    def test_generated_positions_are_dropped_but_the_reason_stays(self):
+        output = ("VacuitySingle.lean:65:0: error: maximum recursion depth has been reached\n"
+                  "PROOFCI_VACUITY ok\n"
+                  "VacuitySingle.lean:66:0: warning: unused variable `x`")
+        reason = lean._vacuity_error(output)
+        self.assertNotIn("VacuitySingle", reason)
+        self.assertNotIn(":65:0", reason)
+        self.assertIn("maximum recursion depth", reason)
+
+    def test_no_output_still_says_so(self):
+        self.assertEqual(lean._vacuity_error("PROOFCI_VACUITY ok\n"), "no output")
+
+
 if __name__ == "__main__":
     unittest.main()

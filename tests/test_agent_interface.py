@@ -75,6 +75,23 @@ class ScanTests(unittest.TestCase):
                     self.assertRaises(typescript.Unsupported):
                 typescript.probe(Path(tmp), ".", Path(tmp) / "w")
 
+    def test_probe_answers_with_the_last_checkpoint_when_node_dies(self):
+        # A ~4,000-file package can exceed Node's heap: the probe checkpoints
+        # after every batch, so the scan still answers with files it never
+        # reached marked skipped.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "w"
+            progress = work / "probe" / "progress.json"
+            progress.parent.mkdir(parents=True)
+            progress.write_text(json.dumps(self.OUTCOME))
+            done = sandbox.Result(1, "node crashed")
+            with mock.patch.object(typescript.sandbox, "run", return_value=done):
+                outcome = typescript.probe(Path(tmp), ".", work)
+        self.assertTrue(outcome["functions"][0]["translated"])
+        nope = outcome["functions"][1]
+        self.assertEqual((nope["reason"], nope["hint"]),
+                         ("src/a.ts:3: `any` is not supported yet", "write the real type"))
+
     def _manifest(self, root):
         (root / "proofci.yaml").write_text(
             "version: 1\nlanguage: typescript\ntargets:\n"
@@ -114,6 +131,13 @@ class ScanTests(unittest.TestCase):
             with mock.patch("proofci.dev.run", return_value=0) as run:
                 cli.main(["dev", "--repo", tmp, "--json"])
             self.assertTrue(run.call_args.args[5])
+
+    def test_local_scan_flags_pass_through(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("proofci.local.run", return_value=0) as run:
+                status = cli.main(["local", "--repo", tmp, "--scan", "--package", "pkg", "--json"])
+            self.assertEqual(status, 0)
+            self.assertEqual(run.call_args.kwargs["package"], "pkg")
 
     def test_forall_on_result_rejection_shows_the_accepted_shapes(self):
         o = check.Outcome("t", "g", "a.ts::f", "g", True, check.CONTRACT_STALE)
@@ -296,6 +320,13 @@ class LocalTests(unittest.TestCase):
         self.assertIn("scan", inner)
         self.assertNotIn("check", inner)
         self.assertFalse(any(c[0] == "git" for c, _ in self.calls))  # no base checkout needed
+
+    def test_scan_package_is_passed_inside(self):
+        status = local.run(self.repo, "HEAD", "base", "image:x", scan=True, package="packages/lib")
+        self.assertEqual(status, 0)
+        inner = next(c for c, _ in self.calls if "scan" in c)
+        at = inner.index("--package")
+        self.assertEqual(inner[at + 1], "packages/lib")
 
     def test_fetch_first(self):
         local.run(self.repo, "HEAD", "base", "image:x", fetch_deps=True)

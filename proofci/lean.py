@@ -142,7 +142,7 @@ class Workspace:
 
 
 def assemble(root: Path, extracted_file: Path, crate_module: str, contract_dir: Path, proofs_dir: Path):
-    root.mkdir(parents=True)
+    root.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(extracted_file, root / f"{crate_module}.lean")
     _copy_lean_tree(contract_dir, "Contract", root)
     _copy_lean_tree(proofs_dir, "Proofs", root, required=False)
@@ -162,7 +162,7 @@ def assemble(root: Path, extracted_file: Path, crate_module: str, contract_dir: 
         + _lib("Contract", root) + _lib("Proofs", root)
     )
     (root / "lake-manifest.json").write_text(json.dumps(_lake_manifest("proofci_check"), indent=1))
-    (root / ".lake").mkdir()
+    (root / ".lake").mkdir(exist_ok=True)
     return Workspace(root, crate_module)
 
 
@@ -430,10 +430,14 @@ def _vacuity_run(ws, cases, name="Vacuity", timeout=300):
 
 
 def _vacuity_error(output):
-    """A Lean failure trimmed to what the report can carry."""
+    """A Lean failure trimmed to what the report can carry. Generated-file
+    positions (`VacuitySingle.lean:65:0:`) are dropped: a reader needs the
+    reason, not where in generated code it was raised."""
     lines = [line for line in output.splitlines()
              if line.strip() and not line.startswith(VACUITY_MARKER)]
-    return " ".join(" ".join(lines).split())[:400] or "no output"
+    text = " ".join(" ".join(lines).split())
+    text = re.sub(r"\S+\.lean:\d+:\d+:\s*(?:error|warning|info):\s*", "", text)
+    return text[:400] or "no output"
 
 
 VACUITY_RETRY_BUDGET = 300   # total seconds the per-theorem retries may add

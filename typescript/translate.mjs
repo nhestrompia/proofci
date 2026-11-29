@@ -1452,6 +1452,36 @@ export class Scope {
   isString(node) { return (this.typeOf(node).flags & ts.TypeFlags.StringLike) !== 0; }
 
   isCollection(node) { return Boolean(this.t.collection(this.typeOf(node))); }
+
+  // The receiver of `r.m(...)`, deciding which family the method dispatches
+  // to. `T | undefined` receivers (an indexed read under
+  // `noUncheckedIndexedAccess`) assert the value is present — `Js.unwrap`, as
+  // in `property` and `convert`: a missing value stops the model. A named
+  // string-literal union is a Lean enumeration; its text is the generated
+  // `toJsStr`.
+  receiver(node, env, lines) {
+    let type = this.typeOf(node);
+    const optional = this.nullable(type);
+    if (optional) type = this.checker.getNonNullableType(type);
+    const stored = this.storedType(node);
+    const held = this.nullable(stored) ? this.checker.getNonNullableType(stored) : stored;
+    let kind, enumText;
+    if (held.isUnion() && held.types.every(part => part.flags & ts.TypeFlags.StringLike)) {
+      const lean = this.leanOf(held, node);
+      if (lean?.startsWith("_root_.")) { kind = "string"; enumText = lean; }
+      else if (lean === "Js.Str") kind = "string";
+    }
+    kind ??= this.checker.isArrayType(type) ? "array"
+      : this.t.collection(type) ? "collection"
+      : type.flags & ts.TypeFlags.StringLike ? "string" : undefined;
+    if (!kind) return undefined;
+    // Only once the family is known: emitting the receiver (and any unwrap)
+    // here and again on the generic path would duplicate its `let` bindings.
+    let value = this.expression(node, env, lines);
+    if (optional) value = this.bind(`Js.unwrap ${value}`, lines);
+    if (enumText) value = `(${enumText}.toJsStr ${value})`;
+    return { kind, type, value };
+  }
   dictItem(node) { return this.t.dictRecord(this.checker.getApparentType(this.typeOf(node))); }
   isDict(node) { return Boolean(this.dictItem(node)); }
 
@@ -2604,9 +2634,15 @@ export class Scope {
       if (lean !== "Js.Str") return this.wrapIf(target, `(.${name(node.text)} : ${lean})`, node);
     }
     const value = this.expression(node, env, lines);
-    const from = this.t.type(this.narrowedType(node, env), node);
+    const fromType = this.narrowedType(node, env);
+    const from = this.t.type(fromType, node);
     const to = this.t.type(target, node);
     if (from === to) return value;
+    // A string-literal union is a Lean enumeration; a `Js.Str` context reads
+    // its text through the generated `toJsStr` (`["day"].includes(v)`).
+    if (to === "Js.Str" && from.startsWith("_root_.") && this.t.shape(fromType)?.kind === "enum") {
+      return `(${from}.toJsStr ${value})`;
+    }
     if (to === `(Option ${from})`) return `(some ${value})`;
     // Compiled without index checks, the project assumes this value is present.
     if (from === `(Option ${to})`) return this.bind(`Js.unwrap ${value}`, lines);
@@ -3272,9 +3308,12 @@ export class Scope {
     }
     const builtin = this.builtin(callee, node, env, lines);
     if (builtin) return builtin;
-    if (ts.isPropertyAccessExpression(callee) && this.isArray(callee.expression)) return this.arrayMethod(callee, node, env, lines);
-    if (ts.isPropertyAccessExpression(callee) && this.isString(callee.expression)) return this.stringMethod(callee, node, env, lines);
-    if (ts.isPropertyAccessExpression(callee) && this.isCollection(callee.expression)) return this.collectionMethod(callee, node, env, lines);
+    if (ts.isPropertyAccessExpression(callee) && !callee.questionDotToken) {
+      const receiver = this.receiver(callee.expression, env, lines);
+      if (receiver?.kind === "array") return this.arrayMethod(callee, node, env, lines, receiver);
+      if (receiver?.kind === "string") return this.stringCall(receiver.value, callee.name.text, node, env, lines);
+      if (receiver?.kind === "collection") return this.collectionMethod(callee, node, env, lines, receiver);
+    }
     if (ts.isIdentifier(callee) && callee.text === "String" && !this.isLocal(callee) && node.arguments.length === 1) {
       return this.toText(node.arguments[0], env, lines);
     }
@@ -3295,6 +3334,12 @@ export class Scope {
     if (declaration && !ts.isFunctionDeclaration(declaration)) declaration = declaration.parent;
     declaration = this.t.resolve(declaration);
     if (!declaration) {
+      if (!awaited && ts.isPropertyAccessExpression(callee)) {
+        const receiver = this.typeOf(callee.expression);
+        if (receiver.isUnion() || this.nullable(receiver)) {
+          throw this.t.fail(node, `a method call on a \`${this.checker.typeToString(receiver)}\` receiver is only supported for strings, arrays, \`Map\`/\`Set\` and string-literal unions`);
+        }
+      }
       throw this.t.fail(node, awaited ? "this `await` is not on an `async` function of the package or an `effects` entry"
         : "this call isn't to a function the translator can see");
     }
@@ -3351,12 +3396,12 @@ export class Scope {
     return params.map(p => `(${p} := ${found.get(p)})`);
   }
 
-  arrayMethod(callee, node, env, lines) {
+  arrayMethod(callee, node, env, lines, receiver = undefined) {
     const method = callee.name.text;
     if (MUTATING.has(method)) throw this.t.fail(node, `\`${method}\` is only supported as its own statement, and its result can't be used yet`);
-    const list = this.expression(callee.expression, env, lines);
+    const list = receiver ? receiver.value : this.expression(callee.expression, env, lines);
     const args = node.arguments;
-    const item = this.checker.getTypeArguments(this.checker.getApparentType(this.typeOf(callee.expression)))[0];
+    const item = this.checker.getTypeArguments(this.checker.getApparentType(receiver ? receiver.type : this.typeOf(callee.expression)))[0];
     const comparable = () => {
       if (args.length !== 1) throw this.t.fail(node, `\`${method}\` with a start index is not supported yet`);
       if (this.t.mayBeObject(item)) throw this.t.fail(node, `\`${method}\` on objects compares identity, which is not supported${item.flags & ts.TypeFlags.TypeParameter ? "; a type parameter could be an object" : ""}`);
@@ -3578,11 +3623,11 @@ export class Scope {
     }
   }
 
-  collectionMethod(callee, node, env, lines) {
+  collectionMethod(callee, node, env, lines, receiver = undefined) {
     const method = callee.name.text;
     if (MUTATING.has(method)) throw this.t.fail(node, `\`${method}\` is only supported as its own statement, and its result can't be used yet`);
-    const value = this.expression(callee.expression, env, lines);
-    const { kind, args: types } = this.t.collection(this.typeOf(callee.expression));
+    const value = receiver ? receiver.value : this.expression(callee.expression, env, lines);
+    const { kind, args: types } = this.t.collection(receiver ? receiver.type : this.typeOf(callee.expression));
     const key = () => this.convert(node.arguments[0], types[0], env, lines);
     if (kind === "Map" && method === "get") return `(Js.dictGet ${value} ${key()})`;
     if (kind === "Map" && method === "has") return `(Js.dictHas ${value} ${key()})`;

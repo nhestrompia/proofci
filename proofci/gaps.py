@@ -43,7 +43,7 @@ REFUSAL_CODES = frozenset({
     "optional-chain", "in-place-mutation", "mixed-number-modes",
     "unassigned-on-path", "returns-nothing", "type-named",
     "rest-parameters", "module-level-mutable", "index-non-array",
-    "no-lean-spelling", "not-plain-field", "unknown-callee", "math-member",
+    "no-lean-spelling", "not-plain-field", "unknown-callee", "union-callee", "math-member",
     "record-literal", "translator-crash",
     # Documented kebab-case construct codes (docs/skills/proofci/constructs.json)
     "in", "typeof-expression",

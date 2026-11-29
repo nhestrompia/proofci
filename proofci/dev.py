@@ -107,6 +107,20 @@ def _export_view(repo: Path, manifest, ws_root: Path, module: str, say):
         pass
 
 
+def _fresh_dir(path: Path):
+    """Remove and recreate a work subdirectory. A directory a previous run
+    (e.g. a container as another uid, or `docker -w` creating it first) left
+    with files this user can't delete survives `rmtree(ignore_errors)`; rename
+    it aside instead of failing later on `mkdir` or a copied-over file."""
+    shutil.rmtree(path, ignore_errors=True)
+    if path.exists():
+        try:
+            path.rename(path.with_name(f"{path.name}.stale-{os.getpid()}"))
+        except OSError:
+            pass
+    path.mkdir(parents=True, exist_ok=True)
+
+
 def _run(repo: Path, work: Path, vendor=None, judge=False, show=False, as_json=False, out=print):
     repo = repo.resolve()
     manifest = load_manifest(repo)
@@ -137,8 +151,7 @@ def _run(repo: Path, work: Path, vendor=None, judge=False, show=False, as_json=F
     ws_root = work / "lean"
     if state.get("crate") != crate_key or not ws_root.exists():
         for name in ("translate", "lean"):
-            shutil.rmtree(work / name, ignore_errors=True)
-        (work / "translate").mkdir()
+            _fresh_dir(work / name)
         try:
             if manifest.language == "typescript":
                 ex = typescript.extract(repo, manifest.crate, work / "translate", functions, assumes=manifest.assumes, effects=manifest.effects,

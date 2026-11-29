@@ -34,8 +34,11 @@ proofci dev --repo <dir> --json      # errors may be truncated
 proofci dev --repo <dir> --show      # full Lean errors + the view
 
 # The real CI check, in the toolchain image. Runs on the host from anywhere
-# (it shells out to docker); scan/dev still need bwrap on the host.
-proofci local --repo <dir> --image proofci-toolchain:dev
+# (it shells out to docker); scan/dev still need bwrap on the host — without
+# it, run them inside the image ("In the image" below).
+# The JSON report goes to stdout (`--json` accepted, it is the default); the
+# readable summary stays on stderr. `--scan` runs scan inside the image.
+proofci local --repo <dir> [--image proofci-toolchain:dev] [--scan [--package <subdir>]] [--json] [--fetch]
 ```
 
 **First adoption**: when the base ref has no `proofci.yaml` at all, the run is
@@ -63,7 +66,8 @@ Gotchas from the pilots:
   fine; a `link:` pointing outside the repo is refused. Yarn 2+ (Berry) still
   can't be installed — produce a package-lock/pnpm-lock/Yarn 1 lockfile and
   vendor it.
-- Only `local` takes `--image`. `scan`/`dev` on the host need `bwrap`.
+- Only `local` takes `--image`. `scan`/`dev` on the host need `bwrap` — on a
+  host without it, run them inside the toolchain image ("In the image").
 - Manifest requires ≥1 guarantee per target — a target listed only to test
   translation must be dropped or given a guarantee.
 - Targets must be `export const`/named exports to be compared with Node
@@ -74,8 +78,14 @@ Gotchas from the pilots:
 ```sh
 OPTS="--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined"
 docker run --rm --network none $OPTS -v "$PWD:/repo" -v proofci-dev:/tmp/proofci-dev \
-  -w /tmp/proofci-dev/lean -e PYTHONPATH=/opt/proofci --entrypoint python3 proofci-toolchain:dev \
+  -w /tmp/proofci-dev -e PYTHONPATH=/opt/proofci --entrypoint python3 proofci-toolchain:dev \
   -m proofci dev --repo /repo --show
+
+# `scan` inside the image too — a `-w` inside dev's work tree must be its root,
+# or the tool lands on a directory a later `dev` treats as stale.
+docker run --rm --network none $OPTS -v "$PWD:/repo" \
+  -w /repo -e PYTHONPATH=/opt/proofci --entrypoint python3 proofci-toolchain:dev \
+  -m proofci scan --repo /repo --json
 ```
 
 `dev` on the host fails cryptically (`/opt/aeneas/...` missing) — that's
