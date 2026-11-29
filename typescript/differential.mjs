@@ -669,10 +669,10 @@ function emptied(type, value, random) {
 }
 
 // Keys the runtime probes on any value it meets: `await` and Promise reads `then`,
-// JSON.stringify reads `toJSON`, coercion reads `valueOf`/`toString`, Node's inspect `inspect`.
+// JSON.stringify reads `toJSON`, coercion reads `valueOf`/`toString`.
 // A stand-in must not fabricate a call for one: a `then` that never settles hangs the run, and a
 // `toJSON` that answers undefined erases a receiver's identity in the trace.
-const PROBED = new Set(["then", "toJSON", "valueOf", "toString", "inspect"]);
+const PROBED = new Set(["then", "toJSON", "valueOf", "toString"]);
 
 // Runs an async function in Node against stand-ins for its outside calls. Each call is answered
 // from a random script (a value of the declared type, or a rejection), after a random number of
