@@ -75,12 +75,13 @@ class Report:
     disagreements: list = field(default_factory=list)  # TypeScript only: inputs where Node and the Lean view differ
     downgrades: list = field(default_factory=list)  # TypeScript only: proved on the base branch, not proved now
     stale_accepts: list = field(default_factory=list)  # `accept_downgrades` entries that are no downgrade here
+    stale_changes: list = field(default_factory=list)  # `accept_changes` entries carried over from the base — not honoured
     first_adoption: bool = False  # the base checkout has no proofci.yaml at all: the change introduces ProofCI
     escapes: list = field(default_factory=list)      # TypeScript only: verified guarantees a planted defect escaped
     behavior: list = field(default_factory=list)     # TypeScript only: functions behaving differently from the base
     strength_required: bool = False                  # from the policy's `require_strength`: escapes block
     general_required: bool = False                   # from the policy's `require_general`: example-scope guarantees block
-    doubles_required: bool = False                   # from the policy's `require_doubles`: integer-modelled guarantees block
+    fractional_required: bool = False                   # from the policy's `require_fractional`: integer-modelled guarantees block
 
     @property
     def passed(self):
@@ -92,7 +93,7 @@ class Report:
                 and all(b["accepted"] for b in self.behavior)
                 and (not self.escapes or not self.strength_required)
                 and not (self.general_required and any(o.scope == "example" for o in self.outcomes))
-                and not (self.doubles_required and any(o.inputs == "integers" for o in self.outcomes)))
+                and not (self.fractional_required and any(o.inputs == "integers" for o in self.outcomes)))
 
     def to_json(self):
         return {
@@ -110,12 +111,13 @@ class Report:
                                for status in (bridge.PROVED, bridge.TESTED, bridge.FAILED)},
             "downgrades": self.downgrades,
             "stale_accepts": self.stale_accepts,
+            "stale_changes": self.stale_changes,
             "first_adoption": self.first_adoption,
             "escapes": self.escapes,
             "behavior": self.behavior,
             "require_strength": self.strength_required,
             "require_general": self.general_required,
-            "require_doubles": self.doubles_required,
+            "require_fractional": self.fractional_required,
             "notes": self.notes,
             "timings_seconds": self.timings,
         }
@@ -221,8 +223,8 @@ def policy_changes(base_checkout, base, head_checkout, head):
         added = ", ".join(f"`{f}`" for f in sorted(set(new["accept_changes"]) - set(old["accept_changes"])))
         removed = ", ".join(f"`{f}`" for f in sorted(set(old["accept_changes"]) - set(new["accept_changes"])))
         changes.append(f"`accept_changes` changed (added: {added or 'none'}; removed: {removed or 'none'})")
-    if old["require_doubles"] != new["require_doubles"]:
-        changes.append(f"`require_doubles` changed from `{old['require_doubles']}` to `{new['require_doubles']}`")
+    if old["require_fractional"] != new["require_fractional"]:
+        changes.append(f"`require_fractional` changed from `{old['require_fractional']}` to `{new['require_fractional']}`")
     if _tree_digest(base_checkout, base.lean, "Contract") != _tree_digest(head_checkout, head.lean, "Contract"):
         changes.append(f"the contract `{head.contract}` changed")
     return changes
@@ -275,7 +277,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
         active, policy_checkout = base, base_checkout
     report.strength_required = getattr(active, "require_strength", False)
     report.general_required = getattr(active, "require_general", False)
-    report.doubles_required = getattr(active, "require_doubles", False)
+    report.fractional_required = getattr(active, "require_fractional", False)
 
     outcomes = {}
     for target, guarantee in active.guarantees():
@@ -420,20 +422,27 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                 _attach(report)
                 return report
 
-            # 2b. Refactor equivalence: a target that existed on the protected base must
-            # behave the same. Base and PR versions run in Node on the same generated
-            # inputs; every differing input is reported and needs `accept_changes`.
+            # 2b. Refactor equivalence: a function that existed on the protected base
+            # must behave the same — existence is checked on the base source, not the
+            # base manifest, so first adoption is covered too. Base and PR versions run
+            # in Node on the same generated inputs; every differing input is reported
+            # and needs `accept_changes`.
             t0 = time.monotonic()
-            if base.language == "typescript" and not report.first_adoption:
-                tracked = [f for f in functions if f in {t.function for t in base.targets}]
-                if tracked:
-                    report.behavior, eq_notes = typescript.equivalence(
-                        base_checkout, active.crate, base.crate, work, extraction, tracked,
-                        literals=_literals(report.outcomes))
-                    report.notes += eq_notes
-                    accepted_changes = set(active.accept_changes or ())
-                    for entry in report.behavior:
-                        entry["accepted"] = entry["function"] in accepted_changes
+            if report.language == "typescript":
+                report.behavior, eq_notes = typescript.equivalence(
+                    base_checkout, active.crate, base.crate or active.crate, work, extraction,
+                    functions, literals=_literals(report.outcomes))
+                report.notes += eq_notes
+                # An `accept_changes` entry marks the one change it was added for: only
+                # entries this pull request itself adds count, and only once that policy
+                # change is approved. An entry carried over from the base is stale — the
+                # change it marked already shipped — and is reported, not honoured.
+                added = set((head.accept_changes if head else ()) or ()) - set(base.accept_changes or ())
+                accepted_changes = added if policy == "head" else set()
+                report.stale_changes = sorted(set(base.accept_changes or ())
+                                              & set((head.accept_changes if head else ()) or ()))
+                for entry in report.behavior:
+                    entry["accepted"] = entry["function"] in accepted_changes
             report.timings["equivalence"] = round(time.monotonic() - t0, 1)
 
             for o in report.outcomes:

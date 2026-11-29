@@ -609,6 +609,18 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       };
       js = [...parsed.statements].filter((s, i) => keep[i] || exportNeeded(s)).map(s => s.getText(parsed)).join("\n");
       parsed = ts.createSourceFile("out.mjs", js, ts.ScriptTarget.ES2022, true);
+      // A wanted name the file does not export (a private helper the comparison
+      // needs) still has to be loadable: expose it.
+      const exposed = new Set();
+      for (const s of parsed.statements) {
+        if (ts.getModifiers?.(s)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword))
+          boundNames(s).forEach(n => exposed.add(n));
+        if (ts.isExportDeclaration(s) && s.exportClause)
+          s.exportClause.elements.forEach(el => exposed.add(el.name.text));
+        if (ts.isExportAssignment(s)) exposed.add("default");
+      }
+      const missing = wantedNames.filter(n => !exposed.has(n));
+      if (missing.length) js += `\nexport { ${missing.join(", ")} };\n`;
     }
     const path = join(out, module_(file));
     mkdirSync(dirname(path), { recursive: true });
@@ -879,6 +891,109 @@ const resolveIn = options => (spec, containing) => {
   return abs.includes("/node_modules/") || abs.endsWith(".d.ts") ? undefined : abs;
 };
 
+// The .ts sources under a directory, skipping what is not shipped package code.
+function sourceFiles(dir) {
+  const out = [];
+  const walk = d => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.name === "node_modules" || e.name === "dist" || e.name === "build" || e.name.startsWith(".")) continue;
+      const path = join(d, e.name);
+      if (e.isDirectory()) walk(path);
+      else if (/\.(ts|tsx|mts|cts)$/.test(e.name) && !e.name.endsWith(".d.ts")) out.push(path);
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+// Top-level constructs whose body references `name`: functions (isolatable) and
+// class members (not — a method needs its class, which the run cannot rebuild).
+function referencing(source, name) {
+  const hits = [];
+  const mentions = node => {
+    let hit = false;
+    const visit = n => {
+      if (hit) return;
+      if (ts.isIdentifier(n) && n.text === name && isReference(n)) hit = true;
+      else n.forEachChild(visit);
+    };
+    visit(node);
+    return hit;
+  };
+  const memberName = m => m.name?.getText(source);
+  for (const s of source.statements) {
+    if (ts.isFunctionDeclaration(s) && s.name && s.body && mentions(s.body))
+      hits.push({ name: s.name.text, kind: "function", node: s, text: s.getText(source) });
+    else if (ts.isVariableStatement(s)) {
+      for (const d of s.declarationList.declarations)
+        if (ts.isIdentifier(d.name) && d.initializer
+            && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer))
+            && mentions(d.initializer))
+          hits.push({ name: d.name.text, kind: "function", node: d.initializer, text: s.getText(source) });
+    } else if (ts.isClassDeclaration(s)) {
+      for (const m of s.members)
+        if ((ts.isMethodDeclaration(m) || ts.isPropertyDeclaration(m)) && mentions(m))
+          hits.push({ name: `${s.name?.text ?? "?"}#${memberName(m)}`, kind: "member", node: m, text: m.getText(source) });
+    }
+  }
+  return hits;
+}
+
+// The files under the package that call `name` and reach `file` for it — same-file
+// users and importers alike (the uncalled-target check's caller direction reversed).
+function callersOf(root, file, name, resolve) {
+  const realRoot = realpathSync(root);
+  const target = realpathSync(join(realRoot, file));
+  const found = [];
+  for (const abs of sourceFiles(realRoot)) {
+    const rel = relative(realRoot, abs);
+    const text = readFileSync(abs, "utf8");
+    if (!text.includes(name)) continue;
+    const source = ts.createSourceFile(rel, text, ts.ScriptTarget.ES2022, true);
+    const reaches = rel === file || source.statements.some(s =>
+      s.moduleSpecifier && resolve(s.moduleSpecifier.text, abs) === target);
+    if (reaches) for (const hit of referencing(source, name)) found.push({ file: rel, ...hit });
+  }
+  return found;
+}
+
+// The top-level declaration `name` has in `file` inside `root`, with its text —
+// the "did this exist, and did its body change" key for the base side.
+function baseDecl(root, file, name) {
+  const path = join(root, file);
+  if (!existsSync(path)) return undefined;
+  const source = ts.createSourceFile(file, readFileSync(path, "utf8"), ts.ScriptTarget.ES2022, true);
+  for (const s of source.statements) {
+    if (ts.isFunctionDeclaration(s) && s.name?.text === name) return { node: s, text: s.getText(source) };
+    if (ts.isVariableStatement(s))
+      for (const d of s.declarationList.declarations)
+        if (ts.isIdentifier(d.name) && d.name.text === name && d.initializer
+            && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer)))
+          return { node: s, text: s.getText(source) };
+    if (ts.isClassDeclaration(s))
+      for (const m of s.members)
+        if ((ts.isMethodDeclaration(m) || ts.isPropertyDeclaration(m))
+            && `${s.name?.text ?? "?"}#${m.name?.getText(source)}` === name)
+          return { node: m, text: m.getText(source) };
+  }
+  return undefined;
+}
+
+// A caller's signature is synthesized: scalar annotations map to the same input
+// kinds the translator's signatures use; anything else gets the generic numbers.
+function paramKinds(fn) {
+  return fn.parameters.map(p => {
+    const t = p.type?.getText() ?? "";
+    if (/\bnumber\b/.test(t)) return { kind: "number" };
+    if (/\bboolean\b/.test(t)) return { kind: "boolean" };
+    if (/\bbigint\b/.test(t)) return { kind: "bigint" };
+    if (/\bstring\b/.test(t)) return { kind: "string" };
+    return { kind: "generic" };
+  });
+}
+
+const isAsyncFn = node => (node.modifiers ?? []).some(m => m.kind === ts.SyntaxKind.AsyncKeyword);
+
 // The files a target's file reaches through its imports, and each file's specifier map.
 // `imports` may carry the translator's resolutions for the candidate side; specifiers it
 // could not resolve are filled here under the same rules. Base checkouts don't go through
@@ -940,9 +1055,14 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   const names = named.map(e => e.call.split("::").at(-1));
   const ambiguous = new Set(names.filter((n, i) => names.indexOf(n) !== i));
   const usable = named.filter(e => !ambiguous.has(e.call.split("::").at(-1)));
-  // Base side: which PR targets existed there, and which file declares each.
-  const results = {}, wanted = {};
+  // Base side: which PR targets existed there — on the base source, not the base
+  // manifest, so a first adoption compares too — and which file declares each.
+  const results = {}, wanted = {}, headNeeds = {}, compare = {};
+  const policyRepo = baseRepository ?? base;
+  const headResolve = resolveIn(sideOptions(policyRepo, base, repository ?? root, root));
+  const baseResolve = resolveIn(sideOptions(policyRepo, base, baseRepository ?? base, base));
   for (const [target, signature] of Object.entries(signatures)) {
+    (headNeeds[signature.file] ??= []).push(signature.name);
     const path = join(base, signature.file);
     const declared = existsSync(path)
       && ts.createSourceFile(signature.file, readFileSync(path, "utf8"), ts.ScriptTarget.ES2022, true)
@@ -950,19 +1070,39 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     if (!declared) { results[target] = { state: "new" }; continue; }
     (wanted[signature.file] ??= []).push(signature.name);
     results[target] = { state: "same" };
+    compare[target] = signature;
+  }
+  // A target the base never declared is new code — but an extraction may have moved an
+  // existing function's logic into it. Each base-declared function that now calls it and
+  // whose body changed is compared base-against-PR; one that cannot be isolated (a class
+  // member, say) is reported instead of silently skipped.
+  for (const [target, signature] of Object.entries(signatures)) {
+    if (results[target].state !== "new") continue;
+    for (const caller of callersOf(root, signature.file, signature.name, headResolve)) {
+      const key = `${caller.file}::${caller.name}`;
+      if (key in results) continue;
+      const before = baseDecl(base, caller.file, caller.name);
+      if (!before) continue;                                // the caller itself is new
+      if (caller.kind !== "function") {
+        results[key] = { state: "uncomparable", for: target,
+          reason: `${key} calls the new ${target}, but is a class member — only top-level functions can be isolated` };
+        continue;
+      }
+      if (before.text === caller.text) continue;            // its body did not move
+      results[key] = { state: "same", for: target };
+      compare[key] = { file: caller.file, name: caller.name,
+        params: paramKinds(caller.node), async: isAsyncFn(caller.node), exported: true };
+      (wanted[caller.file] ??= []).push(caller.name);
+      (headNeeds[caller.file] ??= []).push(caller.name);
+    }
   }
   if (!Object.keys(wanted).length) return { equivalence: results };
-  const policyRepo = baseRepository ?? base;
-  const walk = walkModules(base, Object.keys(wanted),
-    resolveIn(sideOptions(policyRepo, base, baseRepository ?? base, base)));
-  const headNeeds = {};
-  for (const signature of Object.values(signatures)) (headNeeds[signature.file] ??= []).push(signature.name);
+  const walk = walkModules(base, Object.keys(wanted), baseResolve);
   // The translator's import map stands where it resolved; specifiers it could not are
   // filled under the same rules, and the files they lead to join the emitted set.
   const headImports = {};
   for (const [file, map] of Object.entries(imports)) headImports[file] = { ...map };
-  const headWalk = walkModules(root, Object.keys(headNeeds),
-    resolveIn(sideOptions(policyRepo, base, repository ?? root, root)), headImports);
+  const headWalk = walkModules(root, Object.keys(headNeeds), headResolve, headImports);
   const headDir = join(out, "js"), baseDir = join(out, "js-base");
   const headReasons = compile(root, [...new Set([...files, ...headWalk.files])], headImports, headDir, usable, headNeeds);
   const baseReasons = compile(base, walk.files, walk.imports, baseDir, usable, wanted);
@@ -971,7 +1111,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   if (Object.keys(headEmitted).length === Object.keys(baseEmitted).length
     && Object.entries(headEmitted).every(([f, t]) => baseEmitted[f] === t)) return { equivalence: results };
   let seed = 1;
-  for (const [target, signature] of Object.entries(signatures)) {
+  for (const [target, signature] of Object.entries(compare)) {
     const entry = results[target];
     if (!entry || entry.state === "new") continue;
     if (!signature.exported) { results[target] = { state: "uncomparable", reason: `${target} is not exported` }; continue; }
@@ -1010,7 +1150,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       count += 1;
       if (differences.length < 5) differences.push(`${target}(${inputs.map(text_).join(", ")}) — base ${baseText}, pull request ${headText}`);
     }
-    results[target] = count ? { state: "differ", count, differences } : entry;
+    results[target] = count ? { state: "differ", count, differences, for: entry.for } : entry;
   }
   return { equivalence: results };
 }

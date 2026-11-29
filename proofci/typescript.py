@@ -1048,19 +1048,23 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     states = json.loads(node.output.splitlines()[-1])["equivalence"]
     notes = []
     compared = differ = 0
-    for t in signatures:
-        state = states.get(t, {"state": "new"})
+    # `states` also holds the callers of new targets (extraction through which a
+    # change moved): the keys to report, not `signatures`.
+    for t, state in states.items():
         if state["state"] == "new":
             continue
+        entry = {"function": t}
+        if state.get("for"):
+            entry["for"] = state["for"]
         if state["state"] == "same":
             compared += 1
             continue
         if state["state"] == "differ":
             compared += 1
             differ += 1
-            entries.append({"function": t, "compared": True, "count": state["count"],
-                            "differences": state["differences"]})
+            entry.update(compared=True, count=state["count"], differences=state["differences"])
+            entries.append(entry)
             continue
-        entries.append({"function": t, "compared": False, "reason": state["reason"]})
+        entries.append(entry | {"compared": False, "reason": state["reason"]})
     notes.append(f"behaviour compared with the base: {compared} functions, {differ} differ")
     return entries, notes

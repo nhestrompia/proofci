@@ -61,7 +61,7 @@ yourself first.)
 
 - Never weaken a contract, edit `proofci.yaml` policy (`targets`, `assumes`,
   `effects`, `require_bridge`, `require_strength`, `require_general`,
-  `require_doubles`, `accept_downgrades`, `accept_changes`) to make a check pass, or
+  `require_fractional`, `accept_downgrades`, `accept_changes`) to make a check pass, or
   remove a `/--` doc comment. Those changes are reported to a human approver.
 - Every contract theorem needs a `/-- ... -/` doc comment: the plain-English
   claim a reviewer reads.
@@ -73,10 +73,15 @@ yourself first.)
   function; a parallel copy it never calls is dead code ProofCI will flag.
   The extraction must keep behaviour **identical**: CI runs the base version
   and your version in Node on the same generated inputs and reports every
-  differing input. If the behaviour change is intended, mark it with
-  `accept_changes` in `proofci.yaml` — that is a policy change, shown in the
-  report, and blocks until a maintainer approves it. When the change is not
-  intended, fix the extraction instead.
+  differing input — and because a changed body is what moved, each function
+  that already existed on the base and now calls your extracted target is
+  compared too (one that can't be isolated, like a class method, is reported
+  as `could not be compared`, never skipped silently). If the behaviour
+  change is intended, mark it with `accept_changes` in `proofci.yaml` — that
+  is a policy change, shown in the report, and blocks until a maintainer
+  approves it. An entry marks only the change it was added for: once it is on
+  the base it is stale and never applies again, so list a function per change,
+  not permanently. When the change is not intended, fix the extraction instead.
 - If a proof only goes through by making the statement false or vacuous, stop —
   that's a real bug in the code. Report it.
 

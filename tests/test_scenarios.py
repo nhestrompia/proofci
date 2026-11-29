@@ -519,6 +519,8 @@ def function_problems(data, options):
             problems.append(f"downgrade {found[0]} != expected {wanted}")
     if "stale_accepts" in options and sorted(data.get("stale_accepts", [])) != sorted(options["stale_accepts"]):
         problems.append(f"stale accepts {data.get('stale_accepts')} != {options['stale_accepts']}")
+    if "stale_changes" in options and sorted(data.get("stale_changes", [])) != sorted(options["stale_changes"]):
+        problems.append(f"stale changes {data.get('stale_changes')} != {options['stale_changes']}")
     if "behavior" in options:
         got = data.get("behavior", [])
         if len(got) != len(options["behavior"]):
@@ -961,15 +963,63 @@ def ts_sum_change_marked(head):
         manifest.write("\naccept_changes:\n  - src/ledger.ts::sumAmounts\n")
 
 
-def ts_requires_doubles(base):
-    edit(base / "proofci.yaml", "version: 1\n", "version: 1\nrequire_doubles: true\n")
+def ts_change_marked_on_base(checkout):
+    with open(checkout / "proofci.yaml", "a") as manifest:
+        manifest.write("\naccept_changes:\n  - src/ledger.ts::sumAmounts\n")
 
 
-def ts_relaxes_doubles(head):
-    edit(head / "proofci.yaml", "version: 1\n", "version: 1\nrequire_doubles: false\n")
+def ts_sum_change_marked_stale(head):
+    # The mark shipped with an earlier change: carried over on the base it is
+    # stale — it does not approve a new difference, under either policy.
+    ts_sum_skips_an_item(head)
 
 
-ts_relaxes_doubles.also_base = ts_requires_doubles
+ts_sum_change_marked_stale.also_base = ts_change_marked_on_base
+
+
+def ts_requires_fractional(base):
+    edit(base / "proofci.yaml", "version: 1\n", "version: 1\nrequire_fractional: true\n")
+
+
+def ts_relaxes_fractional(head):
+    edit(head / "proofci.yaml", "version: 1\n", "version: 1\nrequire_fractional: false\n")
+
+
+ts_relaxes_fractional.also_base = ts_requires_fractional
+
+
+def ts_medusa_base(checkout):
+    # First adoption, the medusa shape: the check is inline in the caller, and the
+    # base has no manifest at all.
+    ts_drop_manifest(checkout)
+    with open(checkout / TS_LEDGER, "a") as ledger:
+        ledger.write("\nexport function overBudget(limit: number | null, used: number): boolean {\n"
+                     "  return !!(limit && used > limit);\n}\n")
+
+
+def ts_medusa_extraction(head):
+    # The check moves into a new target `isBudgetExceeded`, and `limit &&` becomes
+    # `limit !== null` — a limit of 0 goes from never exceeded to a hard cap.
+    (head / "src/budget.ts").write_text(
+        "export function isBudgetExceeded(limit: number | null, used: number): boolean {\n"
+        "  return limit !== null && used > limit;\n}\n")
+    edit(head / TS_LEDGER, "export interface Accounts",
+         'import { isBudgetExceeded } from "./budget";\n\nexport interface Accounts')
+    with open(head / TS_LEDGER, "a") as ledger:
+        ledger.write("\nexport function overBudget(limit: number | null, used: number): boolean {\n"
+                     "  return isBudgetExceeded(limit, used);\n}\n")
+    manifest = head / "proofci.yaml"
+    manifest.write_text(manifest.read_text().replace(
+        "targets:", "targets:\n  - id: budget\n    function: src/budget.ts::isBudgetExceeded\n"
+        "    guarantees:\n      - id: detects\n        theorem: budget_detects", 1))
+    with open(head / "proofci/Contract.lean", "a") as contract:
+        contract.write("\n/-- With a limit present, exceeding it means the use passed it. -/\n"
+                       "theorem budget_detects (limit : Option Js.Num) (l used : Js.Num)\n"
+                       "    (h : limit = some l) (hl : l.val < used.val) :\n"
+                       "    isBudgetExceeded limit used ⦃ r => r = true ⦄ := by sorry\n")
+
+
+ts_medusa_extraction.also_base = ts_medusa_base
 
 
 def ts_mutates_callers_array(head):
@@ -1402,14 +1452,31 @@ SCENARIOS.update({
     "ts-behaviour-marked-approved": (ts_sum_change_marked, {**ts_results(), TS_SUM: U}, 1, {
         "policy": "head",
         "behavior": [{"function": BR_SUM, "compared": True, "accepted": True}]}),
+    # A mark carried over from the base is stale: it approved the change it was added
+    # for, not a new one — the difference is reported and unaccepted under either policy.
+    "ts-behaviour-marked-stale": (ts_sum_change_marked_stale, {**ts_results(), TS_SUM: U}, 1, {
+        "behavior": [{"function": BR_SUM, "compared": True, "accepted": False}],
+        "stale_changes": [BR_SUM]}),
+    "ts-behaviour-marked-stale-approved": (ts_sum_change_marked_stale, {**ts_results(), TS_SUM: U}, 1, {
+        "policy": "head",
+        "behavior": [{"function": BR_SUM, "compared": True, "accepted": False}],
+        "stale_changes": [BR_SUM]}),
+    # The medusa shape on a first adoption: an extracted `isBudgetExceeded`-style
+    # core where `limit && x > limit` became `limit !== null && x > limit`. The
+    # pre-existing caller is compared base-against-PR; the difference at limit = 0
+    # is reported even though the new target itself is uncomparable (it is new).
+    "ts-medusa-extraction": (ts_medusa_extraction, {**ts_results(), "budget/detects": U}, 1, {
+        "policy_changes": ["first adoption"],
+        "behavior": [{"function": TS_LEDGER + "::overBudget", "compared": True,
+                      "accepted": False, "for": "src/budget.ts::isBudgetExceeded"}]}),
     # Every guarantee on the ts-bank example is modelled on integer inputs only
-    # (`Js.Num`), so under `require_doubles` on the base the run blocks.
-    "ts-require-doubles-blocks": (ts_requires_doubles, ts_results(), 1, {
+    # (`Js.Num`), so under `require_fractional` on the base the run blocks.
+    "ts-require-fractional-blocks": (ts_requires_fractional, ts_results(), 1, {
         "inputs": dict.fromkeys(TS_GUARANTEES, "integers"),
-        "policy_changes": ["`require_doubles` changed"]}),
-    # A pull request can't relax `require_doubles` for itself.
-    "ts-require-doubles-relaxed": (ts_relaxes_doubles, ts_results(), 1, {
-        "policy_changes": ["`require_doubles` changed"]}),
+        "policy_changes": ["`require_fractional` changed"]}),
+    # A pull request can't relax `require_fractional` for itself.
+    "ts-require-fractional-relaxed": (ts_relaxes_fractional, ts_results(), 1, {
+        "policy_changes": ["`require_fractional` changed"]}),
     "ts-mutates-callers-array": (ts_mutates_callers_array, {**ts_results(), TS_CONSERVES: X, TS_OVERDRAFT: X}, 1),
     "ts-alias-hides-a-write": (ts_alias_hides_a_write, {**ts_results(), TS_CONSERVES: X, TS_OVERDRAFT: X}, 1),
     "ts-contract-weakened": (ts_contract_weakened, ts_results(), 1),

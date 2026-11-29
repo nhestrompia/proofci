@@ -63,18 +63,21 @@ def _downgrades(report):
 
 
 def _behavior(report):
-    """Targets whose behaviour differs from the protected base, or could not be compared."""
+    """Functions whose behaviour differs from the protected base, or could not be compared."""
     entries = report.get("behavior") or []
     if not entries:
         return []
     lines = ["", "### Behaviour changes against the base", "",
-             "Every target that already existed on the protected base was run in Node, base version "
-             "against the pull request's, on the same generated inputs.", "",
+             "Every target that already existed on the protected base — and each pre-existing "
+             "function that now calls a new target — was run in Node, base version against the "
+             "pull request's, on the same generated inputs.", "",
              "| | Function | Result | Accepted |",
              "|---|---|---|---|"]
     for b in entries:
         what = (f"{b['count']} input{'s' if b['count'] != 1 else ''} differ"
                 if b.get("compared") else "could not be compared")
+        if b.get("for"):
+            what += f" — calls the new `{b['for']}`"
         lines.append(f"| {'✅' if b['accepted'] else '⛔'} | `{b['function']}` | {what} | "
                      f"{'yes' if b['accepted'] else 'no'} |")
     for b in entries:
@@ -87,8 +90,10 @@ def _behavior(report):
             lines += ["", f"`{b['function']}` could not be compared: {b['reason']}"]
     if any(not b["accepted"] for b in entries):
         lines += ["", "A maintainer marks an intended change by listing the function under `accept_changes` in "
-                  "`proofci.yaml`; that is a policy change and is approved the same way. The pull request's "
-                  "own `accept_changes` does not count until the policy change is approved."]
+                  "`proofci.yaml`; that is a policy change and is approved the same way. An entry marks the "
+                  "one change it was added for: the pull request's own `accept_changes` does not count until "
+                  "the policy change is approved, and an entry carried over from the base is stale — it is "
+                  "reported but never applies."]
     return lines
 
 
@@ -166,12 +171,16 @@ def _verdict(report):
         if integers:
             plural = len(integers) > 1
             verdict += (f" {len(integers)} guarantee{'s' if plural else ''} cover integer inputs "
-                        "only: see the inputs labels — set `require_doubles` in `proofci.yaml` "
+                        "only: see the inputs labels — set `require_fractional` in `proofci.yaml` "
                         "to block on this.")
         stale = report.get("stale_accepts") or []
         if stale:
             verdict += (" `accept_downgrades` lists " + ", ".join(f"`{f}`" for f in stale)
                         + ", not a downgrade here — a stale entry a maintainer may remove.")
+        stale_changes = report.get("stale_changes") or []
+        if stale_changes:
+            verdict += (" `accept_changes` lists " + ", ".join(f"`{f}`" for f in stale_changes)
+                        + " — carried over from the base, so it does not apply to this pull request.")
         return verdict
     reasons = []
     if report["policy_changes"] and report["policy_source"] != "head":
@@ -222,17 +231,21 @@ def _verdict(report):
     if uncomparable:
         reasons.append("the behaviour comparison could not run for "
                        + " and ".join(f"`{f}`" for f in uncomparable))
-    if report.get("require_doubles"):
+    if report.get("require_fractional"):
         integers = [g for g in report["guarantees"] if g.get("inputs") == "integers"]
         if integers:
             plural = len(integers) > 1
             reasons.append(f"{len(integers)} guarantee{'s' if plural else ''} cover integer inputs "
-                           "only — `require_doubles` is set")
+                           "only — `require_fractional` is set")
     verdict = "**Result: blocked** — " + "; ".join(reasons) + "."
     stale = report.get("stale_accepts") or []
     if stale:
         verdict += (" `accept_downgrades` lists " + ", ".join(f"`{f}`" for f in stale)
                     + ", not a downgrade here — a stale entry a maintainer may remove.")
+    stale_changes = report.get("stale_changes") or []
+    if stale_changes:
+        verdict += (" `accept_changes` lists " + ", ".join(f"`{f}`" for f in stale_changes)
+                    + " — carried over from the base, so it does not apply to this pull request.")
     return verdict
 
 

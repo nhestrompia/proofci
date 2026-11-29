@@ -103,13 +103,15 @@ class Manifest:
     # It is policy: a pull request can't relax it for itself.
     require_general: bool = False
     # TypeScript only. Functions whose change of behaviour against the protected base is
-    # intended. Listing one here is a policy change, so a pull request can only make use
-    # of it after the change itself is approved (see check.py).
+    # intended. An entry marks the one change it was added for: it counts only when the
+    # pull request itself adds it and that policy change is approved — an entry carried
+    # over from the base is stale and never applies (see check.py). Callers reported by
+    # the equivalence check can be named too, not only targets.
     accept_changes: tuple = ()
     # TypeScript only. A guarantee modelled on integer inputs only (the `Js.Num` number
     # model) is normally labelled; true makes it block the pull request. It is policy:
     # a pull request can't relax it for itself.
-    require_doubles: bool = False
+    require_fractional: bool = False
 
     def bridge_required(self, function):
         return self.require_bridge is True or (isinstance(self.require_bridge, tuple) and function in self.require_bridge)
@@ -145,7 +147,7 @@ class Manifest:
             "require_strength": self.require_strength,
             "require_general": self.require_general,
             "accept_changes": list(self.accept_changes),
-            "require_doubles": self.require_doubles,
+            "require_fractional": self.require_fractional,
         }
 
 
@@ -277,11 +279,11 @@ def _require_general(value, language):
     return value
 
 
-def _require_doubles(value, language):
+def _require_fractional(value, language):
     if not isinstance(value, bool):
-        raise ManifestError("require_doubles must be true or false")
+        raise ManifestError("require_fractional must be true or false")
     if value and language != "typescript":
-        raise ManifestError("require_doubles is only available for TypeScript")
+        raise ManifestError("require_fractional is only available for TypeScript")
     return value
 
 
@@ -298,12 +300,14 @@ def _accept_downgrades(value, language, functions):
 
 def _accept_changes(value, language, functions):
     if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
-        raise ManifestError("accept_changes must be a list of target functions")
+        raise ManifestError("accept_changes must be a list of function paths")
     if value and language != "typescript":
         raise ManifestError("accept_changes is only available for TypeScript")
-    unknown = sorted(set(value) - set(functions))
-    if unknown:
-        raise ManifestError(f"accept_changes names {unknown[0]!r}, which is not the function of any target")
+    # The behaviour report can name a caller that is not a target, so entries are only
+    # required to look like `file.ts::name` — the policy diff shows them for review.
+    bad = [x for x in value if not TS_PATH.match(x)]
+    if bad:
+        raise ManifestError(f"accept_changes names {bad[0]!r}, which is not a path like src/file.ts::name")
     return tuple(sorted(set(value)))
 
 
@@ -316,7 +320,7 @@ def parse(data: bytes) -> Manifest:
         raise ManifestError(f"manifest is not valid YAML: {error}") from None
     _keys(raw, ("version", "language", "crate", "package", "lean", "targets", "policy", "assumes", "effects",
                 "require_bridge", "accept_downgrades", "require_strength", "require_general", "accept_changes",
-                "require_doubles"),
+                "require_fractional"),
                 ("version", "targets"), "manifest")
     if raw["version"] != 1:
         raise ManifestError("only manifest version 1 is supported")
@@ -384,4 +388,4 @@ def parse(data: bytes) -> Manifest:
                     _require_strength(raw.get("require_strength", False), language),
                     _require_general(raw.get("require_general", False), language),
                     _accept_changes(raw.get("accept_changes", []), language, functions),
-                    _require_doubles(raw.get("require_doubles", False), language))
+                    _require_fractional(raw.get("require_fractional", False), language))
