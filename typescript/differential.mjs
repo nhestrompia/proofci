@@ -303,22 +303,29 @@ function localBindings(root) {
     else if (ts.isBindingElement(pattern)) bind(pattern.name);
     else if (ts.isObjectBindingPattern(pattern) || ts.isArrayBindingPattern(pattern)) pattern.elements.forEach(el => bind(el.name ?? el));
   };
-  // Only the scope's own declarations hide a module-level name: a `const` in a
-  // nested block or inner function never reaches outside it, so a use there is
-  // local but a use anywhere else in the scope still reads the module-level one.
-  const walk = (node, inRoot) => {
-    if (!inRoot) return;
-    if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name) bound.add(node.name.text);
-    if ((ts.isClassDeclaration(node) || ts.isClassExpression(node)) && node.name) bound.add(node.name.text);
-    if (ts.isVariableDeclaration(node)) bind(node.name);
-    if (ts.isParameter(node)) bind(node.name);
-    if (ts.isCatchClause(node) && node.variableDeclaration) bind(node.variableDeclaration.name);
-    if (ts.isBindingElement(node)) bind(node.name);
+  if ((ts.isFunctionDeclaration(root) || ts.isFunctionExpression(root)) && root.name) bound.add(root.name.text);
+  // `var` is the one declaration whose scope is the enclosing function, however
+  // deep its block: a declaration list is `var` unless flagged `let`/`const`.
+  const isVar = declaration =>
+    ts.isVariableDeclarationList(declaration.parent) && !(declaration.parent.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const));
+  const walk = (node, sameBlock) => {
+    if (node !== root && ts.isFunctionLike(node)) {
+      // A function declared directly in this scope binds its name here; in a
+      // nested block it is confined there. Its body never hoists outward.
+      if (sameBlock && ts.isFunctionDeclaration(node) && node.name) bound.add(node.name.text);
+      return;
+    }
+    if (ts.isClassDeclaration(node) && node !== root && node.name && sameBlock) bound.add(node.name.text);
+    if (ts.isVariableDeclaration(node) && (sameBlock || isVar(node))) bind(node.name);
+    if (sameBlock && ts.isParameter(node)) bind(node.name);
+    if (sameBlock && ts.isCatchClause(node) && node.variableDeclaration) bind(node.variableDeclaration.name);
+    if (sameBlock && ts.isBindingElement(node)) bind(node.name);
     ts.forEachChild(node, child => {
       // A function or catch body block is that scope itself; any other scoped
-      // construct inside starts a nested scope whose bindings stay within.
+      // construct confines its `let`/`const`/class/function bindings — only its
+      // `var` declarations, collected above, reach the enclosing scope.
       const bodyBlock = ts.isBlock(child) && (ts.isFunctionLike(node) || ts.isCatchClause(node));
-      walk(child, !SCOPED(child) || bodyBlock);
+      walk(child, sameBlock && (!SCOPED(child) || bodyBlock));
     });
   };
   walk(root, true);

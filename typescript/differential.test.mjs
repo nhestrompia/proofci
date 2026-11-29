@@ -732,3 +732,32 @@ export function t(x: number): number { return ns.twice(x); }
   const { t } = await import(join(dir, "out/a.mjs"));
   assert.equal(t(3), 6);
 });
+
+test("a function declaration inside an initializer block is not a module need", async () => {
+  const dir = project({
+    "a.ts": `export function t(x: number): number { return x + base; }
+{
+  function helper(): number { return 41; }
+  globalThis.__proofci_scratch = helper();
+}
+const base: number = 1;
+` });
+  const reasons = compile(dir, ["a.ts"], {}, join(dir, "out"), [], { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(1), 2);
+});
+
+test("a var read after its declaring block is not a module need", async () => {
+  const dir = project({
+    "a.ts": `export function t(x: number): number { return x + read(); }
+function read(): number {
+  if (Math.random() >= 0) { var y = 1; }
+  return y;
+}
+` });
+  const reasons = compile(dir, ["a.ts"], {}, join(dir, "out"), [], { "a.ts": ["t"] });
+  assert.deepEqual(reasons, {});
+  const { t } = await import(join(dir, "out/a.mjs"));
+  assert.equal(t(1), 2);
+});
