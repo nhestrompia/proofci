@@ -102,6 +102,26 @@ test("a null test on the wrong nullish value is rejected, not treated as null", 
   rejects("export function f(a: number | undefined) { if (a === null) return 0; return 1; }", /always false|TypeScript error/);
 });
 
+test("a null check narrows inside `&&`, `||` and ternary conditions", () => {
+  emits("export function f(value: number, min?: number) { return (min !== undefined && value < min) ? min : value; }", "match min with", "| some min_1 =>");
+  emits("export function f(a: number | null, b: number | null): number { return a != null && b != null ? a + b : 0; }", "| some a_1 =>", "| some b_1 =>");
+  emits("export function f(value: number, min?: number) { if (!(min === undefined || value >= min)) { return min; } return value; }", "match min with");
+  emits("export function f(value: number, min?: number) { const c = (min === undefined || value >= min) ? value : min; return c; }", "match min with");
+});
+
+test("`as` and `satisfies` are accepted where the value converts, refused otherwise", () => {
+  emits("export function f(idx: number) { return (idx !== -1 ? idx : 0) as 0 | 1 | 2 | 3 | 4 | 5 | 6; }", "def a.f");
+  emits("export function f(x?: number) { return (x as number) + 1; }", "Js.unwrap");
+  emits("export function f(a: number) { return a satisfies number; }", "def a.f");
+  rejects("export function f(o: { x: number }) { return (o as { x: number, y: number }).y; }", /used as/);
+});
+
+test("assignment to an outer variable inside `every`/`some` names the callback", () => {
+  rejects("export function f(xs: number[]) { let bad = false; xs.every(x => { bad = x < 0; return true; }); return bad; }", /inside an `every` callback/);
+  rejects("export function f(xs: number[]) { let bad = false; xs.some(x => { bad = true; return false; }); return bad; }", /inside an `some` callback/);
+  rejects("export function f(xs: number[]) { let bad = false; const g = () => { bad = true; }; xs.every(g); return bad; }", /nested function/);
+});
+
 test("types the model can't represent exactly are rejected", () => {
   const cases = [
     ["export function f(a: symbol) { return 1; }", /type `symbol`/],
@@ -250,7 +270,9 @@ test("catch runs for throws, and can't see what it can't model", () => {
 
 test("only what can be modelled can be thrown", () => {
   rejects("export function f(a: number) { throw a; }", /throw new/);
-  rejects("function g() { return 1; } export function f(a: number) { throw new Error(String(g())); }", /throw new/);
+  rejects("export function f(a: number) { throw \"bad\"; }", /throw new/);
+  emits("function g() { return 1; } export function f(a: number) { throw new Error(String(g())); }", "panic");
+  emits("export function f(size: number) { if (size <= 0) { throw new RangeError(`Invalid size: ${size.toString()}`); } return size; }", "panic");
 });
 
 test("writes that could reach shared state are rejected", () => {
@@ -472,7 +494,8 @@ test("equality on optional values", () => {
   rejects("export function f(a: string | null, b?: string) { return a === b; }", /only supported/);
   rejects("export function f(a: string | null | undefined, b: string | null | undefined) { return a === b; }", /only supported/);
   emits(`type M = "a" | "b"; export function f(a: M, b: M) { return a === b; }`, "a = b");
-  rejects("export function f(a: 'x' | 'y', b: number) { return (a as string) === String(b); }", /assertion|supported/);
+  emits("export function f(a: 'x' | 'y', b: number) { return (a as string) === String(b); }", "a = (Js.numStr b)");
+  rejects("export function f(a: string | null, b: number) { return (a as number | null) === b; }", /used as|supported/);
 });
 
 test("switch handles grouped cases, default and a final break", () => {

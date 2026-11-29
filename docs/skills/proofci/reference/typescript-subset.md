@@ -18,8 +18,12 @@ Design around them when a guarantee must reach `verified`.
   `Record<string, V>` as a dynamic-key record (`r[k]`, `k in r`, `Object.keys`).
   ⚠ bridge: record parameters often STUCK — pass the plain fields instead.
 - `if`/early return, `switch`, `for`, `for...of`, `while`, `break`, `continue`,
-  `throw`, `try`/`catch`.
-- `??`, `?.`, `||`, `&&`; `===`/`!==` null/undefined narrowing.
+  `throw`, `try`/`catch`. `throw new SomeError(...)` accepts any message — a
+  template or method call included — since the thrown value isn't modelled.
+- `??`, `?.`, `||`, `&&`; `===`/`!==`/`==`/`!=` null/undefined narrowing,
+  including a check and its narrowed use in one `&&`/`||`/ternary condition
+  (`min !== undefined && v < min`, `a != null && b != null ? a + b : 0`,
+  `!(min === undefined || v >= min)`).
   ⚠ bridge: `?.` chains and optional fields often STUCK — prefer `=== null`
   narrowing with named reads.
 - Arrays: `length`, `[i]`, `push` (on a fresh copy), `map`, `filter`, `reduce`,
@@ -34,6 +38,10 @@ Design around them when a guarantee must reach `verified`.
   value only one name can see (a fresh `[...xs]` or `{ ...o }` copy).
 - Module-level function calls, self-recursion, inline callbacks that call named
   functions (`xs.map(x => g(x))`).
+- `e as T` / `e satisfies T` exactly where an implicit conversion to `T` works:
+  a literal union (`x as 0 | 1 | 2`), a compatible widening (`'x' | 'y'` →
+  `string`), or a nullable value asserted present (`x as number` on
+  `number | undefined`, checked like `x!`).
 - `async`/`await` in a narrow form (listed `effects`, sequential awaits only —
   no `Promise.all`, loops/`finally` downgrade the bridge to `tested`).
 
@@ -46,7 +54,8 @@ named class/interface; `other` means the reason text carries the detail.
 | Code | Refused | Rewrite |
 |---|---|---|
 | `typeof-expression` | `typeof x === "string"` guard | Test for `null`/`undefined` (`x == null`); the declared type already says it. |
-| `null-check` | `a != null && b != null` one-condition check | Separate nested tests: `if (a === null) return …; if (b === null) return …` |
+| `null-check` | A null check remembered in a variable (`const ok = x !== undefined && …`) | Test `x` where it's used — the narrowing doesn't survive the alias. |
+| `unsupported-*` | Assignment to an outer variable inside `every`/`some`/`map` callbacks | `const bad = !xs.every(x => …)`, a `for...of` loop, `forEach`, or `reduce` to carry the running value. |
 | `type-any`, `type-unknown` | `any`, `unknown` | Write the real type (or `narrowed` on an `effects` entry). |
 | `type-date` | `Date` param/field | Split at the boundary: pass the `string`/`number` the pure core needs; `.toISOString()` in a thin wrapper. |
 | `module-level-mutable` | `enum` / Prisma enum import (`Type as ActivityType`) | String-literal union `type T = "a" \| "b"`, compare strings. |

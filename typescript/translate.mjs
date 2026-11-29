@@ -1421,11 +1421,11 @@ export class Scope {
       if (ts.isIdentifier(node)) this.names.add(node.text);
       const write = writeTarget(node);
       if (write && !this.isBuiltinReceiver(node, write)) this.noteWrite(write, nested, ts.isCallExpression(node));
-      ts.forEachChild(node, child => walk(child, nested || (ts.isFunctionLike(node) && node !== fn && !this.isForEachBody(node))));
+      ts.forEachChild(node, child => walk(child, nested ?? (ts.isFunctionLike(node) && node !== fn && !this.isForEachBody(node) ? node : null)));
     };
     this.owned = new Set();
     this.evolving = new Map(); // `let x;` variables and their types
-    walk(fn, false);
+    walk(fn, null);
     this.checkOwnership();
   }
 
@@ -1527,7 +1527,14 @@ export class Scope {
   noteWrite(target, nested, method) {
     target = unwrap(target);
     const root = rootOf(target);
-    if (nested) throw this.t.fail(target, "assignment inside a nested function is not supported yet");
+    if (nested) {
+      const call = nested.parent;
+      const callback = ts.isCallExpression(call) && ts.isPropertyAccessExpression(unwrap(call.expression)) ? unwrap(call.expression).name.text : undefined;
+      if (callback === "every" || callback === "some") {
+        throw this.t.fail(target, `assignment inside an \`${callback}\` callback is not supported yet`);
+      }
+      throw this.t.fail(target, "assignment inside a nested function is not supported yet");
+    }
     if (!ts.isIdentifier(root)) throw this.t.fail(target, "this write is not supported yet");
     const symbol = this.symbol(root);
     const declaration = symbol?.valueDeclaration;
@@ -1846,13 +1853,11 @@ export class Scope {
   throwing(statement, env) {
     if (this.async) return this.rejecting(statement, env);
     const thrown = unwrap(statement.expression);
-    let simple = ts.isNewExpression(thrown);
-    const walk = node => {
-      if (ts.isCallExpression(node) || (node !== thrown && ts.isNewExpression(node))) simple = false;
-      ts.forEachChild(node, walk);
-    };
-    walk(thrown);
-    if (!simple) throw this.t.fail(statement, "only `throw new SomeError(...)` is supported for now");
+    // The thrown value isn't part of the model — a throw is `.panic` whatever
+    // it carries. What the `new` expression's arguments compute doesn't have to
+    // be translated: a call or a template there still ends in one thrown
+    // exception, and any failure inside it is an exception in JavaScript too.
+    if (!ts.isNewExpression(thrown)) throw this.t.fail(statement, "only `throw new SomeError(...)` is supported for now");
     return ["Result.fail .panic"];
   }
 
@@ -2064,6 +2069,12 @@ export class Scope {
     return false;
   }
 
+  // A test that narrows, as a function producing the branch lines: a single
+  // null check, or a `&&`/`||`/`!` combination that splits into nested tests.
+  testNarrowing(test, env) {
+    return this.splits(test) ? arm => this.splitTest(test, env, arm) : this.narrowing(test, env);
+  }
+
   // A test whose left side narrows, such as `x !== null && x.y > 0`, is two
   // nested tests, so that the right side and the branch see the narrowed value.
   splitTest(test, env, arm) {
@@ -2094,9 +2105,7 @@ export class Scope {
     const whenFalse = statement.elseStatement;
     const trueExits = this.exits(whenTrue);
     const falseExits = whenFalse ? this.exits(whenFalse) : false;
-    const narrowed = this.splits(statement.expression)
-      ? arm => this.splitTest(statement.expression, env, arm)
-      : this.narrowing(statement.expression, env);
+    const narrowed = this.testNarrowing(statement.expression, env);
 
     // Neither branch leaves, so both can join the code that follows.
     if (!trueExits && !falseExits && rest.length && !this.jumps(whenTrue) && !this.jumps(whenFalse)) {
@@ -2365,7 +2374,7 @@ export class Scope {
   narrowing(test, env) {
     test = unwrap(test);
     if (ts.isPrefixUnaryExpression(test) && test.operator === ts.SyntaxKind.ExclamationToken) {
-      const inner = this.narrowing(test.operand, env);
+      const inner = this.testNarrowing(test.operand, env);
       return inner && (arm => inner((onPath, branchEnv) => arm(!onPath, branchEnv)));
     }
     // `if (x)` on a nullable object: objects are always truthy.
@@ -2776,7 +2785,12 @@ export class Scope {
       if (ts.isAsExpression(node) && ts.isConstTypeReference(node.type)) return this.expression(node.expression, env, lines);
       const caught = ts.isAsExpression(node) && this.caughtVariable(node);
       if (caught && env.get(this.symbol(caught))?.exn) return env.get(this.symbol(caught)).lean;
-      throw this.t.fail(node, "type assertions are not supported yet");
+      // `e as T` and `e satisfies T` are accepted exactly where an implicit
+      // conversion to `T` already is: the model either proves the value has
+      // `T`'s shape (a literal union `T` it can't tell from `number` is one),
+      // or checks it at the value (`x as number` on `number | undefined`
+      // unwraps, like `x!`). Anything else stays refused.
+      return this.convert(node.expression, this.checker.getTypeFromTypeNode(node.type), env, lines);
     }
     if (ts.isStringLiteralLike(node)) return this.text(node.text);
     if (ts.isTemplateExpression(node)) return this.template(node, env, lines);
@@ -3220,7 +3234,7 @@ export class Scope {
   }
 
   ternary(node, env, lines, target) {
-    const narrowed = this.narrowing(node.condition, env);
+    const narrowed = this.testNarrowing(node.condition, env);
     const type = target ?? this.typeOf(node);
     const branch = (expression, branchEnv) => {
       const inner = [];
