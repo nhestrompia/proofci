@@ -1937,7 +1937,7 @@ export class Scope {
     if (ts.isObjectLiteralExpression(node)) return node.properties.every(member =>
       ts.isPropertyAssignment(member) || ts.isShorthandPropertyAssignment(member));
     if (ts.isArrayLiteralExpression(node)) return node.elements.every(element =>
-      !ts.isSpreadElement(element) || this.checker.isArrayType(this.typeOf(element.expression)));
+      !ts.isSpreadElement(element) || this.dataLiteral(element.expression));
     return false;
   }
 
