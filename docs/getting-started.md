@@ -178,6 +178,30 @@ Then, in the repository settings, add `ProofCI / proofci` as a required status
 check in branch protection (or a ruleset). Without that, a failing check is
 only advice.
 
+### Optional pull request comment
+
+The default is read-only. The action can update one marked comment on pull
+requests instead of making reviewers open the artifact. Opt in only when
+wanted, and grant write access only to this job:
+
+```yaml
+jobs:
+  proofci:
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: nhestrompia/proofci@v0.1.1
+        with:
+          comment: true
+```
+
+The comment is skipped on `merge_group` and push runs. It is generated after
+the check from the report file only; the GitHub token is not passed to the
+check container or checkout step. Report text is treated as untrusted and
+mentions, HTML, markdown control characters, and oversized content are
+neutralized.
+
 Use `pull_request_target`, not `pull_request`. Under `pull_request` a pull
 request can edit the workflow that judges it. ProofCI warns if you get this
 wrong.
