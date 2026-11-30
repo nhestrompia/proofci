@@ -364,10 +364,34 @@ reached by translated code (`bignumber-config`), `pow` with non-integer
 exponents (`bignumber-pow`), and everything else unmodelled — `sqrt`,
 `toFormat`, `exponential`, `===` on `BigNumber`s (`bignumber-method`) — is
 refused with a stable code. `bignumber.js` is pinned to 11.1.5 by an integrity
-manifest (`typescript/bignumber-11.1.5.manifest.json`); any other version is
-refused `bignumber-version` the way the `effect` check pins its library, so the
-Node comparison always runs against the library the model was proved against.
+manifest (`typescript/bignumber-11.1.5.manifest.json`, whose `package.json`
+entry `sha512-6WmzCNt…` is the npm registry's `dist.integrity` for
+`bignumber.js@11.1.5`); every `bignumber.js` directory a declaration resolves
+to is verified — nested `node_modules` copies included — and any other version
+is refused `bignumber-version` the way the `effect` check pins its library, so
+the Node comparison always runs against the library the model was proved
+against. A `MathBN` name is never trusted on its own: each called method's
+body must reduce to the operation it names (a look-alike `MathBN` whose `mult`
+does something else is refused `bignumber-method`), and `MathBN.convert` is
+pinned to medusa's own normalized source.
 See `examples/ts-money` for worked contracts and proofs.
+
+Non-decimals. `Js.Dec` holds only finite decimals, and the edges where
+`bignumber.js` produces something else line up instead of disagreeing:
+division by zero (`NaN`/`±Infinity` in `bignumber.js`) fails
+`.divisionByZero` in the model, a string `new BigNumber` can't parse throws in
+Node and fails `.undef` in `ofStr`, and a `BigNumber` holding `NaN`/`Infinity`
+writes no decimal term, so the comparison leaves it rather than pass or
+disagree. `toString`/`valueOf`/`toJSON` print exponential notation outside
+`EXPONENTIAL_AT` (`[-7, 20]`, e.g. `1e-7`, `1e21`); `Js.Dec.toStringDec` only
+writes fixed notation and fails `.undef` past that range, while `toFixed` —
+which `bignumber.js` never renders exponentially — renders every digit. `mod`
+follows `bignumber.js`'s default `MODULO_MODE = ROUND_DOWN` (truncated
+quotient, dividend's sign: `-5 % 3 = -2`), and `pow` with a negative integer
+exponent computes `1 / x^|n|` at `DECIMAL_PLACES` like `bignumber.js` does.
+The generator emits zero, negatives, `.5`-ending fractions, wide magnitudes
+(`1e-8`-scale to `1e21`-scale) and `-0` is never generated (`bignumber.js`
+keeps its sign where `Js.Dec` cannot).
 
 Each check also runs the translated functions in Node on generated inputs. See the
 [security model](../SECURITY.md#typescript).
