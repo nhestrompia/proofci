@@ -75,6 +75,45 @@ def _downgrades(report):
     return lines
 
 
+def _behavior(report):
+    """Functions whose behaviour differs from the protected base, or could not be compared."""
+    entries = report.get("behavior") or []
+    if not entries:
+        return []
+    lines = ["", "### Behaviour changes against the base", "",
+             "Every target that already existed on the protected base — and each pre-existing "
+             "function that now calls a new target — was run in Node, base version against the "
+             "pull request's, on the same generated inputs.", "",
+             "| | Function | Result | Accepted |",
+             "|---|---|---|---|"]
+    for b in entries:
+        what = (f"{b['count']} input{'s' if b['count'] != 1 else ''} differ"
+                if b.get("compared")
+                else "not compared" if b.get("skipped") else "could not be compared")
+        if b.get("for"):
+            what += f" — calls the new `{b['for']}`"
+        mark = "✅" if b["accepted"] else "⚠️" if b.get("skipped") else "⛔"
+        accepted = "yes" if b["accepted"] else "—" if b.get("skipped") else "no"
+        lines.append(f"| {mark} | `{b['function']}` | {what} | {accepted} |")
+    for b in entries:
+        if b.get("compared"):
+            lines += ["", f"Inputs where `{b['function']}` differs:"]
+            lines += [f"- `{d}`" for d in b["differences"]]
+            if b["count"] > len(b["differences"]):
+                lines.append(f"- … and {b['count'] - len(b['differences'])} more")
+        elif b.get("skipped"):
+            lines += ["", f"`{b['function']}` was not compared: {b['reason']} — this does not block"]
+        else:
+            lines += ["", f"`{b['function']}` could not be compared: {b['reason']}"]
+    if any(not b["accepted"] and not b.get("skipped") for b in entries):
+        lines += ["", "A maintainer marks an intended change by listing the function under `accept_changes` in "
+                  "`proofci.yaml`; that is a policy change and is approved the same way. An entry marks the "
+                  "one change it was added for: the pull request's own `accept_changes` does not count until "
+                  "the policy change is approved, and an entry carried over from the base is stale — it is "
+                  "reported but never applies."]
+    return lines
+
+
 def _reason(g):
     lines = ["```", _fence_text(g["reason"]).strip()[:4000], "```"]
     if g.get("hint"):
@@ -104,6 +143,9 @@ def _claims(report):
             lines.append(f"  - before this change it claimed: {g['previous_claim'] or '*(nothing)*'}")
         if g.get("scope") == "example":
             lines.append("  - scope: **example** — checks one fixed input only, not the general case")
+        if g.get("inputs") == "integers":
+            lines.append("  - inputs: **integers** — covers integer-valued inputs only; a fractional "
+                         "call argument is outside this guarantee")
         rests = []
         if g.get("hypotheses"):
             rests.append("the hypotheses " + ", ".join(f"`{h}`" for h in g["hypotheses"]))
@@ -148,10 +190,20 @@ def _verdict(report):
                         f"({', '.join(f'`{g['target']}/{g['guarantee']}`' for g in example)}) check "
                         "one fixed input only: see the scope labels — set `require_general` in "
                         "`proofci.yaml` to block on this.")
+        integers = [g for g in report["guarantees"] if g.get("inputs") == "integers"]
+        if integers:
+            plural = len(integers) > 1
+            verdict += (f" {len(integers)} guarantee{'s' if plural else ''} cover integer inputs "
+                        "only: see the inputs labels — set `require_fractional` in `proofci.yaml` "
+                        "to block on this.")
         stale = report.get("stale_accepts") or []
         if stale:
             verdict += (" `accept_downgrades` lists " + ", ".join(f"`{f}`" for f in stale)
                         + ", not a downgrade here — a stale entry a maintainer may remove.")
+        stale_changes = report.get("stale_changes") or []
+        if stale_changes:
+            verdict += (" `accept_changes` lists " + ", ".join(f"`{f}`" for f in stale_changes)
+                        + " — carried over from the base, so it does not apply to this pull request.")
         return verdict
     reasons = []
     if report["policy_changes"] and report["policy_source"] != "head":
@@ -191,11 +243,33 @@ def _verdict(report):
         reasons.append(" and ".join(f"`{f}`" for f in unknown)
                        + " may have been proved on the base branch — the base could not be checked — and "
                        + ("are" if plural else "is") + " not proved now")
+    behaviour = [b for b in report.get("behavior") or [] if not b["accepted"]]
+    differ = [b["function"] for b in behaviour if b.get("compared")]
+    if differ:
+        plural = len(differ) > 1
+        reasons.append((f"{len(differ)} functions behave" if plural else f"`{differ[0]}` behaves")
+                       + (" differently from the base: " + " and ".join(f"`{f}`" for f in differ)
+                          if plural else " differently from the base"))
+    uncomparable = [b["function"] for b in behaviour
+                    if not b.get("compared") and not b.get("skipped")]
+    if uncomparable:
+        reasons.append("the behaviour comparison could not run for "
+                       + " and ".join(f"`{f}`" for f in uncomparable))
+    if report.get("require_fractional"):
+        integers = [g for g in report["guarantees"] if g.get("inputs") == "integers"]
+        if integers:
+            plural = len(integers) > 1
+            reasons.append(f"{len(integers)} guarantee{'s' if plural else ''} cover integer inputs "
+                           "only — `require_fractional` is set")
     verdict = "**Result: blocked** — " + "; ".join(reasons) + "."
     stale = report.get("stale_accepts") or []
     if stale:
         verdict += (" `accept_downgrades` lists " + ", ".join(f"`{f}`" for f in stale)
                     + ", not a downgrade here — a stale entry a maintainer may remove.")
+    stale_changes = report.get("stale_changes") or []
+    if stale_changes:
+        verdict += (" `accept_changes` lists " + ", ".join(f"`{f}`" for f in stale_changes)
+                    + " — carried over from the base, so it does not apply to this pull request.")
     return verdict
 
 
@@ -230,6 +304,7 @@ def markdown(report):
     lines += _claims(report)
     lines += _functions(report)
     lines += _downgrades(report)
+    lines += _behavior(report)
     details = [g for g in report["guarantees"] if g["reason"]]
     reasons = {(g["reason"], g.get("hint")) for g in details}
     if details and len(reasons) == 1 and len(details) == len(report["guarantees"]):

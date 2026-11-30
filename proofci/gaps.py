@@ -29,6 +29,7 @@ GAP_CODES = {
     "bridge-stuck": "a bridge proof times out or comes back STUCK",
     "bridge-refusal": "bridge generation refuses or crashes",
     "node-crash": "the Node comparison crashes, runs out of memory, or times out",
+    "behavior-diff": "the base-vs-PR behaviour comparison reports differing inputs, or can't run",
     "report-gap": "the report misleads or omits something a reader needs",
     "docs-gap": "the skill or other docs were wrong or missing the needed step",
 }

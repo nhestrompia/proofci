@@ -212,6 +212,36 @@ targets:
                             .replace(b"src/fees.ts::calculateFee", b"ledger::calculate_fee")
                             + b"require_general: true\n", "only available for TypeScript")
 
+    def test_accept_changes(self):
+        self.assertEqual(manifest.parse(self.TS_SIMPLE).accept_changes, ())
+        m = manifest.parse(self.TS_SIMPLE + b"accept_changes:\n  - src/fees.ts::calculateFee\n")
+        self.assertEqual(m.accept_changes, ("src/fees.ts::calculateFee",))
+        self.assertRejected(self.TS_SIMPLE + b"accept_changes: src/fees.ts::calculateFee\n", "must be a list")
+        # Callers the check reports are not targets, so entries are shape-checked only.
+        m = manifest.parse(self.TS_SIMPLE + b"accept_changes:\n  - src/other.ts::f\n")
+        self.assertEqual(m.accept_changes, ("src/other.ts::f",))
+        self.assertRejected(self.TS_SIMPLE + b"accept_changes:\n  - not-a-path\n", "not a path")
+
+    def test_accept_changes_callers(self):
+        # The report names callers, not just targets: class members and files
+        # with `.tsx`/`.mts`/`.cts` extensions are valid entries.
+        m = manifest.parse(self.TS_SIMPLE + b"accept_changes:\n  - src/usage.ts::Budget#over\n"
+                           b"  - app/page.tsx::view\n  - pkg/mod.mts::helper\n")
+        self.assertEqual(m.accept_changes,
+                         ("app/page.tsx::view", "pkg/mod.mts::helper", "src/usage.ts::Budget#over"))
+        self.assertRejected(self.TS_SIMPLE + b"accept_changes:\n  - src/a.ts::Class#\n", "not a path")
+        self.assertRejected(self.TS_SIMPLE.replace(b"language: typescript\n", b"")
+                            .replace(b"src/fees.ts::calculateFee", b"ledger::calculate_fee")
+                            + b"accept_changes:\n  - ledger::calculate_fee\n", "only available for TypeScript")
+
+    def test_require_fractional(self):
+        self.assertEqual(manifest.parse(self.TS_SIMPLE).require_fractional, False)
+        self.assertTrue(manifest.parse(self.TS_SIMPLE + b"require_fractional: true\n").require_fractional)
+        self.assertRejected(self.TS_SIMPLE + b'require_fractional: "yes"\n', "must be true or false")
+        self.assertRejected(self.TS_SIMPLE.replace(b"language: typescript\n", b"")
+                            .replace(b"src/fees.ts::calculateFee", b"ledger::calculate_fee")
+                            + b"require_fractional: true\n", "only available for TypeScript")
+
     def test_lean_function_name(self):
         self.assertEqual(lean_function("ledger::Accounts::deposit"), "ledger.Accounts.deposit")
 
@@ -291,6 +321,10 @@ targets:""")
                          ["`require_strength` changed from `False` to `True`"])
         self.assertEqual(self.compare(base_ts, ManifestTests.TS_SIMPLE + b"require_general: true\n"),
                          ["`require_general` changed from `False` to `True`"])
+        self.assertEqual(self.compare(base_ts, ManifestTests.TS_SIMPLE + b"require_fractional: true\n"),
+                         ["`require_fractional` changed from `False` to `True`"])
+        self.assertEqual(self.compare(base_ts, ManifestTests.TS_SIMPLE + b"accept_changes:\n  - src/fees.ts::calculateFee\n"),
+                         ["`accept_changes` changed (added: `src/fees.ts::calculateFee`; removed: none)"])
 
 
 if __name__ == "__main__":

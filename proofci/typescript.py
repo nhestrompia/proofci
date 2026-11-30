@@ -1011,3 +1011,76 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
     notes.append(f"compared with Node: {counts['agree']} results agree, "
                  f"{counts['failed']} inputs left the safe-integer model")
     return disagreements, notes, None
+
+
+def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, work: Path, extraction,
+                functions, cases=None, literals=None):
+    """Run each of `functions` (PR targets the protected base already had) in Node,
+    base version against PR version, on the same generated inputs.
+
+    Returns (entries, notes). Each entry is `{function, compared, reason?, differences?, count?}`:
+    `compared` false means the comparison could not run for that function and `reason`
+    says why — that fails closed, like a refused check. A new function (no base
+    version) produces no entry: there is nothing to compare it with."""
+    out = work / "equivalence"
+    out.mkdir()
+    entries = []
+    candidates = [t for t in functions if not extraction.assumed.get(t)]
+    signatures = {t: extraction.signatures[t] for t in candidates if t in extraction.signatures}
+    for t in functions:
+        if extraction.assumed.get(t):
+            entries.append({"function": t, "compared": False, "skipped": True,
+                            "reason": "it relies on an assumed outside call — there is no modelled body to compare"})
+        elif t not in extraction.signatures:
+            entries.append({"function": t, "compared": False, "skipped": True,
+                            "reason": "it has no signature to generate inputs for"})
+    if not signatures:
+        return entries, _skipped_notes(entries)
+    if cases is None:
+        cases = max(25, min(200, MAX_CASES // max(len(signatures), 1)))
+    checkout = extraction.checkout  # the copy with packages mounted
+    config = out / "config.json"
+    config.write_text(json.dumps({
+        "root": str(checkout / package_rel), "base": str(base_checkout / base_package_rel),
+        "repository": str(checkout), "baseRepository": str(base_checkout),
+        "out": str(out), "cases": cases, "signatures": signatures, "files": extraction.files,
+        "imports": extraction.imports, "effects": extraction.effect_list or [],
+        "literals": literals or {}}))
+    program = support_dir() / "differential.mjs"
+    heap = os.environ.get("PROOFCI_NODE_HEAP") or ""
+    node_args = [f"--max-old-space-size={int(heap)}"] if heap.isdigit() and 0 < int(heap) <= 16384 else []
+    node = sandbox.run(["node", *node_args, str(program), str(config)],
+                       readable=[checkout, base_checkout, program.parent],
+                       binds=getattr(extraction, "binds", ()), writable=[out], cwd=out, timeout=120)
+    if node.status != 0 or node.timed_out:
+        # Fail closed: none of the functions could be compared.
+        reason = f"the behaviour comparison could not run: {_node_failure(node)}"
+        return entries + [{"function": t, "compared": False, "reason": reason} for t in signatures], []
+    states = json.loads(node.output.splitlines()[-1])["equivalence"]
+    notes = []
+    compared = differ = 0
+    # `states` also holds the callers of new targets (extraction through which a
+    # change moved): the keys to report, not `signatures`.
+    for t, state in states.items():
+        if state["state"] == "new":
+            continue
+        entry = {"function": t}
+        if state.get("for"):
+            entry["for"] = state["for"]
+        if state["state"] == "same":
+            compared += 1
+            continue
+        if state["state"] == "differ":
+            compared += 1
+            differ += 1
+            entry.update(compared=True, count=state["count"], differences=state["differences"])
+            entries.append(entry)
+            continue
+        entries.append(entry | {"compared": False, "reason": state["reason"]})
+    notes.append(f"behaviour compared with the base: {compared} functions, {differ} differ")
+    return entries, notes + _skipped_notes(entries)
+
+
+def _skipped_notes(entries):
+    return [f"not compared with the base: {e['function']} — {e['reason']}"
+            for e in entries if e.get("skipped")]
