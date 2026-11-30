@@ -946,6 +946,16 @@ test("equivalence: a default-exported caller still gets compared", async () => {
   assert.equal(result.equivalence["usage.ts::report"].state, "differ");
 });
 
+test("equivalence: an export named then does not stall the module load", async () => {
+  const body = "export function then(limit: number, used: number): boolean { return used > limit; }\n";
+  const base = project({ "a.ts": body }), head = project({ "a.ts": body });
+  const signatures = { "a.ts::then": { file: "a.ts", name: "then",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["a.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["a.ts::then"].state, "same");
+});
+
 test("equivalence: a recursive input type still gets compared", async () => {
   const body = "export function depth(n: { next?: unknown }): number { return n.next ? 1 : 0; }\n";
   const base = project({ "a.ts": body }), head = project({ "a.ts": body });

@@ -237,6 +237,17 @@ const STAND_IN = `const stub = new Proxy(function () {}, {
 export default stub;
 `;
 
+// `await import()` thenable-assimilates the namespace it resolves with: a module that
+// exports a callable `then` is invoked as the promise's resolver and never settles. A
+// one-line probe re-exports the namespace under a safe name, so the promise resolves
+// with the probe's own namespace, which has no `then`.
+let probes = 0;
+const loadModule = async (out, modulePath) => {
+  const probe = join(out, `__probe${probes++}.mjs`);
+  writeFileSync(probe, `import * as ns from ${JSON.stringify(pathToFileURL(modulePath).href)};\nexport const __ns = ns;\n`);
+  return (await import(pathToFileURL(probe))).__ns;
+};
+
 // A file's emitted module path: `../other-pkg/x.ts` (a file a workspace package resolved
 // outside the package root) is normalized to a path inside `out`, or imports and stand-ins
 // would be written and referenced outside it.
@@ -1021,7 +1032,7 @@ export async function differential({ root, out, module, signatures, files, impor
     // Only the target's dependencies were emitted; if the module still fails to load, that is
     // this target's failure, not everyone's. The reason names the import that crashed — the
     // deepest emitted module in the error's stack — so the reader knows what to move or split.
-    const loaded = await import(pathToFileURL(join(compiled, module_(signature.file))))
+    const loaded = await loadModule(out, join(compiled, module_(signature.file)))
       .catch(error => {
         const stack = String(error?.stack ?? "");
         const blame = files.filter(f => stack.includes(`/${module_(f)}`)).sort((a, b) => module_(b).length - module_(a).length)[0];
@@ -1488,9 +1499,9 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     if (headReasons[signature.file]) { results[target] = { state: "uncomparable", reason: `${target}: ${headReasons[signature.file]}` }; continue; }
     if (baseReasons[signature.file]) { results[target] = { state: "uncomparable", reason: `${target} on the base: ${baseReasons[signature.file]}` }; continue; }
     const [headLoaded, baseLoaded] = await Promise.all([
-      import(pathToFileURL(join(headDir, module_(signature.file))))
+      loadModule(out, join(headDir, module_(signature.file)))
         .catch(error => `the pull request's module could not be run: ${error?.message ?? error}`),
-      import(pathToFileURL(join(baseDir, module_(signature.file))))
+      loadModule(out, join(baseDir, module_(signature.file)))
         .catch(error => `the base module could not be run: ${error?.message ?? error}`),
     ]);
     if (typeof headLoaded === "string") { results[target] = { state: "uncomparable", reason: `${target}: ${headLoaded}` }; continue; }
