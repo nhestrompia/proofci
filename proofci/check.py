@@ -22,7 +22,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import bridge, claims, extract, lean, manifest as manifest_mod, mutation, typescript
+from . import (bridge, claims, extract, lean, manifest as manifest_mod, mutation,
+              statements, typescript)
 
 VERIFIED = "verified"
 UNPROVEN = "unproven"
@@ -59,6 +60,7 @@ class Outcome:
     previous_claim: str = None      # the claim the base contract stated, when an approved change reworded it
     statement: str = None           # the contract theorem's statement, in one line
     hypotheses: list = None         # named hypotheses of the contract theorem: what it only holds under
+    statement_view: str = None      # the statement rendered in source-like syntax, or raw Lean when unfaithful
     scope: str = None               # "example" when the statement applies the function to fixed arguments only
     inputs: str = None              # "integers" when the generated inputs are safe integers only (Js.Num)
     excluded: list = None           # boundary inputs a hypothesis rules out, as "name = value"
@@ -303,6 +305,11 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
         if info is None:
             continue
         o.claim, o.statement, o.hypotheses = info["claim"], info["statement"], info["hypotheses"]
+        if o.statement:
+            try:
+                o.statement_view = statements.render(o.statement, o.function, report.language)
+            except Exception:
+                o.statement_view = None
         if not o.claim:
             o.warnings.append(f"the contract gives `{o.theorem}` no `/--` doc comment, so the report "
                               "cannot say in plain words what it claims")
