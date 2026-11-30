@@ -1065,11 +1065,11 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     # touches no TypeScript module does no extra work.
     if not signatures:
         head_pkg, base_pkg = extraction.checkout / package_rel, base_checkout / base_package_rel
-        watched = (
-            f.is_file()
-            and not any(p in _SKIP_DIRS or p.startswith(".") for p in f.relative_to(head_pkg).parts)
-            and (f.suffix in MODULE_SUFFIXES or f.parent == head_pkg and f.name in PACKAGE_FILES)
-            and not _TEST_FILE.search(f.name))
+        def watched(f):
+            return (f.is_file()
+                    and not any(p in _SKIP_DIRS or p.startswith(".") for p in f.relative_to(head_pkg).parts)
+                    and (f.suffix in MODULE_SUFFIXES or f.parent == head_pkg and f.name in PACKAGE_FILES)
+                    and not _TEST_FILE.search(f.name))
         changed = any(
             not (base_pkg / f.relative_to(head_pkg)).is_file()
             or (base_pkg / f.relative_to(head_pkg)).read_bytes() != f.read_bytes()

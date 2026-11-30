@@ -436,10 +436,20 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
             # and needs `accept_changes`.
             t0 = time.monotonic()
             if report.language == "typescript":
-                report.behavior, eq_notes = typescript.equivalence(
-                    base_checkout, active.crate, base.crate or active.crate, work, extraction,
-                    functions, literals=_literals(report.outcomes), vendor_dir=vendor_dir,
-                    block=getattr(active, "behavior", "report") == "block")
+                try:
+                    report.behavior, eq_notes = typescript.equivalence(
+                        base_checkout, active.crate, base.crate or active.crate, work, extraction,
+                        functions, literals=_literals(report.outcomes), vendor_dir=vendor_dir,
+                        block=getattr(active, "behavior", "report") == "block")
+                except Exception as error:
+                    # The behaviour check crashing is infrastructure, not a
+                    # pass: every target is uncompared, which blocks, and the
+                    # report still exists to say so.
+                    report.behavior = [
+                        {"function": t, "compared": False,
+                         "reason": f"the behaviour check failed to run: {error}"}
+                        for t in functions]
+                    eq_notes = ["the behaviour check failed before producing results"]
                 report.notes += eq_notes
                 # An `accept_changes` entry marks the one change it was added for: only
                 # entries this pull request itself adds count, and only once that policy
