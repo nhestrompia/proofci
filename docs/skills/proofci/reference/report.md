@@ -36,11 +36,14 @@ claims, and how far each function's translation is trusted.
   honest; a statement can satisfy the checker vacuously otherwise.
 - Under each claim, `the statement (in TypeScript terms)` (or `Rust terms` for a
   Rust target) shows the theorem itself rendered back in the target's syntax —
-  `f(args) returns r with r ≤ 500`, hypotheses as `for all a, b where …:`,
-  failures as `fails with Tag`. A wrong statement under a correct-sounding
-  claim is visible without reading Lean. When the statement can't be rendered
-  faithfully it shows as `the statement (Lean, shown as written)` instead —
-  never a paraphrase that could misstate it.
+  `f(args) returns (without panicking/throwing) r with r ≤ 500`, hypotheses as
+  `for all a, b where …:`, failures as `fails with Tag`. Integer arithmetic on
+  `.val`/`Nat`/`Int` carries an `(exact integers)` marker, and a Nat
+  subtraction the statement doesn't prove non-negative shows as
+  `max(0, a - b)`. A wrong statement under a correct-sounding claim is visible
+  without reading Lean. When the statement can't be rendered faithfully it
+  shows as `the statement (Lean, shown as written)` instead — never a
+  paraphrase that could misstate it.
 - `scope: example` (`checks one fixed input only`) labels a guarantee whose
   statement applies the target only to literal arguments — it pins down that
   one input, not the general case. A warning, not a failure, unless

@@ -29,6 +29,14 @@ _NAMESPACES = ("Proofci", "Core", "Js", "Dbl", "Aeneas", "Std", "Result",
 # An application argument: a parenthesized group, a numeral or an identifier.
 _ATOM = rf"(?:\([^()]*\)|0x[0-9a-fA-F]+|[0-9]+(?:\.[0-9]+)?|{_IDENT})"
 
+# Binder types that name machine integers: arithmetic on them is exact-integer
+# arithmetic, not the source language's (float `+`, panicking `u64 -`).
+_NAT_TYPES = re.compile(r"(?:^|\.)(?:Nat|U8|U16|U32|U64|USize|UInt\d+|Fin)$")
+_INT_TYPES = re.compile(r"(?:^|\.)Int$")
+
+# A value path that bottoms out at a machine-integer field (`x.val`, `a.b.val`).
+_VAL_OPERAND = rf"{_IDENT}(?:\.{_IDENT})*\.val(?:\.{_IDENT})*"
+
 # Idioms that must never be read as function applications.
 _STOPWORDS = {"for", "all", "there", "exists", "returns", "with", "where",
               "and", "or", "not", "in", "iff", "implies", "fails", "divides",
@@ -90,6 +98,13 @@ def _binders(text):
                 names.extend(group.split())
             elif claims.PROP.search(condition):
                 conditions.append(condition)
+            elif names and re.search(
+                    rf"(?<![\w.])(?:{'|'.join(map(re.escape, names))})\b",
+                    condition):
+                # `h : P x` — a hypothesis the PROP heuristic missed: the type
+                # mentions a value bound earlier. Show it as a named condition
+                # rather than inventing an input `h`.
+                conditions.append(f"{group}: {condition}")
             else:
                 names.extend(group.split())
         elif ch.isspace() or ch == ",":
@@ -107,10 +122,102 @@ def _binders(text):
     return names, conditions
 
 
+def _types(text):
+    """`{name: type}` for a signature's `(x : T)` binders — types, not hypotheses."""
+    found = {}
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch in "({[":
+            depth, start = 1, i + 1
+            i += 1
+            while i < len(text) and depth:
+                if text[i] in "([{⟨":
+                    depth += 1
+                elif text[i] in ")]}⟩":
+                    depth -= 1
+                i += 1
+            group, condition = claims._binder(text[start:i - 1])
+            if condition is not None and not claims.PROP.search(condition):
+                for name in group.split():
+                    found[name] = condition
+        else:
+            i += 1
+    return found
+
+
 def _shorten(text, function):
     """Generated Lean names carry module namespaces; show the export's name."""
     name = function.rsplit("::", 1)[-1]
     return re.sub(rf"(?:{_IDENT}\.)+{re.escape(name)}\b", name, text)
+
+
+def _ints(text, guards, types):
+    """Exact-integer arithmetic must not read as the source's operators.
+
+    `.val` fields (and `Nat`/`Int`/`U*` binders) are machine integers: `-`
+    truncates, `/` and `%` are floored. Returns ``(text, int_arith)`` with
+    `.val` paths kept (the later `.val` strip removes them) or ``None`` when
+    the arithmetic cannot be rendered faithfully.
+    """
+    nat_names = [n for n, t in types.items() if _NAT_TYPES.search(t)]
+    int_names = [n for n, t in types.items() if _INT_TYPES.search(t)]
+    nat = _VAL_OPERAND  # `.val` paths are Nat
+    if nat_names:
+        nat = rf"(?:{_VAL_OPERAND}|{'|'.join(map(re.escape, nat_names))})"
+    integer_operand = nat
+    if int_names:
+        integer_operand = rf"(?:{nat}|{'|'.join(map(re.escape, int_names))})"
+    pair = rf"(?:{integer_operand}|{_ATOM})"  # either side of a binary operator
+
+    def names_re(names):
+        return rf"{'|'.join(map(re.escape, names))}" if names else r"(?!x)x"
+
+    def integer(match):
+        return bool(re.search(rf"{_VAL_OPERAND}\b|(?<![\w.])"
+                              rf"(?:{names_re(nat_names + int_names)})\b",
+                              match.group(0)))
+
+    def natural(match):
+        return bool(re.search(rf"{_VAL_OPERAND}\b|(?<![\w.])"
+                              rf"(?:{names_re(nat_names)})\b",
+                              match.group(0)))
+
+    for match in re.finditer(rf"{pair}\s*[/÷%]|[/÷%]\s*{pair}", text):
+        if integer(match):
+            return None  # Nat/Int `x / y`, `x % y`: no faithful source reading
+    int_arith = [False]
+    strip = lambda s: re.sub(r"\.val\b", "", s)
+    guards_text = re.sub(r"\.val\b", "", " ".join(guards))
+
+    def subtraction(match):
+        left, right = match.group(1), match.group(2)
+        if not integer(match):
+            return match.group(0)
+        int_arith[0] = True
+        left, right = strip(left), strip(right)
+        if natural(match):
+            # Nat subtraction truncates at 0; show max(0, …) unless the
+            # statement itself proves it non-negative (`h : right ≤ left`).
+            if not re.search(rf"(?<![\w.]){re.escape(right)}\s*≤\s*"
+                             rf"{re.escape(left)}\b", guards_text):
+                return f"\x05max(0, {left} - {right})\x06"
+        return f"\x05{left} - {right}\x06"
+
+    text = re.sub(rf"({pair})\s*-\s*({pair})", subtraction, text)
+    # A leftover `-` next to an integer operand is a shape too complex to
+    # decide syntactically: the statement shows raw Lean instead.
+    residual = re.sub(r"\x05[^\x06]*\x06", "", text)
+    for match in re.finditer(rf"{pair}\s*-\s*{pair}", residual):
+        if integer(match):
+            return None
+    if not int_arith[0]:
+        for match in re.finditer(rf"{pair}\s*[+*]\s*{pair}", residual):
+            if integer(match):
+                int_arith[0] = True
+                break
+    text = text.replace("\x05", "").replace("\x06", "")
+    return text, int_arith[0]
 
 
 def _clean(text):
@@ -126,6 +233,12 @@ def _clean(text):
     text = re.sub(r"\bJs\.lit\s*\(([^()]*)\)", r"\1", text)
     text = re.sub(r'\bdbl!"([^"]*)"', r"\1", text)
     text = re.sub(r'\bjs!"([^"]*)"', r'"\1"', text)
+    # Quoted literals are opaque: nothing inside them may be rewritten.
+    quoted = []
+    text = re.sub(r'"[^"\n]*"',
+                  lambda m: quoted.append(m.group(0)) or f"\x03{len(quoted) - 1}\x04",
+                  text)
+    text = re.sub(r"\b0x7ff8000000000000\b", "NaN", text)
     text = re.sub(rf"\bJs\.Settled\.failed\s*\(\s*(({_IDENT}\.)*{_IDENT})[^)]*\)",
                   lambda m: f"fails with {m.group(1).rsplit('.', 1)[-1]}", text)
     text = re.sub(r"\bJs\.Settled\.fulfilled\s+", "", text)
@@ -175,6 +288,8 @@ def _clean(text):
     text = text.replace("¬", " !").replace("↔", " iff ")
     text = re.sub(r"(?<![-=])→", " implies ", text)
     text = text.replace("∣", " divides ").replace("^", " ** ")
+    text = re.sub(r"\x03(\d+)\x04",
+                  lambda m: quoted[int(m.group(1))], text)
     text = _WS.sub(" ", text).strip()
     return text
 
@@ -205,40 +320,68 @@ def _call(text):
     return f"{name}({', '.join(cleaned)})"
 
 
-def _prefix(names, conditions):
+def _prefix(names, conditions, guards, types):
     out = ""
     if names:
         out += "for all " + ", ".join(names)
-    if conditions:
-        out += (" where " if names else "where ") + " and ".join(
-            _clean(c) for c in conditions)
+    cleaned = []
+    for condition in conditions:
+        rendered = _ints(condition, guards, types)
+        if rendered is None:
+            return None
+        text, int_arith = rendered
+        cleaned.append(_clean(text) + (" (exact integers)" if int_arith else ""))
+    if cleaned:
+        out += (" where " if names else "where ") + " and ".join(cleaned)
     return (out + ": ") if out else ""
 
 
-def _body(body, function, language):
+def _predicate(text, guards, types):
+    """Clean a predicate or result, or ``None`` when unfaithful."""
+    rendered = _ints(text, guards, types)
+    if rendered is None:
+        return None
+    text, int_arith = rendered
+    return _clean(text) + (" (exact integers)" if int_arith else "")
+
+
+def _body(body, function, language, guards=(), types=None):
     if "Js.Eff.Spec" in body or " match " in body:
         return None
+    types = types or {}
     body = _shorten(body, function)
     spec = re.fullmatch(rf"(.+?)\s*⦃\s*({_IDENT})\s*=>\s*(.+)\s*⦄", body)
     if spec:
         call, result, predicate = spec.groups()
         call = _call(call)
-        return f"{call} returns {result} with {_clean(predicate)}" if call else None
+        predicate = _predicate(predicate, guards, types)
+        if not call or predicate is None:
+            return None
+        return (f"{call} returns (without panicking/throwing) {result} "
+                f"with {predicate}")
     exists = re.fullmatch(rf"∃\s*({_IDENT})\s*,\s*(.+?)\s*=\s*ok\s*\1\s*∧\s*(.+)", body)
     if exists:
         name, call, predicate = exists.groups()
         call = _call(call)
-        return f"{call} returns {name} with {_clean(predicate)}" if call else None
+        predicate = _predicate(predicate, guards, types)
+        return f"{call} returns {name} with {predicate}" \
+            if call and predicate is not None else None
     quantified = re.fullmatch(r"∀\s*(.+?)\s*,\s*(.+)", body)
     if quantified:
         names, conditions = _binders(quantified.group(1))
-        inner = _body(quantified.group(2), function, language)
-        return _prefix(names, conditions) + inner if inner else None
+        prefix = _prefix(names, conditions, guards, types)
+        if prefix is None:
+            return None
+        inner = _body(quantified.group(2), function, language,
+                      [*guards, *conditions], types)
+        return prefix + inner if inner else None
     equality = re.fullmatch(r"(.+?)\s*=\s*ok\s+(.+)", body)
     if equality:
         call, result = equality.groups()
         call = _call(call)
-        return f"{call} returns {_clean(result)}" if call else None
+        result = _predicate(result, guards, types)
+        return f"{call} returns {result}" \
+            if call and result is not None else None
     return None
 
 
@@ -254,9 +397,12 @@ def render(statement, function, language="typescript"):
     end = _top_colon(raw)
     if end is None or not raw.startswith("theorem "):
         return "raw Lean: " + raw
-    names, conditions = _binders(raw[len("theorem "):end])
+    signature = raw[len("theorem "):end]
+    names, conditions = _binders(signature)
+    types = _types(signature)
     names = names[1:]  # the first identifier is the theorem's own name
-    body = _body(raw[end + 1:].strip(), function, language)
+    body = _body(raw[end + 1:].strip(), function, language, conditions, types)
     if body is None:
         return "raw Lean: " + raw
-    return _prefix(names, conditions) + body
+    prefix = _prefix(names, conditions, conditions, types)
+    return prefix + body if prefix is not None else "raw Lean: " + raw

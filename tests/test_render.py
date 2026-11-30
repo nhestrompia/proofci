@@ -53,36 +53,43 @@ class RenderTest(unittest.TestCase):
                     "withdraw(balance, amount) returns None")
 
     def test_rust_withdraw_exact(self):
+        # `balance.val - amount.val` is guarded by `h : amount.val ≤ balance.val`,
+        # so it renders as `balance - amount` with the exact-integer marker.
         self.expect("withdraw_exact",
                     "for all balance, amount where amount ≤ balance: "
-                    "withdraw(balance, amount) returns r with there exists b "
-                    "such that r = Some(b) && b = balance - amount")
+                    "withdraw(balance, amount) returns (without panicking/throwing) "
+                    "r with there exists b such that r = Some(b) && "
+                    "b = balance - amount (exact integers)")
 
     def test_rust_fee_capped(self):
         self.expect("fee_capped",
                     "for all amount, fee_bps: calculate_fee(amount, fee_bps) "
-                    "returns fee with fee ≤ amount")
+                    "returns (without panicking/throwing) fee with fee ≤ amount")
 
     def test_typescript_fee_capped(self):
         self.expect("fee_capped",
                     "for all amount, rate where amount * rate ≤ 9007199254740991 "
-                    "and -9007199254740991 ≤ amount * rate: "
-                    "calculateFee(amount, rate) returns fee with fee ≤ 500")
+                    "(exact integers) and -9007199254740991 ≤ amount * rate "
+                    "(exact integers): calculateFee(amount, rate) returns "
+                    "(without panicking/throwing) fee with fee ≤ 500")
 
     def test_menu_price_exact_is_an_example_call(self):
         self.expect("menu_price_exact",
-                    "totalWithTax(12.99, 2, 10, 20) returns r with r = 28.06")
+                    "totalWithTax(12.99, 2, 10, 20) returns "
+                    "(without panicking/throwing) r with r = 28.06")
 
     def test_nan_propagates(self):
+        # The NaN bit pattern must read as NaN, not a finite hex literal.
         self.expect("nan_propagates",
                     "for all quantity, discount, tax: "
-                    "totalWithTax(0x7ff8000000000000, quantity, discount, tax) "
-                    "returns r with isNaN(r) = true")
+                    "totalWithTax(NaN, quantity, discount, tax) "
+                    "returns (without panicking/throwing) r with isNaN(r) = true")
 
     def test_wrap_longitude_cons_and_bounds(self):
         self.expect("wrap_longitude_in_range",
                     "for all x, rest where -540 ≤ x && x ≤ 540: "
-                    "wrapLongitude([x, ...rest]) returns r with -180 ≤ r && r ≤ 180")
+                    "wrapLongitude([x, ...rest]) returns (without panicking/throwing) "
+                    "r with -180 ≤ r && r ≤ 180")
 
     def test_option_and_tuple_results(self):
         self.expect("total_one", "for all v: total(Some(v, None)) returns v")
@@ -95,8 +102,42 @@ class RenderTest(unittest.TestCase):
             'r = Js.Settled.failed (Proofci.Effects.Failure.Overdraft '
             '⟨js!"Overdraft", js!"overdraft"⟩) ⦄',
             "ledger::withdraw")
-        self.assertEqual("for all b, a: withdraw(b, a) returns r with "
+        self.assertEqual("for all b, a: withdraw(b, a) returns "
+                         "(without panicking/throwing) r with "
                          "r = fails with Overdraft", rendered)
+
+    def test_unguarded_val_subtraction_renders_max(self):
+        # `a.val - b.val` with no `b ≤ a` hypothesis truncates at 0: shown as
+        # max(0, a - b), not the source's panicking/float subtraction.
+        rendered = statements.render(
+            "theorem t (a b : Std.U64) : f a b ⦃ r => r.val = a.val - b.val ⦄",
+            "m::f")
+        self.assertEqual("for all a, b: f(a, b) returns (without panicking/throwing) "
+                         "r with r = max(0, a - b) (exact integers)", rendered)
+
+    def test_nat_division_falls_back_to_raw_lean(self):
+        for statement in [
+            "theorem t (a b : Std.U64) : f a b ⦃ r => r.val = a.val / b.val ⦄",
+            "theorem t (a b : Nat) : f a b ⦃ r => r = a % b ⦄",
+        ]:
+            self.assertEqual("raw Lean: " + statement,
+                             statements.render(statement, "m::f"))
+
+    def test_quoted_literals_are_opaque(self):
+        rendered = statements.render(
+            'theorem t : f ⦃ r => r = Js.Settled.fulfilled (js!"none") ⦄',
+            "src/f.ts::f")
+        self.assertIn('"none"', rendered)
+        self.assertNotIn("None", rendered)
+
+    def test_predicate_hypothesis_is_shown_not_dropped(self):
+        # `h : Even x.val` names a bound value, so it is a condition, not an input.
+        rendered = statements.render(
+            "theorem t (x : Js.Num) (h : Even x.val) : f x ⦃ r => r = x ⦄",
+            "src/f.ts::f")
+        self.assertEqual("for all x where h: Even(x): f(x) returns "
+                         "(without panicking/throwing) r with r = x", rendered)
+        self.assertNotIn("for all h", rendered)
 
     def test_unrenderable_statement_falls_back_to_raw_lean(self):
         for function, language, statement in self.cases["resolveProjectId_result"]:
