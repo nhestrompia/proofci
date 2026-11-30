@@ -2435,7 +2435,10 @@ export class Scope {
       const op = node.operator === ts.SyntaxKind.PlusPlusToken ? ts.SyntaxKind.PlusToken : ts.SyntaxKind.MinusToken;
       this.update(target, op, ONE, next, lines);
     } else if (ts.isCallExpression(node)) {
-      if (!this.mutation(node, next, lines)) this.expression(node, next, lines);
+      if (this.effMode && this.t.effectOf(this.typeOf(node), node)) {
+        // The `Effect` is dropped, so JavaScript only builds it: bind the `Eff` term without running it.
+        lines.push(`let ${this.fresh()} := ${this.eff(node, next, lines)}`);
+      } else if (!this.mutation(node, next, lines)) this.expression(node, next, lines);
     } else if (ts.isAwaitExpression(node) || ts.isYieldExpression(node)) {
       this.expression(node, next, lines);
     } else {
