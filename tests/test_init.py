@@ -9,9 +9,12 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from proofci import cli  # noqa: E402
+from proofci import init as init_mod  # noqa: E402
 from proofci import manifest as manifest_mod  # noqa: E402
 
 PACKAGE_JSON = '{ "name": "acme-app", "private": true, "type": "module" }\n'
@@ -89,7 +92,9 @@ class Init(unittest.TestCase):
         self.assertIn("import AcmeApp", (repo / "proofci" / "Proofs.lean").read_text())
         workflow = (repo / ".github" / "workflows" / "proofci.yml").read_text()
         self.assertIn("pull_request_target", workflow)
+        self.assertIn(f"uses: {init_mod.ACTION_REF}", workflow)
         self.assertIn("proofci.yaml", err)
+        self.assertIn(init_mod.ACTION_REF, err)
 
     def test_default_picks_translated_called_decision_functions_first(self):
         status, out, err, repo = self.init(
@@ -180,9 +185,62 @@ class Init(unittest.TestCase):
         self.assertEqual(status, 0, err)
         document = json.loads(out)
         self.assertEqual(document["module"], "AcmeApp")
+        self.assertEqual(document["action"], init_mod.ACTION_REF)
         self.assertEqual(document["targets"][0]["function"], "src/pricing.ts::fee")
         self.assertIn("proofci.yaml", document["files"])
         self.assertIn("placeholder", err)
+
+    def test_unnamed_root_package_is_refused(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name)
+        package(repo, {"src/a.ts": "export function f(): number {\n  return 1;\\n}\n"})
+        (repo / "package.json").write_text('{ "private": true }\n')
+        status, out, err = self.run_init(repo)
+        self.assertEqual(status, 2)
+        self.assertIn("`name`", err)
+
+    def test_a_symlinked_parent_outside_the_checkout_is_refused(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name) / "repo"
+        outside = Path(tmp.name) / "outside"
+        outside.mkdir(parents=True)
+        repo.mkdir()
+        package(repo, {"src/a.ts": "export function f(): number {\n  return 1;\n}\n"})
+        (repo / ".github").symlink_to(outside, target_is_directory=True)
+        outcome = probe_outcome(("src/a.ts::f", True))
+        with mock.patch("proofci.init.typescript.probe", return_value=outcome):
+            status, out, err = self.run_init(repo, "--targets", "src/a.ts::f")
+        self.assertEqual(status, 2)
+        self.assertIn("outside the checkout", err)
+        self.assertFalse((outside / "workflows" / "proofci.yml").exists())
+
+    def test_target_ids_stay_within_the_manifest_limit(self):
+        taken = set()
+        long_name = "src/a.ts::" + "aVeryLongExportedFunctionName" * 4
+        first = init_mod._target_id(long_name, taken)
+        second = init_mod._target_id(long_name, taken)
+        for identifier in (first, second):
+            self.assertRegex(identifier, r"^[a-z][a-z0-9_-]{0,63}$")
+
+    def test_manifest_values_are_yaml_quoted(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name)
+        package(repo, {"src/a.ts": "export function f(): number {\n  return 1;\n}\n"})
+        outcome = probe_outcome(("src/a.ts::f", True))
+        with mock.patch("proofci.init.typescript.probe", return_value=outcome):
+            status, out, err = self.run_init(repo, "--package", "pkg dir")
+        # The package dir has no package.json, so init refuses -- quoting is
+        # checked on the emitter directly instead.
+        self.assertEqual(status, 2)
+        text = init_mod._manifest("pkg#dir", [{"id": "f", "function": "src/a:weird.ts::f",
+                                              "theorem": "f_spec"}])
+        loaded = yaml.safe_load(text)
+        self.assertEqual(loaded["package"], "pkg#dir")
+        self.assertEqual(loaded["targets"][0]["function"], "src/a:weird.ts::f")
+        self.assertIn('"pkg#dir"', text)
 
 
 if __name__ == "__main__":
