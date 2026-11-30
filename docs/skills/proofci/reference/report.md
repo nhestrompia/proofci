@@ -50,12 +50,12 @@ claims, and how far each function's translation is trusted.
   call. When a target is new (an extraction, say), each function the base
   already had whose body changed and that now calls it is compared instead —
   its row says `calls the new <target>` — and a caller that can't be isolated
-  (a class member, for instance) is reported as `not compared` (⚠️) with the
-  reason, not skipped silently — a warning that does not block. So is a
-  function that relies on an assumed outside call: there is no modelled body
-  to run. A `could not be compared` row, by contrast, means the base side or
-  the PR module itself failed to load or crashed; the reason is printed and it
-  still blocks — fail closed. A difference is marked
+  (a class member, for instance) is reported as `could not be compared` with
+  the reason, not skipped silently, and it still blocks — fail closed. The
+  only rows that warn without blocking are the declared skips, shown as `not
+  compared` (⚠️) with the reason: a function that relies on an assumed outside
+  call — there is no modelled body to run — or one with no signature to
+  generate inputs for. A difference is marked
   `accepted: yes` only when `accept_changes` in `proofci.yaml` names the
   function; a PR that adds itself to `accept_changes` is reported as a policy
   change and blocks until a maintainer approves it (then the column reads

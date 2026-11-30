@@ -1065,8 +1065,7 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
             entry.update(compared=True, count=state["count"], differences=state["differences"])
             entries.append(entry)
             continue
-        entries.append(entry | {"compared": False, "reason": state["reason"],
-                                "skipped": _skipped(state["reason"])})
+        entries.append(entry | {"compared": False, "reason": state["reason"]})
     notes.append(f"behaviour compared with the base: {compared} functions, {differ} differ")
     return entries, notes + _skipped_notes(entries)
 
@@ -1074,10 +1073,3 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
 def _skipped_notes(entries):
     return [f"not compared with the base: {e['function']} — {e['reason']}"
             for e in entries if e.get("skipped")]
-
-
-def _skipped(reason):
-    """Whether an uncomparable entry is a declared skip — it warns and does not
-    block — rather than a tooling failure (a module that crashes on load, a Node
-    failure), which fails closed like the rest of the Node comparison."""
-    return "could not be run" not in reason

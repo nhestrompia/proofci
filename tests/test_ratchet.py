@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from proofci import check, bridge, summary, typescript  # noqa: E402
+from proofci import check, bridge, summary  # noqa: E402
 
 F = "src/ledger.ts::transfer"
 
@@ -190,9 +190,19 @@ class BehaviourTests(unittest.TestCase):
         self.assertIn(f"⛔ | `{F}` | could not be compared", text)
         self.assertIn(f"the behaviour comparison could not run for `{F}`", text)
 
-    def test_skip_classification(self):
-        self.assertTrue(typescript._skipped("it relies on an assumed outside call"))
-        self.assertFalse(typescript._skipped(f"{F}: the base module could not be run: x"))
+    def test_a_caller_module_that_fails_to_emit_blocks(self):
+        # The comparison could not isolate the caller: the reason came from the
+        # Node side, so it is not one of the two declared skips and must block.
+        entry = {"function": F, "compared": False, "accepted": False, "for": "core.ts::g",
+                 "reason": f"{F} calls the new core.ts::g, but the pull request's module could not be emitted"}
+        report = self.report(entry)
+        self.assertFalse(report.passed)
+        self.assertIn(f"⛔ | `{F}` | could not be compared", summary.markdown(report.to_json()))
+
+    def test_a_node_timeout_blocks(self):
+        entry = {"function": F, "compared": False, "accepted": False,
+                 "reason": "the behaviour comparison could not run: Node did not finish in 120 seconds"}
+        self.assertFalse(self.report(entry).passed)
 
 
 if __name__ == "__main__":

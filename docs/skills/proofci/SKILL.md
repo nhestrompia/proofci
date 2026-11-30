@@ -76,9 +76,7 @@ yourself first.)
   differing input — and because a changed body is what moved, each function
   that already existed on the base and now calls your extracted target is
   compared too (one that can't be isolated, like a class method, is reported
-  as `not compared` with the reason, a warning that does not block; only a
-  module that crashes or fails to load reports `could not be compared`, which
-  does). If the behaviour
+  as `could not be compared`, never skipped silently — it blocks). If the behaviour
   change is intended, mark it with `accept_changes` in `proofci.yaml` — that
   is a policy change, shown in the report, and blocks until a maintainer
   approves it. An entry marks only the change it was added for: once it is on
