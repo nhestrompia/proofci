@@ -2087,11 +2087,11 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     const baseReason = (entry.broad ? broadBaseReasons : baseReasons)[baseFile];
     if (headReason) { results[target] = uncompared(`${target}: ${headReason}`); continue; }
     if (baseReason) { results[target] = uncompared(`${target} on the base: ${baseReason}`); continue; }
-    // The pull request changed dependencies: an export whose module imports a
-    // package got a stand-in for it on both sides. Stand-ins compare equal
-    // whatever the real versions do, so the run says it could not compare
-    // rather than hide a dependency's behaviour change.
-    if (entry.broad && packageChanged
+    // The pull request changed dependencies, or a side could not install them:
+    // an export whose module got a stand-in for a package import compares
+    // stub-against-real or stub-against-stub — neither proves behaviour kept or
+    // changed, so the run says it could not compare.
+    if (entry.broad && (packageChanged || basePackagesMissing)
       && ((broadHeadEmitted[module_(signature.file)] ?? "").includes("__stand_in_")
         || (broadBaseEmitted[module_(baseFile)] ?? "").includes("__stand_in_"))) {
       coverage.skipped += 1;
@@ -2220,8 +2220,13 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       }
       // A broad export whose return can't be compared (a function, a class
       // instance) is listed as not compared rather than trusted on text alone.
-      if (entry.broad && !signature.async && baseText === headText && !baseText.startsWith("threw ")
-        && (!comparableValue(lastHead) || !comparableValue(lastBase))) {
+      // The tag decides: two outcomes of the same kind (both `returned`, both
+      // `fulfilled`) whose payloads can't be compared can't be told apart —
+      // whether the texts match or not. Different kinds (a success next to a
+      // failure) are a real difference whatever the payload was.
+      if (entry.broad && !signature.async
+        && (!comparableValue(lastHead) || !comparableValue(lastBase))
+        && baseText.split(" ")[0] === headText.split(" ")[0]) {
         // A difference on an earlier input is real evidence even though later
         // inputs produce returns the run can't compare.
         if (!count) {
