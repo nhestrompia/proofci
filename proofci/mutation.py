@@ -495,7 +495,7 @@ ERROR_LINE_ANY = re.compile(r"(?:error: (Proofs(?:/[\w.-]+)*\.lean):(\d+):|(Proo
 
 _ATTRS = re.compile(r"^(?:@\[[^\]]*\]\s*)+")
 _NESTED = re.compile(r"\s+(?:#|@\[|(?:theorem|lemma|def|abbrev|instance|example|opaque|axiom|"
-                     r"namespace|section|end|open|variable|set_option)\b)")
+                     r"namespace|section)\b)")
 
 
 def _failed_declarations(root, output):

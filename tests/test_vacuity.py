@@ -283,6 +283,20 @@ class FailedDeclarationsTest(unittest.TestCase):
             self.assertEqual(
                 mutation._failed_declarations(root, "warning: Proofs.lean:1:4: sorry used"), set())
 
+    def test_doc_comments_and_nested_commands(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Proofs.lean").write_text(
+                "/-- `a` holds. -/\n@[simp] theorem a := by\n  skip\n  #guard false\n"
+                "namespace N\n  theorem b := by\n    sorry\nend N\n")
+            self.assertEqual(mutation._failed_declarations(root, "error: Proofs.lean:3:2: failed"), {"a"})
+            # an indented command after the proof, or a declaration nested in a
+            # namespace, is not attributed to the declaration above it
+            self.assertEqual(mutation._failed_declarations(root, "error: Proofs.lean:4:2: failed"), set())
+            self.assertEqual(mutation._failed_declarations(root, "error: Proofs.lean:7:4: failed"), set())
+
 
 class UnknownMutantsTest(unittest.TestCase):
     """A mutant we cannot judge is dropped, never counted as an escape."""
