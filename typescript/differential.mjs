@@ -916,7 +916,11 @@ export async function runAsync(fn, inputs, effects, seed, effectModule) {
   });
   let outcome;
   if (effectModule) {
-    outcome = { exit: await effectModule.Effect.runPromiseExit(fn(...proxify(inputs))) };
+    try {
+      outcome = { exit: await effectModule.Effect.runPromiseExit(fn(...proxify(inputs))) };
+    } catch (error) {
+      outcome = { error };
+    }
   } else {
     try {
       outcome = { value: await fn(...proxify(inputs)) };
