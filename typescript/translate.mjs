@@ -5594,11 +5594,15 @@ export function translate({ root, module, targets, paths, repository, policyRoot
         // mode its own declaration would translate under, not whichever target ran last.
         const doubles = translator.doubles;
         translator.doubles = usesDoubles(node, translator.checker);
+        // Type names and shapes a failed `declareEffect` cached would dangle: restore
+        // every cache it can touch, so a later method doesn't reuse an unemitted name.
+        const caches = ["types", "dblTypes", "shaped", "typeOwners", "modeSpecificTypes", "leanNames", "anonymous", "taggedErrors", "order", "effectOps", "packages"]
+          .map(f => [f, translator[f] instanceof Map ? new Map(translator[f]) : translator[f] instanceof Set ? new Set(translator[f]) : [...translator[f]]]);
         try { translator.declareEffect(key, entry, signature, signature.getParameters(), node, tag); }
         // A listed-but-uncalled member whose types can't be modelled simply stays out
         // of the world — refusing it is the call site's job, and contracts that name it
         // go stale on their own.
-        catch { /* unused and unmodellable */ }
+        catch { for (const [f, v] of caches) translator[f] = v; }
         finally { translator.doubles = doubles; }
       }
       return [...translator.order.filter(t => translator.typeTexts.has(t)), translator.worldBlock(), ...translator.order.filter(t => !translator.typeTexts.has(t))];
