@@ -70,6 +70,16 @@ def main(argv=None):
     l.add_argument("--json", action="store_true",
                    help="JSON report to stdout; the human summary goes to stderr")
     l.add_argument("--fetch", action="store_true", help="install dependencies first (needs network)")
+    i = sub.add_parser("init", help="TypeScript: scaffold proofci.yaml, Contract.lean, Proofs.lean and the CI workflow")
+    i.add_argument("--repo", type=Path, default=Path("."), help="checkout to scaffold (proofci.yaml optional; its package is used)")
+    i.add_argument("--package", type=str, default=".", help="package directory when there is no proofci.yaml")
+    i.add_argument("--targets", type=str,
+                   help="comma-separated file::fn targets (default: the top-ranked translated, called functions)")
+    i.add_argument("--limit", type=int, default=3, help="how many ranked candidates to target without --targets")
+    i.add_argument("--vendor", type=Path, help="packages installed by `proofci fetch`")
+    i.add_argument("--work-dir", type=Path)
+    i.add_argument("--json", action="store_true",
+                   help="print the JSON document to stdout; the human summary stays on stderr")
     g = sub.add_parser("gaps", help="aggregate proofci/gaps.jsonl logs from one or more repos into a ranked table")
     g.add_argument("files", nargs="*", type=Path,
                    help="gaps.jsonl files, one per repo (default: proofci/gaps.jsonl)")
@@ -118,6 +128,16 @@ def main(argv=None):
                 print(f"proofci: could not write {error.filename}: {error.strerror}", file=sys.stderr)
                 return 2
         return 0
+
+    if args.command == "init":
+        from . import init
+        try:
+            return init.run(args.repo, args.package, targets=args.targets, limit=args.limit,
+                            as_json=args.json, vendor=args.vendor, work_dir=args.work_dir)
+        except (check_mod.ConfigError, manifest.ManifestError, sandbox.SandboxUnavailable,
+                check_mod.extract.Unsupported, FileNotFoundError, ValueError) as error:
+            print(f"proofci: {error}", file=sys.stderr)
+            return 2
 
     if args.command == "dev":
         from . import dev
