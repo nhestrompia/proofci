@@ -384,7 +384,12 @@ export function mathbnSemantics(ts, classDecl, name) {
       .replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, "");
     return normalized === MATHBN_CONVERT && MATHBN[name];
   }
-  const shape = mathbnShape(mathbnBody(ts, method));
+  let shape;
+  try {
+    shape = mathbnShape(mathbnBody(ts, method));
+  } catch {
+    return false;
+  }
   if (!shape) return false;
   shape.m = BN_OP[shape.m] ?? shape.m;
   return MATHBN_BODIES[name]?.(shape) ? MATHBN[name] : false;
