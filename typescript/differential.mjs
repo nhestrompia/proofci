@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { protectedPaths } from "./paths.mjs";
 import { effectIntegrity } from "./effect.mjs";
+import { bignumberIntegrity } from "./bignumber.mjs";
 
 const MAX = Number.MAX_SAFE_INTEGER;
 const DBL_EDGES = [NaN, Infinity, -Infinity, -0, 0.1, 0.2, 0.5, -0.5, 2 ** 53, 2 ** 53 - 1, -(2 ** 53), 5e-324,
@@ -95,9 +96,23 @@ export function generator(seed, literals = {}, small = false) {
     pool.set(key, seen);
     return made;
   };
+  // A decimal as a `bignumber.js` literal string — integers to ~30 fractional
+  // digits, biased to `.5` endings (the rounding boundary), zeros and
+  // negatives, which is where the rounding modes diverge.
+  const decimal = () => {
+    if (next() < 0.12) return "0";
+    const digit = () => String(Math.floor(next() * 10));
+    const intLen = Math.floor(next() * (small ? 3 : 12));
+    const int_ = intLen ? Array.from({ length: intLen }, digit).join("").replace(/^0+/, "") || "0" : String(Math.floor(next() * 10));
+    const fracLen = Math.floor(next() * (small ? 4 : 30));
+    let s = int_;
+    if (fracLen || next() > 0.5) s += "." + Array.from({ length: fracLen }, digit).join("") + (next() > 0.45 ? "5" : "");
+    return next() < 0.4 ? `-${s}` : s;
+  };
   const value = type => {
     switch (type.kind) {
       case "number": return pooled(type, () => numberLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(numberLiterals) : number());
+      case "decimal": return pooled(type, decimal);
       case "double": return pooled(type, () => numberLiterals.length && next() < 0.15 ? pick(numberLiterals) : dbl());
       case "boolean": return next() < 0.5;
       case "bigint": return pooled(type, () => BigInt(number()) * (next() < 0.2 && !small ? 1000000007n : 1n));
@@ -155,6 +170,16 @@ export function term(type, value, defs = new Map()) {
       return typeof value === "boolean" ? String(value) : undefined;
     case "bigint":
       return typeof value === "bigint" ? `(${value} : Int)` : undefined;
+    case "decimal": {
+      // Inputs are literal strings; results come back as the real `BigNumber`.
+      const s = typeof value === "string" ? value : value?._isBigNumber ? value.toFixed() : undefined;
+      const m = s === undefined ? null : /^(-?)(\d+)(?:\.(\d+))?$/.exec(s);
+      if (!m) return undefined;
+      let scaled = BigInt(m[2] + (m[3] ?? "")), exp = m[3]?.length ?? 0;
+      if (m[1]) scaled = -scaled;
+      while (exp > 0 && scaled % 10n === 0n) { scaled /= 10n; exp -= 1; }
+      return `({ scaled := (${scaled}), exp := (${exp}) } : Js.Dec)`;
+    }
     case "void":
       return value === undefined ? "()" : undefined;
     case "string": {
@@ -857,7 +882,9 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       let replacement;
       // The `effect` package is part of the model: its producers and combinators are the
       // semantics under test, so its imports stay real rather than becoming stand-ins.
-      const effectSpec = specifier.text === "effect" || specifier.text.startsWith("effect/");
+      const effectSpec = specifier.text === "effect" || specifier.text.startsWith("effect/")
+        // `bignumber.js` too: it is the decimal oracle the model was written against.
+        || specifier.text === "bignumber.js" || specifier.text.startsWith("bignumber.js/");
       if (target && reached.has(target)) {
         replacement = posix.relative(dirname(module_(file)), module_(target));
       } else if (effectSpec) {
@@ -1017,6 +1044,42 @@ async function effectModule(root) {
   return await import(pathToFileURL(req.resolve("effect")).href);
 }
 
+// The `bignumber.js` package as the project under test resolves it — the
+// decimal oracle, pinned byte for byte like `effectModule`.
+async function bignumberModule(root) {
+  const req = createRequire(join(root, "package.json"));
+  const dir = dirname(req.resolve("bignumber.js/package.json"));
+  const bad = bignumberIntegrity(dir);
+  if (bad) throw new Error(`the project's \`bignumber.js\` is an unrecognised \`bignumber.js\` package — \`${bad}\` does not match the official bignumber.js 11.1.5 release it must be`);
+  return (await import(req.resolve("bignumber.js"))).default;
+}
+
+// The generated input with `decimal` slots (literal strings) materialized as
+// the real installed `BigNumber`. It runs *after* `structuredClone`, which
+// would strip `BigNumber`'s prototype.
+function materialize(BN, type, v) {
+  if (v === null || v === undefined) return v;
+  switch (type.kind) {
+    case "decimal": return typeof v === "string" ? new BN(v) : v;
+    case "array": return v.map(x => materialize(BN, type.item, x));
+    case "set": return new Set([...v].map(x => materialize(BN, type.item, x)));
+    case "map": return new Map([...v].map(([k, x]) => [k, materialize(BN, type.value, x)]));
+    case "dict": return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, materialize(BN, type.value, x)]));
+    case "optional": return materialize(BN, type.inner, v);
+    case "record": {
+      const out = { ...v };
+      for (const f of type.fields) out[f.name] = materialize(BN, f.type, out[f.name]);
+      return out;
+    }
+    case "tagged": {
+      const out = { ...v }, variant = type.variants.find(t => t.tag === v.kind);
+      for (const f of variant?.fields ?? []) out[f.name] = materialize(BN, f.type, out[f.name]);
+      return out;
+    }
+    default: return v;
+  }
+}
+
 // The `Js.Settled` term an `Exit` stands for, or `undefined` for something the model can't express
 // What Node's `Exit` means for the comparison: a `term` the model must produce, `defect`
 // (the model must leave the model too), `undeclared` (a tagged failure the signature
@@ -1116,6 +1179,13 @@ export async function differential({ root, out, module, signatures, files, impor
       });
     if (!loaded) continue;
     const fn = loaded[`__proofci_${signature.name}`] ?? loaded[signature.name];
+    // Decimals are generated as strings and materialized as the real installed
+    // `BigNumber`, so the oracle the comparison settles against is always the
+    // pinned package — never a reimplementation.
+    const usesDec = JSON.stringify(signature).includes("\"kind\":\"decimal\"");
+    const BN = usesDec ? await bignumberModule(root).catch(() => null) : null;
+    if (usesDec && !BN) { skipped.push(`${target}: the \`bignumber.js\` package could not be loaded`); continue; }
+    const argV = (v, i) => BN ? materialize(BN, signature.params[i], v) : v;
     // A fresh generator per case: the first cases are small (empty arrays, 0/1,
     // hypothesis literals), so hypotheses with a trivial or boundary witness are
     // actually exercised; later cases are random. Correlated generation inside a
@@ -1135,7 +1205,7 @@ export async function differential({ root, out, module, signatures, files, impor
       let unmodelled = 0;
       for (let index = 0; index < cases; index += 1) {
         const inputs = signature.params.map(valueFor(index));
-        const { outcome, trace } = await runAsync(fn, structuredClone(inputs), effects, seed * 1000 + index, false, effectNs);
+        const { outcome, trace } = await runAsync(fn, structuredClone(inputs).map(argV), effects, seed * 1000 + index, false, effectNs);
         let expected;
         if ("exit" in outcome) {
           expected = expectedExit(effectNs, signature.result, outcome.exit);
@@ -1175,9 +1245,10 @@ export async function differential({ root, out, module, signatures, files, impor
     }
     for (let index = 0; index < cases; index += 1) {
       const inputs = signature.params.map(valueFor(index));
+      const jsInputs = structuredClone(inputs).map(argV);
       let expected, threw = false;
       try {
-        expected = term(signature.result, fn(...structuredClone(inputs)));
+        expected = term(signature.result, fn(...jsInputs));
       } catch {
         threw = true;
       }

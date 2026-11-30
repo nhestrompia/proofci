@@ -338,6 +338,37 @@ proof file, because denominators run to `2^1074`.
 `toFixed` is refused with a hint — decimal text isn't modelled exactly. Anything
 else unmodelled fails closed as before.
 
+## Exact decimals (`bignumber.js` / medusa's `MathBN`)
+
+`new BigNumber`, `plus`/`minus`/`times`/`div`, comparisons (`eq`/`gt`/`gte`/
+`lt`/`lte`/`comparedTo`), `isZero`/`isNegative`, `decimalPlaces(n, rm)`,
+`toFixed`, `toNumber` and medusa's `MathBN` static wrappers (where the class
+source is visible) translate to `Js.Dec` — an exact decimal `scaled × 10^exp`,
+i.e. an arbitrary-precision decimal (a rational with a finite decimal
+expansion). `Js.Dec` is over `Int`/`Nat`, so a decimal never loses precision:
+`mul` and `sub` are exact on `toRat`, and `div` computes bignumber.js's
+default `DECIMAL_PLACES = 20`, `ROUNDING_MODE = ROUND_HALF_UP` quotient via
+`Js.Dec.roundQuot`. Every `BigNumber.ROUND_*` constant 0–8 maps to a
+`Js.RMode`; a literal the translator can't see is refused.
+
+Rounding is pinned by lemma, not by convention: `Js.Dec.roundQuot` under
+`halfUp` is proved to be the nearest integer to the exact quotient (ties away
+from zero), so a `decimalPlaces(2, ROUND_HALF_UP)` contract can state the
+result is the half-up rescale (`r.toRat = roundQuot v.scaled (10 ^ (v.exp - 2))
+.halfUp / 100` when `v.exp > 2`), not merely "within half a cent" — a
+`ROUND_DOWN` translation cannot satisfy it.
+
+Trusted surface and refusals. `BigNumber.config` / `BigNumber.clone` with
+config (`bignumber-config`), a non-default `DECIMAL_PLACES`/`ROUNDING_MODE`
+reached by translated code (`bignumber-config`), `pow` with non-integer
+exponents (`bignumber-pow`), and everything else unmodelled — `sqrt`,
+`toFormat`, `exponential`, `===` on `BigNumber`s (`bignumber-method`) — is
+refused with a stable code. `bignumber.js` is pinned to 11.1.5 by an integrity
+manifest (`typescript/bignumber-11.1.5.manifest.json`); any other version is
+refused `bignumber-version` the way the `effect` check pins its library, so the
+Node comparison always runs against the library the model was proved against.
+See `examples/ts-money` for worked contracts and proofs.
+
 Each check also runs the translated functions in Node on generated inputs. See the
 [security model](../SECURITY.md#typescript).
 

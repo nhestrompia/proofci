@@ -1,0 +1,8 @@
+{
+  "name": "ts-money",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "bignumber.js": "file:./bignumber.js-11.1.5.tgz"
+  }
+}

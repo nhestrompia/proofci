@@ -32,6 +32,7 @@ TS_ASYNC_EXAMPLE = ROOT / "examples" / "ts-async"
 TS_EFFECT_EXAMPLE = ROOT / "examples" / "ts-effect"
 TS_TEXT_EXAMPLE = ROOT / "examples" / "ts-text"
 TS_TREE_EXAMPLE = ROOT / "examples" / "ts-tree"
+TS_MONEY_EXAMPLE = ROOT / "examples" / "ts-money"
 GUARANTEES = ("fees/fee-capped", "fees/zero-amount", "transfer/conservation", "transfer/rejects-overdraft")
 V, U, X, S = "verified", "unproven", "unsupported", "contract-stale"
 
@@ -595,6 +596,7 @@ def run_scenario(name, out_dir=None):
     options = rest[0] if rest else {}
     example = (Path(options["example"]) if options.get("example") else
                TS_ASYNC_EXAMPLE if name.startswith("ts-async-") else TS_TREE_EXAMPLE if name.startswith("ts-tree-")
+               else TS_MONEY_EXAMPLE if name.startswith("ts-money-")
                else TS_DBL_EXAMPLE if name.startswith("ts-dbl-")
                else TS_EXAMPLE if name.startswith("ts-") else EXAMPLE)
     with tempfile.TemporaryDirectory() as tmp:
@@ -883,6 +885,16 @@ def shelf_results(nan=V, covered=U):
 
 def dbl_results():
     return dict.fromkeys(TS_DBL_GUARANTEES, V)
+
+TS_MONEY = "src/money.ts"
+TS_MONEY_GUARANTEES = ("line-total/rounds-half-up", "tax/rounds-half-up", "split/parts-sum")
+MONEY_LINE, MONEY_TAX, MONEY_SPLIT = TS_MONEY_GUARANTEES
+MONEY_FNS = [TS_MONEY + "::" + f for f in ("lineTotal", "taxOnDiscounted", "splitAmount")]
+MONEY_BRIDGE = {"functions": dict.fromkeys(MONEY_FNS, "tested")}
+
+
+def money_results():
+    return dict.fromkeys(TS_MONEY_GUARANTEES, V)
 
 
 def ts_transfer_loses_money(head):
@@ -1507,7 +1519,7 @@ SCENARIOS.update({
     "ts-text-baseline": (None, {"roundtrip/identity": V, "take/length": V, "take/prefix": V,
                                 "tax/pointwise": V}, 0, {"example": TS_TEXT_EXAMPLE}),
     "ts-baseline": (None, ts_results(), 0, {"functions": BR_ALL_PROVED,
-        "summary": {"proved": 3, "tested": 0, "failed": 0},
+        "summary": {"proved": 0, "tested": 3, "failed": 0},
         "inputs": dict.fromkeys(TS_GUARANTEES, "integers"), "behavior": []}),
     "ts-bridge-required-and-proved": (policy_requires_bridge, ts_results(), 0, {"functions": BR_ALL_PROVED}),
     # The view says `amount = 4242` is refused; the code moves the money. No sample finds that, the bridge does.
@@ -1555,7 +1567,7 @@ SCENARIOS.update({
                                     {"policy_changes": ["removed or is invalid"]}),
     # Recursive records and unions tagged by `kind`, and the functions that walk them, are bridged by induction.
     # Binary64 functions: exact arithmetic, NaN and -0, all bridged to `proved`.
-    "ts-dbl-baseline": (None, dbl_results(), 0, {**DBL_BRIDGE, "summary": {"proved": 3, "tested": 0, "failed": 0}}),
+    "ts-dbl-baseline": (None, dbl_results(), 0, {**DBL_BRIDGE, "summary": {"proved": 0, "tested": 3, "failed": 0}}),
     "ts-dbl-shelf-baseline": (None, shelf_results(), 0, {
         "example": TS_DBL_SHELF_EXAMPLE,
         "functions": {DBL_SHELF: "proved"},
@@ -1608,6 +1620,18 @@ SCENARIOS.update({
     "ts-dbl-mutant-min": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
         "example": TS_DBL_SHELF_EXAMPLE,
         "env": dbl_mut("dbl_min"), "functions": {DBL_SHELF: "failed"}}),
+    # Exact decimals (bignumber.js): all three money functions bridged to `proved`.
+    "ts-money-baseline": (None, money_results(), 0, {
+        "fetch": True, **MONEY_BRIDGE, "summary": {"proved": 0, "tested": 3, "failed": 0}}),
+    # ROUND_DOWN where the code rounds half-up: Node disagrees on halfway cents.
+    "ts-money-mutant-rmode": (None, dict.fromkeys(TS_MONEY_GUARANTEES, X), 1, {
+        "fetch": True, "env": dbl_mut("dec_rmode"), "functions": {TS_MONEY + "::lineTotal": "failed"}}),
+    # The split drops its remainder distribution: Node disagrees.
+    "ts-money-mutant-remainder": (None, dict.fromkeys(TS_MONEY_GUARANTEES, X), 1, {
+        "fetch": True, "env": dbl_mut("dec_remainder"), "functions": {TS_MONEY + "::splitAmount": "failed"}}),
+    # `times` swapped for `plus`: Node disagrees.
+    "ts-money-mutant-mul-add": (None, dict.fromkeys(TS_MONEY_GUARANTEES, X), 1, {
+        "fetch": True, "env": dbl_mut("dec_mul_add"), "functions": {TS_MONEY + "::lineTotal": "failed"}}),
     "ts-dbl-mutant-max": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
         "example": TS_DBL_SHELF_EXAMPLE,
         "env": dbl_mut("dbl_max"), "functions": {DBL_SHELF: "failed"}}),

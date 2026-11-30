@@ -1624,4 +1624,516 @@ elab "dbl!" s:str : term => do
 
 end Dbl
 
+/-! ## `Js.Dec`: exact decimals (`bignumber.js`)
+
+`Js.Dec` is a decimal floating-point value `scaled × 10^-exp` kept in canonical
+form: `scaled` carries no factor of 10 while `exp > 0`, so structural equality
+is value equality. It models `bignumber.js` under its *default* configuration
+(`DECIMAL_PLACES = 20`, `ROUNDING_MODE = ROUND_HALF_UP`, `MODULO_MODE = EUCLID`);
+`BigNumber.config` and `BigNumber.clone` change that global state, so the
+translator refuses them rather than model a shifted ground truth.
+
+Ops that cannot fail (`add`, `sub`, `mul`, `dp`, `toFixed`, `toNumber`,
+comparisons) still return `Result` so translated code binds them uniformly. -/
+
+/-- `bignumber.js` rounding modes, in `BigNumber.ROUND_*` order (0–8). -/
+inductive RMode where
+  | up | down | ceil | floor | halfUp | halfDown | halfEven | halfCeil | halfFloor
+deriving DecidableEq, Repr
+
+/-- A decimal `scaled × 10^-exp` in canonical form: `scaled` has no trailing
+    `0` digit while `exp > 0` (and `exp = 0` when `scaled = 0`). Ops always
+    produce canonical values, and the translator only emits canonical
+    literals, so `deriving DecidableEq` is value equality. -/
+structure Dec where
+  scaled : Int
+  exp : Nat
+deriving DecidableEq, Repr
+
+namespace Dec
+
+/-- Strip the factors of 10 carried by `scaled`, the canonical form's rule. -/
+def norm (s : Int) : Nat → Dec
+  | 0 => ⟨s, 0⟩
+  | e + 1 => if s % 10 = 0 then norm (s / 10) e else ⟨s, e + 1⟩
+
+/-- The rational `scaled × 10^-exp`. Contracts state results through it. -/
+def toRat (x : Dec) : Rat := x.scaled / 10 ^ x.exp
+
+/-- `Round (n / d)` to an integer under `rm`, for `d > 0`.
+    `trunc` moves toward 0, `away` moves away from 0; half modes round to the
+    nearest integer (`q` is the floor, `r ∈ [0, d)` the fraction over it, so
+    `2 * r` vs `d` decides) and break ties per the mode. -/
+def roundQuot (n : Int) (d : Int) (rm : RMode) : Int :=
+  let q := n.ediv d
+  let r := n - q * d
+  let trunc := if r ≠ 0 ∧ n < 0 then q + 1 else q
+  let away := if r ≠ 0 ∧ n > 0 then q + 1 else q
+  match rm with
+  | .up => away
+  | .down => trunc
+  | .ceil => if r = 0 then q else q + 1
+  | .floor => q
+  | .halfUp => if 2 * r < d then q else if 2 * r > d then q + 1 else away
+  | .halfDown => if 2 * r < d then q else if 2 * r > d then q + 1 else trunc
+  | .halfEven => if 2 * r < d then q else if 2 * r > d then q + 1
+                 else if q % 2 = 0 then q else q + 1
+  | .halfCeil => if 2 * r < d then q else q + 1
+  | .halfFloor => if 2 * r > d then q + 1 else q
+
+/-- `bignumber.js` `DECIMAL_PLACES` (its default; a configured value is refused). -/
+def DECIMAL_PLACES : Nat := 20
+
+/-- A safe integer `x` as a decimal — `new BigNumber(x)` for `x` an integer. -/
+def ofNum (x : Num) : Result Dec := ok (norm x.val 0)
+
+/-- The digit value of `cs` (each `c ∈ cs` is a `0`–`9` code point). -/
+private def digitsVal (cs : List Nat) : Int := cs.foldl (fun a c => a * 10 + (c - 48)) 0
+
+private def isDigit (c : Nat) : Bool := 48 ≤ c && c ≤ 57
+
+/-- `new BigNumber("-12.05")`: `[-]digits[.digits]`. Anything else fails, where
+    bignumber.js would produce `NaN` — the model never makes a `NaN` decimal. -/
+def ofStr (s : Str) : Result Dec :=
+  let (neg, s) := match s with
+    | 45 :: rest => (true, rest)
+    | _ => (false, s)
+  let (intD, s) := s.span isDigit
+  match s with
+  | [] =>
+    if intD.isEmpty then fail .undef
+    else ok (norm ((if neg then -1 else 1) * digitsVal intD) 0)
+  | 46 :: rest =>
+    let (fracD, rem) := rest.span isDigit
+    if rem.isEmpty && !(intD.isEmpty && fracD.isEmpty) then
+      ok (norm ((if neg then -1 else 1) * digitsVal (intD ++ fracD)) fracD.length)
+    else fail .undef
+  | _ => fail .undef
+
+/-- `x + y`, exact. -/
+def add (x y : Dec) : Result Dec :=
+  ok (norm (x.scaled * 10 ^ (Nat.max x.exp y.exp - x.exp)
+          + y.scaled * 10 ^ (Nat.max x.exp y.exp - y.exp)) (Nat.max x.exp y.exp))
+
+/-- `x - y`, exact. -/
+def sub (x y : Dec) : Result Dec :=
+  ok (norm (x.scaled * 10 ^ (Nat.max x.exp y.exp - x.exp)
+          - y.scaled * 10 ^ (Nat.max x.exp y.exp - y.exp)) (Nat.max x.exp y.exp))
+
+/-- `x * y`, exact. -/
+def mul (x y : Dec) : Result Dec :=
+  ok (norm (x.scaled * y.scaled) (x.exp + y.exp))
+
+/-- `-x`. -/
+def negated (x : Dec) : Result Dec := ok ⟨-x.scaled, x.exp⟩
+
+/-- `|x|`. -/
+def abs (x : Dec) : Result Dec := ok ⟨|x.scaled|, x.exp⟩
+
+/-- `x / y`, rounded to `DECIMAL_PLACES` (20) places `ROUND_HALF_UP`, as
+    `bignumber.js` `div` computes under its defaults. -/
+def div (x y : Dec) : Result Dec :=
+  if y.scaled = 0 then fail .divisionByZero
+  else
+    let n := if y.scaled < 0 then -x.scaled else x.scaled
+    ok (norm (roundQuot (n * 10 ^ (y.exp + DECIMAL_PLACES))
+                        (y.scaled.natAbs * 10 ^ x.exp) .halfUp) DECIMAL_PLACES)
+
+/-- `x % y` under `bignumber.js`'s default `MODULO_MODE = EUCLID`:
+    `q = sign(y) · floor(x / |y|)`, `r = x - q·y`, `0 ≤ r < |y|` for `y ≠ 0`. -/
+def mod (x y : Dec) : Result Dec :=
+  if y.scaled = 0 then fail .divisionByZero
+  else
+    let m := Nat.max x.exp y.exp
+    let xs := x.scaled * 10 ^ (m - x.exp)
+    let ys := y.scaled * 10 ^ (m - y.exp)
+    let q := xs.ediv ys.natAbs * (if y.scaled < 0 then -1 else 1)
+    ok (norm (xs - q * ys) m)
+
+/-- `x^n` for a whole `n`. Negative `n` gives `1 / x^|n|`, rounded as `div` —
+    the translator refuses `pow` with a non-integer exponent outright. -/
+def pow (x : Dec) (n : Int) : Result Dec :=
+  if n < 0 then
+    if x.scaled = 0 then fail .divisionByZero
+    else div ⟨1, 0⟩ (norm (x.scaled ^ n.natAbs) (x.exp * n.natAbs))
+  else ok (norm (x.scaled ^ n.natAbs) (x.exp * n.natAbs))
+
+/-- `x.decimalPlaces(p, rm)`: `x` rounded to `p` decimal places under `rm`.
+    Negative `p` rounds to `-p` places before the point, as bignumber.js does. -/
+def dp (x : Dec) (p : Int) (rm : RMode) : Result Dec :=
+  if p ≥ x.exp then ok x
+  else if p ≥ 0 then
+    ok (norm (roundQuot x.scaled (10 ^ (x.exp - p.toNat)) rm) p.toNat)
+  else
+    ok (norm (roundQuot x.scaled (10 ^ (x.exp + (-p).toNat)) rm * 10 ^ (-p).toNat) 0)
+
+/-- `x.integerValue(rm)`. -/
+def integerValue (x : Dec) (rm : RMode) : Result Dec := dp x 0 rm
+
+/-- `-1`/`0`/`1` as `x` compares to `y` (`comparedTo`). -/
+def cmp (x y : Dec) : Int :=
+  if x.scaled * 10 ^ (Nat.max x.exp y.exp - x.exp)
+     < y.scaled * 10 ^ (Nat.max x.exp y.exp - y.exp) then -1
+  else if x.scaled * 10 ^ (Nat.max x.exp y.exp - x.exp)
+     = y.scaled * 10 ^ (Nat.max x.exp y.exp - y.exp) then 0
+  else 1
+
+def lt (x y : Dec) : Bool := cmp x y < 0
+def le (x y : Dec) : Bool := cmp x y ≤ 0
+def gt (x y : Dec) : Bool := cmp x y > 0
+def ge (x y : Dec) : Bool := cmp x y ≥ 0
+
+/-- `x.isEqualTo(y)` — value equality, even between non-canonical `x`. -/
+def eq (x y : Dec) : Bool := cmp x y = 0
+
+/-- `x.isZero()`. -/
+def isZero (x : Dec) : Bool := x.scaled = 0
+
+/-- `x.isNegative()`. -/
+def isNegative (x : Dec) : Bool := x.scaled < 0
+
+/-- `x.isPositive()`. -/
+def isPositive (x : Dec) : Bool := x.scaled > 0
+
+/-- `x.isInteger()`. -/
+def isInteger (x : Dec) : Bool := x.exp = 0
+
+/-- `BigNumber.minimum(x, y)`. -/
+def min (x y : Dec) : Result Dec := ok (if le x y then x else y)
+
+/-- `BigNumber.maximum(x, y)`. -/
+def max (x y : Dec) : Result Dec := ok (if le x y then y else x)
+
+/-- `x.toNumber()`: the nearest binary64 to `scaled × 10^-exp`. -/
+def toNumber (x : Dec) : Result Dbl := ok ⟨Core.F64.ofDecimal x.scaled x.exp⟩
+
+/-- `s` rendered with exactly `p` fraction digits; requires `x.exp ≤ p`
+    (a `dp x p` result qualifies). -/
+private def render (x : Dec) (p : Nat) : Str :=
+  let s := x.scaled * 10 ^ (p - x.exp)
+  let a := s.natAbs
+  let ds (n : Nat) := (toString n).toList.map Char.toNat
+  let frac := ds (a % 10 ^ p)
+  let pad := List.replicate (p - frac.length) (Char.toNat '0')
+  let point : List Nat := if p = 0 then [] else [Char.toNat '.'] ++ pad ++ frac
+  (if s < 0 then [Char.toNat '-'] else []) ++ ds (a / 10 ^ p) ++ point
+
+/-- `x.toFixed(p, rm)`. Fails for `p < 0` or `p > 10^6`, where bignumber.js
+    throws — the model reports it uncomputed rather than guess. -/
+def toFixed (x : Dec) (p : Int) (rm : RMode) : Result Str :=
+  if p < 0 || p > 1000000 then fail .undef
+  else do
+    let r ← dp x p rm
+    ok (render r p.toNat)
+
+/-- `x.toString()` — the canonical minimal decimal, no exponent notation
+    (bignumber.js prints `1e+21`-style strings outside `±1e±6`…`1e21`; values
+    that large are still rendered exactly here, a deliberate over-model). -/
+def toStringDec (x : Dec) : Result Str := ok (render x x.exp)
+
+/-! ### Value lemmas for contracts
+
+`toRat` is the bridge from computed decimals to the reals contracts quantify
+over. `norm_toRat` makes canonicalization invisible; each op then has a clean
+`toRat` postcondition. -/
+
+theorem norm_succ (s : Int) (e : Nat) :
+    norm s (e + 1) = if s % 10 = 0 then norm (s / 10) e else ⟨s, e + 1⟩ := rfl
+
+theorem norm_toRat (s : Int) (e : Nat) : (norm s e).toRat = s / 10 ^ e := by
+  induction e generalizing s with
+  | zero => rfl
+  | succ e ih =>
+    rw [norm_succ]
+    by_cases h : s % 10 = 0
+    · rw [if_pos h, ih (s / 10)]
+      have e1 : (s : Rat) = (s / 10 : Int) * 10 := by
+        have hs : s = s / 10 * 10 := by omega
+        exact_mod_cast hs
+      rw [e1, show (10 : Rat) ^ (e + 1) = 10 ^ e * 10 from by rw [pow_succ', mul_comm]]
+      exact (mul_div_mul_right _ _ (by positivity)).symm
+    · rw [if_neg h]; rfl
+
+theorem norm_exp_le (s : Int) (e : Nat) : (norm s e).exp ≤ e := by
+  induction e generalizing s with
+  | zero => exact Nat.le_refl 0
+  | succ e ih =>
+    rw [norm_succ]
+    by_cases h : s % 10 = 0
+    · rw [if_pos h]; exact Nat.le_succ_of_le (ih (s / 10))
+    · rw [if_neg h]
+
+/-- Rescaling the scaled field to a bigger denominator is value-preserving. -/
+theorem rescaled (s : Int) (e m : Nat) (h : e ≤ m) :
+    (s : Rat) * 10 ^ (m - e) / 10 ^ m = s / 10 ^ e := by
+  have : (10 : Rat) ^ m = 10 ^ (m - e) * 10 ^ e := by rw [← pow_add]; congr 1; omega
+  rw [this, mul_comm ((10 : Rat) ^ (m - e)) (10 ^ e)]
+  exact mul_div_mul_right _ _ (by positivity)
+
+/-- `add`/`sub`/`mul` are exact: the result's rational value is the real sum,
+    difference or product. -/
+theorem add_toRat (x y : Dec) : add x y ⦃ z => z.toRat = x.toRat + y.toRat ⦄ := by
+  unfold add
+  simp only [WP.spec_ok]
+  rw [norm_toRat]
+  push_cast
+  unfold toRat
+  rw [← rescaled x.scaled x.exp _ (Nat.le_max_left _ _),
+      ← rescaled y.scaled y.exp _ (Nat.le_max_right _ _)]
+  rw [add_div]
+
+theorem sub_toRat (x y : Dec) : sub x y ⦃ z => z.toRat = x.toRat - y.toRat ⦄ := by
+  unfold sub
+  simp only [WP.spec_ok]
+  rw [norm_toRat]
+  push_cast
+  unfold toRat
+  rw [← rescaled x.scaled x.exp _ (Nat.le_max_left _ _),
+      ← rescaled y.scaled y.exp _ (Nat.le_max_right _ _)]
+  rw [sub_div]
+
+theorem mul_toRat (x y : Dec) : mul x y ⦃ z => z.toRat = x.toRat * y.toRat ⦄ := by
+  unfold mul
+  simp only [WP.spec_ok]
+  rw [norm_toRat, toRat, toRat]
+  push_cast
+  rw [div_mul_div_comm, ← pow_add]
+
+/-- `dp`'s contract at nonnegative `p`: at or above the input's own scale the
+    decimal is unchanged; below it the value is `roundQuot` of the scaled
+    integer at place `p`. -/
+theorem dp_spec (x : Dec) (p : Int) (hp : 0 ≤ p) (rm : RMode) :
+    dp x p rm ⦃ z =>
+      (x.exp ≤ p.toNat → z = x) ∧
+      (p.toNat < x.exp → z.toRat =
+        (roundQuot x.scaled (10 ^ (x.exp - p.toNat)) rm : Int) / 10 ^ p.toNat) ⦄ := by
+  unfold dp
+  by_cases h : ↑x.exp ≤ p
+  · rw [if_pos h]
+    simp only [WP.spec_ok]
+    refine ⟨fun _ => trivial, fun hlt => ?_⟩
+    exfalso
+    have e : (p.toNat : Int) = p := Int.toNat_of_nonneg hp
+    omega
+  · rw [if_neg h, if_pos hp]
+    simp only [WP.spec_ok]
+    refine ⟨fun hle => ?_, fun _ => by rw [norm_toRat]⟩
+    exfalso
+    have e : (p.toNat : Int) = p := Int.toNat_of_nonneg hp
+    omega
+
+/-- A `dp` result at nonnegative `p` has at most `p` fraction digits. -/
+theorem dp_exp_le (x : Dec) (p : Int) (hp : 0 ≤ p) (rm : RMode) :
+    dp x p rm ⦃ z => z.exp ≤ p.toNat ⦄ := by
+  unfold dp
+  by_cases h : ↑x.exp ≤ p
+  · rw [if_pos h]
+    simp only [WP.spec_ok]
+    have e : (p.toNat : Int) = p := Int.toNat_of_nonneg hp
+    omega
+  · rw [if_neg h, if_pos hp]
+    simp only [WP.spec_ok]
+    exact norm_exp_le _ _
+
+/-- `cmp` at `0` is value equality — the bridge `isEqualTo`/`eq` states
+    contracts through. -/
+theorem cmp_eq_zero_toRat {x y : Dec} (h : cmp x y = 0) : x.toRat = y.toRat := by
+  unfold cmp at h
+  by_cases hlt : x.scaled * 10 ^ (Nat.max x.exp y.exp - x.exp)
+    < y.scaled * 10 ^ (Nat.max x.exp y.exp - y.exp)
+  · rw [if_pos hlt] at h; omega
+  · by_cases heq : x.scaled * 10 ^ (Nat.max x.exp y.exp - x.exp)
+      = y.scaled * 10 ^ (Nat.max x.exp y.exp - y.exp)
+    · unfold toRat
+      rw [← rescaled x.scaled x.exp _ (Nat.le_max_left _ _),
+          ← rescaled y.scaled y.exp _ (Nat.le_max_right _ _),
+          show (x.scaled : Rat) * 10 ^ (Nat.max x.exp y.exp - x.exp)
+             = y.scaled * 10 ^ (Nat.max x.exp y.exp - y.exp) from by exact_mod_cast heq]
+    · rw [if_neg hlt, if_neg heq] at h; omega
+
+/-- `isEqualTo`/`eq` is exactly rational equality — the comparison contracts
+    state through `toRat`. -/
+theorem eq_iff_toRat (x y : Dec) : (eq x y = true) ↔ x.toRat = y.toRat := by
+  constructor
+  · intro h
+    have hc : cmp x y = 0 := by
+      have : decide (cmp x y = 0) = true := h
+      exact of_decide_eq_true this
+    exact cmp_eq_zero_toRat hc
+  · intro h
+    suffices heq : cmp x y = 0 by
+      unfold eq
+      rw [heq]
+      decide
+    have heq : x.scaled * 10 ^ (Nat.max x.exp y.exp - x.exp)
+             = y.scaled * 10 ^ (Nat.max x.exp y.exp - y.exp) := by
+      have e : (x.scaled : Rat) * 10 ^ (Nat.max x.exp y.exp - x.exp)
+                 / 10 ^ Nat.max x.exp y.exp
+             = y.scaled * 10 ^ (Nat.max x.exp y.exp - y.exp)
+                 / 10 ^ Nat.max x.exp y.exp := by
+        rw [rescaled x.scaled x.exp _ (Nat.le_max_left _ _),
+            rescaled y.scaled y.exp _ (Nat.le_max_right _ _)]
+        exact h
+      have e2 := congrArg (· * (10 : Rat) ^ Nat.max x.exp y.exp) e
+      rw [div_mul_cancel₀ _ (by positivity : (10 : Rat) ^ Nat.max x.exp y.exp ≠ 0),
+          div_mul_cancel₀ _ (by positivity)] at e2
+      exact_mod_cast e2
+    unfold cmp
+    rw [if_neg (show ¬ x.scaled * 10 ^ (Nat.max x.exp y.exp - x.exp)
+        < y.scaled * 10 ^ (Nat.max x.exp y.exp - y.exp) by omega),
+        if_pos heq]
+
+/-- `roundQuot` under `halfUp`, unfolded for reasoning. -/
+theorem roundQuot_halfUp_eq (n d : Int) :
+    roundQuot n d .halfUp =
+      (let q := n.ediv d
+       let r := n - q * d
+       if 2 * r < d then q else if 2 * r > d then q + 1
+       else if r ≠ 0 ∧ n > 0 then q + 1 else q) := rfl
+
+/-- Nearest-integer rounding stays within half a unit: `q*` is `n / d` rounded
+    half-up, so `|q* - n/d| ≤ 1/2`, written `|2 * (q* * d - n)| ≤ d`. -/
+theorem roundQuot_halfUp_error (n d : Int) (hd : 0 < d) :
+    |2 * (roundQuot n d .halfUp * d - n)| ≤ d := by
+  have hm : n % d = n.emod d := rfl
+  have hc : n.ediv d * d = d * (n / d) := mul_comm _ _
+  have hdiv : d * (n / d) + n % d = n := Int.mul_ediv_add_emod n d
+  have hp1 : (n.ediv d + 1) * d = n.ediv d * d + d := by ring
+  have hr0 : 0 ≤ n.emod d := Int.emod_nonneg n (by omega)
+  have hrlt : n.emod d < d := Int.emod_lt_of_pos n hd
+  have hr : n - n.ediv d * d = n.emod d := by omega
+  have hqd : n.ediv d * d = n - n.emod d := by omega
+  rw [roundQuot_halfUp_eq]
+  dsimp only
+  rw [hr]
+  split_ifs with h1 h2 h3 <;>
+    (try rw [hp1]) <;>
+    (try rw [hqd]) <;>
+    rw [abs_le] <;>
+    omega
+
+/-- The same bound as a rational: `roundQuot` half-up lands within `1/2` of
+    `n / d`. -/
+theorem roundQuot_halfUp_error_rat (n d : Int) (hd : 0 < d) :
+    |(roundQuot n d .halfUp : Rat) - (n : Rat) / d| ≤ 1 / 2 := by
+  have hd0 : (0 : Rat) < d := by exact_mod_cast hd
+  have e : (roundQuot n d .halfUp : Rat) - (n : Rat) / d
+      = (((roundQuot n d .halfUp : Int) : Rat) * (d : Rat) - (n : Rat)) / (d : Rat) := by
+    rw [sub_div, mul_div_cancel_right₀ _ (ne_of_gt hd0)]
+  rw [e, abs_le]
+  have hb := roundQuot_halfUp_error n d hd
+  rw [abs_le] at hb
+  have hbr : (-(d : Rat)) ≤ 2 * (((roundQuot n d .halfUp : Int) : Rat) * (d : Rat) - (n : Rat)) ∧
+      2 * (((roundQuot n d .halfUp : Int) : Rat) * (d : Rat) - (n : Rat)) ≤ (d : Rat) := by
+    exact_mod_cast hb
+  have two : (0 : Rat) < 2 := by norm_num
+  constructor
+  · rw [le_div_iff₀ hd0, show -(1 / 2) * (d : Rat) = -d / 2 from by ring,
+        div_le_iff₀ two, mul_comm]
+    exact hbr.1
+  · rw [div_le_iff₀ hd0, show (1 / 2) * (d : Rat) = d / 2 from by ring,
+        le_div_iff₀ two, mul_comm]
+    exact hbr.2
+
+/-- A `dp x p rm` result, in one spec: at most `p` fraction digits, the value
+    unchanged when `x` already fits, and `roundQuot`-rounded otherwise.
+    `@[step]` lets `step*` discharge the emitted `Js.Dec.dp` binds. -/
+@[step] theorem dp_step (x : Dec) (p : Int) (hp : 0 ≤ p) (rm : RMode) :
+    dp x p rm ⦃ z => z.exp ≤ p.toNat ∧
+      (x.exp ≤ p.toNat → z = x) ∧
+      (p.toNat < x.exp → z.toRat =
+        (roundQuot x.scaled (10 ^ (x.exp - p.toNat)) rm : Int) / 10 ^ p.toNat) ⦄ := by
+  unfold dp
+  by_cases h : ↑x.exp ≤ p
+  · rw [if_pos h]
+    simp only [WP.spec_ok]
+    refine ⟨?_, fun _ => trivial, fun hlt => ?_⟩
+    · have e : (p.toNat : Int) = p := Int.toNat_of_nonneg hp
+      omega
+    · exfalso
+      have e : (p.toNat : Int) = p := Int.toNat_of_nonneg hp
+      omega
+  · rw [if_neg h, if_pos hp]
+    simp only [WP.spec_ok]
+    refine ⟨norm_exp_le _ _, fun hle => ?_, fun _ => by rw [norm_toRat]⟩
+    exfalso
+    have e : (p.toNat : Int) = p := Int.toNat_of_nonneg hp
+    omega
+
+/-- `div` on a nonzero divisor stays inside `DECIMAL_PLACES` and its value is
+    the half-up `roundQuot` of the scaled quotient. `@[step]` for `step*`. -/
+@[step] theorem div_step (x y : Dec) (hy : y.scaled ≠ 0) :
+    div x y ⦃ z => z.exp ≤ DECIMAL_PLACES ∧ z.toRat =
+      (roundQuot ((if y.scaled < 0 then -x.scaled else x.scaled)
+          * 10 ^ (y.exp + DECIMAL_PLACES))
+        (y.scaled.natAbs * 10 ^ x.exp) .halfUp : Int) / 10 ^ DECIMAL_PLACES ⦄ := by
+  unfold div
+  rw [if_neg hy]
+  simp only [WP.spec_ok]
+  exact ⟨norm_exp_le _ _, norm_toRat _ _⟩
+
+/-- `ofNum`: an integer `x` is the decimal `x × 10⁰`. `@[step]` for `step*`. -/
+@[step] theorem ofNum_step (x : Num) :
+    ofNum x ⦃ z => z.toRat = x.val ∧ z.exp = 0 ⦄ := by
+  unfold ofNum
+  simp only [WP.spec_ok]
+  refine ⟨?_, rfl⟩
+  show (⟨x.val, 0⟩ : Dec).toRat = ↑x.val
+  simp [toRat]
+
+/-- Rounding to 2 places half-up moves the value by at most half a cent:
+    the contract shape "rounded half-up to cents" states through. -/
+theorem dp2_halfUp_close (x : Dec) :
+    dp x 2 .halfUp ⦃ z => z.exp ≤ 2 ∧ |z.toRat - x.toRat| ≤ 1 / 200 ⦄ := by
+  by_cases h : ↑x.exp ≤ (2 : Int)
+  · have he : x.exp ≤ 2 := by
+      have e : ((2 : Int).toNat : Int) = 2 := Int.toNat_of_nonneg (by omega)
+      omega
+    unfold dp
+    rw [if_pos h]
+    simp only [WP.spec_ok]
+    refine ⟨he, ?_⟩
+    rw [sub_self, abs_zero]
+    norm_num
+  · unfold dp
+    rw [if_neg h, if_pos (by omega : (0 : Int) ≤ 2)]
+    simp only [WP.spec_ok]
+    have hgt : 2 < x.exp := by omega
+    refine ⟨by exact norm_exp_le _ _, ?_⟩
+    rw [norm_toRat]
+    have e2 : ((2 : Int).toNat) = 2 := rfl
+    rw [e2]
+    rw [show ((10 : Rat) ^ 2) = 100 from by norm_num]
+    have key := roundQuot_halfUp_error_rat x.scaled (10 ^ (x.exp - 2)) (by positivity)
+    push_cast at key
+    have e : x.toRat = ((x.scaled : Rat) / (10 : Rat) ^ (x.exp - 2)) / 100 := by
+      rw [toRat, div_div]
+      congr 1
+      rw [show (100 : Rat) = 10 ^ 2 from by norm_num, ← pow_add]
+      congr 1
+      omega
+    rw [e, ← sub_div, abs_le]
+    rw [abs_le] at key
+    constructor
+    · rw [le_div_iff₀ (by norm_num : (0 : Rat) < 100),
+          show -(1 / 200) * (100 : Rat) = -(1 / 2) from by norm_num]
+      exact key.1
+    · rw [div_le_iff₀ (by norm_num : (0 : Rat) < 100),
+          show (1 / 200) * (100 : Rat) = 1 / 2 from by norm_num]
+      exact key.2
+
+/-- `mul` is exact on `toRat`. `@[step]` for `step*`. -/
+@[step] theorem mul_toRat_step (x y : Dec) :
+    mul x y ⦃ z => z.toRat = x.toRat * y.toRat ⦄ := mul_toRat x y
+
+/-- `sub` is exact on `toRat`. `@[step]` for `step*`. -/
+@[step] theorem sub_toRat_step (x y : Dec) :
+    sub x y ⦃ z => z.toRat = x.toRat - y.toRat ⦄ := sub_toRat x y
+
+/-- `add` is exact on `toRat`. `@[step]` for `step*`. -/
+@[step] theorem add_toRat_step (x y : Dec) :
+    add x y ⦃ z => z.toRat = x.toRat + y.toRat ⦄ := add_toRat x y
+
+end Dec
+
 end Js

@@ -62,6 +62,8 @@ REFUSAL_CODES = frozenset({
     "effect-observability", "effect-inspect", "effect-member", "effect-union",
     "schema-literals", "pipe",
     "yield", "effect-fn",
+    # `bignumber.js` / `MathBN` (Js.Dec)
+    "bignumber-version", "bignumber-config", "bignumber-pow", "bignumber-method",
 })
 REFUSAL_PREFIXES = ("type-", "unsupported-", "method-")
 

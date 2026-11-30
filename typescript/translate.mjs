@@ -19,6 +19,7 @@ import { narrowedSources, narrowingProblem, withSources } from "./narrow.mjs";
 import { withHint } from "./hints.mjs";
 import { parseRegex } from "./regex.mjs";
 import { REFUSED as EFFECT_REFUSED, COMBINATORS as EFFECT_COMBINATORS, refuseEffect, effectMember, effectFnOf, effectTypeOf, taggedErrorOf, SCHEMA_FIELDS, effectPackageMember, refusePackageMember, effectIntegrity } from "./effect.mjs";
+import { bignumberTypeOf, bignumberCtorOf, mathbnCtorOf, bignumberIntegrity, bignumberMethod, STATICS as BN_STATICS, MATHBN, RMODE_VALUES, rmodeOf, refuseBignumber } from "./bignumber.mjs";
 
 export class Unsupported extends Error {}
 
@@ -351,6 +352,7 @@ export class Translator {
     if (type.flags & TypeFlags.BigIntLike) return "Int";
     if (type.flags & TypeFlags.Void) return "Unit";
     if (type.flags & TypeFlags.StringLike) return "Js.Str";
+    if (bignumberTypeOf(ts, type, this.checker)) { this.bignumberVersion(node); return "Js.Dec"; }
     if (this.checker.isArrayType(type)) return `(List ${this.type(this.checker.getTypeArguments(type)[0], node)})`;
     const collection = this.collection(type);
     if (collection) {
@@ -863,6 +865,7 @@ export class Translator {
     if (lean === "Int") return { kind: "bigint" };
     if (lean === "Unit") return { kind: "void" };
     if (lean === "Js.Str") return { kind: "string" };
+    if (lean === "Js.Dec") return { kind: "decimal" };
     if (this.checker.isArrayType(type)) return { kind: "array", item: this.describe(this.checker.getTypeArguments(type)[0], node) };
     if (this.bound(type)) return this.describe(this.bound(type), node);
     if (type.flags & ts.TypeFlags.TypeParameter) {
@@ -1019,6 +1022,37 @@ export class Translator {
       throw this.fail(declaration, `\`Effect.${found.member}\` needs a generator function`);
     }
     return { gen, combinators: args.slice(1) };
+  }
+
+  // The model is written against `bignumber.js` 11.1.x: like `effectVersion`,
+  // the installed package is the Node comparison's oracle, so it must be the
+  // pinned release byte for byte — a lookalike must never stand in for it.
+  bignumberVersion(node) {
+    if (this.bignumberChecked) return;
+    const dirs = [];
+    for (const f of this.program.getSourceFiles()) {
+      const dir = f.fileName.match(/^(.*node_modules[\/]bignumber\.js)[\/]/)?.[1];
+      if (dir) dirs.push(dir);
+    }
+    const shallow = Math.min(...dirs.map(d => (d.match(/node_modules/g) ?? []).length));
+    for (const dir of dirs.filter(d => (d.match(/node_modules/g) ?? []).length === shallow)) {
+      const manifest = join(dir, "package.json");
+      if (!existsSync(manifest)) continue;
+      const { name: pkg, version } = JSON.parse(readFileSync(manifest, "utf8"));
+      if (pkg === "bignumber.js" && version) {
+        const [major, minor] = version.split(".");
+        if (`${major}.${minor}` !== "11.1") {
+          throw this.fail(node, `the project resolves \`bignumber.js\` ${version}, but the model is pinned to bignumber.js 11.1.x`);
+        }
+        const bad = bignumberIntegrity(dir);
+        if (bad) {
+          throw this.fail(node, `the project's \`bignumber.js\` is an unrecognised \`bignumber.js\` package — \`${bad}\` does not match the official bignumber.js 11.1.5 release it must be`);
+        }
+      }
+    }
+    // Set after the loop: a thrown refusal must not mark the check done, or later
+    // exports in the same batch would skip it.
+    this.bignumberChecked = true;
   }
 
   taggedErrorOf(declaration) { return taggedErrorOf(ts, declaration); }
@@ -3135,6 +3169,7 @@ export class Scope {
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) return this.nullish(node, env, lines, target);
     if (this.isChoice(node)) return this.choice(node, env, lines, target);
     if (ts.isNewExpression(node) && this.isCollection(node)) return this.wrapIf(target, this.newCollection(node, target, env, lines), node);
+    if (ts.isNewExpression(node) && bignumberCtorOf(ts, this.checker, node.expression)) return this.wrapIf(target, this.newBignumber(node, env, lines), node);
     if (ts.isStringLiteralLike(node)) {
       const plain = this.nullable(target) ? this.checker.getNonNullableType(target) : target;
       const lean = this.t.type(plain, node);
@@ -3386,6 +3421,7 @@ export class Scope {
     if (ts.isStringLiteralLike(node)) return this.text(node.text);
     if (ts.isTemplateExpression(node)) return this.template(node, env, lines);
     if (ts.isNewExpression(node) && this.isCollection(node)) return this.newCollection(node, this.typeOf(node), env, lines);
+    if (ts.isNewExpression(node) && bignumberCtorOf(ts, this.checker, node.expression)) return this.newBignumber(node, env, lines);
     if (ts.isPrefixUnaryExpression(node)) {
       if (node.operator === ts.SyntaxKind.ExclamationToken) return `(decide (${this.condition(node, env, lines)}))`;
       if (node.operator === ts.SyntaxKind.MinusToken) {
@@ -3892,6 +3928,9 @@ export class Scope {
       if (method === "entries") throw this.t.fail(node, "`Object.entries` returns tuples, which are not supported yet");
       return `(List.map Prod.${method === "keys" ? "fst" : "snd"} ${this.expression(node.arguments[0], env, lines)})`;
     }
+    const dec = this.decCall(callee, node, env, lines);
+    if (dec !== undefined) return dec;
+    if (ts.isIdentifier(callee) && !this.isLocal(callee) && bignumberCtorOf(ts, this.checker, callee)) return this.newBignumber(node, env, lines);
     if (ts.isPropertyAccessExpression(callee) && callee.name.text === "test" && this.isRegex(callee.expression)) {
       const re = this.regex(callee.expression);
       if (re.named && re.global) throw this.t.fail(node, "`test` on a named regular expression with the flag `g` depends on its `lastIndex`");
@@ -5062,6 +5101,162 @@ export class Scope {
     throw this.t.fail(node, `\`Math.${method}\` is not supported`);
   }
 
+  // `x` has the `bignumber.js` package's `BigNumber` type.
+  isDec(node) { return bignumberTypeOf(ts, this.typeOf(node), this.checker, true); }
+
+  // The Lean term for a `Result Js.Dec` holding the value `node` evaluates to.
+  decArgOf(node, env, lines) {
+    if (this.isDec(node)) return `(Result.ok ${this.expression(node, env, lines)})`;
+    if (this.isNumber(node)) {
+      if (this.t.doubles) throw this.t.fail(node, "a `BigNumber` argument can't come from a double — pass a `BigNumber`, a string or an integer");
+      return `Js.Dec.ofNum ${this.numeric(node, env, lines)}`;
+    }
+    if (this.isString(node)) return `Js.Dec.ofStr ${this.expression(node, env, lines)}`;
+    throw this.t.fail(node, "a `BigNumber` argument must be a `BigNumber`, a `string` or an integer `number`");
+  }
+
+  // A `BigNumber.ROUND_*` constant or literal `0`–`8`, as a `Js.RMode`.
+  decRmode(node) {
+    const named = rmodeOf(ts, this.checker, node);
+    if (named) return named;
+    const lit = this.t.literal(node);
+    if (Number.isInteger(lit) && lit >= 0 && lit <= 8) return RMODE_VALUES[lit];
+    throw this.t.fail(node, "a `bignumber.js` rounding mode must be a `BigNumber.ROUND_*` constant or a literal `0`–`8`");
+  }
+
+  // An integer `number` argument (`places`, an exponent) as a Lean `Int`.
+  decInt(node, env, lines, what) {
+    if (!this.isNumber(node) || this.t.doubles) {
+      throw this.t.fail(node, `the \`bignumber.js\` ${what} must be an integer \`number\``);
+    }
+    return `(${this.valueOf(node, env, lines)})`;
+  }
+
+  // `new BigNumber(x)` / `BigNumber(x)` — the constructor converts its argument.
+  newBignumber(node, env, lines) {
+    this.t.bignumberVersion(node);
+    const args = node.arguments ?? [];
+    if (args.length !== 1) throw this.t.fail(node, "the `new BigNumber` constructor is only supported with exactly one value");
+    return this.bind(this.decArgOf(unwrap(args[0]), env, lines), lines);
+  }
+
+  // `x.m(...)`, `BigNumber.m(...)` and `MathBN.m(...)` — the modelled decimal
+  // surface. Returns undefined when `callee` is none of those, refuses
+  // unmodelled members with the stable codes.
+  decCall(callee, node, env, lines) {
+    if (!ts.isPropertyAccessExpression(callee)) return undefined;
+    const recv = unwrap(callee.expression);
+    if (ts.isIdentifier(recv)) {
+      if (bignumberCtorOf(ts, this.checker, recv)) {
+        this.t.bignumberVersion(node);
+        const op = BN_STATICS[callee.name.text];
+        if (!op) throw this.t.fail(node, refuseBignumber(callee.name.text));
+        return this.decFold(op === "sum" ? "add" : op, callee.name.text, node, env, lines);
+      }
+      if (mathbnCtorOf(ts, this.checker, recv)) {
+        const op = MATHBN[callee.name.text];
+        if (!op) throw this.t.fail(node, `the \`MathBN.${callee.name.text}\` method is not supported yet`);
+        return this.mathbn(op, callee.name.text, node, env, lines);
+      }
+    }
+    if (!this.isDec(recv)) return undefined;
+    this.t.bignumberVersion(node);
+    const member = callee.name.text;
+    const op = bignumberMethod(member);
+    if (!op) throw this.t.fail(node, `the \`BigNumber.${member}\` method is not supported yet`);
+    const a = this.expression(recv, env, lines);
+    const args = node.arguments.map(unwrap);
+    const arg = i => this.bind(this.decArgOf(args[i], env, lines), lines);
+    const rm = i => `Js.RMode.${args[i] === undefined ? "halfUp" : this.decRmode(args[i])}`;
+    switch (op) {
+      case "add": case "sub": case "mul": case "div": case "mod": case "min": case "max":
+        if (args.length !== 1) throw this.t.fail(node, `the \`BigNumber.${member}\` method takes one argument`);
+        return this.bind(`Js.Dec.${op} ${a} ${arg(0)}`, lines);
+      case "negated": case "abs":
+        return this.bind(`Js.Dec.${op} ${a}`, lines);
+      case "toStringDec":
+        return this.bind(`Js.Dec.toStringDec ${a}`, lines);
+      case "pow": {
+        if (args.length < 1 || args.length > 2) throw this.t.fail(node, "`BigNumber.pow` takes an exponent");
+        const lit = this.t.literal(args[0]);
+        if (lit !== undefined && !Number.isInteger(lit)) throw this.t.fail(node, `the \`pow\` exponent ${lit} is not an integer — only whole-number exponents have an exact decimal model`);
+        if (args[1] !== undefined) throw this.t.fail(node, "the `BigNumber.pow` modulus argument is not supported yet");
+        return this.bind(`Js.Dec.pow ${a} ${this.decInt(args[0], env, lines, "exponent")}`, lines);
+      }
+      case "dp":
+        if (!args.length) return this.bind(`(Result.ok ${a})`, lines);
+        return this.bind(`Js.Dec.dp ${a} ${this.decInt(args[0], env, lines, "places")} ${rm(1)}`, lines);
+      case "integerValue":
+        return this.bind(`Js.Dec.integerValue ${a} ${rm(0)}`, lines);
+      case "toFixed":
+        return this.bind(`Js.Dec.toFixed ${a} ${args.length ? this.decInt(args[0], env, lines, "places") : "(0)"} ${rm(1)}`, lines);
+      case "toNumber": {
+        const d = this.bind(`Js.Dec.toNumber ${a}`, lines);
+        return this.t.doubles ? d : this.bind(`Js.Dbl.numOf ${d}`, lines);
+      }
+      case "isZero": case "isNegative": case "isPositive": case "isInteger":
+        return this.bind(`(Result.ok (Js.Dec.${op} ${a}))`, lines);
+      case "eq": case "lt": case "le": case "gt": case "ge":
+        if (args.length !== 1) throw this.t.fail(node, `the \`BigNumber.${member}\` method takes one argument`);
+        return this.bind(`(Result.ok (Js.Dec.${op} ${a} ${arg(0)}))`, lines);
+      case "neq":
+        if (args.length !== 1) throw this.t.fail(node, `the \`BigNumber.${member}\` method takes one argument`);
+        return this.bind(`(Result.ok (!(Js.Dec.eq ${a} ${arg(0)})))`, lines);
+    }
+    throw this.t.fail(node, `the \`BigNumber.${member}\` method is not supported yet`);
+  }
+
+  // `BigNumber.min(a, b, ...)` / `max` / `sum` over decimal operands.
+  decFold(op, member, node, env, lines) {
+    const args = node.arguments.map(unwrap);
+    if (!args.length) throw this.t.fail(node, `the \`BigNumber.${member}\` static needs operands`);
+    let v = this.bind(this.decArgOf(args[0], env, lines), lines);
+    for (let i = 1; i < args.length; i++) {
+      v = this.bind(`Js.Dec.${op} ${v} ${this.bind(this.decArgOf(args[i], env, lines), lines)}`, lines);
+    }
+    return v;
+  }
+
+  // `MathBN.m(...)`, medusa's totals wrapper — modelled where its class source
+  // is visible (see `mathbnCtorOf`).
+  mathbn(op, member, node, env, lines) {
+    const args = node.arguments.map(unwrap);
+    const arg = i => this.bind(this.decArgOf(args[i], env, lines), lines);
+    if (op === "convert") {
+      if (!args.length || args.length > 2) throw this.t.fail(node, "the `MathBN.convert` method takes a value and optional places");
+      const v = arg(0);
+      if (args[1] === undefined) return v;
+      return this.bind(`Js.Dec.dp ${v} ${this.decInt(args[1], env, lines, "places")} Js.RMode.halfUp`, lines);
+    }
+    if (op.startsWith("fold-")) {
+      const op_ = op.slice(5);
+      if (!args.length) {
+        if (op_ === "add") return this.bind(`Js.Dec.ofNum (Js.lit (0))`, lines);
+        throw this.t.fail(node, `the \`MathBN.${member}\` method needs operands`);
+      }
+      let v = arg(0);
+      for (let i = 1; i < args.length; i++) v = this.bind(`Js.Dec.${op_} ${v} ${arg(i)}`, lines);
+      return v;
+    }
+    if (op.startsWith("pred-")) {
+      if (args.length !== 2) throw this.t.fail(node, `the \`MathBN.${member}\` method takes two arguments`);
+      return this.bind(`(Result.ok (Js.Dec.${op.slice(5)} ${arg(0)} ${arg(1)}))`, lines);
+    }
+    if (op === "wrap-abs") {
+      if (args.length !== 1) throw this.t.fail(node, `the \`MathBN.${member}\` method takes one argument`);
+      return this.bind(`Js.Dec.abs ${arg(0)}`, lines);
+    }
+    if (op === "wrap-mod") {
+      if (args.length !== 2) throw this.t.fail(node, `the \`MathBN.${member}\` method takes two arguments`);
+      return this.bind(`Js.Dec.mod ${arg(0)} ${arg(1)}`, lines);
+    }
+    if (op === "wrap-pow") {
+      if (args.length !== 2) throw this.t.fail(node, `the \`MathBN.${member}\` method takes two arguments`);
+      return this.bind(`Js.Dec.pow ${arg(0)} ${this.decInt(args[1], env, lines, "exponent")}`, lines);
+    }
+    throw this.t.fail(node, `the \`MathBN.${member}\` method is not supported yet`);
+  }
+
   // The integer a number expression evaluates to.
   valueOf(node, env, lines) {
     const literal = this.t.literal(node);
@@ -5086,6 +5281,9 @@ export class Scope {
         return `${this.bind(`Js.recHas ${this.expression(node.right, env, lines)} ${key}`, lines)} = true`;
       }
       if (ORDER[op]) {
+        if (this.isDec(node.left) || this.isDec(node.right)) {
+          throw this.t.fail(node, "relational operators on `BigNumber` values coerce through `toString` — use `lt`/`lte`/`gt`/`gte` instead");
+        }
         if (this.isString(node.left) && this.isString(node.right)) {
           const a = this.expression(node.left, env, lines), b = this.expression(node.right, env, lines);
           const swap = op === ts.SyntaxKind.GreaterThanToken || op === ts.SyntaxKind.LessThanEqualsToken;
@@ -5234,6 +5432,9 @@ export class Scope {
   equality(node, env, lines) {
     const left = unwrap(node.left), right = unwrap(node.right);
     if (this.isNull(left) || this.isNull(right)) return this.missing(node, env, lines);
+    if (this.isDec(left) || this.isDec(right)) {
+      throw this.t.fail(node, "`===`/`!==` on a `BigNumber` compares object identity, not value — use `isEqualTo`/`isNotEqualTo` instead");
+    }
     if (this.isNumber(left) && this.isNumber(right)) {
       if (this.t.doubles) return `(${this.fOf(left, env, lines)}).eq (${this.fOf(right, env, lines)}) = true`;
       return `${this.valueOf(left, env, lines)} = ${this.valueOf(right, env, lines)}`;
