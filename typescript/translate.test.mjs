@@ -461,6 +461,18 @@ function gImpl(data: number | null, n: number): number { return n; }
 export function f(): number { return g(7)(null); }`, files);
   assert.deepEqual(lastCall.failures, {});
   assert.ok(lastCall.source.includes(".last"), lastCall.source);
+  // `g()(null)`: the omitted optional capture takes a `none` slot and the `null`
+  // still lands on the data slot — not shifted into the capture's position.
+  const omittedCapture = run(`import { purry } from "./purry";
+export function g(data: number | null, n: number): number;
+export function g(n?: number): (data: number | null) => number;
+export function g(dataOrN: number | null, n?: number): unknown {
+  return purry(gImpl, [...arguments]);
+}
+function gImpl(data: number | null, n: number): number { return n ?? 0; }
+export function f(): number { return g()(null); }`, files);
+  assert.deepEqual(omittedCapture.failures, {});
+  assert.ok(omittedCapture.source.includes(".last"), omittedCapture.source);
 });
 
 test("optional fields read as options, and a literal may omit them", () => {

@@ -4185,7 +4185,11 @@ export class Scope {
       const lastName = innerSignature?.declaration && this.t.overloadNames.get(innerSignature.declaration);
       if (lastName?.endsWith(".last")) {
         lean = lastName;
-        callArguments = [...callee.arguments, ...callArguments];
+        // Pad omitted optional captures so the data arguments still align with
+        // their own parameters.
+        callArguments = [...callee.arguments,
+          ...Array(Math.max(0, innerSignature.getParameters().length - callee.arguments.length)).fill(undefined),
+          ...callArguments];
         callParameters = [...innerSignature.getParameters(), ...(signature?.getParameters() ?? [])];
       }
     }
@@ -4237,8 +4241,10 @@ export class Scope {
       }
       const value = this.convert(argument, slot, env, lines);
       // `convert` already wraps `some` when the declared slot is a nullable
-      // union; only a plain slot needs the wrapper added here.
-      return optional && !this.nullable(slot) ? `(some ${value})` : value;
+      // union; only a plain slot needs the wrapper added here. A literal
+      // `null`/`undefined` converts to `none` — wrapping that as `some none`
+      // would hide it from a defaulted parameter's own substitution.
+      return optional && !this.nullable(slot) && value !== "none" ? `(some ${value})` : value;
     });
     if (generic) {
       const result = (returned, at) => this.t.type(calleeAsync ? this.t.promised(returned, at) : returned, at);
