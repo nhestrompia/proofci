@@ -1177,7 +1177,8 @@ function referencing(source, matches) {
     // for-in/of or catch binding. Names confined to sibling blocks don't reach.
     const shadowed = id => {
       for (let p = id.parent; p && !ts.isSourceFile(p); p = p.parent) {
-        if (ts.isFunctionLike(p)) {
+        // A class static block scopes its `var`s like a function does.
+        if (ts.isFunctionLike(p) || ts.isClassStaticBlockDeclaration(p)) {
           // A named function/class expression binds its own name inside itself — a
           // recursive `helper(n-1)` names it, not the module-level `helper`.
           if ((ts.isFunctionExpression(p) || ts.isClassExpression(p)) && p.name?.text === id.text)

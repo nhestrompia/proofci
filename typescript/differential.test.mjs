@@ -1107,6 +1107,23 @@ test("equivalence: a named function expression's recursion is not a caller", asy
   assert.ok(!("usage.ts::g" in result.equivalence), JSON.stringify(result.equivalence));
 });
 
+test("equivalence: a var in a static block binds inside the block", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export class C {\n  static m(x: number): number { class Inner { static { { var helper = 0; } void helper; } } return x; }\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export class C {\n  static m(x: number): number { class Inner { static { { var helper = 0; } void helper; } } return x; }\n}\n",
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.ok(!("usage.ts::C#m" in result.equivalence), JSON.stringify(result.equivalence));
+});
+
 test("equivalence: an export alias does not mask a private target", async () => {
   const base = project({
     "a.ts": "function helper(x: number): number { return x + 1; }\n"
