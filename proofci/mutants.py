@@ -154,7 +154,10 @@ def _splice(m, ctx, sub, reference: Path):
     config.write_text(json.dumps({
         "reference": str(files / "reference.ts"), "mutant": str(files / "mutant.ts"),
         "target": str(files / "target.ts"), "name": m.function.split("::")[1],
-        "file": target.name, "out": str(files / "spliced.ts")}))
+        "file": target.name, "out": str(files / "spliced.ts"),
+        # A base mutant was checked when it was added: later edits elsewhere in
+        # the module don't invalidate it.
+        "strict": m.origin != "base"}))
     program = typescript.support_dir() / "mutant.mjs"
     done = sandbox.run(["node", str(program), str(config)], readable=[program.parent],
                        writable=[files], cwd=files, timeout=60)

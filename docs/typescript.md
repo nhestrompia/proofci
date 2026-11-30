@@ -100,7 +100,9 @@ would read with the bug — copy the module, change only the body of the named
 function. For `src/text.ts::take`, `proofci/mutants/src/text.ts/take/off-by-one.ts`
 is `src/text.ts` with `return s.slice(0, n);` changed to
 `return s.slice(0, n + 1);`. Comments and layout outside the function don't
-matter; any other change does.
+matter; any other change does. A mutant already on the protected base was
+checked when it was added, so later edits elsewhere in the module don't
+invalidate it: only its function is spliced in.
 
 For each mutant CI splices its version of the function into the pull request's
 module, translates the result with the normal translator, and checks in Node

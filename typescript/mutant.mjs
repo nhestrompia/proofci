@@ -63,7 +63,7 @@ function lineOf(source, pos) {
 /** `{reference, mutant, target, name, file}` (texts) -> `{ok, reason?, source?, line?, text?}`.
  * `line` is the 1-based line in the spliced module where the mutant first
  * differs; `text` is that line of the mutant. */
-export function checkMutant({ reference, mutant, target, name, file = "module.ts" }) {
+export function checkMutant({ reference, mutant, target, name, file = "module.ts", strict = true }) {
   const ref = parse(file, reference), mut = parse(file, mutant), tgt = parse(file, target);
   for (const [source, label] of [[mut, "the mutant"], [ref, "the code it was written against"]]) {
     const problems = source.parseDiagnostics ?? [];
@@ -76,13 +76,18 @@ export function checkMutant({ reference, mutant, target, name, file = "module.ts
   if (!r?.fn) return { ok: false, reason: r?.why ?? `the code it was written against has no top-level function \`${name}\`` };
   if (!m?.fn) return { ok: false, reason: m?.why ?? `the mutant has no top-level function \`${name}\`` };
   if (!t?.fn) return { ok: false, reason: t?.why ?? `the module no longer has a top-level function \`${name}\`` };
-  const others = (source, found) => source.statements.filter(s => s !== found.statement).map(s => tokens(source, s));
-  const ro = others(ref, r), mo = others(mut, m);
-  if (ro.length !== mo.length || ro.some((toks, i) => !same(toks, mo[i])))
-    return { ok: false, reason: `the mutant changes code outside \`${name}\`; only that function may differ` };
-  if (!same(signature(ref, r), signature(mut, m)))
-    return { ok: false, reason: `the mutant changes the signature of \`${name}\`; only its body may differ` };
-  const rb = tokens(ref, r.statement), mb = tokens(mut, m.statement);
+  // `strict: false` is for a mutant the protected base already has: it was
+  // checked when it was added, and later edits to the rest of the module must
+  // not invalidate it. Only its function is spliced, and it must still differ.
+  if (strict) {
+    const others = (source, found) => source.statements.filter(s => s !== found.statement).map(s => tokens(source, s));
+    const ro = others(ref, r), mo = others(mut, m);
+    if (ro.length !== mo.length || ro.some((toks, i) => !same(toks, mo[i])))
+      return { ok: false, reason: `the mutant changes code outside \`${name}\`; only that function may differ` };
+    if (!same(signature(ref, r), signature(mut, m)))
+      return { ok: false, reason: `the mutant changes the signature of \`${name}\`; only its body may differ` };
+  }
+  const rb = tokens(strict ? ref : tgt, strict ? r.statement : t.statement), mb = tokens(mut, m.statement);
   if (same(rb, mb)) return { ok: false, reason: `the mutant does not change \`${name}\`` };
   let k = 0;
   while (k < rb.length && k < mb.length && rb[k].text === mb[k].text) k++;
@@ -99,7 +104,8 @@ if (process.argv[1]?.endsWith("mutant.mjs")) {
   const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
   const read = p => readFileSync(p, "utf8");
   const result = checkMutant({ reference: read(config.reference), mutant: read(config.mutant),
-                               target: read(config.target), name: config.name, file: config.file });
+                               target: read(config.target), name: config.name, file: config.file,
+                               strict: config.strict !== false });
   if (result.ok) {
     writeFileSync(config.out, result.source);
     delete result.source;

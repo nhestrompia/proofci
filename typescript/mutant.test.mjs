@@ -58,3 +58,14 @@ test("an unchanged function, a missing one and a parse error are refused", () =>
   assert.match(checkMutant({ reference: original, mutant: original.replace("(0, n)", "(1, n)"), target: gone, name: "take" }).reason,
                /no longer has/);
 });
+
+test("a base mutant survives unrelated edits to the module", () => {
+  const mutant = original.replace("s.slice(0, n)", "s.slice(1, n)");
+  const target = original.replace("x * 2", "x + x").replace("// helper", "const extra = 1;");
+  assert.match(checkMutant({ reference: target, mutant, target, name: "take" }).reason, /outside `take`/);
+  const r = checkMutant({ reference: target, mutant, target, name: "take", strict: false });
+  assert.equal(r.ok, true);
+  assert.match(r.source, /s\.slice\(1, n\)[\s\S]*x \+ x/);
+  assert.match(checkMutant({ reference: target, mutant: target, target, name: "take", strict: false }).reason,
+               /does not change/);
+});
