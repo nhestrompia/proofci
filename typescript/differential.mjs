@@ -978,7 +978,10 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
   let outcome;
   if (effectModule) {
     try {
-      outcome = { exit: await effectModule.Effect.runPromiseExit(fn(...proxify(inputs))) };
+      const v = fn(...proxify(inputs));
+      outcome = effectModule.Effect.isEffect(v)
+        ? { exit: await effectModule.Effect.runPromiseExit(v) }
+        : { value: await v };
     } catch (error) {
       outcome = { error };
     }
@@ -1567,6 +1570,8 @@ const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
     : (() => {
         const found = effectNs.Cause.findErrorOption(outcome.exit?.cause);
         if (found?._tag === "Some") return `failed ${found.value?._tag} ${text_(found.value)}`;
+        const defect = effectNs.Cause.findDefect(outcome.exit?.cause);
+        if (defect?.success !== undefined) return `defect ${text_(defect.success)}`;
         return effectNs.Cause.hasDies(outcome.exit?.cause) ? "defect" : `exit ${outcome.exit?._tag}`;
       })(),
 });
@@ -1670,6 +1675,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     && Object.entries(headEmitted).every(([f, t]) => baseEmitted[f] === t)) return { equivalence: results };
   unisolated();
   let seed = 1;
+  let sharedEffectNs;
   for (const [target, signature] of Object.entries(compare)) {
     const entry = results[target];
     if (!entry || entry.state === "new") continue;
@@ -1694,8 +1700,10 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     if (signature.async && ambiguous.size) { results[target] = { state: "uncomparable", reason: `${target}: two effects have the same function name` }; continue; }
     // An `Effect`-returning function is compared on its `Exit`, like the Lean comparison —
     // the unrun `Effect` object two versions return would compare equal whatever it does.
-    const effectNs = signature.result?.kind === "effect"
-      ? await effectModule(root).catch(() => null) : null;
+    // Callers of a new target carry no result kind, so `sharedEffectNs` is resolved for
+    // every async run and `isEffect` decides per returned value.
+    sharedEffectNs ??= await effectModule(root).catch(() => null);
+    const effectNs = sharedEffectNs;
     if (signature.result?.kind === "effect" && !effectNs) {
       results[target] = { state: "uncomparable", reason: `${target}: the \`effect\` package could not be loaded` };
       continue;
@@ -1714,8 +1722,8 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         // The effect world is a process-global stand-in; the two runs must not overlap.
         const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true, effectNs);
         const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true, effectNs);
-        baseText = effectNs ? exitOutcome(b, effectNs) : asyncOutcome(b);
-        headText = effectNs ? exitOutcome(h, effectNs) : asyncOutcome(h);
+        const outcomeText = r => r.outcome.exit !== undefined ? exitOutcome(r, effectNs) : asyncOutcome(r);
+        baseText = outcomeText(b); headText = outcomeText(h);
       } else {
         // A caller can return a promise without `async` on its signature: settle it,
         // or the two handles compare equal whatever they resolve to.

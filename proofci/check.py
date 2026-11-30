@@ -976,8 +976,12 @@ def fetch(base_checkout: Path, head_checkout: Path, vendor_dir: Path, policy="ba
         raise ConfigError(f"{manifest_mod.MANIFEST_NAME} not found in {head_checkout}")
     if active.language == "typescript":
         # Package declarations are installed for the type checker; no package code runs.
+        # The base's packages go under `base/` too — a pull request that upgrades a
+        # dependency must not have the base compared under the upgraded package.
         with tempfile.TemporaryDirectory(prefix="proofci-fetch-", dir=vendor_dir) as tmp:
             typescript.install(head_checkout, active.crate, vendor_dir, Path(tmp))
+            base = _manifest_or_none(base_checkout)
+            typescript.install(base_checkout, (base or active).crate, vendor_dir / "base", Path(tmp) / "base")
         return
     with tempfile.TemporaryDirectory(prefix="proofci-fetch-") as tmp:
         extract.fetch(head_checkout, active.crate, vendor_dir, Path(tmp))

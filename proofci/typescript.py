@@ -221,7 +221,7 @@ def check_lockfile(path: Path, manager: str, checkout: Path | None = None):
                           "only registry.npmjs.org and registry.yarnpkg.com are installed")
 
 
-def drop_foreign_packages(cwd: Path):
+def drop_foreign_packages(cwd: Path, root: Path | None = None):
     """Remove from the private copy's npm lockfile the packages that would be
     fetched from anywhere but the public registry (git repositories, other
     hosts, paths), along with the root's dependencies on them. The rest is
@@ -240,11 +240,12 @@ def drop_foreign_packages(cwd: Path):
         if not url or entry.get("link"):
             return False
         if url.startswith("file:"):
-            # A `file:` tarball that resolves inside the staged copy installs without the
-            # network; one that escapes it is foreign like any other non-registry source.
+            # A `file:` tarball that resolves inside the staged checkout installs without
+            # the network; one that escapes it is foreign like any other non-registry source.
+            boundary = (root or cwd).resolve()
             target = (cwd / url[5:]).resolve()
             try:
-                target.relative_to(cwd.resolve())
+                target.relative_to(boundary)
             except ValueError:
                 return True
             return not target.is_file()
@@ -334,7 +335,7 @@ def install(checkout: Path, package_rel: str, vendor_dir: Path, work: Path):
         raise
     staged = stage(checkout, work / "install", exclude=vendor_dir)
     cwd = staged / directory.relative_to(checkout.resolve())
-    skipped = drop_foreign_packages(cwd) if manager == "npm" else []
+    skipped = drop_foreign_packages(cwd, staged) if manager == "npm" else []
     cache = work / "install-cache"
     cache.mkdir()
     env = {"CI": "1", "npm_config_update_notifier": "false", "COREPACK_ENABLE_STRICT": "0",
@@ -1053,7 +1054,8 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     checkout = extraction.checkout  # the copy with packages mounted
     # The base gets the same vendored packages, staged beside the head's: without
     # them the base's emitted modules cannot resolve package imports either.
-    base_staged, base_binds = prepare(base_checkout, work / "code-base", vendor_dir) if vendor_dir else (base_checkout, [])
+    base_staged, base_binds = prepare(base_checkout, work / "code-base",
+                                      vendor_dir / "base" if vendor_dir else None) if vendor_dir else (base_checkout, [])
     config = out / "config.json"
     config.write_text(json.dumps({
         "root": str(checkout / package_rel), "base": str(base_staged / base_package_rel),
