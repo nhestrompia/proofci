@@ -1581,7 +1581,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   const baseReasons = compile(base, walk.files, walk.imports, baseDir, usable, wanted);
   // Identical emitted modules prove the refactor kept behaviour; nothing else to run.
   const headEmitted = emitted(headDir), baseEmitted = emitted(baseDir);
-  if (Object.keys(headEmitted).length === Object.keys(baseEmitted).length
+  if (Object.keys(headEmitted).length > 0 && Object.keys(headEmitted).length === Object.keys(baseEmitted).length
     && Object.entries(headEmitted).every(([f, t]) => baseEmitted[f] === t)) return { equivalence: results };
   unisolated();
   let seed = 1;

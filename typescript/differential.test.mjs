@@ -1143,6 +1143,16 @@ test("equivalence: a using binding stays inside its block", async () => {
   assert.ok("usage.ts::f" in result.equivalence, JSON.stringify(result.equivalence));
 });
 
+test("equivalence: an empty emit on both sides is not proof", async () => {
+  const body = "export function f(): number { return missing(); }\n";
+  const base = project({ "a.ts": body }), head = project({ "a.ts": body });
+  const signatures = { "a.ts::f": { file: "a.ts", name: "f",
+    params: [], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["a.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["a.ts::f"].state, "uncomparable");
+});
+
 test("equivalence: an export alias does not mask a private target", async () => {
   const base = project({
     "a.ts": "function helper(x: number): number { return x + 1; }\n"
