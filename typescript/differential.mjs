@@ -107,7 +107,9 @@ export function generator(seed, literals = {}, small = false) {
     const fracLen = Math.floor(next() * (small ? 4 : 30));
     let s = int_;
     if (fracLen || next() > 0.5) s += "." + Array.from({ length: fracLen }, digit).join("") + (next() > 0.45 ? "5" : "");
-    return next() < 0.4 ? `-${s}` : s;
+    // Never `-0`: `bignumber.js` keeps its sign (isNegative reports it) and the
+    // `Js.Dec` model cannot, so the two would disagree on an input, not a bug.
+    return next() < 0.4 && !/^0+(\.0+)?$/.test(s) ? `-${s}` : s;
   };
   const value = type => {
     switch (type.kind) {
@@ -981,6 +983,9 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
     if (x instanceof Map) return new Map([...x].map(([k, v]) => [k, proxify(v)]));
     if (x instanceof Set) return new Set([...x].map(proxify));
     if (x === null || typeof x !== "object") return x;
+    // A real `BigNumber` input (materialized for a `decimal` parameter) keeps
+    // its prototype — a plain copy would lose every method the call needs.
+    if (x._isBigNumber === true) return x;
     if (x.__proofciHandle !== undefined) {
       if (!made.has(x.__proofciHandle)) {
         const target = { __proofciHandle: x.__proofciHandle, __class: x.__class };
@@ -2138,7 +2143,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   }
   unisolated();
   let seed = 1, lastBase, lastHead;
-  let sharedEffectNs, baseEffectNs;
+  let sharedEffectNs, baseEffectNs, sharedBN, baseBN;
   for (const [target, signature] of Object.entries(compare)) {
     const entry = results[target];
     if (!entry || entry.state === "new") continue;
@@ -2217,6 +2222,17 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     // objects the base builds — the head's module would take them for unrun values.
     baseEffectNs ??= await effectModule(base).catch(() => null);
     const effectNs = sharedEffectNs;
+    // Decimals are materialized as each side's real `bignumber.js`, like
+    // `effect` above — raw strings would throw the same missing-method error
+    // on both versions and hide a change in decimal arithmetic.
+    const usesDec = JSON.stringify(signature).includes("\"kind\":\"decimal\"");
+    sharedBN ??= await bignumberModule(root).catch(() => null);
+    baseBN ??= await bignumberModule(base).catch(() => null);
+    if (usesDec && (!sharedBN || !baseBN)) {
+      results[target] = uncompared(`${target}: the \`bignumber.js\` package could not be loaded`);
+      continue;
+    }
+    const argV = BN => (v, i) => BN ? materialize(BN, signature.params[i], v) : v;
     if (signature.result?.kind === "effect" && (!effectNs || !baseEffectNs)) {
       results[target] = { state: "uncomparable", reason: `${target}: the \`effect\` package could not be loaded` };
       continue;
@@ -2247,8 +2263,8 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       if (signature.async) {
         const caseSeed = seed * 1000 + index;
         // The effect world is a process-global stand-in; the two runs must not overlap.
-        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true, baseEffectNs);
-        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true, effectNs);
+        const b = await runAsync(baseFn, structuredClone(inputs).map(argV(baseBN)), effects, caseSeed, true, baseEffectNs);
+        const h = await runAsync(headFn, structuredClone(inputs).map(argV(sharedBN)), effects, caseSeed, true, effectNs);
         baseText = b.outcome.exit !== undefined ? exitOutcome(b, baseEffectNs) : asyncOutcome(b);
         headText = h.outcome.exit !== undefined ? exitOutcome(h, effectNs) : asyncOutcome(h);
       } else {
@@ -2258,7 +2274,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         let effectTimedOut = false;
         const outcome = async (fn, set, ns) => {
           try {
-            const v = fn(...structuredClone(inputs));
+            const v = fn(...structuredClone(inputs).map(argV(fn === baseFn ? baseBN : sharedBN)));
             // An Effect is compared on its Exit, like an effect target — the unrun
             // object two versions return compares equal whatever the program does.
             if (ns?.Effect?.isEffect?.(v)) {
