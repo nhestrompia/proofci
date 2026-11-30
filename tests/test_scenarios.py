@@ -32,6 +32,7 @@ TS_ASYNC_EXAMPLE = ROOT / "examples" / "ts-async"
 TS_EFFECT_EXAMPLE = ROOT / "examples" / "ts-effect"
 TS_TEXT_EXAMPLE = ROOT / "examples" / "ts-text"
 TS_TREE_EXAMPLE = ROOT / "examples" / "ts-tree"
+TS_OPT_EXAMPLE = ROOT / "examples" / "ts-opt"
 GUARANTEES = ("fees/fee-capped", "fees/zero-amount", "transfer/conservation", "transfer/rejects-overdraft")
 V, U, X, S = "verified", "unproven", "unsupported", "contract-stale"
 
@@ -1400,6 +1401,17 @@ RECURSIVE = {"PROOFCI_TRANSLATOR": str(HOOKS / "mistranslate_recursive.mjs")}
 RECURSIVE_RARE = {"PROOFCI_TRANSLATOR": str(HOOKS / "mistranslate_recursive_rare.mjs")}
 RARE = {"PROOFCI_TRANSLATOR": str(HOOKS / "mistranslate_rare.mjs")}      # a view that is wrong for one input
 COMMON = {"PROOFCI_TRANSLATOR": str(HOOKS / "mistranslate_common.mjs")}  # a view that is wrong for most inputs
+OPT_NESTED = {"PROOFCI_TRANSLATOR": str(HOOKS / "mistranslate_opt_nested.mjs")}
+OPT = "src/opt.ts"
+OPT_GUARANTEES = ("deep2/empty", "deep2/full", "deep3/empty", "deep3/full", "deep4/empty", "deep4/full", "fallback/arg", "in-loop/empty")
+OPT_FNS = [OPT + "::" + f for f in ("deep2", "deep3", "deep4", "fallback", "inLoop")]
+# Nested `?.` chains bridge in seconds now. `??` over a stored optional (the scrutinee is a
+# metavariable, so the none-propagation rules can't fire) and an optional match in a `for...of`
+# body (no `Option.isSome` conditional bridge rule yet) still report a fast STUCK.
+OPT_FUNCTIONS = {OPT + "::" + f: s for f, s in
+                 (("deep2", "proved"), ("deep3", "proved"), ("deep4", "proved"),
+                  ("fallback", "tested"), ("inLoop", "tested"))}
+OPT_STUCK = {OPT + "::fallback": "did not check", OPT + "::inLoop": "did not check"}
 
 
 def require_bridge(checkout):
@@ -1506,6 +1518,18 @@ SCENARIOS.update({
     # slice lengths and arithmetic `map` callbacks are short proofs now.
     "ts-text-baseline": (None, {"roundtrip/identity": V, "take/length": V, "take/prefix": V,
                                 "tax/pointwise": V}, 0, {"example": TS_TEXT_EXAMPLE}),
+    "ts-opt-baseline": (None, dict.fromkeys(OPT_GUARANTEES, V), 0, {
+        "example": TS_OPT_EXAMPLE, "functions": OPT_FUNCTIONS,
+        "function_reasons": OPT_STUCK,
+        "summary": {"proved": 3, "tested": 2, "failed": 0}}),
+    # The speedup doesn't weaken the bridge: a view that lies about the last `?.` link of a
+    # 4-deep chain is still rejected, and no Node sample walks that path.
+    "ts-opt-bridge-mistranslated-nested": (None,
+        {**dict.fromkeys(OPT_GUARANTEES, V), "deep4/full": U}, 1, {
+        "example": TS_OPT_EXAMPLE, "env": OPT_NESTED,
+        "functions": {**OPT_FUNCTIONS, OPT + "::deep4": "tested"},
+        "function_reasons": {**OPT_STUCK, OPT + "::deep4": "did not check"},
+        "summary": {"proved": 2, "tested": 3, "failed": 0}}),
     "ts-baseline": (None, ts_results(), 0, {"functions": BR_ALL_PROVED,
         "summary": {"proved": 3, "tested": 0, "failed": 0},
         "inputs": dict.fromkeys(TS_GUARANTEES, "integers"), "behavior": []}),
