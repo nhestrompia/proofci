@@ -2164,7 +2164,7 @@ export class Scope {
   throwing(statement, env) {
     // A `throw` in Effect code is a defect: not an outcome the model can name. The one
     // exception is the `try` part of `Effect.try`, where it is the value `catch` maps.
-    if (this.effMode && !this.thunkReject) return ["Result.fail .undef"];
+    if (this.effMode && !this.thunkReject) return this.rejecting(statement, env);
     if (this.async) return this.rejecting(statement, env);
     const thrown = unwrap(statement.expression);
     // The thrown value isn't part of the model — a throw is `.panic` whatever
