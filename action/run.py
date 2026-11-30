@@ -159,17 +159,12 @@ def main():
     base = subdir(WORK / "base", rel)
     head = subdir(WORK / "head", rel)
     out = WORK / "out"
-    status, report = run_image(base, head, "base", out)
-    approver = None
-    if report and report["policy_changes"]:
-        approver = approved_on(os.environ["HEAD_SHA"], report.get("policy_approvers"))
-        if approver:
-            print(f"Policy change approved by {approver} on {os.environ['HEAD_SHA']}; "
-                  "checking the candidate against its own policy.")
-            status, report = run_image(base, head, "head", out)
+    policy = os.environ.get("PROOFCI_POLICY", "base")
+    status, report = run_image(base, head, policy, out)
+    approver = os.environ.get("PROOFCI_APPROVER")
     summary = out / "summary.md"
     text = summary.read_text() if summary.exists() else "## ProofCI\n\nNo report was produced.\n"
-    if report and report["policy_changes"] and not approver:
+    if report and report["policy_changes"] and policy != "head":
         allowed = report.get("policy_approvers")
         if allowed is not None and not allowed:
             text += ("\nThis repository's policy cannot be changed in a pull request (`policy.approvers` is "
@@ -178,7 +173,7 @@ def main():
             who = ", ".join(f"@{a}" for a in allowed) if allowed else "a maintainer other than the author"
             text += (f"\nTo accept the policy change, {who} approves this pull request on the "
                      "current commit and someone re-runs this job.\n")
-    if approver:
+    if approver and policy == "head":
         text += f"\nPolicy change approved by @{approver} on `{os.environ['HEAD_SHA'][:12]}`.\n"
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if step_summary:

@@ -1,6 +1,11 @@
 """Markdown summary for CI job pages and pull request comments."""
 
+import copy
+import re
+
 ICON = {"verified": "✅", "unproven": "❌", "unsupported": "⛔", "contract-stale": "⚠️", "error": "💥"}
+COMMENT_MARKER = "<!-- proofci-report-comment -->"
+COMMENT_LIMIT = 60000
 
 
 def _translator(report):
@@ -200,11 +205,12 @@ def markdown(report):
         if not approved and not report.get("first_adoption"):
             lines.append("Guarantees below were checked against the protected policy of the base branch.")
             lines.append("")
-    lines += ["| | Guarantee | Function | Theorem | Required | Status |",
-              "|---|---|---|---|---|---|"]
+    lines += ["| | Guarantee | Claim | Function | Theorem | Required | Status |",
+              "|---|---|---|---|---|---|---|"]
     for g in report["guarantees"]:
+        claim = (g.get("claim") or "*(no plain-English claim)*").replace("|", "\\|").replace("\n", " ")[:500]
         lines.append(
-            f"| {ICON.get(g['status'], '')} | `{g['target']}/{g['guarantee']}` | `{g['function']}` | "
+            f"| {ICON.get(g['status'], '')} | `{g['target']}/{g['guarantee']}` | {claim} | `{g['function']}` | "
             f"`{g['theorem']}` | {'yes' if g['required'] else 'no'} | {_status(g)} |")
     lines += _claims(report)
     lines += _functions(report)
@@ -275,3 +281,37 @@ def markdown(report):
     if timings:
         lines += ["", "Timings: " + ", ".join(f"{k} {v}s" for k, v in timings.items())]
     return "\n".join(lines) + "\n"
+
+
+def _comment_text(value):
+    """Make report-controlled text inert while retaining the report layout."""
+    value = str(value).replace("\r", "").replace("\x00", "")
+    value = re.sub(r"@", "@\u200b", value)
+    value = value.replace("<", "&lt;").replace(">", "&gt;")
+    value = value.replace("`", "\\`").replace("*", "\\*").replace("_", "\\_")
+    value = value.replace("[", "\\[").replace("]", "\\]")
+    return value
+
+
+def _sanitize(value):
+    if isinstance(value, dict):
+        return {key: _sanitize(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_sanitize(item) for item in value]
+    if isinstance(value, str):
+        return _comment_text(value)
+    return value
+
+
+def comment(report, summary_url):
+    """Render a bounded, non-mentioning comment from an untrusted report."""
+    safe = _sanitize(copy.deepcopy(report))
+    text = markdown(safe)
+    _, _, text = text.partition("\n\n")
+    first, _, rest = text.partition("\n")
+    text = (first + f" {COMMENT_MARKER}\n\n"
+            f"[Full ProofCI details are in the job summary.]({summary_url})\n" + rest)
+    if len(text) <= COMMENT_LIMIT:
+        return text
+    suffix = "\n\n_Report truncated; see the job summary for full details._\n"
+    return text[:COMMENT_LIMIT - len(suffix)].rsplit("\n", 1)[0] + suffix

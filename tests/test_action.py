@@ -11,6 +11,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "action"))
 
 import run  # noqa: E402
+import comment as comment_action  # noqa: E402
+from proofci import summary  # noqa: E402
 
 HEAD = "a" * 40
 
@@ -103,6 +105,67 @@ class FetchTests(unittest.TestCase):
                 run.fetch(Path(tmp), Path(tmp), "base", Path(tmp) / "vendor")
             self.assertEqual(stopped.exception.code, 2)
             self.assertIn("could not be downloaded", Path(f"{tmp}/summary.md").read_text())
+
+
+class CommentTests(unittest.TestCase):
+    def report(self):
+        return {
+            "passed": False, "policy_changes": [], "policy_source": "base",
+            "guarantees": [{
+                "target": "t", "guarantee": "g", "function": "f",
+                "theorem": "th", "required": True, "status": "unproven",
+                "reason": "<script>@everyone `spoof` [link]", "claim": "Do not @mention",
+                "warnings": [], "strength": [],
+            }],
+        }
+
+    def test_comment_neutralizes_report_markup_and_mentions(self):
+        text = summary.comment(self.report(), "https://github.test/run")
+        self.assertEqual(text.count(summary.COMMENT_MARKER), 1)
+        self.assertIn("**Result: blocked**", text.splitlines()[0])
+        self.assertNotIn("<script>", text)
+        self.assertNotIn("@everyone", text)
+        self.assertIn("@\u200b", text)
+        self.assertIn("Full ProofCI details", text)
+
+    def test_comment_is_bounded(self):
+        report = self.report()
+        report["guarantees"][0]["reason"] = "x" * 100000
+        with mock.patch.object(summary, "COMMENT_LIMIT", 300):
+            text = summary.comment(report, "https://github.test/run")
+        self.assertLessEqual(len(text), 400)
+        self.assertIn("Report truncated", text)
+
+    def test_check_step_has_no_token_or_pr_metadata(self):
+        action = Path(__file__).parents[1].joinpath("action.yml").read_text()
+        check = action.split("id: check-base", 1)[1].split("id: approve", 1)[0]
+        self.assertNotIn("GH_TOKEN:", check)
+        self.assertNotIn("PR_NUMBER:", check)
+        self.assertNotIn("PR_AUTHOR:", check)
+        self.assertIn("PROOFCI_POLICY: base", check)
+
+    def test_existing_marker_is_updated(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "report.json"
+            report.write_text(json.dumps(self.report()))
+            calls = []
+
+            def fake_request(method, url, token, payload=None, with_headers=False):
+                calls.append((method, url, payload))
+                if method == "GET":
+                    return ([{"id": 42, "body": "old " + summary.COMMENT_MARKER}], {})
+                return {}
+
+            env = {
+                "GH_TOKEN": "secret", "API_URL": "https://api.github.test",
+                "REPOSITORY": "o/r", "PR_NUMBER": "7", "REPORT": str(report),
+                "SERVER_URL": "https://github.test", "RUN_ID": "9",
+            }
+            with mock.patch.dict(os.environ, env), mock.patch.object(comment_action, "request", side_effect=fake_request):
+                comment_action.main()
+            self.assertEqual([call[0] for call in calls], ["GET", "PATCH"])
+            self.assertNotIn("secret", json.dumps(calls))
 
 
 if __name__ == "__main__":
