@@ -1076,7 +1076,7 @@ function failureAnswer(errors, value, random) {
     ...Object.fromEntries(entry.fields.map(f => [f.name, value(f.type)])) };
 }
 
-function replay(trace, effects) {
+function replay(trace, effects, singleOp) {
   const op = id => `Proofci.Effects.Op.${effects.find(e => e.id === id).lean}`;
   const answer = (effect, a) => {
     if (a.reject !== undefined) return `Js.Answer.reject ⟨${text(a.kind)}, ${text(a.reject)}⟩`;
@@ -1107,7 +1107,9 @@ function replay(trace, effects) {
     const terms = effect.params.map((type, j) => term(type, call.args[j]));
     if (terms.includes(undefined)) return undefined;
     const arg = terms.length === 0 ? "()" : terms.length === 1 ? terms[0] : `(${terms.join(", ")})`;
-    return `(match e${i} with | ⟨${op(call.id)}, a, _⟩ => decide (a = ${arg}) | _ => false)`;
+    // A world whose `Op` has one constructor makes `⟨op, a, _⟩` exhaustive on an
+    // event: the `| _ =>` arm would fail Lean's redundant-alternative check.
+    return `(match e${i} with | ⟨${op(call.id)}, a, _⟩ => decide (a = ${arg})${singleOp ? "" : " | _ => false"})`;
   });
   if (checks.includes(undefined)) return undefined;
   const pattern = `[${trace.map((_, i) => `e${i}`).join(", ")}]`;
@@ -1115,7 +1117,13 @@ function replay(trace, effects) {
   return { oracle, trace: trace_ };
 }
 
-export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, services = [] }) {
+export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, services = [], effectsUsed = {} }) {
+  // `Op` gets one constructor per call op any target uses (`service:` lookups have
+  // none): a single-op world makes the event pattern exhaustive, no `| _ =>` arm.
+  const opCtors = new Set(Object.values(effectsUsed).flat().filter(id => {
+    const effect = effects.find(e => e.id === id);
+    return effect && !effect.service;
+  }));
   const compiled = join(out, "js");
   // A call on an object (`Class#method`) has no declaration to replace: the object is the stand-in.
   const named = effects.filter(e => e.call.includes("::"));
@@ -1206,7 +1214,7 @@ export async function differential({ root, out, module, signatures, files, impor
           expected = `(Js.Settled.rejected ⟨${text(outcome.error.name)}, ${text(outcome.error.message)}⟩)`;
         }
         const args = signature.params.map((type, i) => term(type, inputs[i]));
-        const run = replay(trace, effects);
+        const run = replay(trace, effects, opCtors.size === 1);
         labels.push(`${target} ${show(inputs)}`);
         const label = labels.length - 1;
         if (args.includes(undefined) || !run) { emit(`#eval IO.println "PROOFCI_DIFF failed ${label}"`); continue; }

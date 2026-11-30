@@ -986,7 +986,7 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
         "root": str(checkout / package_rel), "out": str(out), "module": extraction.module, "cases": cases,
         "signatures": signatures, "files": extraction.files,
         "imports": extraction.imports, "effects": extraction.effect_list or [],
-        "services": extraction.service_list or [],
+        "services": extraction.service_list or [], "effectsUsed": extraction.effects or {},
         "literals": literals or {}}))
     program = support_dir() / "differential.mjs"
     # PROOFCI_NODE_HEAP (megabytes) is the only Node flag the comparison may take; anything
