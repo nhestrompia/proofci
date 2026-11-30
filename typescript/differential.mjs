@@ -317,9 +317,10 @@ function localBindings(root) {
   };
   if ((ts.isFunctionDeclaration(root) || ts.isFunctionExpression(root)) && root.name) bound.add(root.name.text);
   // `var` is the one declaration whose scope is the enclosing function, however
-  // deep its block: a declaration list is `var` unless flagged `let`/`const`.
+  // deep its block: a declaration list is `var` unless flagged `let`/`const`/`using`.
   const isVar = declaration =>
-    ts.isVariableDeclarationList(declaration.parent) && !(declaration.parent.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const));
+    ts.isVariableDeclarationList(declaration.parent)
+      && !(declaration.parent.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const | ts.NodeFlags.Using));
   const walk = (node, sameBlock) => {
     if (node !== root && ts.isFunctionLike(node)) {
       // A function declared directly in this scope binds its name here; in a
@@ -1196,7 +1197,8 @@ function referencing(source, matches) {
               // A class static block is its own scope: its `var`s stay inside.
               if (n !== p.body && (ts.isFunctionLike(n) || ts.isClassStaticBlockDeclaration(n))) return;
               if (ts.isVariableDeclaration(n) && ts.isVariableDeclarationList(n.parent)
-                  && !(n.parent.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) && bindsName(n.name, id.text))
+                  && !(n.parent.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const | ts.NodeFlags.Using))
+                  && bindsName(n.name, id.text))
                 local = true;
               else n.forEachChild(w);
             };
@@ -1459,6 +1461,7 @@ function walkModules(root, entries, resolve, imports = {}) {
 // Every .mjs a compile emitted, relative path -> text.
 function emitted(dir) {
   const all = {};
+  if (!existsSync(dir)) return all;
   const walk = sub => {
     for (const entry of readdirSync(join(dir, sub), { withFileTypes: true })) {
       const path = join(sub, entry.name);
