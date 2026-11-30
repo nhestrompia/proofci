@@ -2256,8 +2256,11 @@ export async function equivalence({ root, out, base, repository, baseRepository,
             let mod = await loadModule(out, join(dir, module_(file))).catch(() => null);
             let tagClass = mod?.[tag] ?? mod?.default?.[tag];
             if (!tagClass) {
-              for (const f of Object.keys(emittedModules)) {
+              for (const [f, text] of Object.entries(emittedModules)) {
                 if (f === module_(file)) continue;
+                // Only a module that could export the tag is imported — an unrelated
+                // module's own import-time work must not reach this comparison.
+                if (!text.includes(tag)) continue;
                 const other = await loadModule(out, join(dir, f)).catch(() => null);
                 tagClass = other?.[tag] ?? other?.default?.[tag];
                 if (tagClass) break;
