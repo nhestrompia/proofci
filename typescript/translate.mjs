@@ -18,7 +18,7 @@ import { createHazards } from "./hazard.mjs";
 import { narrowedSources, narrowingProblem, withSources } from "./narrow.mjs";
 import { withHint } from "./hints.mjs";
 import { parseRegex } from "./regex.mjs";
-import { REFUSED as EFFECT_REFUSED, COMBINATORS as EFFECT_COMBINATORS, refuseEffect, effectMember, effectFnOf, effectTypeOf, taggedErrorOf, SCHEMA_FIELDS, effectPackageMember, refusePackageMember, effectIntegrity } from "./effect.mjs";
+import { REFUSED as EFFECT_REFUSED, COMBINATORS as EFFECT_COMBINATORS, refuseEffect, effectMember, effectFnOf, effectTypeOf, taggedErrorOf, SCHEMA_FIELDS, effectPackageMember, refusePackageMember, effectIntegrity, serviceHandle, serviceTagOf, serviceTagOfType, serviceTypeOf } from "./effect.mjs";
 
 export class Unsupported extends Error {}
 
@@ -199,7 +199,10 @@ export class Translator {
     this.current = [];
     this.effects = new Map(effects.filter(e => e.call).map(e => [e.call, e])); // `module::name` -> its policy entry
     this.methodEffects = new Map(effects.filter(e => e.method).map(e => [e.method, e])); // `Class#method` -> its policy entry
-    this.otherEffects = effects.filter(e => !e.call && !e.method); // `param` entries
+    this.serviceEffects = new Map(effects.filter(e => e.service).map(e => [e.service, e])); // `file::Tag` -> its policy entry
+    this.serviceTypes = new Map();  // a declared service's interface type -> the tag's class name
+    this.serviceEntries = new Map(); // a declared service's tag class name -> its policy entry
+    this.otherEffects = effects.filter(e => !e.call && !e.method && !e.service); // `param` entries
     this.usesHandles = false;    // a class or library type was met and is an opaque handle
     this.cutHit = false;         // a recursive type was just cut to a handle
     this.paramHit = false;       // a type parameter was just written into a type
@@ -839,6 +842,8 @@ export class Translator {
   // a function may pass it around, compare it with `null` and use it as the receiver of a call listed
   // under `effects`, and nothing else. The class name when it is one, otherwise nothing.
   handleOf(type) {
+    const svc = this.serviceTypes.size ? this.serviceOf(type) : undefined;
+    if (svc) return svc;
     const symbol = type.symbol;
     if (symbol?.name === "__type" || symbol?.name === "__object") return undefined; // written inline: a record
     if (!symbol || !(type.flags & ts.TypeFlags.Object) || this.checker.isArrayType(type) || this.checker.isTupleType(type) || this.collection(type) || this.dictRecord(type)) return undefined;
@@ -852,6 +857,32 @@ export class Translator {
       return declaration && this.checker.getTypeOfSymbolAtLocation(property, declaration).getCallSignatures().length > 0;
     });
     return isClass || hasMethods ? (type.aliasSymbol?.name ?? symbol.name) : undefined;
+  }
+
+  // The tag name a service's interface type maps to, once a `yield*`/`Effect.service` on its
+  // tag registered it (`serviceTagEntry`), or undefined. Service handles keep their tag's name
+  // so `method: Tag#m` entries and the Node stand-in's `__class` agree.
+  serviceOf(type) {
+    const inner = this.checker.getNonNullableType(type);
+    for (const [svcType, name] of this.serviceTypes) {
+      if (inner === svcType || (inner.symbol && inner.symbol === svcType.symbol)) return name;
+    }
+    return undefined;
+  }
+
+  // A `Context.Service`/`Context.Tag` named in code (`Tag`, `Ns.Tag`, the argument of
+  // `Effect.service`): { entry, tag } for a tag the policy declares under `effects`,
+  // { undeclared } for a tag it doesn't, or undefined when `node` isn't a service tag.
+  serviceTagEntry(node) {
+    const tag = serviceTagOf(ts, this.checker, node);
+    if (!tag) return undefined;
+    const file = relative(this.root, realpathSync(tag.declaration.getSourceFile().fileName)).split(sep).join("/");
+    const entry = this.serviceEffects.get(`${file}::${tag.name}`);
+    if (!entry) return { undeclared: tag, key: `${file}::${tag.name}` };
+    const svcType = serviceTypeOf(ts, this.checker, tag.declaration);
+    if (svcType) this.serviceTypes.set(svcType, tag.name);
+    this.serviceEntries.set(tag.name, entry);
+    return { entry, tag };
   }
 
   describe(type, node) {
@@ -928,7 +959,9 @@ export class Translator {
     if (effectTypeOf(type)) {
       this.effectVersion(node);
       const [a, e, r] = this.checker.getTypeArguments(type);
-      if (r && !(r.flags & ts.TypeFlags.Never)) throw this.fail(node, "services (`R ≠ never`) are not supported yet — only `Effect<A, E, never>`");
+      if (r && !(r.flags & ts.TypeFlags.Never) && !serviceTagOfType(ts, r)) {
+        throw this.fail(node, "an `Effect`'s `R` may only ask for `Context.Service`/`Context.Tag` services — this `R` asks for something else");
+      }
       return { a, e };
     }
     // `function*`'s return type is `Generator<Yielded, Returned, Next>`: the
@@ -1401,11 +1434,24 @@ export class Translator {
     if (known) return known;
     const types = [...(receiver ? ["Js.Handle"] : []), ...parameters.map(p => this.type(this.checker.getTypeOfSymbolAtLocation(p, node), node))];
     const args = types.length === 0 ? "Unit" : types.join(" × ");
-    const result = this.type(this.promised(signature.getReturnType(), node), node);
-    const promised = this.promised(signature.getReturnType(), node);
-    const op = { id: entry.id, key, kind: entry.kind, narrowed: entry.narrowed, lean: name(entry.id), args, result,
+    // A service method returns `Effect<A, E>`: the oracle answers `Settled` — fulfilled `A`,
+    // or a declared `TaggedError` — and the call site settles it (`Js.Eff.settle`).
+    const returned = signature.getReturnType();
+    const effT = this.effectOf(returned, node);
+    let result, returns, settled = false;
+    if (effT) {
+      this.failureEntries(effT.e, node);
+      result = `Js.Settled ${this.type(effT.a, node)} Proofci.Effects.Failure`;
+      returns = { kind: "effect", value: this.describe(effT.a, node), errors: this.failureDescribes() };
+      settled = true;
+    } else {
+      const promised = this.promised(returned, node);
+      result = this.type(promised, node);
+      returns = this.describe(promised, node);
+    }
+    const op = { id: entry.id, key, kind: entry.kind, narrowed: entry.narrowed, lean: name(entry.id), args, result, settled,
       params: [...(receiver ? [{ kind: "handle", name: receiver }] : []), ...parameters.map(p => this.describe(this.checker.getTypeOfSymbolAtLocation(p, node), node))],
-      returns: this.describe(promised, node) };
+      returns };
     this.effectOps.set(key, op);
     return op;
   }
@@ -1498,16 +1544,20 @@ export class Translator {
     return [
       "namespace Proofci.Effects", "",
       "inductive Op where", ...ops.map(o => `  | ${o.lean}`), ...(ops.length ? ["  deriving DecidableEq, Repr"] : []), "",
-      "@[reducible] def Arg : Op → Type", ...(ops.length ? ops.map(o => arm(o.lean, o.args)) : ["  | x => nomatch x"]), "",
-      "@[reducible] def Res : Op → Type", ...(ops.length ? ops.map(o => arm(o.lean, o.result)) : ["  | x => nomatch x"]), "",
-      "abbrev world : Js.World := ⟨Op, Arg, Res⟩", "",
       // The typed-failure channel of every function in this translation: one constructor per
       // `TaggedError` class, discriminated by which class it is (the `_tag` is a field).
+      // Declared first: a service method's `Res` is a `Settled` over it.
       "inductive Failure where",
       ...[...new Map([...this.taggedErrors.values()].map(e => [e.ctor, e])).values()].map(e => `  | ${e.ctor} (v : _root_.${e.lean})`),
       "  deriving DecidableEq, Repr", "",
+      "@[reducible] def Arg : Op → Type", ...(ops.length ? ops.map(o => arm(o.lean, o.args)) : ["  | x => nomatch x"]), "",
+      "@[reducible] def Res : Op → Type", ...(ops.length ? ops.map(o => arm(o.lean, o.result)) : ["  | x => nomatch x"]), "",
+      "abbrev world : Js.World := ⟨Op, Arg, Res⟩", "",
       "abbrev Eff : Type → Type := Js.Eff world Failure", "",
       "def call (op : Op) (arg : Arg op) : Eff (Res op) := Js.Eff.call (W := world) (ε := Failure) op arg", "",
+      "-- A service method's answer is an `Effect`: `callSettled` is `call` whose `reject` is the",
+      "-- method's defect, the way `runPromiseExit` sees it.",
+      "def callSettled (op : Op) (arg : Arg op) : Eff (Res op) := Js.Eff.callSettled (W := world) (ε := Failure) op arg", "",
       "end Proofci.Effects"].join("\n");
   }
 
@@ -1547,11 +1597,16 @@ export class Translator {
     const generics = this.generics(fn);
     const params = [...generics, ...fn.parameters.map((p, index) => scope.parameter(p, index, [], new Map()))];
     const isAsync = this.isAsync(fn);
-    const returned = this.checker.getReturnTypeOfSignature(signature);
-    const result = this.type(isAsync ? this.promised(returned, fn) : returned, fn);
-    if (isAsync) this.usesWorld = true;
+    // An `Effect.fn` declares its `Effect` on the variable, not the generator's `Generator`.
+    const effFn = this.effectFnOf(declaration);
+    const returned = effFn
+      ? this.checker.getTypeAtLocation(declaration.name).getCallSignatures()[0].getReturnType()
+      : this.checker.getReturnTypeOfSignature(signature);
+    const effT = !isAsync && this.effectOf(returned, fn);
+    const result = this.type(isAsync ? this.promised(returned, fn) : effT ? effT.a : returned, fn);
+    if (isAsync || effT) this.usesWorld = true;
     const lean = this.leanName(declaration, declaration.name.text);
-    this.order.push(`axiom ${lean} ${params.join(" ")} : ${isAsync ? "Proofci.Effects.Eff" : "Result"} ${result}`);
+    this.order.push(`axiom ${lean} ${params.join(" ")} : ${isAsync || effT ? "Proofci.Effects.Eff" : "Result"} ${result}`);
     this.leanNames.add(lean);
     return lean;
   }
@@ -2408,8 +2463,11 @@ export class Scope {
           lines.push(`let ${this.rebind(symbol, next, { isEffect: true })} := ${app}`);
           continue;
         }
+        // `const svc = yield* Tag`: the variable is that service's handle — registering its
+        // type first is what makes `svc.method(...)` a `Tag#method` effect call.
+        const svc = this.serviceAskOf(init);
         const value = this.convert(declaration.initializer, this.declaredType(symbol, declaration.name), next, lines);
-        lines.push(`let ${this.rebind(symbol, next)} ← Result.ok (${value})`);
+        lines.push(`let ${this.rebind(symbol, next, svc?.entry ? { service: svc.tag.name } : {})} ← Result.ok (${value})`);
         continue;
       }
       if (!ts.isObjectBindingPattern(declaration.name)) throw this.t.fail(declaration, "array destructuring is not supported yet");
@@ -3916,7 +3974,7 @@ export class Scope {
       return this.toText(node.arguments[0], env, lines);
     }
     const signature = this.checker.getResolvedSignature(node);
-    const effect = this.effectFor(callee, node);
+    const effect = this.effectFor(callee, node, env);
     if (effect) {
       if (!awaited && !wantApp) throw this.t.fail(node, `\`${effect.key}\` returns a promise that is never awaited`);
       return this.effectCall(effect, signature, node, env, lines, wantApp);
@@ -4486,6 +4544,16 @@ export class Scope {
         if (args.length < 2) throw this.t.fail(node, "`Effect.filterOrDie` takes an `Effect` and a predicate");
         return `(do let a ← ${this.eff(args[0], env, lines)}; let c ← ((${cb(1)}) a); if c then Result.ok a else Js.Eff.die)`;
       }
+      case "service": {
+        if (args.length !== 1) throw this.t.fail(node, "`Effect.service` takes one service tag");
+        const tagged = this.t.serviceTagEntry(args[0]);
+        if (!tagged) throw this.t.fail(node, "`Effect.service` takes a `Context.Service`/`Context.Tag` tag");
+        if (tagged.undeclared) {
+          throw this.t.fail(node, `\`Effect.service(${tagged.undeclared.name})\` asks for a service \`effects\` doesn't list — add a \`service: ${tagged.key}\` entry`);
+        }
+        this.t.noteEffects([tagged.entry.id]);
+        return `(Js.Eff.pure ⟨${serviceHandle(tagged.entry.id)}⟩ : Proofci.Effects.Eff Js.Handle)`;
+      }
       case "try": return this.effectTry(args, node, env, lines);
       case "gen": {
         const gen = args.length === 1 && unwrap(args[0]);
@@ -4910,14 +4978,24 @@ export class Scope {
     return `(do\n${binds.map(l => `  ${l}`).join("\n")}\n  Result.ok (⟨${ordered.join(", ")}⟩ : _root_.${shape.lean}))`;
   }
 
-  // `yield*` inside an `Effect` generator: an `Effect` is bound, a `TaggedError` fails, a `Tag`
-  // asks for a service — phase 2.
+  // `yield*` inside an `Effect` generator: an `Effect` is bound, a `TaggedError` fails, a
+  // declared `Tag` asks for its service — an opaque `Js.Handle`, which `method:` effects call.
   yielding(node, env, lines) {
     if (!this.effMode) throw this.t.fail(node, "`yield*` is only supported inside `Effect` code (`Effect.gen`/`Effect.fn`)");
     if (!this.gen) throw this.t.fail(node, "`yield*` needs a generator — write it inside `Effect.gen(function* () {…})` or `Effect.fn`");
     if (!node.asteriskToken) throw this.t.fail(node, "only `yield*` is supported; a bare `yield` has no meaning in an `Effect` generator");
     if (!node.expression) throw this.t.fail(node, "`yield*` needs an `Effect`");
     const inner = unwrap(node.expression);
+    // A tag before the `Effect` check: `Context.Service`/`Context.Tag` keys are `Effect`s
+    // themselves — `yield* Tag` asks for the service, it doesn't run it.
+    const tagged = this.t.serviceTagEntry(inner);
+    if (tagged) {
+      if (tagged.undeclared) {
+        throw this.t.fail(node, `\`yield* ${inner.getText()}\` asks for the service \`${tagged.undeclared.name}\`, which \`effects\` doesn't list — add a \`service: ${tagged.key}\` entry`);
+      }
+      this.t.noteEffects([tagged.entry.id]);
+      return this.bind(`(Js.Eff.pure ⟨${serviceHandle(tagged.entry.id)}⟩ : Proofci.Effects.Eff Js.Handle)`, lines);
+    }
     const type = this.typeOf(inner);
     if (this.t.effectOf(type, inner)) {
       const callee = ts.isCallExpression(inner) ? unwrap(inner.expression) : undefined;
@@ -4930,15 +5008,37 @@ export class Scope {
     if (this.t.taggedErrorOfType(type)) return this.bind(`(Js.Eff.fail ${this.t.failureTerm(inner, this, env, lines)} : Proofci.Effects.Eff ${this.effResult ?? "Unit"})`, lines);
     if (ts.isIdentifier(inner) || (ts.isPropertyAccessExpression(inner) && /^[A-Z]/.test(inner.name.text))) {
       const text = ts.isIdentifier(inner) ? inner.text : `${inner.expression.getText()}.${inner.name.text}`;
-      throw this.t.fail(node, `\`yield* ${text}\` asks for a service — services (\`R ≠ never\`) are not supported yet; give the values as parameters instead`);
+      throw this.t.fail(node, `\`yield* ${text}\` asks for a service — \`effects\` needs a \`service:\` entry for it, and only \`Context.Service\`/\`Context.Tag\` tags are supported`);
     }
-    throw this.t.fail(node, "`yield*` is only supported on an `Effect`, a `Schema.TaggedError`/`Data.TaggedError` value, or (not yet) a service tag");
+    throw this.t.fail(node, "`yield*` is only supported on an `Effect`, a `Schema.TaggedError`/`Data.TaggedError` value, or a declared service tag");
+  }
+
+  // `const svc = yield* Tag` / `yield* Effect.service(Tag)`: the service the initializer asks
+  // for, or undefined. Called before the value is converted so the service type is registered
+  // as a `Js.Handle` before its type is read.
+  serviceAskOf(init) {
+    const inner = ts.isYieldExpression(init) && init.asteriskToken && init.expression ? unwrap(init.expression) : undefined;
+    if (!inner) return undefined;
+    if (ts.isCallExpression(inner)) {
+      const member = this.t.effectMember(unwrap(inner.expression));
+      return member === "service" && inner.arguments.length ? this.t.serviceTagEntry(inner.arguments[0]) : undefined;
+    }
+    return this.t.serviceTagEntry(inner);
   }
 
   // The `effects` entry for a call, if the policy lists it. A project function is named by its
   // file and name, a package function by the module it is imported from.
-  effectFor(callee, node) {
+  effectFor(callee, node, env) {
     if (ts.isPropertyAccessExpression(callee) && this.t.methodEffects.size) {
+      // A variable bound by `yield* Tag` is that service: `svc.m(...)` is the listed
+      // `Tag#m` effect. The env mark names the tag — the service's own type name needn't.
+      const recv = unwrap(callee.expression);
+      const marked = ts.isIdentifier(recv) && env?.get(this.symbol(recv))?.service;
+      if (marked) {
+        const key = `${marked}#${callee.name.text}`;
+        if (this.t.methodEffects.has(key)) return { key, entry: this.t.methodEffects.get(key), receiver: callee.expression, owner: marked };
+        throw this.t.fail(node, `\`${marked}#${callee.name.text}\` is a call on the service \`${marked}\`, which \`effects\` doesn't list — add a \`method: ${marked}#${callee.name.text}\` entry`);
+      }
       const type = this.checker.getTypeAtLocation(callee.expression);
       const owner = type.flags & ts.TypeFlags.Object ? this.t.handleOf(type) : undefined;
       const key = owner && `${owner}#${callee.name.text}`;
@@ -4978,7 +5078,10 @@ export class Scope {
       if (problem) throw this.t.fail(node, problem);
     }
     const listed = entry.narrowed ?? entry.signature;
-    if (plain(found) !== plain(listed)) {
+    // A `service`/`method` signature may write `Effect<A, E>` where the compiler prints the
+    // default `R` too (`Effect<A, E, never>`): the trailing `never` says nothing new.
+    const effPlain = text => plain(text).replace(/, never(?=>)/g, "");
+    if (plain(found) !== plain(listed) && effPlain(found) !== effPlain(listed)) {
       const hint = /\bany\b/.test(found) ? ", and narrowing `any` in an entry takes a `narrowed` signature" : "";
       throw this.t.fail(node, `\`${key}\` has the signature \`${found}\`, but \`effects\` lists \`${listed}\`${hint}`);
     }
@@ -4995,8 +5098,11 @@ export class Scope {
     this.t.noteEffects([entry.id]);
     args.unshift(...self);
     const arg = args.length === 0 ? "()" : args.length === 1 ? args[0] : `(${args.join(", ")})`;
-    const app = `Proofci.Effects.call .${op.lean} ${arg}`;
-    return wantApp ? `(${app})` : this.bind(app, lines);
+    // An `Effect`-returning service method answers `Settled`: `settle` puts the typed
+    // failure on the program's own failure channel, where `catchTag`/`catchFail` can see it.
+    const callee = op.settled ? "callSettled" : "call";
+    const app = `Proofci.Effects.${callee} .${op.lean} ${arg}`;
+    return wantApp ? `(${app}${op.settled ? " >>= Js.Eff.settle" : ""})` : this.bind(`(${app}${op.settled ? " >>= Js.Eff.settle" : ""})`, lines);
   }
 
   bindCallback(method, callback, rest, lines) {
@@ -5404,6 +5510,7 @@ export function translate({ root, module, targets, paths, repository, policyRoot
     const snapshot = {
       order: translator.order.length, types: new Map(translator.types), dblTypes: new Map(translator.dblTypes),
       functions: new Map(translator.functions), constants: new Map(translator.constants),
+      serviceTypes: new Map(translator.serviceTypes), serviceEntries: new Map(translator.serviceEntries),
       assumed: new Map(translator.assumed), effectOps: new Map(translator.effectOps), anonymous: new Map(translator.anonymous),
       typeOwners: new Map(translator.typeOwners), modeSpecificTypes: new Set(translator.modeSpecificTypes),
       dblConstants: new Map(translator.dblConstants), leanNames: new Set(translator.leanNames),
@@ -5445,6 +5552,8 @@ export function translate({ root, module, targets, paths, repository, policyRoot
       translator.anonymous = snapshot.anonymous;
       translator.taggedErrors = snapshot.taggedErrors;
       translator.failures = snapshot.failures;
+      translator.serviceTypes = snapshot.serviceTypes;
+      translator.serviceEntries = snapshot.serviceEntries;
       translator.typeTexts = snapshot.typeTexts;
       translator.shaped = snapshot.shaped;
       translator.usesWorld = snapshot.usesWorld;
@@ -5471,8 +5580,10 @@ export function translate({ root, module, targets, paths, repository, policyRoot
   const records = () => translator.shaped.flatMap(({ type, node }) => {
     try { return [translator.describe(type, node)]; } catch { return []; }
   });
-  const effectList = [...translator.effectOps.values()].map(({ id, key, kind, narrowed, lean, params, returns }) => ({ id, call: key, kind, ...(narrowed ? { narrowed } : {}), lean, params, returns }));
-  return { module, source: `${[...header, ...order.flatMap(d => [d, ""])].join("\n")}\n`, failures, names, fatal, signatures, assumed, effects: effectsUsed, argumentsRelied, constantsRelied, effectList, packages, records,
+  const effectList = [...translator.effectOps.values()].map(({ id, key, kind, narrowed, lean, params, returns, settled }) => ({ id, call: key, kind, ...(narrowed ? { narrowed } : {}), lean, params, returns, ...(settled ? { settled } : {}) }));
+  // The `service:` entries the translation used — the Node stand-ins provide each tag.
+  const serviceList = [...translator.serviceEntries.entries()].map(([tag, entry]) => ({ id: entry.id, service: entry.service, tag, handle: serviceHandle(entry.id) }));
+  return { module, source: `${[...header, ...order.flatMap(d => [d, ""])].join("\n")}\n`, failures, names, fatal, signatures, assumed, effects: effectsUsed, argumentsRelied, constantsRelied, effectList, serviceList, packages, records,
     files: reached.map(f => local(f.fileName)),
     imports: Object.fromEntries(reached.map(f => [local(f.fileName), imports(f, translator.program)])) };
 }

@@ -943,7 +943,7 @@ const PROBED = new Set(["then", "toJSON", "valueOf", "toString"]);
 // `strict` records a call to a method no declared effect covers — the equivalence run needs
 // those in the trace, or a call the pull request stopped declaring would disappear silently.
 // `effectModule` runs the returned value as an Effect program (`runPromiseExit`).
-export async function runAsync(fn, inputs, effects, seed, strict = false, effectModule) {
+export async function runAsync(fn, inputs, effects, seed, strict = false, effectModule, services = []) {
   const random = chance(seed);
   // A handle is a stand-in object. A call on it, `h.method(...)`, is the outside call listed for its class
   // and that method, and it is answered like any other. Reading anything else from it gives `undefined`.
@@ -975,23 +975,38 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
     return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, proxify(v)]));
   };
   const value = generator(seed + 7919);
-  globalThis.__proofciWorld = (id, args) => new Promise((resolve, reject) => {
+  // A `service:` entry's stand-in: the object `provideService` hands to `yield* Tag`. Its
+  // methods are the `Tag#method` effects, answered like any other outside call — but the
+  // answer is an `Effect` (`succeed`/`fail`/`die`), not a resolved promise.
+  const stubs = services.map(s => ({ ...s, stub: proxify({ __proofciHandle: s.handle, __class: s.tag }) }));
+  globalThis.__proofciWorld = (id, args) => {
     const effect = effects.find(e => e.id === id);
+    const settled = effect.settled && effectModule;
     const answer = random() < 0.2
       ? { reject: MESSAGES[Math.floor(random() * MESSAGES.length)], kind: ERRORS[Math.floor(random() * ERRORS.length)] }
-      : { value: proxify(emptied(effect.returns, value(effect.returns), random)) };
+      : settled && effect.returns.errors?.length && random() < 0.3
+        ? { failed: failureAnswer(effect.returns.errors, value, random) }
+        : { value: proxify(emptied(settled ? effect.returns.value : effect.returns, value(settled ? effect.returns.value : effect.returns), random)) };
     trace.push({ id, args: effect.params.map((_, i) => args[i]), answer });
-    const settle = () => (answer.reject !== undefined ? reject(new globalThis[answer.kind](answer.reject)) : resolve(answer.value));
-    const turns = Math.floor(random() * 3);
-    if (turns === 0) queueMicrotask(settle); else setTimeout(settle, turns - 1);
-  });
+    if (settled) {
+      return answer.reject !== undefined ? effectModule.Effect.die(new globalThis[answer.kind](answer.reject))
+        : answer.failed !== undefined ? effectModule.Effect.fail(answer.failed)
+        : effectModule.Effect.succeed(answer.value);
+    }
+    return new Promise((resolve, reject) => {
+      const settle = () => (answer.reject !== undefined ? reject(new globalThis[answer.kind](answer.reject)) : resolve(answer.value));
+      const turns = Math.floor(random() * 3);
+      if (turns === 0) queueMicrotask(settle); else setTimeout(settle, turns - 1);
+    });
+  };
   let outcome;
   if (effectModule) {
     try {
       const v = fn(...proxify(inputs));
-      outcome = effectModule.Effect?.isEffect?.(v)
-        ? { exit: await effectModule.Effect.runPromiseExit(v) }
-        : { value: await v };
+      const provided = stubs.reduce((e, s) => s.tagClass ? effectModule.Effect.provideService(e, s.tagClass, s.stub) : e, v);
+      outcome = effectModule.Effect?.isEffect?.(provided)
+        ? { exit: await effectModule.Effect.runPromiseExit(provided) }
+        : { value: await provided };
     } catch (error) {
       outcome = { error };
     }
@@ -1025,6 +1040,7 @@ async function effectModule(root) {
 function expectedExit(effectNs, result, exit) {
   if (exit._tag === "Success") {
     const t = term(result.value, exit.value);
+
     return t === undefined ? "unmodelled" : `(Js.Settled.fulfilled ${t})`;
   }
   const found = effectNs.Cause.findErrorOption(exit.cause);
@@ -1033,24 +1049,49 @@ function expectedExit(effectNs, result, exit) {
     const entry = (result.errors ?? []).find(e => e.tag === error?._tag);
     if (!entry) return "undeclared";
     const fields = entry.fields.map(f => term(f.type, error[f.name]));
-    if (fields.includes(undefined)) return "unmodelled";
+    if (fields.includes(undefined)) { console.error("UNMODELLED fail:", JSON.stringify(error).slice(0,400)); return "unmodelled"; }
     const record = `(⟨${text(entry.tag)}${fields.length ? `, ${fields.join(", ")}` : ""}⟩ : _root_.${entry.lean})`;
     return `(Js.Settled.failed (Proofci.Effects.Failure.${entry.ctor} ${record}))`;
   }
-  return effectNs.Cause.hasDies(exit.cause) ? "defect" : "unmodelled";
+  { const r_ = effectNs.Cause.hasDies(exit.cause) ? "defect" : "unmodelled"; if (r_ === "unmodelled") console.error("UNMODELLED exit:", JSON.stringify(exit).slice(0,500)); return r_; }
 }
 
 // The oracle that replays Node's answers, and the check that the model asked the same questions.
+// A service method's failed answer: a declared `TaggedError` of its `E`, as the plain
+// `{_tag, field: value, …}` object `Effect.fail` carries — `Exit.fail` and the model's
+// `Js.Settled.failed` compare on `_tag` and fields, so it needn't be the class.
+function failureAnswer(errors, value, random) {
+  const entry = errors[Math.floor(random() * errors.length)];
+  return { _tag: entry.tag, ctor: entry.ctor, lean: entry.lean,
+    ...Object.fromEntries(entry.fields.map(f => [f.name, value(f.type)])) };
+}
+
 function replay(trace, effects) {
   const op = id => `Proofci.Effects.Op.${effects.find(e => e.id === id).lean}`;
-  const answer = (effect, a) => (a.reject !== undefined
-    ? `Js.Answer.reject ⟨${text(a.kind)}, ${text(a.reject)}⟩`
-    : `Js.Answer.value ${term(effect.returns, a.value)}`);
+  const answer = (effect, a) => {
+    if (a.reject !== undefined) return `Js.Answer.reject ⟨${text(a.kind)}, ${text(a.reject)}⟩`;
+    if (effect.settled) {
+      if (a.failed !== undefined) {
+        const fields = effect.returns.errors.find(e => e.tag === a.failed._tag)?.fields ?? [];
+        const terms = fields.map(f => term(f.type, a.failed[f.name]));
+        if (terms.includes(undefined)) return undefined;
+        const record = `(⟨${text(a.failed._tag)}${terms.length ? `, ${terms.join(", ")}` : ""}⟩ : _root_.${a.failed.lean})`;
+        return `Js.Answer.value (Js.Settled.failed (Proofci.Effects.Failure.${a.failed.ctor} ${record}))`;
+      }
+      const inner = term(effect.returns.value, a.value);
+      return inner === undefined ? undefined : `Js.Answer.value (Js.Settled.fulfilled ${inner})`;
+    }
+    return `Js.Answer.value ${term(effect.returns, a.value)}`;
+  };
   const arms = trace.map((call, i) => {
     const effect = effects.find(e => e.id === call.id);
     return `| ${i}, ${op(call.id)} => ${answer(effect, call.answer)}`;
   });
   const oracle = `(fun op _ hist => match hist.length, op with ${arms.join(" ")} | _, _ => Js.Answer.reject ⟨${text("Error")}, ${text("the test's world has no more answers")}⟩)`;
+  if (trace.some((call, i) => {
+    const effect = effects.find(e => e.id === call.id);
+    return effect && answer(effect, call.answer) === undefined;
+  })) return undefined;
   const checks = trace.map((call, i) => {
     const effect = effects.find(e => e.id === call.id);
     const terms = effect.params.map((type, j) => term(type, call.args[j]));
@@ -1064,7 +1105,7 @@ function replay(trace, effects) {
   return { oracle, trace: trace_ };
 }
 
-export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {} }) {
+export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, services = [] }) {
   const compiled = join(out, "js");
   // A call on an object (`Class#method`) has no declaration to replace: the object is the stand-in.
   const named = effects.filter(e => e.call.includes("::"));
@@ -1132,10 +1173,19 @@ export async function differential({ root, out, module, signatures, files, impor
       if (signature.result?.kind === "effect" && !effectNs) {
         skipped.push(`${target}: the \`effect\` package could not be loaded`); continue;
       }
+      // Each `service:` entry's tag class comes from the compiled module of the file that
+      // declares it; `runAsync` provides the stand-in under it with `Effect.provideService`.
+      const targetServices = effectNs && services.length
+        ? await Promise.all(services.map(async s => {
+          const [file, tag] = s.service.split("::");
+          const mod = await loadModule(out, join(compiled, module_(file))).catch(() => null);
+          return { ...s, tag, tagClass: mod?.[tag] ?? mod?.default?.[tag] };
+        }))
+        : [];
       let unmodelled = 0;
       for (let index = 0; index < cases; index += 1) {
         const inputs = signature.params.map(valueFor(index));
-        const { outcome, trace } = await runAsync(fn, structuredClone(inputs), effects, seed * 1000 + index, false, effectNs);
+        const { outcome, trace } = await runAsync(fn, structuredClone(inputs), effects, seed * 1000 + index, false, effectNs, targetServices);
         let expected;
         if ("exit" in outcome) {
           expected = expectedExit(effectNs, signature.result, outcome.exit);

@@ -447,6 +447,7 @@ def extract(checkout: Path, package_rel: str, work: Path, functions, policy_chec
     extraction.arguments_relied = outcome.get("argumentsRelied") or {}
     extraction.constants_relied = outcome.get("constantsRelied") or {}
     extraction.effect_list = outcome.get("effectList") or []
+    extraction.service_list = outcome.get("serviceList") or []
     extraction.effect_text = {e.id: f"{e.kind} {e.target}{e.signature}" + (f", assumed to answer {e.narrowed}" if e.narrowed else "") for e in effects}
     extraction.files = outcome["files"]
     extraction.imports = outcome["imports"]
@@ -985,6 +986,7 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
         "root": str(checkout / package_rel), "out": str(out), "module": extraction.module, "cases": cases,
         "signatures": signatures, "files": extraction.files,
         "imports": extraction.imports, "effects": extraction.effect_list or [],
+        "services": extraction.service_list or [],
         "literals": literals or {}}))
     program = support_dir() / "differential.mjs"
     # PROOFCI_NODE_HEAP (megabytes) is the only Node flag the comparison may take; anything
@@ -1119,6 +1121,7 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
         "basePackagesMissing": base_missing,
         "out": str(out), "cases": cases, "signatures": signatures, "files": extraction.files,
         "imports": extraction.imports, "effects": extraction.effect_list or [],
+        "services": extraction.service_list or [],
         "literals": literals or {},
         "budget": int(os.environ.get("PROOFCI_BEHAVIOR_BUDGET") or 90)}))
     program = support_dir() / "differential.mjs"
