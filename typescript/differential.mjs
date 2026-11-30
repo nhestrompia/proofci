@@ -251,7 +251,8 @@ const loadModule = async (out, modulePath) => {
 // A file's emitted module path: `../other-pkg/x.ts` (a file a workspace package resolved
 // outside the package root) is normalized to a path inside `out`, or imports and stand-ins
 // would be written and referenced outside it.
-const module_ = file => file.replace(/\.(tsx?|jsx?|mts|mjs|cts|cjs)$/, ".mjs").split("/")
+const module_ = file => file.replace(/\.(mts|cts|js|jsx|mjs|cjs)$/, "$&.mjs")
+  .replace(/\.tsx?$/, ".mjs").split("/")
   .filter(part => part !== "." && part !== "")
   // `..` becomes `__up` and a literal `__up*` doubles its prefix, so two different
   // source paths can never collide and nothing escapes the output directory.
@@ -1820,13 +1821,24 @@ export async function equivalence({ root, out, base, repository, baseRepository,
           source = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"),
             ts.ScriptTarget.ES2022, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
         } catch { continue; }
+        const exported = exportedFunctions(source);
+        if (!exported.length
+            && /(?:module\.exports|exports\.[A-Za-z_$][\w$]*\s*=)/.test(readFileSync(join(root, file), "utf8"))) {
+          // A CommonJS export is no ESM export — list it as not compared so a
+          // changed .cjs helper can't slip under behavior: block.
+          coverage.exports += 1; coverage.skipped += 1;
+          const key = `${file}::module.exports`;
+          reported.set(key, join(realRoot, file));
+          results[key] = { state: "skipped", broad: true, code: "behavior-uncomparable",
+            reason: "a CommonJS export is outside the broad comparison for now" };
+        }
         let baseSource;
         const basePath = join(base, file);
         try {
           baseSource = existsSync(basePath) && ts.createSourceFile(file, readFileSync(basePath, "utf8"),
             ts.ScriptTarget.ES2022, true);
         } catch { baseSource = null; }
-        for (const { name, local, node } of exportedFunctions(source)) {
+        for (const { name, local, node } of exported) {
           const key = `${file}::${name}`;
           if (reported.has(key)) continue;
           const resolved = baseSource && baseExportLocal(baseSource, name, base, file);
