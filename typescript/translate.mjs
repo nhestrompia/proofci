@@ -214,6 +214,8 @@ export class Translator {
     this.taggedErrors = new Map(); // `TaggedError` class declaration -> { lean, tag, ctor, fields }
     this.failures = new Map();     // `_tag` -> the `TaggedError` entry
     this.hazardsOf = null;
+    this.purryInfo = new Map();    // implementation declaration -> its modelled `purry` dispatch
+    this.overloadNames = new Map(); // a declared overload signature -> the Lean name a call to it uses
   }
 
   fail(node, message) {
@@ -1180,6 +1182,29 @@ export class Translator {
       result: effT ? { kind: "effect", value: this.describe(effT.a, fn), errors: this.failureDescribes() }
         : this.describe(this.isAsync(fn) ? this.promised(written, fn) : written, fn),
       ...(this.isAsync(fn) || effT ? { async: true } : {}),
+      ...(this.purryInfo.get(declaration)?.last ? {
+        overloads: [this.overloadSignature(this.purryInfo.get(declaration), fn)],
+      } : {}),
+    };
+  }
+
+  // The data-last call form of a `purry`-dispatched target: its parameters are
+  // the overload's extra arguments plus the data, so the Node comparison calls
+  // `f(extras…)(data)` — `curried` splits the input list.
+  overloadSignature(info, fn) {
+    const over = info.last;
+    const signature = this.checker.getSignatureFromDeclaration(over);
+    const inner = signature.getReturnType().getCallSignatures()[0];
+    const lean = this.functions.get(info.worker).lean;
+    const parameters = [...over.parameters, ...fn.parameters.slice(over.parameters.length)];
+    return {
+      lean: `${lean}.last`,
+      curried: over.parameters.length,
+      params: parameters.map(p => {
+        const described = this.describe(this.checker.getTypeAtLocation(p), p);
+        return p.initializer && described.kind !== "optional" ? { kind: "optional", nothing: "undefined", inner: described } : described;
+      }),
+      result: this.describe(inner.getReturnType(), over),
     };
   }
 
@@ -1292,6 +1317,131 @@ export class Translator {
     return [...missing, `a return type of \`${this.checker.typeToString(this.checker.getReturnTypeOfSignature(signature))}\``];
   }
 
+  // The declaration carrying the body when `declaration` is one of a function's
+  // overload signatures: the signatures declare the callable shapes, the one
+  // implementation declaration is what runs.
+  implementation(declaration) {
+    if (!ts.isFunctionDeclaration(declaration) || declaration.body) return declaration;
+    const symbol = declaration.name && this.checker.getSymbolAtLocation(declaration.name);
+    const impls = (symbol?.declarations ?? []).filter(d => ts.isFunctionDeclaration(d) && d.body);
+    return impls.length === 1 ? impls[0] : declaration;
+  }
+
+  // The declared overload signatures sibling to an implementation declaration.
+  overloadsOf(declaration) {
+    const symbol = declaration.name && this.checker.getSymbolAtLocation(declaration.name);
+    return (symbol?.declarations ?? []).filter(d => ts.isFunctionDeclaration(d) && !d.body);
+  }
+
+  // Whether `callee` resolves — through its symbol, never its spelling — to a
+  // dispatch helper remeda ships (`purry`, `purryN`, `purryOn`, the `lazy`
+  // family). Returns { name, lazy }: `lazy` helpers attach `.lazy` metadata the
+  // model cannot see, so their calls are refused rather than approximated.
+  remedaHelper(callee) {
+    const text = callee.text;
+    if (!/^(purry|purry\d|purryWithLazy\d|purryOn|lazy|withLazyImplementation|makeStoppable|iterableDataFirst)$/.test(text)) return undefined;
+    const site = this.resolve(this.checker.getSymbolAtLocation(callee)?.declarations?.[0]);
+    if (!site) return undefined;
+    const file = site.getSourceFile().fileName.split(sep).join("/");
+    if (!file.includes("/remeda/")
+        && !/(purry(ByArity|WithLazyByArity)?|lazy(DataLastImplementation|Control|Evaluator)?|fusedSequence|iterableDataFirst|dataLastImplementation|makeStoppable)\.tsx?$/.test(file)) {
+      return undefined;
+    }
+    const lazy = !/^purry\d*$/.test(text);
+    return { name: text, lazy,
+      reason: `\`${text}\` is a remeda \`lazy\`/\`purryOn\`-style dispatch helper: its \`pipe\` fusion metadata has no model yet` };
+  }
+
+  // The first call to a remeda `lazy` helper inside `node`, when there is one.
+  lazyCheck(node) {
+    let found;
+    const visit = n => {
+      if (found) return;
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && this.remedaHelper(n.expression)?.lazy) found = n.expression;
+      ts.forEachChild(n, visit);
+    };
+    ts.forEachChild(node, visit);
+    if (found) throw this.fail(found, this.remedaHelper(found).reason);
+    return undefined;
+  }
+
+  // `return purry(impl, args)` / `return purryN(impl, arguments.length, …)` as a
+  // dispatcher, or undefined. The call is recognised by the symbol `purry`
+  // resolves to, so an adopter's own `purry` is never special.
+  purryDispatch(fn) {
+    const statement = ts.isBlock(fn.body) && fn.body.statements.length === 1 ? fn.body.statements[0] : null;
+    const call = statement && ts.isReturnStatement(statement) && statement.expression ? unwrap(statement.expression) : null;
+    const helper = call && ts.isCallExpression(call) && ts.isIdentifier(call.expression) && this.remedaHelper(call.expression);
+    if (!helper) return this.lazyCheck(fn.body ?? fn);
+    if (helper.lazy) throw this.fail(call.expression, helper.reason);
+    const [workerArg, ...rest] = call.arguments;
+    const worker = workerArg && ts.isIdentifier(workerArg) && this.resolve(this.checker.getSymbolAtLocation(workerArg)?.declarations?.[0]);
+    if (!worker || !this.bodyOf(worker)) throw this.fail(workerArg ?? call, "the `purry` call doesn't name an implementation function the translator can see");
+    let arity;
+    if (helper.name === "purry") {
+      // `purry(impl, args)` dispatches on `args.length === impl.length`.
+      if (rest.length !== 1) throw this.fail(call, "`purry(impl, args)` takes exactly the implementation and the argument array");
+      arity = this.bodyOf(worker).parameters.filter(p => !p.initializer && !p.questionToken && !p.dotDotDotToken).length;
+    } else {
+      arity = Number(helper.name.slice(5));
+      const [count, ...args] = rest;
+      const lengthRead = count && ts.isPropertyAccessExpression(unwrap(count)) && unwrap(count).name.text === "length"
+        && unwrap(count).expression.kind === ts.SyntaxKind.ArgumentsKeyword;
+      if (!lengthRead) throw this.fail(call, `\`${helper.name}\` is only modelled when its second argument is \`arguments.length\``);
+      if (args.length !== arity) throw this.fail(call, `\`${helper.name}\` passes ${args.length} argument(s); the dispatch needs exactly ${arity}`);
+      if (!args.every(a => ts.isIdentifier(unwrap(a)))) throw this.fail(call, `\`${helper.name}\` can only dispatch on the dispatcher's own parameters`);
+    }
+    return { worker, arity };
+  }
+
+  // An overloaded export whose implementation is `return purry*(impl, …)`. The
+  // implementation is emitted under the exported name — it is what the
+  // data-first call runs — and each declared overload gives one call form:
+  // arity `impl.length` is data-first (`impl(...args)`), arity `impl.length - 1`
+  // is data-last (`data => impl(data, ...args)`), emitted as `<f>.last`.
+  declarePurry(declaration, { worker, arity }) {
+    const overloads = this.overloadsOf(declaration);
+    const firsts = overloads.filter(d => d.parameters.length === arity);
+    const lasts = overloads.filter(d => d.parameters.length === arity - 1);
+    if (overloads.length !== firsts.length + lasts.length || firsts.length > 1 || lasts.length > 1) {
+      throw this.fail(declaration, `\`${declaration.name.text}\` is overloaded and its declared signatures don't pick one data-first and at most one data-last call form`);
+    }
+    if (!firsts.length && !overloads.length) {
+      // Not overloaded at all: the implementation's own signature is the
+      // data-first form.
+      const lean = this.declareFunction(worker, declaration.name.text);
+      this.functions.set(declaration, { ...this.functions.get(worker), lean });
+      return lean;
+    }
+    if (!firsts.length) {
+      throw this.fail(declaration, `\`${declaration.name.text}\` declares no data-first overload of arity ${arity} for its \`purry\` dispatch`);
+    }
+    const lean = this.declareFunction(worker, declaration.name.text);
+    this.functions.set(declaration, this.functions.get(worker));
+    for (const first of firsts) this.overloadNames.set(first, lean);
+    if (lasts.length) {
+      const over = lasts[0];
+      const signature = this.checker.getSignatureFromDeclaration(over);
+      const inner = signature.getReturnType().getCallSignatures()[0];
+      const extras = signature.getParameters();
+      if (!inner || inner.getParameters().length !== 1) {
+        throw this.fail(over, `\`${declaration.name.text}\`'s data-last overload doesn't return a function of the data alone`);
+      }
+      const workerFn = this.bodyOf(worker);
+      const generics = this.generics(workerFn);
+      const params = extras.map(p => `(${name(p.name)} : ${this.type(this.checker.getTypeOfSymbolAtLocation(p, over), over)})`);
+      const data = inner.getParameters()[0];
+      const result = this.type(inner.getReturnType(), over);
+      const names = [name(data.name), ...extras.map(p => name(p.name))];
+      this.order.push([this.sourceMark(over),
+        `def ${lean}.last ${[...generics, ...params, `(${name(data.name)} : ${this.type(this.checker.getTypeOfSymbolAtLocation(data, over), over)})`].join(" ")}`
+        + ` : Result ${result} := ${lean} ${names.join(" ")}`].join("\n"));
+      this.overloadNames.set(over, `${lean}.last`);
+    }
+    this.purryInfo.set(declaration, { first: firsts[0] ?? null, last: lasts[0] ?? null, worker, arity });
+    return lean;
+  }
+
   bodyOf(declaration) {
     if (ts.isFunctionDeclaration(declaration)) return declaration;
     const init = declaration.initializer && unwrap(declaration.initializer);
@@ -1315,7 +1465,8 @@ export class Translator {
   }
 
   // Declares a function and everything it reaches, callees first.
-  declareFunction(declaration) {
+  declareFunction(declaration, asName = undefined) {
+    declaration = this.implementation(declaration);
     const known = this.functions.get(declaration);
     if (known && known.dbl !== undefined && Boolean(known.dbl) !== Boolean(this.doubles)) {
       throw this.fail(declaration, `\`${declaration.name.text}\` is used from both safe-integer and double code — give each mode its own copy`);
@@ -1332,6 +1483,10 @@ export class Translator {
     this.checkDeclaration(declaration);
     const fn = this.bodyOf(declaration);
     if (!fn || !fn.body) throw this.fail(declaration, "this function has no body to translate");
+    if (!asName) {
+      const dispatch = this.purryDispatch(fn);
+      if (dispatch) return this.declarePurry(declaration, dispatch);
+    }
     const missing = this.requireTypes ? this.untyped(declaration) : [];
     if (missing.length) throw this.fail(declaration, `add ${missing.join(" and ")}: functions a guarantee reaches must write out their types`);
     const effFn = this.effectFnOf(declaration);
@@ -1342,7 +1497,7 @@ export class Translator {
     const effT = effFn ? this.effectOf(written, declaration) : this.effectOf(written, fn);
     const isEffect = Boolean(effT);
     if (fn.asteriskToken && !isEffect) throw this.fail(fn, "generators are not supported");
-    const lean = this.leanName(declaration, declaration.name.text);
+    const lean = this.leanName(declaration, asName ?? declaration.name.text);
     const entry = { lean, pending: true, recursive: false, async: isAsync || isEffect, effect: isEffect, dbl: undefined };
     this.functions.set(declaration, entry);
     this.leanNames.add(lean);
@@ -3930,7 +4085,7 @@ export class Scope {
     if (outside && this.t.assumes.has(outside)) return this.assumedCall(outside, signature, node, env, lines);
     let declaration = signature?.declaration;
     if (declaration && !ts.isFunctionDeclaration(declaration)) declaration = declaration.parent;
-    declaration = this.t.resolve(declaration);
+    declaration = this.t.implementation(this.t.resolve(declaration));
     // `const g = Effect.fn("g")(gen, …)` — the resolved signature lives in effect's
     // declaration file; the call is really to `g`.
     if ((!declaration || declaration.getSourceFile().isDeclarationFile) && ts.isIdentifier(callee)) {
@@ -3957,7 +4112,14 @@ export class Scope {
     }
     if (calleeAsync && !awaited) throw this.t.fail(node, "an `async` function is called without `await`, so its promise would be dropped or raced");
     if (awaited && !calleeAsync) throw this.t.fail(node, "`await` on a call to a function that isn't `async`");
-    const lean = this.t.declareFunction(declaration);
+    if (signature?.declaration && ts.isFunctionDeclaration(signature.declaration) && signature.declaration.body
+        && this.t.overloadsOf(signature.declaration).length) {
+      throw this.t.fail(node, `\`${signature.declaration.name.text}\` is overloaded and this call resolves to its implementation signature, not a declared overload`);
+    }
+    let lean = this.t.declareFunction(declaration);
+    // A call the compiler resolved to a declared overload uses that overload's
+    // name (`f` data-first, `f.last` data-last), not the implementation's.
+    lean = this.t.overloadNames.get(signature?.declaration) ?? lean;
     this.t.noteAssumed(this.t.assumedBy.get(declaration) ?? []);
     if (calleeAsync || this.t.functions.get(declaration)?.effect) {
       const name = this.t.bodyOf(declaration) && declaration.name?.text;
@@ -5377,6 +5539,11 @@ export function findDeclaration(translator, target) {
   const [path, functionName] = target.split("::");
   const file = translator.program.getSourceFile(join(translator.root, path));
   if (!file) throw new Unsupported(`${path} does not exist`);
+  const fns = file.statements.filter(s => ts.isFunctionDeclaration(s) && s.name?.text === functionName);
+  const impl = fns.filter(s => s.body);
+  // An overloaded `path::name` appears once per signature plus once for the
+  // implementation; the implementation (the one with a body) is the target.
+  if (impl.length) return impl[0];
   for (const statement of file.statements) {
     if (ts.isFunctionDeclaration(statement) && statement.name?.text === functionName) return statement;
     if (ts.isVariableStatement(statement)) {
@@ -5409,6 +5576,7 @@ export function translate({ root, module, targets, paths, repository, policyRoot
       dblConstants: new Map(translator.dblConstants), leanNames: new Set(translator.leanNames),
       taggedErrors: new Map(translator.taggedErrors), failures: new Map(translator.failures),
       typeTexts: new Set(translator.typeTexts), shaped: [...translator.shaped], usesWorld: translator.usesWorld,
+      purryInfo: new Map(translator.purryInfo), overloadNames: new Map(translator.overloadNames),
     };
     let declaration;
     try {
@@ -5448,6 +5616,8 @@ export function translate({ root, module, targets, paths, repository, policyRoot
       translator.typeTexts = snapshot.typeTexts;
       translator.shaped = snapshot.shaped;
       translator.usesWorld = snapshot.usesWorld;
+      translator.purryInfo = snapshot.purryInfo;
+      translator.overloadNames = snapshot.overloadNames;
       // The stub keeps the contract elaborating when another function fails.
       // A probe (stubs: false) lists refusals instead, so a stub that can't be
       // written is no reason to hide the failure behind a fatal.
