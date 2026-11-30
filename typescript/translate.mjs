@@ -5353,6 +5353,8 @@ export function translate({ root, module, targets, paths, repository, policyRoot
       assumed: new Map(translator.assumed), effectOps: new Map(translator.effectOps), anonymous: new Map(translator.anonymous),
       typeOwners: new Map(translator.typeOwners), modeSpecificTypes: new Set(translator.modeSpecificTypes),
       dblConstants: new Map(translator.dblConstants), leanNames: new Set(translator.leanNames),
+      taggedErrors: new Map(translator.taggedErrors), failures: new Map(translator.failures),
+      typeTexts: new Set(translator.typeTexts), shaped: [...translator.shaped], usesWorld: translator.usesWorld,
     };
     let declaration;
     try {
@@ -5387,6 +5389,11 @@ export function translate({ root, module, targets, paths, repository, policyRoot
       translator.leanNames = snapshot.leanNames;
       translator.effectOps = snapshot.effectOps;
       translator.anonymous = snapshot.anonymous;
+      translator.taggedErrors = snapshot.taggedErrors;
+      translator.failures = snapshot.failures;
+      translator.typeTexts = snapshot.typeTexts;
+      translator.shaped = snapshot.shaped;
+      translator.usesWorld = snapshot.usesWorld;
       // The stub keeps the contract elaborating when another function fails.
       // A probe (stubs: false) lists refusals instead, so a stub that can't be
       // written is no reason to hide the failure behind a fatal.
