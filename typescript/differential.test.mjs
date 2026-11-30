@@ -1659,6 +1659,20 @@ test("equivalence: a repointed export alias compares the public name, not the he
   assert.equal(result.equivalence["usage.ts::check"].state, "differ");
 });
 
+test("equivalence: a base re-export is followed to the declaring module", async () => {
+  const base = project({
+    "usage.ts": 'export { a as check } from "./impl";\n',
+    "impl.ts": "export function a(n: number): number { return n > 0; }\n",
+  });
+  const head = project({
+    "usage.ts": "export function check(n: number): number { return n >= 0; }\n",
+    "impl.ts": "export function a(n: number): number { return n > 0; }\n",
+  });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts", "impl.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["usage.ts::check"].state, "differ");
+});
+
 test("equivalence: a package the base never had reports its exports as new", async () => {
   const base = join(project({}), "missing");
   const head = project({

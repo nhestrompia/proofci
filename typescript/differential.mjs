@@ -6,7 +6,7 @@
 //   config: { root, out, module, signatures, files, imports, cases }
 
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync, writeSync } from "node:fs";
-import { dirname, join, posix, relative } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { protectedPaths } from "./paths.mjs";
@@ -1569,26 +1569,46 @@ function exportedFunctions(source) {
   return [...found].map(([name, local]) => ({ name, local, node: locals.get(local) }));
 }
 
-// The local name a base file exports a public `name` under — `x` for
-// `export {x as name}`, `name` for `export function name` — or null when the
-// base doesn't export it. Compared sides use each side's own local name: an
-// `export {x as y}` repointed at a different helper compares the two public
-// behaviours, not the same helper twice.
-function baseExportLocal(source, name) {
-  const decls = new Map(), aliases = new Map();
+// The local name a base file exports a public `name` under, and the file that
+// declares it — `{local, file}`. `x` for `export {x as name}`, `name` for
+// `export function name`; a named re-export (`export {a as name} from "./m"`)
+// is followed to the declaring module. Compared sides use each side's own
+// local name: an `export {x as y}` repointed at a different helper compares
+// the two public behaviours, not the same helper twice.
+function baseExportLocal(source, name, baseDir, file, depth = 0) {
+  const decls = new Map(), aliases = new Map(), reexports = new Map();
   for (const s of source.statements) {
     const exported = (ts.getModifiers?.(s) ?? []).some(m => m.kind === ts.SyntaxKind.ExportKeyword);
     if (ts.isFunctionDeclaration(s) && s.name) decls.set(s.name.text, exported);
     else if (ts.isVariableStatement(s)) {
       for (const d of s.declarationList.declarations)
         if (ts.isIdentifier(d.name)) decls.set(d.name.text, exported);
-    } else if (ts.isExportDeclaration(s) && !s.moduleSpecifier && s.exportClause
-               && ts.isNamedExports(s.exportClause)) {
-      for (const el of s.exportClause.elements) aliases.set(el.name.text, (el.propertyName ?? el.name).text);
+    } else if (ts.isExportDeclaration(s) && s.exportClause && ts.isNamedExports(s.exportClause)) {
+      for (const el of s.exportClause.elements) {
+        if (s.moduleSpecifier) reexports.set(el.name.text,
+          [(el.propertyName ?? el.name).text, s.moduleSpecifier.text]);
+        else aliases.set(el.name.text, (el.propertyName ?? el.name).text);
+      }
     }
   }
-  if (aliases.has(name)) return aliases.get(name);
-  return decls.get(name) ? name : null;
+  if (aliases.has(name)) return { local: aliases.get(name), file };
+  if (decls.get(name)) return { local: name, file };
+  if (depth < 3 && reexports.has(name)) {
+    const [inner, spec] = reexports.get(name);
+    const dir = dirname(join(baseDir, file));
+    for (const candidate of [spec + ".ts", spec + ".tsx", spec + "/index.ts", spec + "/index.tsx"]) {
+      const declFile = relative(join(baseDir), resolve(dir, candidate));
+      const path = join(baseDir, declFile);
+      if (!existsSync(path)) continue;
+      try {
+        const inner_ = ts.createSourceFile(declFile, readFileSync(path, "utf8"), ts.ScriptTarget.ES2022, true);
+        const hit = baseExportLocal(inner_, inner, baseDir, declFile, depth + 1);
+        if (hit) return hit;
+      } catch { /* an unreadable base module is treated like an absent export */ }
+      break;
+    }
+  }
+  return null;
 }
 
 // A strict version of `paramKinds`: every parameter maps to a generator input
@@ -1672,13 +1692,13 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   // Base side: which PR targets existed there — on the base source, not the base
   // manifest, so a first adoption compares too — and which file declares each.
   const results = {}, wanted = {}, headNeeds = {}, compare = {};
-  if (!existsSync(base)) {
-    // The base never had the package (a first adoption adding it): every target
-    // is new code and there is nothing to compare against.
+  const policyRepo = baseRepository ?? base;
+  if (!existsSync(policyRepo)) {
+    // The base has neither the package nor the repository around it: every
+    // target is new code and there is nothing to compare against.
     for (const target of Object.keys(signatures)) results[target] = { state: "new" };
     return { equivalence: results, broad: { exports: 0, compared: 0, skipped: 0 } };
   }
-  const policyRepo = baseRepository ?? base;
   const headResolve = resolveIn(sideOptions(policyRepo, base, repository ?? root, root));
   const baseResolve = resolveIn(sideOptions(policyRepo, base, baseRepository ?? base, base));
   for (const [target, signature] of Object.entries(signatures)) {
@@ -1778,8 +1798,8 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         for (const { name, local, node } of exportedFunctions(source)) {
           const key = `${file}::${name}`;
           if (reported.has(key)) continue;
-          const baseLocal = baseSource && baseExportLocal(baseSource, name);
-          if (!baseLocal) continue; // a new export has nothing to compare with
+          const resolved = baseSource && baseExportLocal(baseSource, name, base, file);
+          if (!resolved) continue; // a new export has nothing to compare with
           coverage.exports += 1;
           reported.set(key, join(realRoot, file));
           if (coverage.exports - coverage.skipped > maxExports) {
@@ -1803,11 +1823,13 @@ export async function equivalence({ root, out, base, repository, baseRepository,
           }
           results[key] = { state: "same", broad: true };
           // Each side looks up its own local name: `export {x as y}` emits `x`
-          // as `__proofci_x`; a repointed alias compares the two public
-          // behaviours, not the pull request's helper twice.
-          compare[key] = { file, name: local, baseName: baseLocal, local,
+          // as `__proofci_x`; a repointed alias — or a base that reached the
+          // name through a re-export — compares the two public behaviours, not
+          // the pull request's helper twice.
+          compare[key] = { file, name: local, baseName: resolved.local,
+            baseFile: resolved.file, local,
             params, async: false, exported: true, broad: true };
-          (broadBase[file] ??= []).push(baseLocal);
+          (broadBase[resolved.file] ??= []).push(resolved.local);
           (broadHead[file] ??= []).push(local);
         }
       }
@@ -1835,20 +1857,23 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   const headImports = {};
   for (const [file, map] of Object.entries(imports)) headImports[file] = { ...map };
   const headDir = join(out, "js"), baseDir = join(out, "js-base");
-  let headReasons = {}, baseReasons = {};
+  let headReasons = {}, baseReasons = {}, headWalk = { files: [] };
   if (Object.keys(wanted).length) {
     const walk = walkModules(base, Object.keys(wanted), baseResolve);
-    const headWalk = walkModules(root, Object.keys(headNeeds), headResolve, headImports);
+    headWalk = walkModules(root, Object.keys(headNeeds), headResolve, headImports);
     headReasons = compile(root, [...new Set([...files, ...headWalk.files])], headImports, headDir, usable, headNeeds);
     baseReasons = compile(base, walk.files, walk.imports, baseDir, usable, wanted);
   }
   // Broad exports emit separately, so a dependency only a broad export needs can
-  // never stop a required target's module from loading.
+  // never stop a required target's module from loading. `imports` entries are
+  // walk caches: the broad walk skips files the required walk already resolved,
+  // so those join the emit set explicitly — otherwise a broad module could
+  // compare a stand-in stub against real base code and report a false difference.
   const broadHeadDir = join(out, "js-broad"), broadBaseDir = join(out, "js-broad-base");
   let broadHeadReasons = {}, broadBaseReasons = {};
   if (Object.keys(broadHead).length) {
     const broadHeadWalk = walkModules(root, Object.keys(broadHead), headResolve, headImports);
-    broadHeadReasons = compile(root, [...new Set([...files, ...broadHeadWalk.files])], headImports, broadHeadDir, usable, broadHead);
+    broadHeadReasons = compile(root, [...new Set([...files, ...headWalk.files, ...broadHeadWalk.files])], headImports, broadHeadDir, usable, broadHead);
     const broadWalk = walkModules(base, Object.keys(broadBase), baseResolve);
     broadBaseReasons = compile(base, broadWalk.files, broadWalk.imports, broadBaseDir, usable, broadBase);
   }
@@ -1880,14 +1905,15 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         ? { state: "skipped", broad: true, code: "behavior-uncomparable", reason }
         : { state: "uncomparable", reason };
     };
+    const baseFile = signature.baseFile ?? signature.file;
     const headReason = (entry.broad ? broadHeadReasons : headReasons)[signature.file];
-    const baseReason = (entry.broad ? broadBaseReasons : baseReasons)[signature.file];
+    const baseReason = (entry.broad ? broadBaseReasons : baseReasons)[baseFile];
     if (headReason) { results[target] = uncompared(`${target}: ${headReason}`); continue; }
     if (baseReason) { results[target] = uncompared(`${target} on the base: ${baseReason}`); continue; }
     const [headLoaded, baseLoaded] = await Promise.all([
       loadModule(out, join(entry.broad ? broadHeadDir : headDir, module_(signature.file)))
         .catch(error => `the pull request's module could not be run: ${error?.message ?? error}`),
-      loadModule(out, join(entry.broad ? broadBaseDir : baseDir, module_(signature.file)))
+      loadModule(out, join(entry.broad ? broadBaseDir : baseDir, module_(baseFile)))
         .catch(error => `the base module could not be run: ${error?.message ?? error}`),
     ]);
     if (typeof headLoaded === "string") { results[target] = uncompared(`${target}: ${headLoaded}`); continue; }
