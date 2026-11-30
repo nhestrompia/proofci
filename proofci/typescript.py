@@ -1055,12 +1055,12 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     # The base's emitted modules resolve package imports from its own vendored
     # packages when `fetch` installed them; otherwise the head's.
     base_index = vendor_dir / "base" / INDEX if vendor_dir else None
-    if base_index is not None and base_index.is_file() and "error" in json.loads(base_index.read_text()):
-        # The base's dependencies could not be installed; running it under the head's
-        # packages can mask a behaviour change the upgrade itself made.
-        reason = "the base's dependencies could not be installed"
-        return (entries + [{"function": t, "compared": False, "reason": reason} for t in signatures],
-                ["not compared with the base: the base's dependencies could not be installed"])
+    # The base's dependencies could not be installed: the comparison runs it under
+    # the head's mounts so package-free targets still compare, while targets whose
+    # base code imports a package are reported uncomparable — running them under
+    # the pull request's own packages could mask the change an upgrade made.
+    base_missing = bool(base_index is not None and base_index.is_file()
+                        and "error" in json.loads(base_index.read_text()))
     base_vendor = vendor_dir / "base" if base_index is not None and base_index.is_file() else vendor_dir
     base_staged, base_binds = prepare(base_checkout, work / "code-base",
                                       base_vendor) if vendor_dir else (base_checkout, [])
@@ -1068,6 +1068,7 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     config.write_text(json.dumps({
         "root": str(checkout / package_rel), "base": str(base_staged / base_package_rel),
         "repository": str(checkout), "baseRepository": str(base_staged),
+        "basePackagesMissing": base_missing,
         "out": str(out), "cases": cases, "signatures": signatures, "files": extraction.files,
         "imports": extraction.imports, "effects": extraction.effect_list or [],
         "literals": literals or {}}))

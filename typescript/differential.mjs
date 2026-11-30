@@ -1581,7 +1581,7 @@ const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
 // The refactor-equivalence check: for every PR target that the protected base already had,
 // run the base version and the PR version on the same generated inputs. Each differing input
 // is reported; a target the base cannot supply or run counts as uncompared (fail closed).
-export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {} }) {
+export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, basePackagesMissing = false }) {
   const named = effects.filter(e => e.call.includes("::"));
   const names = named.map(e => e.call.split("::").at(-1));
   const ambiguous = new Set(names.filter((n, i) => names.indexOf(n) !== i));
@@ -1700,6 +1700,18 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       continue;
     }
     if (signature.async && ambiguous.size) { results[target] = { state: "uncomparable", reason: `${target}: two effects have the same function name` }; continue; }
+    // A base whose own packages failed to install cannot be trusted under the head's:
+    // an upgrade the pull request also made would compare the same version twice.
+    // Package-free targets still compare under the head's mounts.
+    if (basePackagesMissing) {
+      const specMaps = walkModules(base, [signature.file], baseResolve).imports;
+      const packaged = Object.values(specMaps).some(map => map && Object.keys(map)
+        .some(spec => !spec.startsWith(".") && !spec.startsWith("/") && !spec.startsWith("node:")));
+      if (packaged) {
+        results[target] = { state: "uncomparable", reason: `${target}: the base's dependencies could not be installed` };
+        continue;
+      }
+    }
     // An `Effect`-returning function is compared on its `Exit`, like the Lean comparison —
     // the unrun `Effect` object two versions return would compare equal whatever it does.
     // Callers of a new target carry no result kind, so `sharedEffectNs` is resolved for
