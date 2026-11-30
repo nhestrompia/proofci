@@ -220,6 +220,16 @@ def run(repo: Path, package: str, targets=None, limit=3, as_json=False, vendor=N
     if not (checkout / package_rel / "package.json").is_file():
         raise check_mod.ConfigError(
             f"no package.json in {package_rel} -- init onboards TypeScript packages")
+    if package_rel == ".":
+        try:
+            declared = json.loads((checkout / "package.json").read_text()).get("name")
+        except (ValueError, OSError):
+            declared = None
+        if not isinstance(declared, str) or not declared:
+            raise check_mod.ConfigError(
+                "a root package needs a `name` in package.json: the check mounts the "
+                "checkout under a different directory name, so the Lean module can only "
+                "be named after the declared package name -- add one and re-run init")
 
     with tempfile.TemporaryDirectory(prefix="proofci-init-", dir=work_dir) as tmp:
         outcome = typescript.probe(
