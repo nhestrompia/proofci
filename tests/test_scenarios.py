@@ -1157,6 +1157,19 @@ def _ts_broad_budget_base(checkout):
 ts_broad_budget.also_base = _ts_broad_budget_base
 
 
+# The protected base's manifest decides: the base has `behavior: block` and the
+# pull request relaxes it to `report` — the change still blocks (and the policy
+# change itself is flagged).
+def ts_broad_relaxes_behavior(head):
+    ts_broad_change(head)
+    manifest = head / "proofci.yaml"
+    manifest.write_text(manifest.read_text().replace(
+        "lean: proofci\n", "lean: proofci\nbehavior: report\n", 1))
+
+
+ts_broad_relaxes_behavior.also_base = lambda base: (ts_broad_base(base), _ts_broad_manifest(base))
+
+
 def ts_mutates_callers_array(head):
     edit(head / TS_LEDGER, "export function transfer(", """export function audit(log: number[]): number {
   log.push(1);
@@ -1700,6 +1713,13 @@ SCENARIOS.update({
     "ts-broad-differs-blocked-accepted": (ts_broad_block_accepted, ts_results(), 0, {
         "policy": "head",
         "behavior": [{"function": TS_BROAD, "compared": True, "accepted": True,
+                      "broad": True, "blocking": True}]}),
+    # `behavior` is read from the protected base's manifest: a PR that relaxes
+    # it to `report` while changing an export's behaviour still blocks, and the
+    # policy change itself is flagged.
+    "ts-broad-relaxes-behavior": (ts_broad_relaxes_behavior, ts_results(), 1, {
+        "policy_changes": ["`behavior` changed from `block` to `report`"],
+        "behavior": [{"function": TS_BROAD, "compared": True, "accepted": False,
                       "broad": True, "blocking": True}]}),
     # An export whose parameter type has no input generator is listed as not
     # compared with a reason — never dropped silently — and does not block.

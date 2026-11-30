@@ -1493,6 +1493,10 @@ const TEST_FILE = /[._-](test|spec|stories|e2e)\.[cm]?tsx?$/;
 // The package's .ts modules that differ between the base checkout and the pull
 // request's — added or modified files. A PR that touches no TypeScript module
 // returns an empty set and the broad check does no work at all.
+// A dependency bump changes behavior too: a changed package.json or lockfile
+// affects every module that imports a package (a non-relative specifier).
+const PACKAGE_FILES = ["package.json", "package-lock.json", "yarn.lock",
+  "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
 function changedModules(base, root) {
   const realRoot = realpathSync(root);
   // A base without the package at all (a first adoption that adds one) counts
@@ -1504,6 +1508,21 @@ function changedModules(base, root) {
     if (TEST_FILE.test(rel)) continue;
     const other = realBase && join(realBase, rel);
     if (!other || !existsSync(other) || readFileSync(other, "utf8") !== readFileSync(abs, "utf8")) changed.add(rel);
+  }
+  const packageChanged = PACKAGE_FILES.some(name => {
+    const headFile = join(realRoot, name), baseFile = realBase && join(realBase, name);
+    return existsSync(headFile) && (!baseFile || !existsSync(baseFile)
+      || readFileSync(baseFile, "utf8") !== readFileSync(headFile, "utf8"));
+  });
+  if (packageChanged) {
+    const bare = s => (ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) && s.moduleSpecifier
+      && ts.isStringLiteral(s.moduleSpecifier) && !s.moduleSpecifier.text.startsWith(".");
+    for (const abs of sourceFiles(root)) {
+      const rel = relative(realRoot, abs);
+      if (TEST_FILE.test(rel) || changed.has(rel)) continue;
+      const source = ts.createSourceFile(rel, readFileSync(abs, "utf8"), ts.ScriptTarget.ES2022, true);
+      if (source.statements.some(bare)) changed.add(rel);
+    }
   }
   return changed;
 }
@@ -1892,7 +1911,12 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   const sameEmit = (a, b) => Object.keys(a).length === Object.keys(b).length
     && Object.entries(a).every(([f, t]) => b[f] === t);
   if (Object.keys(headEmitted).length > 0 && sameEmit(headEmitted, baseEmitted)
-    && sameEmit(emitted(broadHeadDir), emitted(broadBaseDir))) return done();
+    && sameEmit(emitted(broadHeadDir), emitted(broadBaseDir))) {
+    // Identical emitted modules prove the refactor kept behaviour: every broad
+    // export still standing counted as compared.
+    coverage.compared += Object.values(results).filter(v => v.broad && v.state === "same").length;
+    return done();
+  }
   unisolated();
   let seed = 1, lastBase, lastHead;
   for (const [target, signature] of Object.entries(compare)) {

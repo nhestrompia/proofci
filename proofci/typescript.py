@@ -837,6 +837,12 @@ def _decl_end(text, decl):
             return i + 1
     return decl.end()
 _TEST_FILE = re.compile(r"[._-](test|spec|stories|e2e)\.[cm]?tsx?$")
+# The file universe the broad behaviour check watches — mirrors changedModules
+# in differential.mjs: package modules plus dependency manifests, whose changes
+# affect every module importing a package.
+MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts")
+PACKAGE_FILES = {"package.json", "package-lock.json", "yarn.lock",
+                 "pnpm-lock.yaml", "bun.lock", "bun.lockb"}
 
 
 def _package_json(path: Path):
@@ -1037,13 +1043,20 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     # The broad layer needs no signatures: it compares every pre-existing export
     # of a module the pull request affected, from the TypeScript parameter types.
     # Skip the Node run only when nothing could compare — no target signatures
-    # and no changed module. A PR that touches no TypeScript module does no work.
+    # and no changed module. The watched-file universe matches the one Node's
+    # changedModules uses (module extensions plus package.json and lockfiles),
+    # so the two sides cannot disagree on whether there is work. A PR that
+    # touches no TypeScript module does no extra work.
     if not signatures:
         head_pkg, base_pkg = extraction.checkout / package_rel, base_checkout / base_package_rel
+        watched = (
+            f.is_file()
+            and (f.suffix in MODULE_SUFFIXES or f.parent == head_pkg and f.name in PACKAGE_FILES)
+            and not _TEST_FILE.search(f.name))
         changed = any(
             not (base_pkg / f.relative_to(head_pkg)).is_file()
             or (base_pkg / f.relative_to(head_pkg)).read_bytes() != f.read_bytes()
-            for f in head_pkg.rglob("*.ts") if f.is_file())
+            for f in head_pkg.rglob("*") if watched(f))
     else:
         changed = True
     if not changed:
@@ -1109,15 +1122,20 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
                 entry["tested"] = state["tested"]
             entries.append(entry)
             continue
-        # "skipped" (broad only): listed as not compared, never blocking.
+        # "skipped" is a broad-only state: listed as not compared, never
+        # blocking. A target coming back "skipped" for any reason stays
+        # uncompared, which blocks.
         uncompared = entry | {"compared": False, "reason": state["reason"]}
-        if state["state"] == "skipped":
+        if state["state"] == "skipped" and state.get("broad"):
             uncompared["skipped"] = True
         entries.append(uncompared)
     notes.append(f"behaviour compared with the base: {compared} functions, {differ} differ")
     coverage = result.get("broad") or {}
     if coverage.get("exports"):
-        notes.append(f"compared {broad_compared} of {coverage['exports']} exports "
+        # The compared count comes from Node's coverage: done() strips clean
+        # broad results, so counting states here would only see the differing
+        # exports and "compared X of Y" would be wrong whenever one matched.
+        notes.append(f"compared {coverage.get('compared', broad_compared)} of {coverage['exports']} exports "
                      f"of the modules the pull request affected, {broad_differ} differ")
     return entries, notes + _skipped_notes(entries)
 
