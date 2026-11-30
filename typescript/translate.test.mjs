@@ -302,14 +302,27 @@ test("only what can be modelled can be thrown", () => {
   emits('export function f(a: number) { throw new Error("bad", { cause: a }); }', "panic");
   emits('export function f(a: number) { throw new AggregateError([new Error("x")], "bad"); }', "panic");
   emits('export function f(o: { x: number }) { throw new Error(`bad ${o == null}`); }', "panic");
+  // A variable argument can run a getter or an iterator when the constructor reads it.
+  rejects('declare const opts: { cause: number }; export function f(a: number) { throw new Error("bad", opts); }', /non-primitive value inside a thrown/);
   // A user error class's constructor can write to module state or call effects.
   emits("class E extends Error {} export function f(a: number) { throw new E(); }", "panic");
   emits('class E extends Error { code = 1; constructor(a: number) { super("e"); } } export function f(a: number) { throw new E(a); }', "panic");
-  emits('class E extends Error { constructor(o: { x: number }) { super("e"); } } export function f(o: { x: number }) { throw new E(o); }', "panic");
+  rejects('class E extends Error { constructor(o: { x: number }) { super("e"); } } export function f(o: { x: number }) { throw new E(o); }', /non-primitive value inside a thrown/);
   rejects('let n = 0; class E extends Error { constructor() { super("e"); n++; } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
   rejects('declare function g(): void; class E extends Error { constructor() { super("e"); g(); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
   rejects('class E extends Error { constructor() { const m = "e"; super(m); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  rejects('class E extends Error { constructor(a = Date.now()) { super("e"); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  rejects('class E extends Error { constructor() { super(new E() ? "a" : "b"); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
   emits("export function f(a: number) { throw new Error(String(Symbol(\"id\"))); }", "panic");
+  // The `extends` chain runs too: a parent's constructor and initialisers are checked.
+  emits('class E extends Error {} class F extends E { constructor(m: string) { super(m); } } export function f(a: number) { throw new F("x"); }', "panic");
+  rejects('let n = 0; class Base { constructor() { n++; } } class E extends Base { constructor(m: string) { super(m); } } export function f(a: number) { throw new E("x"); }', /subclass whose constructor/);
+  // A `*Error` name only counts as built-in when it is the lib declaration.
+  rejects('declare function g(): void; class RangeError { constructor() { g(); } } export function f(a: number) { throw new RangeError(); }', /subclass whose constructor/);
+  rejects('declare function g(): void; class Error { constructor() { g(); } } export function f(a: number) { throw new Error(); }', /subclass whose constructor/);
+  // `AggregateError` iterates its first argument: a list or an array, not a user iterable.
+  emits('declare const es: Error[]; export function f(a: number) { throw new AggregateError(es, "bad"); }', "panic");
+  rejects('declare const it: Iterable<number>; export function f(a: number) { throw new AggregateError(it, "bad"); }', /non-primitive value inside a thrown/);
   rejects('declare class Foo { constructor(o: { x: number }); } export function f(o: { x: number }) { throw new Error(String(new Foo(o))); }', /call inside a thrown/);
 });
 

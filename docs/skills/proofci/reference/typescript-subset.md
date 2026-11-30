@@ -22,7 +22,11 @@ Design around them when a guarantee must reach `verified`.
   from templates, arithmetic and built-in pure calls (`String`, `Math`,
   `JSON.stringify`, string/number methods) — since the thrown value isn't
   modelled. Calls the model can't see (project or outside functions, object
-  arguments that can run `toString`/`toJSON`) stay refused.
+  arguments that can run `toString`/`toJSON`) stay refused. The thrown class
+  must be a built-in error or a subclass whose whole `extends` chain only
+  forwards `super(...)` over primitive arguments — a constructor, parameter
+  default or field initialiser that runs code is refused, and
+  `AggregateError`'s first argument must be an array literal or an array.
 - `??`, `?.`, `||`, `&&`; `===`/`!==`/`==`/`!=` null/undefined narrowing,
   including a check and its narrowed use in one `&&`/`||`/ternary condition
   (`min !== undefined && v < min`, `a != null && b != null ? a + b : 0`,

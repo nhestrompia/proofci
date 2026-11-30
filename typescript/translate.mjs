@@ -1868,29 +1868,47 @@ export class Scope {
     return ["Result.fail .panic"];
   }
 
-  // The callee of `new`: a built-in error class (Error, TypeError, RangeError,
-  // ...) or a class whose constructor and field initialisers can't run user
-  // code — absent, or only `super(...)` over primitive arguments, with field
-  // initialisers over primitive expressions.
-  errorConstructor(node) {
+  // The identifier names a built-in error class only when it resolves to a
+  // TypeScript lib declaration — a local `class RangeError` or an imported
+  // `Error` lookalike goes through the user-class check instead.
+  builtinError(node) {
+    if (!ts.isIdentifier(node) || !/^(Aggregate|Range|Type|Syntax|Reference|URI|Eval)?Error$/.test(node.text)) return false;
+    const declaration = this.symbol(node)?.valueDeclaration;
+    return Boolean(declaration) && this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile());
+  }
+
+  // The callee of a `new` expression is an error class that runs no code the
+  // model can't see: a built-in error, or a subclass whose `extends` heritage
+  // is itself one of these, whose constructor is only `super(...)` calls over
+  // primitive arguments, with primitive-only parameter defaults and field
+  // initialisers. `seen` breaks cycles through a constructor that news up its
+  // own class.
+  errorConstructor(node, seen = new Set()) {
     const callee = unwrap(node.expression);
-    if (!ts.isIdentifier(callee)) return false;
-    if (/^(Aggregate|Range|Type|Syntax|Reference|URI|Eval)?Error$/.test(callee.text)) return true;
-    const declaration = this.symbol(callee)?.valueDeclaration;
-    if (!declaration || !ts.isClassDeclaration(declaration)) return false;
-    return declaration.members.every(member => {
+    if (this.builtinError(callee)) return true;
+    const declaration = ts.isIdentifier(callee) ? this.symbol(callee)?.valueDeclaration : undefined;
+    if (!declaration || !ts.isClassDeclaration(declaration) || seen.has(declaration)) return false;
+    const checking = new Set(seen).add(declaration);
+    const pure = arg => !arg
+      || (this.isPrimitiveType(this.typeOf(arg)) && !this.scanThrownArg(arg, checking));
+    const heritage = declaration.heritageClauses?.flatMap(clause => [...clause.types]) ?? [];
+    const parentOk = heritage.every(parent =>
+      this.builtinError(unwrap(parent.expression))
+      || (ts.isIdentifier(unwrap(parent.expression))
+        && this.errorConstructor({ expression: parent.expression }, checking)));
+    return parentOk && declaration.members.every(member => {
       if (ts.isConstructorDeclaration(member)) {
         // Only `super(...)` statements, over primitive arguments.
-        return (member.body?.statements ?? []).every(statement => {
-          const call = ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
-            && statement.expression.expression.kind === ts.SyntaxKind.SuperKeyword ? statement.expression : null;
-          return Boolean(call) && call.arguments.every(arg =>
-            this.isPrimitiveType(this.typeOf(arg)) && !this.scanThrownArg(arg));
-        });
+        return member.parameters.every(param => pure(param.initializer))
+          && (member.body?.statements ?? []).every(statement => {
+            const call = ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
+              && statement.expression.expression.kind === ts.SyntaxKind.SuperKeyword ? statement.expression : null;
+            return Boolean(call) && call.arguments.every(pure);
+          });
       }
       if (ts.isPropertyDeclaration(member)) {
         return !member.initializer
-          || (this.isPrimitiveType(this.typeOf(member.initializer)) && !this.scanThrownArg(member.initializer));
+          || (this.isPrimitiveType(this.typeOf(member.initializer)) && !this.scanThrownArg(member.initializer, checking));
       }
       // A static block runs at class definition; methods and accessors don't
       // run on construction.
@@ -1935,16 +1953,29 @@ export class Scope {
   // model doesn't see could run: a write (a `catch` reads the mutated value),
   // a call that isn't a built-in pure one, or a coercion on a non-primitive
   // operand. Returns `{kind, node}` or null.
-  scanThrownArg(node) {
+  scanThrownArg(node, seen = new Set()) {
     const write = writeTarget(node);
     if (write && !this.isBuiltinReceiver(node, write)) return { kind: "write", node };
     if (ts.isCallExpression(node) && !this.pureCall(node)) return { kind: "call", node };
     // A nested `new` runs its constructor: only error classes pass the same
     // check the outer `throw new` does.
-    if (ts.isNewExpression(node) && !this.errorConstructor(node)) return { kind: "call", node };
+    if (ts.isNewExpression(node)) {
+      if (!this.errorConstructor(node, seen)) return { kind: "call", node };
+      // A variable argument can run a getter or an iterator when the
+      // constructor reads it (`Error` reads `options.cause`, `AggregateError`
+      // consumes its list); an object or array literal's contents are data,
+      // and `AggregateError`'s list may also be an array-typed value.
+      const aggregate = this.builtinError(unwrap(node.expression)) && unwrap(node.expression).text === "AggregateError";
+      if ((node.arguments ?? []).some((arg, index) => {
+        const inner = unwrap(arg);
+        return !this.isPrimitiveType(this.typeOf(arg))
+          && !ts.isObjectLiteralExpression(inner) && !ts.isArrayLiteralExpression(inner)
+          && !(index === 0 && aggregate && this.checker.isArrayType(this.typeOf(arg)));
+      })) return { kind: "non-primitive value", node };
+    }
     if (this.coerces(node).some(operand => !this.isPrimitiveType(this.typeOf(operand)))) return { kind: "non-primitive value", node };
     let bad = null;
-    ts.forEachChild(node, child => bad ??= this.scanThrownArg(child));
+    ts.forEachChild(node, child => bad ??= this.scanThrownArg(child, seen));
     return bad;
   }
 
