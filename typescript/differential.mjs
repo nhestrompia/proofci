@@ -101,6 +101,17 @@ export function generator(seed, literals = {}, small = false) {
   // negatives, which is where the rounding modes diverge.
   const decimal = () => {
     if (next() < 0.12) return "0";
+    // Wide magnitudes: `EXPONENTIAL_AT` edges, huge and tiny values — the
+    // model must fail or match exactly where `bignumber.js` prints exponents.
+    // (Emitted in fixed notation so the generated literal parses everywhere.)
+    if (!small && next() < 0.15) {
+      const m = String(1 + Math.floor(next() * 999999));
+      const e = Math.floor(next() * 60) - 30;
+      const s = e >= 0 ? m + "0".repeat(e)
+        : -e >= m.length ? `0.${"0".repeat(-e - m.length)}${m}`
+        : `${m.slice(0, m.length - -e)}.${m.slice(m.length - -e)}`;
+      return next() < 0.4 ? `-${s}` : s;
+    }
     const digit = () => String(Math.floor(next() * 10));
     const intLen = Math.floor(next() * (small ? 3 : 12));
     const int_ = intLen ? Array.from({ length: intLen }, digit).join("").replace(/^0+/, "") || "0" : String(Math.floor(next() * 10));
@@ -1187,7 +1198,9 @@ export async function differential({ root, out, module, signatures, files, impor
     // Decimals are generated as strings and materialized as the real installed
     // `BigNumber`, so the oracle the comparison settles against is always the
     // pinned package — never a reimplementation.
-    const usesDec = JSON.stringify(signature).includes("\"kind\":\"decimal\"");
+    // Only decimal *inputs* need the package: a decimal result arrives as the
+    // `BigNumber` the function itself built, which `term` already reads.
+    const usesDec = signature.params.some(p => JSON.stringify(p).includes("\"kind\":\"decimal\""));
     const BN = usesDec ? await bignumberModule(root).catch(() => null) : null;
     if (usesDec && !BN) { skipped.push(`${target}: the \`bignumber.js\` package could not be loaded`); continue; }
     const argV = (v, i) => BN ? materialize(BN, signature.params[i], v) : v;
@@ -2225,7 +2238,10 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     // Decimals are materialized as each side's real `bignumber.js`, like
     // `effect` above — raw strings would throw the same missing-method error
     // on both versions and hide a change in decimal arithmetic.
-    const usesDec = JSON.stringify(signature).includes("\"kind\":\"decimal\"");
+    // Only decimal *inputs* need the package on each side: a decimal result
+    // arrives as the `BigNumber` the function itself built, so a base without
+    // `bignumber.js` installed still compares (and any real difference shows).
+    const usesDec = signature.params.some(p => JSON.stringify(p).includes("\"kind\":\"decimal\""));
     sharedBN ??= await bignumberModule(root).catch(() => null);
     baseBN ??= await bignumberModule(base).catch(() => null);
     if (usesDec && (!sharedBN || !baseBN)) {
