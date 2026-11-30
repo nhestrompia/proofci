@@ -1200,7 +1200,10 @@ export class Translator {
     const over = info.last;
     const signature = this.checker.getSignatureFromDeclaration(over);
     const inner = signature.getReturnType().getCallSignatures()[0];
-    const lean = this.functions.get(info.worker).lean;
+    // The dispatcher's own emitted name: when the worker already declares
+    // another export, the `f.last` wrapper is written under the dispatcher's
+    // name, not the worker's.
+    const lean = info.lean;
     const data = inner.getParameters()[0];
     const described = (type, node) => {
       const d = this.describe(type, node);
@@ -1479,7 +1482,7 @@ export class Translator {
         + ` : Result ${result} := ${lean} ${names.join(" ")}`].join("\n"));
       this.overloadNames.set(over, `${lean}.last`);
     }
-    this.purryInfo.set(declaration, { first: firsts[0] ?? null, last: lasts[0] ?? null, worker, arity });
+    this.purryInfo.set(declaration, { first: firsts[0] ?? null, last: lasts[0] ?? null, worker, arity, lean });
     return lean;
   }
 
@@ -4215,7 +4218,9 @@ export class Scope {
         return "none";
       }
       const value = this.convert(argument, slot, env, lines);
-      return optional ? `(some ${value})` : value;
+      // `convert` already wraps `some` when the declared slot is a nullable
+      // union; only a plain slot needs the wrapper added here.
+      return optional && !this.nullable(slot) ? `(some ${value})` : value;
     });
     if (generic) {
       const result = (returned, at) => this.t.type(calleeAsync ? this.t.promised(returned, at) : returned, at);
