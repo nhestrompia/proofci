@@ -214,7 +214,7 @@ def _mutants(report):
         if m.get("killed_by"):
             result += " by " + ", ".join(f"`{t}`" for t in m["killed_by"])
         elif m.get("reason") and m["outcome"] != "survived":
-            result += f": {m['reason']}"
+            result += ": " + " ".join(str(m["reason"]).split())[:300].replace("|", "\\|")
         origin = "protected base" if m["origin"] == "base" else "this pull request"
         lines.append(f"| {mark} | `{m['mutant']}` | {line} | {result} | {origin} |")
     if any(m.get("blocking") for m in entries):
@@ -477,9 +477,17 @@ _CODE_KEYS = {
 _FENCE_KEYS = {"reason"}
 
 
+def _sanitize_mutant(entry):
+    # Mutant entries render in a table: every string stays on one line and inert.
+    return {name: ([_code_text(v) for v in item] if isinstance(item, list)
+                   else _code_text(item).replace("|", "\\|") if isinstance(item, str) else item)
+            for name, item in entry.items()}
+
+
 def _sanitize(value, key=None):
     if isinstance(value, dict):
-        return {name: _sanitize(item, name) for name, item in value.items()}
+        return {name: ([_sanitize_mutant(m) for m in item] if name == "mutants" and isinstance(item, list)
+                       else _sanitize(item, name)) for name, item in value.items()}
     if isinstance(value, list):
         return [_sanitize(item, key) for item in value]
     if isinstance(value, str):
