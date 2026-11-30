@@ -251,7 +251,7 @@ const loadModule = async (out, modulePath) => {
 // A file's emitted module path: `../other-pkg/x.ts` (a file a workspace package resolved
 // outside the package root) is normalized to a path inside `out`, or imports and stand-ins
 // would be written and referenced outside it.
-const module_ = file => file.replace(/\.tsx?$/, ".mjs").split("/")
+const module_ = file => file.replace(/\.(tsx?|jsx?|mts|mjs|cts|cjs)$/, ".mjs").split("/")
   .filter(part => part !== "." && part !== "")
   // `..` becomes `__up` and a literal `__up*` doubles its prefix, so two different
   // source paths can never collide and nothing escapes the output directory.
@@ -1152,7 +1152,7 @@ function sourceFiles(dir) {
       if (e.name === "node_modules" || e.name === "dist" || e.name === "build" || e.name.startsWith(".")) continue;
       const path = join(d, e.name);
       if (e.isDirectory()) walk(path);
-      else if (/\.(ts|tsx|mts|cts)$/.test(e.name) && !e.name.endsWith(".d.ts")) out.push(path);
+      else if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(e.name) && !e.name.endsWith(".d.ts")) out.push(path);
     }
   };
   walk(dir);
@@ -1488,7 +1488,7 @@ const asyncOutcome = ({ outcome, trace }) => JSON.stringify({
 
 // Test and generated files are not shipped package code; they never count as changed
 // modules and their exports are not compared.
-const TEST_FILE = /[._-](test|spec|stories|e2e)\.[cm]?tsx?$/;
+const TEST_FILE = /[._-](test|spec|stories|e2e)\.[cm]?[jt]sx?$/;
 
 // The package's .ts modules that differ between the base checkout and the pull
 // request's — added or modified files. A PR that touches no TypeScript module

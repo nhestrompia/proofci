@@ -836,11 +836,12 @@ def _decl_end(text, decl):
         if depth == 0:
             return i + 1
     return decl.end()
-_TEST_FILE = re.compile(r"[._-](test|spec|stories|e2e)\.[cm]?tsx?$")
+_TEST_FILE = re.compile(r"[._-](test|spec|stories|e2e)\.[cm]?[jt]sx?$")
 # The file universe the broad behaviour check watches — mirrors changedModules
 # in differential.mjs: package modules plus dependency manifests, whose changes
 # affect every module importing a package.
-MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts")
+MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts",
+                   ".js", ".jsx", ".mjs", ".cjs")
 PACKAGE_FILES = {"package.json", "package-lock.json", "npm-shrinkwrap.json",
                  "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"}
 
