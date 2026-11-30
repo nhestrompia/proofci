@@ -34,6 +34,7 @@ GAP_CODES = {
     "behavior-uncomparable": "a broad export's return value can't be compared (function, class instance, async)",
     "behavior-cap": "an export was over the behaviour check's function cap and not compared",
     "behavior-budget": "the behaviour check ran out of its time budget before this export",
+    "mutant-invalid": "a committed mutant is refused, does not compile, or changes more than its function",
     "report-gap": "the report misleads or omits something a reader needs",
     "docs-gap": "the skill or other docs were wrong or missing the needed step",
 }
