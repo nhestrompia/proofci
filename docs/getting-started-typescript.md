@@ -252,10 +252,14 @@ permissions:
   contents: read
   pull-requests: write    # only needed for the comment
     ...
-      - uses: nhestrompia/proofci@v0.1.1
+      - uses: nhestrompia/proofci@<commit-sha>   # as in §7: v0.1.1 has no `comment` input yet
         with:
           comment: true
+          image: ghcr.io/<you>/proofci-toolchain:<tag>
 ```
+
+The `comment` input ships with the TypeScript release — on `v0.1.1` it doesn't
+exist. Until then it needs the same `@<commit-sha>` + `image` form as §7.
 
 - **Sticky:** one comment, found by a marker and updated on each run — it is
   never duplicated.
