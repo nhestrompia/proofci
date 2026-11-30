@@ -694,6 +694,8 @@ def _comparator_run(ws, timeout):
 
 def classify(output):
     text = output
+    if "nanoda kernel rejected the solution" in text:
+        return "the external nanoda kernel rejects the proof"
     if "kernel rejected the solution" in text:
         return "the Lean kernel rejects the proof"
     if "statement do not match" in text or "statements do not match" in text:

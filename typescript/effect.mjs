@@ -1,9 +1,12 @@
-// `effect` (effect-ts) support, phase 1 — the surface in docs/research/effect.md §2.
+// `effect` (effect-ts) support, phases 1-2 — the surface in docs/research/effect.md §2, §4.
 //
-// An `Effect<A, E, never>` becomes a `Proofci.Effects.Eff` (the async monad) whose typed-failure
+// An `Effect<A, E, R>` becomes a `Proofci.Effects.Eff` (the async monad) whose typed-failure
 // channel is the generated `Proofci.Effects.Failure` inductive, one constructor per
-// `Schema.TaggedError`/`Data.TaggedError` class the translation meets. `R ≠ never` (services),
-// concurrency, `Stream`, `Cause`, `Layer`, running effects inside translated code, and promise
+// `Schema.TaggedError`/`Data.TaggedError` class the translation meets. `R` may name
+// `Context.Service`/`Context.Tag` services declared under `effects:` as `service:` entries:
+// `yield* Tag` hands the function an opaque handle and `svc.method(...)` is an oracle call with
+// a recorded signature, like a `method:` entry on an injected object. Concurrency, `Stream`,
+// `Cause`, `Layer` composition, running effects inside translated code, and promise
 // constructors are refused here with the hint the design note gives each.
 //
 // Detection is structural, not syntactic: `Effect` must resolve to the `effect` package
@@ -72,8 +75,8 @@ export const COMBINATORS = new Set([
 // The `Effect` namespace members phase 1 refuses, with the hint kind each takes. These are
 // looked up before any generic "unlisted package call" hint, so the refusal is named.
 export const REFUSED = {
-  // services: phase 2
-  service: "services", serviceOption: "services", serviceConstants: "services", serviceFunctions: "services",
+  // services: `Effect.service` itself is supported (phase 2); the rest are not
+  serviceOption: "services", serviceConstants: "services", serviceFunctions: "services",
   serviceFunction: "services", serviceFunctionTest: "services", provide: "services", provideService: "services",
   provideServiceEffect: "services", withService: "services", context: "services", services: "services",
   mapInputContext: "services", locally: "services", locallyScoped: "services", locallyScopedWith: "services",
@@ -317,4 +320,80 @@ export function effectFnOf(ts, checker, initializer) {
 function unwrapExpr(ts, node) {
   while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression?.(node) || ts.isNonNullExpression(node)) node = node.expression;
   return node;
+}
+
+// ---------------------------------------------------------- phase 2: services
+
+// The `Js.Handle` id a service's stand-in and its model agree on: derived from the `service:`
+// entry's id, so the translator and the differential's stub name the same handle without
+// talking to each other. `yield* Tag` produces `Js.Handle.mk (serviceHandle id)`.
+export function serviceHandle(id) {
+  return Number(BigInt(`0x${createHash("sha256").update(`service:${id}`).digest("hex").slice(0, 12)}`) % (2n ** 53n));
+}
+
+// The class declaration that makes a type a service tag: `class X extends Context.Service<…>`
+// or `Context.Tag<…>` (the v4 `Context.Service` idiom, and the rarer `Context.Tag`). Returns
+// { declaration } or undefined.
+export function serviceTagDecl(ts, declaration) {
+  if (!declaration || !ts.isClassDeclaration(declaration) || !declaration.name) return undefined;
+  for (const clause of declaration.heritageClauses ?? []) {
+    for (const heritage of clause.types) {
+      let expression = heritage.expression;
+      while (ts.isCallExpression(expression)) expression = expression.expression;
+      const member = ts.isPropertyAccessExpression(expression) ? expression.name.text
+        : ts.isIdentifier(expression) ? expression.text : undefined;
+      const owner = ts.isPropertyAccessExpression(expression) ? expression.expression.getText() : "";
+      if ((member === "Service" || member === "Tag") && /^(Context|ServiceMap|Effect\.Context|Effect\.ServiceMap)$/.test(owner)) {
+        return declaration;
+      }
+    }
+  }
+  return undefined;
+}
+
+// A service tag named in code — `Tag` or `Ns.Tag`: the class declaration it resolves to, or
+// undefined when it isn't a `Context.Service`/`Context.Tag` class.
+export function serviceTagOf(ts, checker, node) {
+  node = unwrapExpr(ts, node);
+  if (!ts.isIdentifier(node) && !(ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name))) return undefined;
+  let symbol = checker.getSymbolAtLocation(node);
+  if (!symbol) return undefined;
+  if (symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  const declaration = serviceTagDecl(ts, symbol.valueDeclaration ?? symbol.declarations?.[0]);
+  return declaration ? { declaration, name: declaration.name.text } : undefined;
+}
+
+// The type a service tag stands for in `R`: its declaration is a `Context.Service`/`Context.Tag`
+// class, or it is a union of them.
+export function serviceTagOfType(ts, type) {
+  const members = type?.isUnion?.() ? type.types : [type];
+  if (!members?.length) return undefined;
+  const names = [];
+  for (const member of members) {
+    const declaration = member.symbol?.valueDeclaration ?? member.symbol?.declarations?.[0];
+    if (!serviceTagDecl(ts, declaration)) return undefined;
+    names.push(declaration.name.text);
+  }
+  return names;
+}
+
+// The service interface a tag yields (`Context.Service<Id, S>` / `Context.Tag<Id, S>` — `S` is
+// the last heritage type argument), or undefined.
+export function serviceTypeOf(ts, checker, declaration) {
+  for (const clause of declaration.heritageClauses ?? []) {
+    for (const heritage of clause.types) {
+      // `Context.Service<Self, Shape>()("Key")`: the type arguments are on the inner call.
+      let cur = heritage.expression;
+      let typeArgs;
+      while (ts.isCallExpression(cur)) {
+        if (cur.typeArguments?.length) typeArgs ??= cur.typeArguments;
+        cur = cur.expression;
+      }
+      const member = ts.isPropertyAccessExpression(cur) ? cur.name.text : ts.isIdentifier(cur) ? cur.text : undefined;
+      if ((member === "Service" || member === "Tag") && typeArgs?.length) {
+        return checker.getTypeFromTypeNode(typeArgs.at(-1));
+      }
+    }
+  }
+  return undefined;
 }

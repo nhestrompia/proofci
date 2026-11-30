@@ -59,3 +59,40 @@ theorem resolveInteractionMode_result (parentMode : src.contracts.ProviderIntera
   | some r =>
     cases r <;> cases parentMode <;>
       simp [src.delegatedTaskModes.interactionModeRank, Js.Eff.pure, Js.Eff.fail]; decide
+
+/-- `record` is called exactly once, and only after `seen` answered `false`: when the
+program succeeds with `recorded`, the new events are exactly `seen` then `record`,
+each carrying the jti. -/
+theorem consumeProofJti_result (jti : Js.Str) :
+    ∀ (o : Proofci.Effects.world.Oracle) (hist : Proofci.Effects.world.Hist),
+      Js.Eff.Spec (src.replayStore.consumeProofJti jti) o hist fun r hist' =>
+      r = Js.Settled.fulfilled (js!"recorded") →
+      hist' = hist ++
+        [⟨Proofci.Effects.Op.replayStoreSeen, ((⟨250299153614944⟩ : Js.Handle), jti),
+            Js.Answer.value (Js.Settled.fulfilled false)⟩,
+         ⟨Proofci.Effects.Op.replayStoreRecord, ((⟨250299153614944⟩ : Js.Handle), jti),
+            Js.Answer.value (Js.Settled.fulfilled ())⟩] := by
+  intro o hist r hist' h hr
+  subst hr
+  unfold src.replayStore.consumeProofJti at h
+  simp only [Proofci.Effects.callSettled, Js.Eff.bind_run, Js.Eff.callSettled_run] at h
+  rcases ha : o Proofci.Effects.Op.replayStoreSeen ((⟨250299153614944⟩ : Js.Handle), jti) hist
+      with v | e <;> simp [ha, Js.Eff.settle, Js.Eff.pure] at h
+  cases v with
+  | failed e => simp at h
+  | rejected x => simp [Js.Eff.die] at h
+  | fulfilled b =>
+    cases b
+    · rcases hb : o Proofci.Effects.Op.replayStoreRecord ((⟨250299153614944⟩ : Js.Handle), jti)
+          (hist ++ [⟨Proofci.Effects.Op.replayStoreSeen, ((⟨250299153614944⟩ : Js.Handle), jti),
+            Js.Answer.value (Js.Settled.fulfilled false)⟩])
+          with w | e <;> simp [hb, Js.Eff.settle, Js.Eff.callSettled_run, Js.Eff.bind_run] at h
+      cases w with
+      | failed e => simp at h
+      | rejected x => simp [Js.Eff.die] at h
+      | fulfilled u =>
+        cases u
+        simp at h
+        subst h
+        simp
+    · simp at h

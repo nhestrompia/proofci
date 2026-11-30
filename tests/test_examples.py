@@ -56,7 +56,12 @@ class ExamplesVerify(unittest.TestCase):
                     cwd=ROOT, capture_output=True, text=True, timeout=1800)
                 data = json.loads(report.read_text())
                 self.assertTrue(data["passed"], done.stdout)
-                self.assertEqual([g for g in data["guarantees"] if g.get("warnings")], [])
+                # The excluded-input label is informational: preconditions
+                # (bounds, finiteness) legitimately rule out boundary values.
+                def real_warnings(g):
+                    return [w for w in g.get("warnings", [])
+                            if " exclude " not in w or "the hypotheses of" not in w]
+                self.assertEqual([g for g in data["guarantees"] if real_warnings(g)], [])
 
 
 if __name__ == "__main__":

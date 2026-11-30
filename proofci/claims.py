@@ -87,6 +87,43 @@ def _hypotheses(signature):
     return found
 
 
+THEOREM_HEAD = re.compile(
+    r"^(?:private |protected |noncomputable |partial )*theorem\s+[^\s(:{\[]+")
+
+
+def arguments(statement):
+    """The statement's input binder names, in order — the binders whose type is
+    not a proposition, the ones a generated input vector feeds positionally.
+    `proofciVacuity` decides this with `isProp`; here a binder is a hypothesis
+    when its type carries a predicate symbol or mentions an earlier binder —
+    `(h : IsSorted xs)` is a Prop with no symbol, but `xs` is an input."""
+    signature = THEOREM_HEAD.sub("", statement, count=1)
+    found = []
+    clean = _open(_syntax(signature))
+    raw = signature[:len(clean)]
+    depth, start, paren = 0, None, False
+    seen = []
+    for i, char in enumerate(clean):
+        if char in "([{⟨⦃":
+            depth += 1
+            if depth == 1:
+                start, paren = i + 1, char == "("
+        elif char in ")]}⟩⦄" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                if paren:
+                    names, condition = _binder(raw[start:i])
+                    if condition is not None:
+                        prop = PROP.search(condition) or any(
+                            re.search(rf"(?<![\w.]){re.escape(n)}(?![\w'])", condition)
+                            for n in seen)
+                        if not prop:
+                            found += names.split()
+                        seen += names.split()
+                paren = False
+    return found
+
+
 def _uncommented(text):
     """Comments replaced by spaces, literals kept: the text a statement is read from."""
     return LITERAL.sub(lambda m: _blank(m) if m.group(0)[0] in "/-" else m.group(0), text)

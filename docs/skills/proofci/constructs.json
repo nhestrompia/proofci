@@ -310,11 +310,11 @@
       "code": "type-named"
     },
     {
-      "construct": "Effect services (R ≠ never)",
-      "workaround": "keep functions to `Effect<A, E, never>` and provide services at the edge — `R` is a later phase",
+      "construct": "Effect requirements that aren't `Context.Service`/`Context.Tag` services",
+      "workaround": "only `Context.Service`/`Context.Tag` services listed under `effects` are supported — provide anything else at the edge",
       "source": "import { Effect, Schema } from \"effect\";\nexport function f(): Effect.Effect<number, never, { db: number }> { return Effect.succeed(1); }",
-      "reason": "services (`R ≠ never`) are not supported yet",
-      "code": "effect-services"
+      "reason": "may only ask for `Context.Service`/`Context.Tag` services",
+      "code": "effect-requirements"
     },
     {
       "construct": "Effect.run* inside translated code",

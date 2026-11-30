@@ -121,6 +121,14 @@ def call (op : W.Op) (arg : W.Arg op) : Eff W ε (W.Res op) := fun o h =>
 /-- `throw e`, or an `await` of a rejected promise. -/
 def throw (e : Exn) : Eff W ε α := fun _ h => ok (.rejected e, h)
 
+/-- A service-method call: like `call`, but the method's answer is an `Effect`, so a
+`reject` answer is that Effect's defect (`Effect.die`) — the model stops, exactly as
+`runPromiseExit` reports it to the comparison. -/
+def callSettled (op : W.Op) (arg : W.Arg op) : Eff W ε (W.Res op) := fun o h =>
+  match o op arg h with
+  | .value v => ok (.fulfilled v, h ++ [⟨op, arg, .value v⟩])
+  | .reject _ => Result.fail .undef
+
 /-- `Effect.fail e`: a typed failure — a value, not an exception. Only Effect's own catchers
 (`catchFail`, `catchTag`) see it; a JS `try/catch` does not. -/
 def fail (e : ε) : Eff W ε α := fun _ h => ok (.failed e, h)
@@ -128,6 +136,15 @@ def fail (e : ε) : Eff W ε α := fun _ h => ok (.failed e, h)
 /-- A defect (`Effect.die`, `orDie` on a failure, a `try` without `catch`): not an outcome.
 The model stops — a defect must never be read as a proved result. -/
 def die : Eff W ε α := fun _ _ => Result.fail .undef
+
+/-- The answer of a service method returning `Effect<A, E>`, settled onto the program's own
+channels: `fulfilled` is the value, `failed` is a typed failure `catchTag`/`catchFail` see,
+`rejected` is the Effect's defect (`Effect.die`) — the model stops. -/
+def settle : Settled α ε → Eff W ε α
+  | .fulfilled a => pure a
+  | .failed e => fail e
+  | .rejected _ => die
+
 
 /-- `Effect.catchAll`/`catchAll`-family: the typed channel's `tryCatch`. A `.rejected`
 (a defect-ish rejection) and a `Result.fail` pass through untouched. -/
@@ -268,6 +285,11 @@ theorem call_run (op : W.Op) (arg : W.Arg op) (o : W.Oracle) (h : W.Hist) :
     (call op arg : Eff W ε (W.Res op)) o h = match o op arg h with
       | .value v => ok (.fulfilled v, h ++ [⟨op, arg, .value v⟩])
       | .reject e => ok (.rejected e, h ++ [⟨op, arg, .reject e⟩]) := rfl
+
+theorem callSettled_run (op : W.Op) (arg : W.Arg op) (o : W.Oracle) (h : W.Hist) :
+    (callSettled op arg : Eff W ε (W.Res op)) o h = match o op arg h with
+      | .value v => ok (.fulfilled v, h ++ [⟨op, arg, .value v⟩])
+      | .reject _ => Result.fail .undef := rfl
 
 /-- Code that never waits, bound to what follows: the continuation just runs on its value. -/
 @[simp] theorem liftM_ok_bind (a : α) (f : α → Eff W ε β) :
