@@ -7,12 +7,15 @@ status of every guarantee. Run inside the toolchain image:
     PROOFCI_TOOLCHAIN=1 python3 -m unittest tests.test_scenarios -v
 """
 
+import base64
+import hashlib
 import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -26,6 +29,7 @@ TS_EXAMPLE = ROOT / "examples" / "ts-bank"
 TS_DBL_EXAMPLE = ROOT / "examples" / "ts-dbl"
 TS_INIT_EXAMPLE = ROOT / "tests" / "fixtures" / "ts-init"
 TS_ASYNC_EXAMPLE = ROOT / "examples" / "ts-async"
+TS_EFFECT_EXAMPLE = ROOT / "examples" / "ts-effect"
 TS_TREE_EXAMPLE = ROOT / "examples" / "ts-tree"
 GUARANTEES = ("fees/fee-capped", "fees/zero-amount", "transfer/conservation", "transfer/rejects-overdraft")
 V, U, X, S = "verified", "unproven", "unsupported", "contract-stale"
@@ -435,6 +439,46 @@ def ts_async_dropped_await(head):
     edit(head / ASYNC_LINK, "  const link = await getLink(linkId);\n", "  getLink(linkId);\n  const link = await getLink(linkId);\n")
 
 
+EFFECT_GUARANTEES = ("resolve-interaction-mode/exact-outcome", "resolve-project-id/exact-outcome",
+                   "resolve-thread-id/exact-outcome")
+
+
+def ts_effect_escalation_allowed(head):
+    # The escalation check fires on `>`: flipping it to `<` denies the narrow modes and
+    # lets the broad ones through, which the exact-outcome guarantee does not cover.
+    edit(head / "src/delegatedTaskModes.ts",
+         "interactionModeRank(resolved) > interactionModeRank(parentMode)",
+         "interactionModeRank(resolved) < interactionModeRank(parentMode)")
+
+
+def ts_effect_fake_package(head):
+    # A tarball that only reports version 4.1.5: one runtime file differs, which the
+    # recorded release manifest must catch — the installed `effect` is the
+    # comparison's oracle, so a lookalike must not stand in for it.
+    tarball = head / "effect-4.1.5.tgz"
+    with tempfile.TemporaryDirectory() as tmp:
+        with tarfile.open(tarball) as t:
+            t.extractall(tmp)
+        victim = Path(tmp) / "package" / "dist" / "net" / "AddressResolver.js"
+        victim.write_text(victim.read_text() + "\n// tampered\n")
+        with tarfile.open(tarball, "w:gz") as t:
+            t.add(Path(tmp) / "package", arcname="package")
+    # The lockfile pins the tarball's bytes: re-pin it so `npm ci` installs the fake —
+    # it is the manifest check downstream that must refuse it.
+    integrity = base64.b64encode(hashlib.sha512(tarball.read_bytes()).digest()).decode()
+    lock = json.loads((head / "package-lock.json").read_text())
+    lock["packages"]["node_modules/effect"]["integrity"] = f"sha512-{integrity}"
+    (head / "package-lock.json").write_text(json.dumps(lock, indent=2) + "\n")
+
+
+def ts_effect_wrong_field(head):
+    # `resolveProjectId` returning the caller's thread id is an ordinary planted bug:
+    # the types agree, so only the contract catches it.
+    edit(head / "src/threadAccess.ts",
+         "? Effect.succeed(context.caller.projectId)",
+         "? Effect.succeed(context.caller.id)")
+
+
 SCENARIOS = {
     "baseline": (None, dict.fromkeys(GUARANTEES, V), 0),
     "buggy-fee-rounds-up": (buggy_fee_rounds_up, {
@@ -562,6 +606,13 @@ def run_scenario(name, out_dir=None):
                 mutate.also_base(base)
         report = Path(tmp) / "report.json"
         vendor = Path(tmp) / "vendor"
+        if options.get("fetch"):
+            vendor.mkdir(parents=True)
+            fetched = subprocess.run(
+                [sys.executable, "-m", "proofci", "fetch", "--base", base, "--head", head, "--out", vendor],
+                cwd=ROOT, capture_output=True, text=True, timeout=1800)
+            if fetched.returncode != 0:
+                return [f"fetch failed:\n{fetched.stdout}{fetched.stderr}"]
         done = subprocess.run(
             [sys.executable, "-m", "proofci", "check", "--base", base, "--head", head, "--report", report,
              *(["--policy", options["policy"]] if options.get("policy") else []),
@@ -1563,6 +1614,23 @@ SCENARIOS.update({
     "ts-async-promise-all": (ts_async_promise_all, dict.fromkeys(ASYNC_GUARANTEES, X), 1),
     "ts-async-effect-signature-drifts": (ts_async_effect_signature_drifts, dict.fromkeys(ASYNC_GUARANTEES, X), 1),
     "ts-async-dropped-await": (ts_async_dropped_await, dict.fromkeys(ASYNC_GUARANTEES, X), 1),
+    # The exact-outcome contracts on the three t3code functions: a bug that keeps the
+    # types happy is caught by the guarantee alone.
+    "ts-effect-baseline": (None, dict.fromkeys(EFFECT_GUARANTEES, V), 0, {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
+    "ts-effect-escalation-allowed": (ts_effect_escalation_allowed,
+                                   {"resolve-interaction-mode/exact-outcome": U,
+                                    "resolve-project-id/exact-outcome": V,
+                                    "resolve-thread-id/exact-outcome": V}, 1,
+                                   {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
+    # The proofs sit in one file: a proof that no longer checks takes the file down
+    # with it, so `resolveThreadId_result` is unproven too.
+    "ts-effect-wrong-field": (ts_effect_wrong_field,
+                              {"resolve-interaction-mode/exact-outcome": V,
+                               "resolve-project-id/exact-outcome": U,
+                               "resolve-thread-id/exact-outcome": U}, 1,
+                              {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
+    "ts-effect-fake-package": (ts_effect_fake_package, dict.fromkeys(EFFECT_GUARANTEES, X), 1,
+                               {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
     "ts-lists-its-own-assumption": (ts_lists_its_own_assumption, {**ts_results(), TS_SUM: X}, 1),
     "ts-javascript-beside-source": (ts_javascript_beside_source, dict.fromkeys(TS_GUARANTEES, X), 1),
     "ts-compiler-error-silenced": (ts_compiler_error_silenced, {**ts_results(), TS_FEE: X}, 1),
@@ -1769,6 +1837,7 @@ TS_REASONS = {
     "ts-import-for-side-effects": "side effects",
     "ts-declaration-file-lies": "no source",
     "ts-function-removed": "not a top-level function",
+    "ts-effect-fake-package": "unrecognised `effect` package",
     "ts-module-throws-when-loaded": "infrastructure failure",
     "ts-mutates-callers-array": "shared with the caller",
     "ts-alias-hides-a-write": "passed around or stored",

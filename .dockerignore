@@ -9,12 +9,14 @@
 !typescript/translate.mjs
 !typescript/probe.mjs
 !typescript/differential.mjs
+!typescript/effect.mjs
 !typescript/paths.mjs
 !typescript/hazard.mjs
 !typescript/narrow.mjs
 !typescript/hints.mjs
 !typescript/regex.mjs
 !typescript/lean-tokens.json
+!typescript/effect-4.1.5.manifest.json
 !toolchain/bridge
 !spike/core/Core.lean
 !spike/core/F64.lean

@@ -6,11 +6,11 @@ open TyRep (rep mono)
 
 namespace Js.Eff
 open Aeneas.Std Result
-variable {W : Js.World} {α β : Type}
+variable {W : Js.World} {α β ε : Type}
 
 /-! Reading a view's run one step at a time, without unfolding `bind`. -/
 
-theorem bind_call {op : W.Op} {arg : W.Arg op} {f : W.Res op → Js.Eff W β} {o h r h'}
+theorem bind_call {op : W.Op} {arg : W.Arg op} {f : W.Res op → Js.Eff W ε β} {o h r h'}
     (hr : (call op arg >>= f) o h = ok (r, h')) :
     (∃ x, o op arg h = .value x ∧ f x o (h ++ [⟨op, arg, .value x⟩]) = ok (r, h')) ∨
     (∃ e, o op arg h = .reject e ∧ r = .rejected e ∧ h' = h ++ [⟨op, arg, .reject e⟩]) := by
@@ -19,7 +19,7 @@ theorem bind_call {op : W.Op} {arg : W.Arg op} {f : W.Res op → Js.Eff W β} {o
   | value x => rw [ho] at hr; exact .inl ⟨x, rfl, by simpa using hr⟩
   | reject e => rw [ho] at hr; simp at hr; exact .inr ⟨e, rfl, hr.1.symm, hr.2.symm⟩
 
-theorem call_tail {op : W.Op} {arg : W.Arg op} {o h r h'} (hr : (call op arg : Js.Eff W (W.Res op)) o h = ok (r, h')) :
+theorem call_tail {op : W.Op} {arg : W.Arg op} {o h r h'} (hr : (call op arg : Js.Eff W ε (W.Res op)) o h = ok (r, h')) :
     (∃ x, o op arg h = .value x ∧ r = .fulfilled x ∧ h' = h ++ [⟨op, arg, .value x⟩]) ∨
     (∃ e, o op arg h = .reject e ∧ r = .rejected e ∧ h' = h ++ [⟨op, arg, .reject e⟩]) := by
   rw [call_run] at hr
@@ -27,7 +27,7 @@ theorem call_tail {op : W.Op} {arg : W.Arg op} {o h r h'} (hr : (call op arg : J
   | value x => rw [ho] at hr; simp at hr; exact .inl ⟨x, rfl, hr.1.symm, hr.2.symm⟩
   | reject e => rw [ho] at hr; simp at hr; exact .inr ⟨e, rfl, hr.1.symm, hr.2.symm⟩
 
-theorem try_bind_call {op : W.Op} {arg : W.Arg op} {f : W.Res op → Js.Eff W β} {k : Js.Exn → Js.Eff W β} {o h r h'}
+theorem try_bind_call {op : W.Op} {arg : W.Arg op} {f : W.Res op → Js.Eff W ε β} {k : Js.Exn → Js.Eff W ε β} {o h r h'}
     (hr : tryCatch (call op arg >>= f) k o h = ok (r, h')) :
     (∃ x, o op arg h = .value x ∧ tryCatch (f x) k o (h ++ [⟨op, arg, .value x⟩]) = ok (r, h')) ∨
     (∃ e, o op arg h = .reject e ∧ k e o (h ++ [⟨op, arg, .reject e⟩]) = ok (r, h')) := by
@@ -36,7 +36,7 @@ theorem try_bind_call {op : W.Op} {arg : W.Arg op} {f : W.Res op → Js.Eff W β
   | value x => rw [ho] at hr; exact .inl ⟨x, rfl, by rw [tryCatch_run]; simpa using hr⟩
   | reject e => rw [ho] at hr; simp at hr; exact .inr ⟨e, rfl, hr⟩
 
-theorem try_call_tail {op : W.Op} {arg : W.Arg op} {k : Js.Exn → Js.Eff W (W.Res op)} {o h r h'}
+theorem try_call_tail {op : W.Op} {arg : W.Arg op} {k : Js.Exn → Js.Eff W ε (W.Res op)} {o h r h'}
     (hr : tryCatch (call op arg) k o h = ok (r, h')) :
     (∃ x, o op arg h = .value x ∧ r = .fulfilled x ∧ h' = h ++ [⟨op, arg, .value x⟩]) ∨
     (∃ e, o op arg h = .reject e ∧ k e o (h ++ [⟨op, arg, .reject e⟩]) = ok (r, h')) := by
@@ -45,22 +45,28 @@ theorem try_call_tail {op : W.Op} {arg : W.Arg op} {k : Js.Exn → Js.Eff W (W.R
   | value x => rw [ho] at hr; simp at hr; exact .inl ⟨x, rfl, hr.1.symm, hr.2.symm⟩
   | reject e => rw [ho] at hr; simp at hr; exact .inr ⟨e, rfl, hr⟩
 
-theorem bind_eff {m : Js.Eff W α} {f : α → Js.Eff W β} {o h r h'} (hr : (m >>= f) o h = ok (r, h')) :
+theorem bind_eff {m : Js.Eff W ε α} {f : α → Js.Eff W ε β} {o h r h'} (hr : (m >>= f) o h = ok (r, h')) :
     (∃ x h₁, m o h = ok (.fulfilled x, h₁) ∧ f x o h₁ = ok (r, h')) ∨
-    (∃ e h₁, m o h = ok (.rejected e, h₁) ∧ r = .rejected e ∧ h' = h₁) := by
+    (∃ e h₁, m o h = ok (.rejected e, h₁) ∧ r = .rejected e ∧ h' = h₁) ∨
+    (∃ e h₁, m o h = ok (.failed e, h₁) ∧ r = .failed e ∧ h' = h₁) := by
   rw [bind_run] at hr
   obtain ⟨⟨r₁, h₁⟩, hm, hk⟩ := Core.bind_eq hr
   cases r₁ with
   | fulfilled x => exact .inl ⟨x, h₁, hm, hk⟩
   | rejected e =>
-    have hk' : (ok (.rejected e, h₁) : Result (Js.Settled β × W.Hist)) = ok (r, h') := hk
+    have hk' : (ok (.rejected e, h₁) : Result (Js.Settled β ε × W.Hist)) = ok (r, h') := hk
     simp only [ok.injEq, Prod.mk.injEq] at hk'
-    exact .inr ⟨e, h₁, hm, hk'.1.symm, hk'.2.symm⟩
+    exact .inr (.inl ⟨e, h₁, hm, hk'.1.symm, hk'.2.symm⟩)
+  | failed e =>
+    have hk' : (ok (.failed e, h₁) : Result (Js.Settled β ε × W.Hist)) = ok (r, h') := hk
+    simp only [ok.injEq, Prod.mk.injEq] at hk'
+    exact .inr (.inr ⟨e, h₁, hm, hk'.1.symm, hk'.2.symm⟩)
 
-theorem try_bind_eff {m : Js.Eff W α} {f : α → Js.Eff W β} {k : Js.Exn → Js.Eff W β} {o h r h'}
+theorem try_bind_eff {m : Js.Eff W ε α} {f : α → Js.Eff W ε β} {k : Js.Exn → Js.Eff W ε β} {o h r h'}
     (hr : tryCatch (m >>= f) k o h = ok (r, h')) :
     (∃ x h₁, m o h = ok (.fulfilled x, h₁) ∧ tryCatch (f x) k o h₁ = ok (r, h')) ∨
-    (∃ e h₁, m o h = ok (.rejected e, h₁) ∧ k e o h₁ = ok (r, h')) := by
+    (∃ e h₁, m o h = ok (.rejected e, h₁) ∧ k e o h₁ = ok (r, h')) ∨
+    (∃ e h₂, m o h = ok (.failed e, h₂) ∧ (r, h') = (.failed e, h₂)) := by
   rw [tryCatch_run] at hr
   obtain ⟨⟨r₁, h₁⟩, hb, hk⟩ := Core.bind_eq hr
   rw [bind_run] at hb
@@ -70,12 +76,21 @@ theorem try_bind_eff {m : Js.Eff W α} {f : α → Js.Eff W β} {k : Js.Exn → 
     have hf' : f x o h₂ = ok (r₁, h₁) := hf
     exact .inl ⟨x, h₂, hm, by rw [tryCatch_run, hf']; simpa using hk⟩
   | rejected e =>
-    have hf' : (ok (.rejected e, h₂) : Result (Js.Settled β × W.Hist)) = ok (r₁, h₁) := hf
+    have hf' : (ok (.rejected e, h₂) : Result (Js.Settled β ε × W.Hist)) = ok (r₁, h₁) := hf
     simp only [ok.injEq, Prod.mk.injEq] at hf'
     obtain ⟨rfl, rfl⟩ := hf'
-    exact .inr ⟨e, h₂, hm, hk⟩
+    exact .inr (.inl ⟨e, h₂, hm, hk⟩)
+  | failed e =>
+    have hf' : (ok (.failed e, h₂) : Result (Js.Settled β ε × W.Hist)) = ok (r₁, h₁) := hf
+    simp only [ok.injEq, Prod.mk.injEq] at hf'
+    obtain ⟨rfl, rfl⟩ := hf'
+    change ok (.failed e, h₂) = ok (r, h') at hk
+    simp only [ok.injEq, Prod.mk.injEq] at hk
+    obtain ⟨hkr, hkh⟩ := hk
+    subst hkr hkh
+    exact .inr (.inr ⟨e, h₂, hm, rfl⟩)
 
-theorem bind_lift {m : Result α} {f : α → Js.Eff W β} {o h r h'} (hr : ((liftM m : Js.Eff W α) >>= f) o h = ok (r, h')) :
+theorem bind_lift {m : Result α} {f : α → Js.Eff W ε β} {o h r h'} (hr : ((liftM m : Js.Eff W ε α) >>= f) o h = ok (r, h')) :
     ∃ a, m = ok a ∧ f a o h = ok (r, h') := by
   rw [bind_run, lift_run] at hr
   obtain ⟨⟨r₁, h₁⟩, h₂, h₃⟩ := Core.bind_eq hr
@@ -84,28 +99,28 @@ theorem bind_lift {m : Result α} {f : α → Js.Eff W β} {o h r h'} (hr : ((li
   obtain ⟨rfl, rfl⟩ := h₄
   exact ⟨a, hm, h₃⟩
 
-theorem lift_tail {m : Result α} {o h r h'} (hr : (liftM m : Js.Eff W α) o h = ok (r, h')) :
+theorem lift_tail {m : Result α} {o h r h'} (hr : (liftM m : Js.Eff W ε α) o h = ok (r, h')) :
     ∃ a, m = ok a ∧ r = .fulfilled a ∧ h' = h := by
   rw [lift_run] at hr
   obtain ⟨a, hm, h₂⟩ := Core.bind_eq hr
   simp only [ok.injEq, Prod.mk.injEq] at h₂
   exact ⟨a, hm, h₂.1.symm, h₂.2.symm⟩
 
-theorem try_lift_ok (v : α) (k : Js.Exn → Js.Eff W α) : tryCatch (liftM (ok v : Result α)) k = liftM (ok v : Result α) := by
+theorem try_lift_ok (v : α) (k : Js.Exn → Js.Eff W ε α) : tryCatch (liftM (ok v : Result α)) k = liftM (ok v : Result α) := by
   funext o h; rw [tryCatch_run]; simp
 
-theorem try_throw (e : Js.Exn) (k : Js.Exn → Js.Eff W α) : tryCatch (throw e) k = k e := by
+theorem try_throw (e : Js.Exn) (k : Js.Exn → Js.Eff W ε α) : tryCatch (throw e) k = k e := by
   funext o h; rw [tryCatch_run]; simp
 
-theorem try_ite {c : Prop} [Decidable c] (m n : Js.Eff W α) (k : Js.Exn → Js.Eff W α) :
+theorem try_ite {c : Prop} [Decidable c] (m n : Js.Eff W ε α) (k : Js.Exn → Js.Eff W ε α) :
     tryCatch (if c then m else n) k = if c then tryCatch m k else tryCatch n k := by
   split <;> rfl
 
-theorem ite_bind {c : Prop} [Decidable c] (m n : Js.Eff W α) (f : α → Js.Eff W β) :
+theorem ite_bind {c : Prop} [Decidable c] (m n : Js.Eff W ε α) (f : α → Js.Eff W ε β) :
     ((if c then m else n) >>= f) = if c then m >>= f else n >>= f := by
   split <;> rfl
 
-theorem lift_ok_run (v : α) (o : W.Oracle) (h : W.Hist) : (liftM (ok v : Result α) : Js.Eff W α) o h = ok (.fulfilled v, h) := by
+theorem lift_ok_run (v : α) (o : W.Oracle) (h : W.Hist) : (liftM (ok v : Result α) : Js.Eff W ε α) o h = ok (.fulfilled v, h) := by
   rw [lift_run]; simp
 
 end Js.Eff
@@ -214,7 +229,7 @@ theorem AOk1.tryCatch_ok {s body x h c r} (hb : AOk p a o s body (.ok c r)) :
     obtain ⟨g, rfl, hg⟩ := succ_of_le hf
     simp only [aexec, hF g hg]⟩
 
-theorem _root_.Js.Eff.ite_run {W : Js.World} {α} {c : Prop} [Decidable c] (m n : Js.Eff W α) (o : W.Oracle) (h : W.Hist) :
+theorem _root_.Js.Eff.ite_run {W : Js.World} {α} {c : Prop} [Decidable c] (m n : Js.Eff W ε α) (o : W.Oracle) (h : W.Hist) :
     (if c then m else n) o h = if c then m o h else n o h := by
   split <;> rfl
 
@@ -270,7 +285,7 @@ def AnsRel {α} [TyRep α] : Js.Answer α → Ans → Prop
   | _, _ => False
 
 section Rel
-variable {W : Js.World} [R : ∀ op, TyRep (W.Res op)] (opName : W.Op → String)
+variable {W : Js.World} [R : ∀ op, TyRep (W.Res op)] (opName : W.Op → String) {ε : Type}
   (ArgOK : (op : W.Op) → W.Arg op → List Data → Prop)
 
 def EvRel (ev : W.Event) (ce : Event) : Prop :=
@@ -487,7 +502,7 @@ theorem AW.throw {s e xs k Q} {va : Js.Exn} (he : SimE p s.st e va)
   exact AW.exit (AOk1.throw hev) trivial (h v s2 hext.2 hext.1 hrep)
 
 section Rel
-variable {W : Js.World} [R : ∀ op, TyRep (W.Res op)] {opName : W.Op → String}
+variable {W : Js.World} [R : ∀ op, TyRep (W.Res op)] {opName : W.Op → String} {ε : Type}
   {ArgOK : (op : W.Op) → W.Arg op → List Data → Prop} {ov : W.Oracle}
 
 theorem AW.await_val (hO : ORel opName ArgOK ov o) {s : AS} {hv} (hH : HRel opName ArgOK hv s.hist)
@@ -525,9 +540,9 @@ theorem AW.await_rej (hO : ORel opName ArgOK ov o) {s : AS} {hv} (hH : HRel opNa
   exact AW.exit h1 trivial (h v s₁ ⟨by rw [henv, hx.1], hx.2.trans hp⟩ hrep hH1)
 
 /-- How a run of the view and a run of Core end alike: the same value or the same error, and related histories. -/
-def ARes {α} [TyRep α] (h0 : Heap) (r : Js.Settled α) (hv : W.Hist) : AOut → Prop
-  | .ok (.ret v) s => (match r with | .fulfilled x => rep s.st.heap x v | .rejected _ => False) ∧ HRel opName ArgOK hv s.hist ∧ h0 <+: s.st.heap
-  | .thrown v s => (match r with | .rejected e => rep s.st.heap e v | .fulfilled _ => False) ∧ HRel opName ArgOK hv s.hist ∧ h0 <+: s.st.heap
+def ARes {α} [TyRep α] (h0 : Heap) (r : Js.Settled α ε) (hv : W.Hist) : AOut → Prop
+  | .ok (.ret v) s => (match r with | .fulfilled x => rep s.st.heap x v | .rejected _ | .failed _ => False) ∧ HRel opName ArgOK hv s.hist ∧ h0 <+: s.st.heap
+  | .thrown v s => (match r with | .rejected e => rep s.st.heap e v | .fulfilled _ | .failed _ => False) ∧ HRel opName ArgOK hv s.hist ∧ h0 <+: s.st.heap
   | _ => False
 
 /-- The arguments of an awaited call evaluate to data the view's argument stands for. -/
@@ -552,26 +567,26 @@ theorem ASimArgs.two {s e₁ e₂ op arg α β} [TyRep α] [TyRep β] {x : α} {
     hA _ _ _ (mono hext₂.2 hrep) hrep₂⟩
 
 /-- The arguments of a call of a function of the package, and what its own theorem says of the run. -/
-theorem FnArgs.zero {s : St} {β} [TyRep β] {fn H} {r : Js.Settled β} {hv₁}
-    (R : ∀ st : St, ∃ out, ARuns p a o fn [] ⟨st, H⟩ out ∧ ARes (opName := opName) (ArgOK := ArgOK) st.heap r hv₁ out) :
+theorem FnArgs.zero {s : St} {β} [TyRep β] {fn H} {r : Js.Settled β ε} {hv₁}
+    (R : ∀ st : St, ∃ out, ARuns p a o fn [] ⟨st, H⟩ out ∧ ARes (ε := ε) (opName := opName) (ArgOK := ArgOK) st.heap r hv₁ out) :
     ∃ vs st, EvalsL p s [] vs st ∧ Ext s st ∧ ∃ out, ARuns p a o fn vs ⟨st, H⟩ out ∧
-      ARes (opName := opName) (ArgOK := ArgOK) st.heap r hv₁ out :=
+      ARes (ε := ε) (opName := opName) (ArgOK := ArgOK) st.heap r hv₁ out :=
   ⟨[], s, EvalsL.nil _ _, Ext.refl _, R s⟩
 
-theorem FnArgs.one {s : St} {e α β} [TyRep α] [TyRep β] {X : α} {fn H} {r : Js.Settled β} {hv₁}
+theorem FnArgs.one {s : St} {e α β} [TyRep α] [TyRep β] {X : α} {fn H} {r : Js.Settled β ε} {hv₁}
     (R : ∀ (st : St) v, rep st.heap X v → ∃ out, ARuns p a o fn [v] ⟨st, H⟩ out ∧
-      ARes (opName := opName) (ArgOK := ArgOK) st.heap r hv₁ out) (he : SimE p s e X) :
+      ARes (ε := ε) (opName := opName) (ArgOK := ArgOK) st.heap r hv₁ out) (he : SimE p s e X) :
     ∃ vs st, EvalsL p s [e] vs st ∧ Ext s st ∧ ∃ out, ARuns p a o fn vs ⟨st, H⟩ out ∧
-      ARes (opName := opName) (ArgOK := ArgOK) st.heap r hv₁ out :=
+      ARes (ε := ε) (opName := opName) (ArgOK := ArgOK) st.heap r hv₁ out :=
   let ⟨v, s₁, hev, hext, hrep⟩ := he s (Ext.refl _)
   ⟨[v], s₁, EvalsL.cons hev (EvalsL.nil _ _), hext, R s₁ v hrep⟩
 
 theorem FnArgs.two {s : St} {e₁ e₂ α α' β} [TyRep α] [TyRep α'] [TyRep β] {X : α} {Y : α'} {fn H}
-    {r : Js.Settled β} {hv₁}
+    {r : Js.Settled β ε} {hv₁}
     (R : ∀ (st : St) v w, rep st.heap X v → rep st.heap Y w → ∃ out, ARuns p a o fn [v, w] ⟨st, H⟩ out ∧
-      ARes (opName := opName) (ArgOK := ArgOK) st.heap r hv₁ out) (he₁ : SimE p s e₁ X) (he₂ : SimE p s e₂ Y) :
+      ARes (ε := ε) (opName := opName) (ArgOK := ArgOK) st.heap r hv₁ out) (he₁ : SimE p s e₁ X) (he₂ : SimE p s e₂ Y) :
     ∃ vs st, EvalsL p s [e₁, e₂] vs st ∧ Ext s st ∧ ∃ out, ARuns p a o fn vs ⟨st, H⟩ out ∧
-      ARes (opName := opName) (ArgOK := ArgOK) st.heap r hv₁ out := by
+      ARes (ε := ε) (opName := opName) (ArgOK := ArgOK) st.heap r hv₁ out := by
   obtain ⟨v, s₁, hev, hext, hrep⟩ := he₁ s (Ext.refl _)
   obtain ⟨w, s₂, hew, hext₂, hrep₂⟩ := he₂ s₁ hext
   exact ⟨[v, w], s₂, EvalsL.cons hev (EvalsL.cons hew (EvalsL.nil _ _)), hext.trans hext₂,
@@ -599,29 +614,29 @@ theorem Cont.thrown_top {v} {s : AS} {Q : AOut → Prop} (hq : Q (.thrown v s)) 
   | [], _ => Cont.toTop trivial hq
   | .block _ :: k, hk => Cont.toSkip trivial (Cont.thrown_top hq k hk)
 
-theorem ARes.not_normal {α} [TyRep α] {h0} {r : Js.Settled α} {hv} (s : AS) : ¬ ARes (opName := opName) (ArgOK := ArgOK) h0 r hv (.ok .normal s) :=
+theorem ARes.not_normal {α} [TyRep α] {h0} {r : Js.Settled α ε} {hv} (s : AS) : ¬ ARes (ε := ε) (opName := opName) (ArgOK := ArgOK) h0 r hv (.ok .normal s) :=
   fun h => h
 
-theorem ARes.ret {α} [TyRep α] {h0} {r : Js.Settled α} {hv} (c : Cmp) (s : AS) (h : ARes (opName := opName) (ArgOK := ArgOK) h0 r hv (.ok c s)) :
+theorem ARes.ret {α} [TyRep α] {h0} {r : Js.Settled α ε} {hv} (c : Cmp) (s : AS) (h : ARes (ε := ε) (opName := opName) (ArgOK := ArgOK) h0 r hv (.ok c s)) :
     ∃ v, c = .ret v := by
   cases c with
   | ret v => exact ⟨v, rfl⟩
   | _ => exact h.elim
 
 theorem AW.ret_top {s : AS} {H h0} (hH : HRel opName ArgOK H s.hist) (hb : Base h0 s.st) {e xs k α} [TyRep α] {X : α}
-    (he : SimE p s.st e X) : AW p a o s (.block (.ret e :: xs) :: k) (ARes (opName := opName) (ArgOK := ArgOK) h0 (.fulfilled X) H) :=
+    (he : SimE p s.st e X) : AW p a o s (.block (.ret e :: xs) :: k) (ARes (ε := ε) (opName := opName) (ArgOK := ArgOK) h0 (.fulfilled X) H) :=
   AW.ret he fun _ _ hp hrep => Cont.ret_any ⟨hrep, hH, hb.trans hp⟩ k
 
 theorem AW.throw_top {s : AS} {H h0} (hH : HRel opName ArgOK H s.hist) (hb : Base h0 s.st) {e xs k α} [TyRep α] {X : Js.Exn}
     (he : SimE p s.st e X) (hk : NoCatch k) :
-    AW p a o s (.block (.throw e :: xs) :: k) (ARes (α := α) (opName := opName) (ArgOK := ArgOK) h0 (.rejected X) H) :=
+    AW p a o s (.block (.throw e :: xs) :: k) (ARes (ε := ε) (α := α) (opName := opName) (ArgOK := ArgOK) h0 (.rejected X) H) :=
   AW.throw he fun _ _ hp _ hrep => Cont.thrown_top ⟨hrep, hH, hb.trans hp⟩ k hk
 
 /-- `await` on a function of the package that returns. -/
 theorem AW.fn_val {s : AS} {hv} (hH : HRel opName ArgOK hv s.hist) {x g args xs k Q fn α} [TyRep α]
-    {m : Js.Eff W α} {X : α} {hv₁} (_ : m ov hv = .ok (.fulfilled X, hv₁)) (hg : a g = some fn) (hne : x ≠ "")
+    {m : Js.Eff W ε α} {X : α} {hv₁} (_ : m ov hv = .ok (.fulfilled X, hv₁)) (hg : a g = some fn) (hne : x ≠ "")
     (hs : ∃ vs st, EvalsL p s.st args vs st ∧ Ext s.st st ∧ ∃ out, ARuns p a o fn vs ⟨st, s.hist⟩ out ∧
-      ARes (opName := opName) (ArgOK := ArgOK) st.heap (.fulfilled X) hv₁ out)
+      ARes (ε := ε) (opName := opName) (ArgOK := ArgOK) st.heap (.fulfilled X) hv₁ out)
     (h : ∀ s₁ : AS, Upd s.st s₁.st x → V s₁.st x X → HRel opName ArgOK hv₁ s₁.hist → AW p a o s₁ (.block xs :: k) Q) :
     AW p a o s (.block (.awaitFn x g args :: xs) :: k) Q := by
   obtain ⟨vs, st, ⟨G, hG⟩, hx, out, ⟨F, hF⟩, hres⟩ := hs
@@ -641,9 +656,9 @@ theorem AW.fn_val {s : AS} {hv} (hH : HRel opName ArgOK hv s.hist) {x g args xs 
 
 /-- `await` on a function of the package that throws. -/
 theorem AW.fn_rej {s : AS} {hv} (hH : HRel opName ArgOK hv s.hist) {x g args xs k Q fn α} [TyRep α]
-    {m : Js.Eff W α} {e : Js.Exn} {hv₁} (_ : m ov hv = .ok (.rejected e, hv₁)) (hg : a g = some fn)
+    {m : Js.Eff W ε α} {e : Js.Exn} {hv₁} (_ : m ov hv = .ok (.rejected e, hv₁)) (hg : a g = some fn)
     (hs : ∃ vs st, EvalsL p s.st args vs st ∧ Ext s.st st ∧ ∃ out, ARuns p a o fn vs ⟨st, s.hist⟩ out ∧
-      ARes (α := α) (opName := opName) (ArgOK := ArgOK) st.heap (.rejected e) hv₁ out)
+      ARes (ε := ε) (α := α) (opName := opName) (ArgOK := ArgOK) st.heap (.rejected e) hv₁ out)
     (h : ∀ v (s₁ : AS), Ext s.st s₁.st → rep s₁.st.heap e v → HRel opName ArgOK hv₁ s₁.hist →
       ∃ out, Cont p a o (.thrown v s₁) k out ∧ Q out) :
     AW p a o s (.block (.awaitFn x g args :: xs) :: k) Q := by

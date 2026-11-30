@@ -74,6 +74,8 @@ KINDS = {
     "ge-to-gt-lean": (r"(?<!\.val) ≥ ", " > "),
     # Option results: drop a produced `some` value.
     "some-to-none": (r"\(some [^()]*\)", "(none)"),
+    # `Effect.zip`: the pair collapses to the first value.
+    "zip-pair-to-first": (r"Result\.ok \(a, b\)", "Result.ok a"),
     # Boolean results.
     "true-to-false": (r"Result\.ok true", "Result.ok false"),
     "false-to-true": (r"Result\.ok false", "Result.ok true"),
@@ -220,6 +222,61 @@ def _filter_mutants(lines, block):
     return mutants
 
 
+def _eff_mutants(lines, block):
+    """Effect (`Js.Eff.*`) defects: a `catch`/`orElse`/`mapError`/`orDie`/`zip*`
+    combinator that does nothing — `(fun m => Js.Eff.<op> m <args…>)` becomes
+    `(fun m => m)`. The call may span lines; the span is the balanced `(`s from
+    `(fun` to its match. A guarantee that says which failures are caught must
+    notice the handler vanishing."""
+    mutants = []
+    ops = "catchFail|catchTag|mapError|orDie|zipRight|zipLeft|zipWith"
+    for i in range(*block):
+        found = re.search(rf"\(fun (\w+) => Js\.Eff\.({ops}) \1", lines[i])
+        if not found:
+            continue
+        name, op = found.group(1), found.group(2)
+        depth, j, k, end = 0, i, found.start(), None
+        while j < block[1]:
+            for col, ch in enumerate(lines[j][k:]):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        end = (j, k + col + 1)
+                        break
+            if end:
+                break
+            j, k = j + 1, 0
+        if not end:
+            continue
+        jend, kend = end
+        replacement = f"(fun {name} => {name})"
+        mutated = lines[:i] + [lines[i][:found.start()] + replacement + lines[jend][kend:]] + lines[jend + 1:]
+        mutants.append((f"drop-{op}", i + 1, replacement, "".join(mutated)))
+    for i in range(*block):
+        if lines[i].lstrip().startswith("--"):
+            continue
+        # A defect JavaScript raises but the model doesn't: `let x ← Js.Eff.pure v`
+        # becomes `let x ← Js.Eff.die`. A guarantee comparing outcomes must see it.
+        if re.search(r"let \w+ ← Js\.Eff\.pure", lines[i]):
+            mutated = lines[:]
+            mutated[i] = re.sub(r"(let \w+ ← )Js\.Eff\.pure [^\n]*", r"\1Js.Eff.die", lines[i], count=1)
+            mutants.append(("insert-die", i + 1, mutated[i].strip(), "".join(mutated)))
+            break
+    for i in range(*block):
+        if lines[i].lstrip().startswith("--"):
+            continue
+        # A typed failure on a `_tag` the signature doesn't declare: rewrite the tag
+        # literal inside `Js.Eff.fail` so model and Node disagree on the failure.
+        if re.search(r"Js\.Eff\.fail.*js!\"", lines[i]):
+            mutated = lines[:]
+            mutated[i] = re.sub(r'js!"[^"]+"', 'js!"__wrong_tag__"', lines[i], count=1)
+            mutants.append(("fail-wrong-tag", i + 1, mutated[i].strip(), "".join(mutated)))
+            break
+    return mutants
+
+
 def plant(text, name, limit=MAX_MUTANTS):
     """Mutate `def name` inside the module text; returns [(kind, line, mutated_line, mutant_text)]."""
     lines = text.splitlines(keepends=True)
@@ -250,7 +307,7 @@ def plant(text, name, limit=MAX_MUTANTS):
     # Whole-result, call-span and trivial-implementation mutants don't fit a
     # one-line substitution; they get their own slots so the line-mutation
     # limit can't crowd them out.
-    for extra in _filter_mutants(lines, block) + _trivial_mutants(lines, block):
+    for extra in _filter_mutants(lines, block) + _eff_mutants(lines, block) + _trivial_mutants(lines, block):
         if _unmarked(extra[3]) not in seen:
             seen.add(_unmarked(extra[3]))
             unique.append(extra)
@@ -362,6 +419,14 @@ def describe(kind, line, src, original, ts=None, sig=None):
         return f"returned `{kept}` without filtering it"
     if kind == "negate-branch":
         return f"the `if`{on} were negated" if on else "the condition were negated"
+    if kind.startswith("drop-"):
+        ops = {"catchFail": "`catch*`", "catchTag": "`catchTag*`", "mapError": "`mapError`",
+               "orDie": "`orDie`", "zipRight": "`zipRight`", "zipLeft": "`zipLeft`",
+               "zipWith": "`zipWith`"}
+        return f"the {ops.get(kind[5:], kind[5:])} handler{on} were dropped — failures pass through" if on \
+            else f"the {ops.get(kind[5:], kind[5:])} handler were dropped — failures pass through"
+    if kind == "zip-pair-to-first":
+        return f"`zip` kept only the first value{at}" if at else "`zip` kept only the first value"
     if kind == "negate-decide":
         return f"the condition{on} were negated" if on else "the condition were negated"
     if kind in ("true-to-false", "false-to-true"):
