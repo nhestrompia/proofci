@@ -231,6 +231,21 @@ class Init(unittest.TestCase):
         self.assertIn("already exists", err)
         self.assertEqual(sibling.read_text(), "keep me\n")
 
+    def test_a_mid_staging_refusal_cleans_the_earlier_temps(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name)
+        package(repo, {"src/a.ts": "export function f(): number {\n  return 1;\n}\n"})
+        (repo / "proofci").mkdir()
+        (repo / "proofci" / "Contract.lean.proofci-tmp").write_text("keep me\n")
+        outcome = probe_outcome(("src/a.ts::f", True))
+        with mock.patch("proofci.init.typescript.probe", return_value=outcome):
+            status, out, err = self.run_init(repo, "--targets", "src/a.ts::f")
+        self.assertEqual(status, 2)
+        self.assertIn("already exists", err)
+        self.assertFalse((repo / "proofci.yaml.proofci-tmp").exists())
+        self.assertEqual((repo / "proofci" / "Contract.lean.proofci-tmp").read_text(), "keep me\n")
+
     def test_target_ids_stay_within_the_manifest_limit(self):
         taken = set()
         long_name = "src/a.ts::" + "aVeryLongExportedFunctionName" * 4
