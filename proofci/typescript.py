@@ -1054,7 +1054,14 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     checkout = extraction.checkout  # the copy with packages mounted
     # The base's emitted modules resolve package imports from its own vendored
     # packages when `fetch` installed them; otherwise the head's.
-    base_vendor = vendor_dir / "base" if vendor_dir and (vendor_dir / "base" / INDEX).is_file() else vendor_dir
+    base_index = vendor_dir / "base" / INDEX if vendor_dir else None
+    if base_index is not None and base_index.is_file() and "error" in json.loads(base_index.read_text()):
+        # The base's dependencies could not be installed; running it under the head's
+        # packages can mask a behaviour change the upgrade itself made.
+        reason = "the base's dependencies could not be installed"
+        return (entries + [{"function": t, "compared": False, "reason": reason} for t in signatures],
+                ["not compared with the base: the base's dependencies could not be installed"])
+    base_vendor = vendor_dir / "base" if base_index is not None and base_index.is_file() else vendor_dir
     base_staged, base_binds = prepare(base_checkout, work / "code-base",
                                       base_vendor) if vendor_dir else (base_checkout, [])
     config = out / "config.json"

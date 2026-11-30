@@ -979,7 +979,7 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
   if (effectModule) {
     try {
       const v = fn(...proxify(inputs));
-      outcome = effectModule.Effect.isEffect(v)
+      outcome = effectModule.Effect?.isEffect?.(v)
         ? { exit: await effectModule.Effect.runPromiseExit(v) }
         : { value: await v };
     } catch (error) {
@@ -1568,11 +1568,13 @@ const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
   result: outcome.error !== undefined ? `rejected ${outcome.error?.name ?? "Error"}: ${outcome.error?.message ?? outcome.error}`
     : outcome.exit?._tag === "Success" ? `fulfilled ${text_(outcome.exit.value)}`
     : (() => {
-        const found = effectNs.Cause.findErrorOption(outcome.exit?.cause);
+        // A base on another `effect` version may lack these Cause helpers: print a
+        // generic exit rather than throwing and losing the whole comparison.
+        const found = effectNs.Cause?.findErrorOption?.(outcome.exit?.cause);
         if (found?._tag === "Some") return `failed ${found.value?._tag} ${text_(found.value)}`;
-        const defect = effectNs.Cause.findDefect(outcome.exit?.cause);
+        const defect = effectNs.Cause?.findDefect?.(outcome.exit?.cause);
         if (defect?.success !== undefined) return `defect ${text_(defect.success)}`;
-        return effectNs.Cause.hasDies(outcome.exit?.cause) ? "defect" : `exit ${outcome.exit?._tag}`;
+        return effectNs.Cause?.hasDies?.(outcome.exit?.cause) ? "defect" : `exit ${outcome.exit?._tag}`;
       })(),
 });
 
