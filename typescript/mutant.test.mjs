@@ -69,3 +69,10 @@ test("a base mutant survives unrelated edits to the module", () => {
   assert.match(checkMutant({ reference: target, mutant: target, target, name: "take", strict: false }).reason,
                /does not change/);
 });
+
+test("a base mutant must keep the code's signature", () => {
+  const mutant = original.replace("(s: string, n: number)", "(n: number, s: string)");
+  assert.notEqual(mutant, original);
+  assert.match(checkMutant({ reference: original, mutant, target: original, name: "take", strict: false }).reason,
+               /signature/);
+});

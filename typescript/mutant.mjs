@@ -78,7 +78,8 @@ export function checkMutant({ reference, mutant, target, name, file = "module.ts
   if (!t?.fn) return { ok: false, reason: t?.why ?? `the module no longer has a top-level function \`${name}\`` };
   // `strict: false` is for a mutant the protected base already has: it was
   // checked when it was added, and later edits to the rest of the module must
-  // not invalidate it. Only its function is spliced, and it must still differ.
+  // not invalidate it. Only its function is spliced; its signature must match
+  // the code's and its body must still differ.
   if (strict) {
     const others = (source, found) => source.statements.filter(s => s !== found.statement).map(s => tokens(source, s));
     const ro = others(ref, r), mo = others(mut, m);
@@ -87,6 +88,8 @@ export function checkMutant({ reference, mutant, target, name, file = "module.ts
     if (!same(signature(ref, r), signature(mut, m)))
       return { ok: false, reason: `the mutant changes the signature of \`${name}\`; only its body may differ` };
   }
+  else if (!same(signature(tgt, t), signature(mut, m)))
+    return { ok: false, reason: `the mutant's signature of \`${name}\` no longer matches the code; only its body may differ` };
   const rb = tokens(strict ? ref : tgt, strict ? r.statement : t.statement), mb = tokens(mut, m.statement);
   if (same(rb, mb)) return { ok: false, reason: `the mutant does not change \`${name}\`` };
   let k = 0;
