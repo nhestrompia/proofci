@@ -301,18 +301,26 @@ def _comment_text(value):
     value = value.replace("<", "&lt;").replace(">", "&gt;")
     value = value.replace("`", "\\`").replace("*", "\\*").replace("_", "\\_")
     value = value.replace("#", "\\#").replace(":", "\\:")
-    value = value.replace("[", "\\[").replace("]", "\\]")
+    value = value.replace("[", "\\[").replace("]", "\\]").replace("|", "\\|")
     return value
 
 
 def _code_text(value):
-    return str(value).replace("\r", "").replace("\x00", "").replace("`", "'")
+    value = str(value).replace("\x00", "")
+    value = re.sub(r"\s+", " ", value)
+    return value.replace("|", r"\|").replace("`", "'")
+
+
+def _fence_text(value):
+    value = str(value).replace("\r", "").replace("\x00", "")
+    return re.sub(r"`{3,}", lambda match: "'" * len(match.group()), value)
 
 
 _CODE_KEYS = {
     "assumes", "assumed", "effects", "function", "guarantee", "hypotheses",
     "statement", "target", "theorem",
 }
+_FENCE_KEYS = {"reason"}
 
 
 def _sanitize(value, key=None):
@@ -321,6 +329,8 @@ def _sanitize(value, key=None):
     if isinstance(value, list):
         return [_sanitize(item, key) for item in value]
     if isinstance(value, str):
+        if key in _FENCE_KEYS:
+            return _fence_text(value)
         return _code_text(value) if key in _CODE_KEYS else _comment_text(value)
     return value
 

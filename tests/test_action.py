@@ -109,6 +109,26 @@ class FetchTests(unittest.TestCase):
 
 
 class CommentTests(unittest.TestCase):
+    def outside_code(self, text):
+        lines = []
+        fenced = False
+        for line in text.splitlines():
+            if line.startswith("```"):
+                fenced = not fenced
+                continue
+            if not fenced:
+                visible = []
+                in_code = False
+                for index, char in enumerate(line):
+                    escaped = index > 0 and line[index - 1] == "\\"
+                    if char == "`" and not escaped:
+                        in_code = not in_code
+                        continue
+                    if not in_code:
+                        visible.append(char)
+                lines.append("".join(visible))
+        return "\n".join(lines)
+
     def report(self):
         return {
             "passed": False, "policy_changes": [], "policy_source": "base",
@@ -124,8 +144,9 @@ class CommentTests(unittest.TestCase):
         text = summary.comment(self.report(), "https://github.test/run")
         self.assertEqual(text.count(summary.COMMENT_MARKER), 1)
         self.assertIn("**Result: blocked**", text.splitlines()[0])
-        self.assertNotIn("<script>", text)
-        self.assertNotIn("@everyone", text)
+        outside = self.outside_code(text)
+        self.assertNotIn("<script>", outside)
+        self.assertNotIn("@everyone", outside)
         self.assertIn("@\u200b", text)
         self.assertIn("Full ProofCI details", text)
 
@@ -146,6 +167,28 @@ class CommentTests(unittest.TestCase):
         self.assertIn("@\u200bevil", text)
         self.assertIn("&lt;img&gt;", text)
         self.assertIn("\\[x\\](y)", text)
+
+    def test_hostile_strings_stay_in_their_markdown_context(self):
+        hostile = "a_b\n\n@evil <img src=x> | ``` [x](y)"
+        report = self.report()
+
+        def fill(value):
+            if isinstance(value, dict):
+                return {key: fill(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [fill(item) for item in value]
+            return hostile if isinstance(value, str) else value
+
+        report = fill(report)
+        text = summary.comment(report, "https://github.test/run")
+        outside = self.outside_code(text)
+        self.assertNotIn("@evil", outside.replace("@\u200bevil", ""))
+        self.assertNotIn("<img", outside)
+        table = next(line for line in text.splitlines() if line.startswith("| | Guarantee |"))
+        self.assertEqual(table.count("|"), 8)
+        data = next(line for line in text.splitlines() if line.startswith("| ") and "a_b" in line)
+        self.assertEqual(data.count("|") - data.count(r"\|"), 8)
+        self.assertIn("`a_b ", text)
 
     def test_comment_is_bounded(self):
         report = self.report()
