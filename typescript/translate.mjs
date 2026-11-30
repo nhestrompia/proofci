@@ -19,6 +19,7 @@ import { narrowedSources, narrowingProblem, withSources } from "./narrow.mjs";
 import { withHint } from "./hints.mjs";
 import { parseRegex } from "./regex.mjs";
 import { REFUSED as EFFECT_REFUSED, COMBINATORS as EFFECT_COMBINATORS, refuseEffect, effectMember, effectFnOf, effectTypeOf, taggedErrorOf, SCHEMA_FIELDS, effectPackageMember, refusePackageMember, effectIntegrity } from "./effect.mjs";
+import { remedaHelperFile } from "./remeda.mjs";
 
 export class Unsupported extends Error {}
 
@@ -1353,10 +1354,14 @@ export class Translator {
     const site = this.resolve(symbol?.declarations?.[0]);
     if (!site) return undefined;
     const file = site.getSourceFile().fileName.split(sep).join("/");
-    if (!file.includes("/remeda/")
-        && !/(purry(ByArity|WithLazyByArity)?|lazy(DataLastImplementation|Control|Evaluator)?|fusedSequence|iterableDataFirst|dataLastImplementation|makeStoppable)\.tsx?$/.test(file)) {
-      return undefined;
+    // Only the pinned remeda release's helper file — an installed package or a
+    // byte-identical vendored copy — is the dispatch the model assumes.
+    const helper = remedaHelperFile(file);
+    if (helper.recognized && !helper.trusted) {
+      return { name: text, impostor: true,
+        reason: `${helper.reason} — the \`purry\` dispatch would be checked against a look-alike` };
     }
+    if (!helper.trusted) return undefined;
     const lazy = !/^purry\d*$/.test(text);
     return { name: text, lazy,
       reason: `\`${text}\` is a remeda \`lazy\`/\`purryOn\`-style dispatch helper: its \`pipe\` fusion metadata has no model yet` };
@@ -1383,6 +1388,7 @@ export class Translator {
     const call = statement && ts.isReturnStatement(statement) && statement.expression ? unwrap(statement.expression) : null;
     const helper = call && ts.isCallExpression(call) && ts.isIdentifier(call.expression) && this.remedaHelper(call.expression);
     if (!helper) return this.lazyCheck(fn.body ?? fn);
+    if (helper.impostor) throw this.fail(call.expression, helper.reason);
     if (helper.lazy) throw this.fail(call.expression, helper.reason);
     const [workerArg, ...rest] = call.arguments;
     let workerSymbol = workerArg && ts.isIdentifier(workerArg) ? this.checker.getSymbolAtLocation(workerArg) : undefined;
@@ -1428,8 +1434,28 @@ export class Translator {
     if (!firsts.length) {
       throw this.fail(declaration, `\`${declaration.name.text}\` declares no data-first overload of arity ${arity} for its \`purry\` dispatch`);
     }
-    const lean = this.declareFunction(worker, declaration.name.text);
-    this.functions.set(declaration, this.functions.get(worker));
+    const workerFn = this.bodyOf(worker);
+    const declaredEarlier = this.functions.has(worker);
+    const declared = this.declareFunction(worker, declaration.name.text);
+    let lean;
+    if (!declaredEarlier) {
+      lean = declared;
+      this.functions.set(declaration, this.functions.get(worker));
+    } else {
+      // The worker already declares another export's name: this export is an
+      // alias over its own data-first signature, not a second definition.
+      lean = this.leanName(declaration, declaration.name.text);
+      const signature = this.checker.getSignatureFromDeclaration(firsts[0]);
+      const params = signature.getParameters();
+      const names = [...params.map((p, i) => this.purryArg(name(p.name), workerFn, i)),
+        ...workerFn.parameters.slice(params.length).map(() => "none")];
+      const header = params.map(p => `(${name(p.name)} : ${this.type(this.checker.getTypeOfSymbolAtLocation(p, firsts[0]), firsts[0])})`);
+      const result = this.type(signature.getReturnType(), firsts[0]);
+      const generics = this.generics(workerFn);
+      this.order.push([this.sourceMark(firsts[0]),
+        `def ${lean} ${[...generics, ...header].join(" ")} : Result ${result} := ${declared} ${names.join(" ")}`].join("\n"));
+      this.functions.set(declaration, { lean });
+    }
     for (const first of firsts) this.overloadNames.set(first, lean);
     if (lasts.length) {
       const over = lasts[0];
@@ -1444,7 +1470,10 @@ export class Translator {
       const params = extras.map(p => `(${name(p.name)} : ${this.type(this.checker.getTypeOfSymbolAtLocation(p, over), over)})`);
       const data = inner.getParameters()[0];
       const result = this.type(inner.getReturnType(), over);
-      const names = [name(data.name), ...extras.map(p => name(p.name))];
+      const workerCall = lean === declared;
+      const names = [name(data.name), ...extras.map(p => name(p.name))]
+        .map((v, i) => workerCall ? this.purryArg(v, workerFn, i) : v);
+      names.push(...workerFn.parameters.slice(names.length).map(() => "none"));
       this.order.push([this.sourceMark(over),
         `def ${lean}.last ${[...generics, ...params, `(${name(data.name)} : ${this.type(this.checker.getTypeOfSymbolAtLocation(data, over), over)})`].join(" ")}`
         + ` : Result ${result} := ${lean} ${names.join(" ")}`].join("\n"));
@@ -1452,6 +1481,13 @@ export class Translator {
     }
     this.purryInfo.set(declaration, { first: firsts[0] ?? null, last: lasts[0] ?? null, worker, arity });
     return lean;
+  }
+
+  // A call argument for a purry worker whose parameter at `index` is optional
+  // is wrapped `some`, matching the `Option` slot the implementation declares.
+  purryArg(value, workerFn, index) {
+    const p = workerFn.parameters[index];
+    return p && (p.questionToken || p.initializer) ? `(some ${value})` : value;
   }
 
   bodyOf(declaration) {
@@ -1709,13 +1745,17 @@ export class Translator {
     const fn = this.bodyOf(declaration);
     const known = this.functions.get(declaration);
     if (known) return known.lean; // already declared by an earlier caller — reuse the name
-    const signature = this.checker.getSignatureFromDeclaration(fn);
-    const scope = new Stub(this, fn);
+    // An overloaded dispatcher's own signature may be its untyped
+    // implementation: stub its first declared overload instead so one refused
+    // overload does not block unrelated targets.
+    const over = this.overloadsOf(fn)[0];
+    const signature = this.checker.getSignatureFromDeclaration(over ?? fn);
+    const scope = new Stub(this, over ?? fn);
     const generics = this.generics(fn);
-    const params = [...generics, ...fn.parameters.map((p, index) => scope.parameter(p, index, [], new Map()))];
+    const params = [...generics, ...(over ?? fn).parameters.map((p, index) => scope.parameter(p, index, [], new Map()))];
     const isAsync = this.isAsync(fn);
     const returned = this.checker.getReturnTypeOfSignature(signature);
-    const result = this.type(isAsync ? this.promised(returned, fn) : returned, fn);
+    const result = this.type(isAsync ? this.promised(returned, over ?? fn) : returned, over ?? fn);
     if (isAsync) this.usesWorld = true;
     const lean = this.leanName(declaration, declaration.name.text);
     this.order.push(`axiom ${lean} ${params.join(" ")} : ${isAsync ? "Proofci.Effects.Eff" : "Result"} ${result}`);
@@ -4132,6 +4172,20 @@ export class Scope {
     // A call the compiler resolved to a declared overload uses that overload's
     // name (`f` data-first, `f.last` data-last), not the implementation's.
     lean = this.t.overloadNames.get(signature?.declaration) ?? lean;
+    // A curried data-last call `f(e…)(d)`: the outer call sees the returned
+    // function's signature, so apply `f.last` to the captured arguments then
+    // the data argument.
+    let callArguments = [...(node.arguments ?? [])];
+    let callParameters;
+    if (ts.isCallExpression(callee)) {
+      const innerSignature = this.checker.getResolvedSignature(callee);
+      const lastName = innerSignature?.declaration && this.t.overloadNames.get(innerSignature.declaration);
+      if (lastName?.endsWith(".last")) {
+        lean = lastName;
+        callArguments = [...callee.arguments, ...callArguments];
+        callParameters = [...innerSignature.getParameters(), ...(signature?.getParameters() ?? [])];
+      }
+    }
     this.t.noteAssumed(this.t.assumedBy.get(declaration) ?? []);
     if (calleeAsync || this.t.functions.get(declaration)?.effect) {
       const name = this.t.bodyOf(declaration) && declaration.name?.text;
@@ -4141,23 +4195,27 @@ export class Scope {
     // An `Effect.fn` const's signature is effect's generic `(…args: Args)` — the call's
     // parameters are the generator's own.
     const fnSig = this.t.effectFnOf(declaration) && fn ? this.checker.getSignatureFromDeclaration(fn) : undefined;
-    const parameters = (fnSig ?? signature).getParameters();
-    if (node.arguments.length > parameters.length) throw this.t.fail(node, "too many arguments");
+    const parameters = callParameters ?? (fnSig ?? signature).getParameters();
+    if (callArguments.length > parameters.length) throw this.t.fail(node, "too many arguments");
     const generic = fn.typeParameters?.length > 0;
     const pairs = [];
     const args = parameters.map((parameter, index) => {
       const site = parameter.valueDeclaration;
-      const hasDefault = Boolean(site.initializer);
-      const argument = node.arguments[index];
+      // Whether the implemented parameter slot is optional is the callee's own
+      // declaration's shape, not the overload signature the call resolved to.
+      const fnSite = fn?.parameters[index];
+      const optional = Boolean(fnSite && (fnSite.initializer || fnSite.questionToken))
+        || (!callParameters && Boolean(site.initializer || site.questionToken));
+      const argument = callArguments[index];
       const declared = this.checker.getTypeAtLocation(site);
       const slot = generic ? this.checker.getTypeOfSymbolAtLocation(parameter, node) : declared;
       if (generic) pairs.push([this.t.type(declared, site), this.t.type(slot, node)]);
       if (!argument) {
-        if (!hasDefault && !site.questionToken) throw this.t.fail(node, "a missing argument");
+        if (!optional) throw this.t.fail(node, "a missing argument");
         return "none";
       }
       const value = this.convert(argument, slot, env, lines);
-      return hasDefault ? `(some ${value})` : value;
+      return optional ? `(some ${value})` : value;
     });
     if (generic) {
       const result = (returned, at) => this.t.type(calleeAsync ? this.t.promised(returned, at) : returned, at);
