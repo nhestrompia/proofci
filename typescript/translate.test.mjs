@@ -438,23 +438,29 @@ test("parameters can be optional, defaulted or destructured", () => {
   emits("function g(a: number, b = 1) { return a + b; } export function f(a: number) { return g(a) + g(a, 2); }", "none", "(some ");
 });
 
-test("a null-capable argument into a defaulted parameter is refused, also through `f.last`", () => {
+test("a null-capable argument into a defaulted parameter is refused; `f.last` data keeps `null`", () => {
   // `undefined` does take the JavaScript default, so it stays supported.
   emits("function g(a: number, b: number | null = 1) { return a; } export function f(a: number) { return g(a, undefined); }", "none");
-  rejects("function g(a: number, b: number | null = 1) { return a; } export function f(a: number) { return g(a, null); }", /`null` argument where the parameter is optional/);
-  rejects("function g(a: number, b: number | null = 1) { return a; } export function f(x: number | null) { return g(1, x); }", /`null` argument where the parameter is optional/);
+  // `?` (no default) keeps `null` too: `none` is the model's nullable encoding,
+  // and nothing substitutes a value for it.
+  emits("function g(a: number, b?: number | null) { return b ?? a; } export function f(a: number) { return g(a, null); }", "none");
+  rejects("function g(a: number, b: number | null = 1) { return a; } export function f(a: number) { return g(a, null); }", /`null` argument where the parameter has a default/);
+  rejects("function g(a: number, b: number | null = 1) { return a; } export function f(x: number | null) { return g(1, x); }", /`null` argument where the parameter has a default/);
   const constructs = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)),
     "..", "docs", "skills", "proofci", "constructs.json"), "utf8"));
   const files = constructs.refused.find(e => e.files?.["purry.ts"])?.files;
-  rejects(`import { purry } from "./purry";
-export function g(data: number, n: number | null): number;
-export function g(n?: number | null): (data: number) => number;
-export function g(dataOrN: number, n?: number | null): unknown {
+  // `g(7)(null)`: the `null` is data to the returned function, not an argument
+  // into a defaulted parameter — the `g.last` wrapper's data slot is nullable.
+  const lastCall = run(`import { purry } from "./purry";
+export function g(data: number | null, n: number): number;
+export function g(n: number): (data: number | null) => number;
+export function g(dataOrN: number | null, n?: number): unknown {
   return purry(gImpl, [...arguments]);
 }
-function gImpl(data: number, n: number | null): number { return data + (n ?? 0); }
-export function f(x: number | null): number { g(x)(1); return 0; }`,
-    /`null` argument where the parameter is optional/, files);
+function gImpl(data: number | null, n: number): number { return n; }
+export function f(): number { return g(7)(null); }`, files);
+  assert.deepEqual(lastCall.failures, {});
+  assert.ok(lastCall.source.includes(".last"), lastCall.source);
 });
 
 test("optional fields read as options, and a literal may omit them", () => {

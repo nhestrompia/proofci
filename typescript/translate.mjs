@@ -4206,29 +4206,27 @@ export class Scope {
       const site = parameter.valueDeclaration;
       // Whether the implemented parameter slot is optional is the callee's own
       // declaration's shape, not the overload signature the call resolved to.
-      // For a curried `f.last` call the purry impl is `impl(data, …rest)`:
-      // the inner (data-last) arguments map to `…rest`, the outer ones to
-      // `data` — arg index alone doesn't index `fn.parameters`.
-      const innerCount = callParameters ? callParameters.length - (signature?.getParameters().length ?? 0) : 0;
-      const implIndex = callParameters
-        ? (index < innerCount ? index + 1 : index - innerCount)
-        : index;
-      const fnSite = fn?.parameters[implIndex];
-      const optional = Boolean(fnSite && (fnSite.initializer || fnSite.questionToken))
-        || (!callParameters && Boolean(site.initializer || site.questionToken));
+      const fnSite = fn?.parameters[index];
+      // For a curried `f.last` call the arguments map 1:1 onto `callParameters`
+      // — the declared parameters of the curried signature the Lean wrapper
+      // takes — so `site` is the slot the model binds the argument into.
+      const optional = callParameters
+        ? Boolean(site.initializer || site.questionToken)
+        : Boolean(fnSite && (fnSite.initializer || fnSite.questionToken))
+          || Boolean(site.initializer || site.questionToken);
       const argument = callArguments[index];
       // A `null` — literal or a value whose type admits it — into a defaulted
       // parameter reads as `none` in the model (the default is substituted)
       // while JavaScript keeps the null, so refuse rather than model the wrong
-      // call. `undefined` is fine: JavaScript does take the default for it.
-      const defaulted = Boolean(fnSite?.initializer || fnSite?.questionToken
-        || site?.initializer || site?.questionToken);
+      // call. `undefined` and `?` are fine: `none` is the model's encoding for
+      // both, and no default is substituted for them.
+      const defaulted = Boolean(site?.initializer || (!callParameters && fnSite?.initializer));
       if (argument && defaulted) {
         const argType = this.checker.getTypeAtLocation(unwrap(argument));
         const admitsNull = unwrap(argument).kind === ts.SyntaxKind.NullKeyword
           || argType.flags & ts.TypeFlags.Null
           || (argType.isUnion() && argType.types.some(t => t.flags & ts.TypeFlags.Null));
-        if (admitsNull) throw this.t.fail(node, "a `null` argument where the parameter is optional");
+        if (admitsNull) throw this.t.fail(node, "a `null` argument where the parameter has a default");
       }
       const declared = this.checker.getTypeAtLocation(site);
       const slot = generic ? this.checker.getTypeOfSymbolAtLocation(parameter, node) : declared;
