@@ -1828,10 +1828,19 @@ def toFixed (x : Dec) (p : Int) (rm : RMode) : Result Str :=
     let r ← dp x p rm
     ok (render r p.toNat)
 
-/-- `x.toString()` — the canonical minimal decimal, no exponent notation
-    (bignumber.js prints `1e+21`-style strings outside `±1e±6`…`1e21`; values
-    that large are still rendered exactly here, a deliberate over-model). -/
-def toStringDec (x : Dec) : Result Str := ok (render x x.exp)
+/-- `x.toString()` — the canonical minimal decimal. `bignumber.js` switches
+    to exponential notation when the adjusted decimal exponent is outside
+    `EXPONENTIAL_AT` (`[-7, 20]`): `1e-7` prints `"1e-7"`, `1e21` `"1e+21"`.
+    The model only writes fixed notation, so those magnitudes fail rather than
+    disagree (`toFixed` is unaffected — it never uses exponential notation). -/
+def toStringDec (x : Dec) : Result Str :=
+  if x.scaled == 0 then ok (render x x.exp) else
+    let adj : Int := (toString x.scaled.natAbs).length - 1 - x.exp
+    if adj < -7 || adj > 20 then fail .undef else ok (render x x.exp)
+
+/-- `x.toFixed()` with no argument keeps every digit in fixed notation —
+    `bignumber.js` never applies `EXPONENTIAL_AT` here. -/
+def toFixedAll (x : Dec) : Result Str := ok (render x x.exp)
 
 /-! ### Value lemmas for contracts
 
