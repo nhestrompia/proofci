@@ -2,7 +2,7 @@
 //
 // A `BigNumber` (from the `bignumber.js` package, under its default
 // configuration: `DECIMAL_PLACES = 20`, `ROUNDING_MODE = ROUND_HALF_UP`,
-// `MODULO_MODE = EUCLID`) becomes a `Js.Dec` — an exact decimal the Lean model
+// `MODULO_MODE = ROUND_DOWN`) becomes a `Js.Dec` — an exact decimal the Lean model
 // computes with the same rounding bignumber.js does. `BigNumber.config`,
 // `BigNumber.clone` and any call that would read a changed configuration are
 // refused: the model has one fixed global state, and a lookalike that reports

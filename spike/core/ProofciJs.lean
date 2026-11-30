@@ -1629,7 +1629,7 @@ end Dbl
 `Js.Dec` is a decimal floating-point value `scaled × 10^-exp` kept in canonical
 form: `scaled` carries no factor of 10 while `exp > 0`, so structural equality
 is value equality. It models `bignumber.js` under its *default* configuration
-(`DECIMAL_PLACES = 20`, `ROUNDING_MODE = ROUND_HALF_UP`, `MODULO_MODE = EUCLID`);
+(`DECIMAL_PLACES = 20`, `ROUNDING_MODE = ROUND_HALF_UP`, `MODULO_MODE = ROUND_DOWN`);
 `BigNumber.config` and `BigNumber.clone` change that global state, so the
 translator refuses them rather than model a shifted ground truth.
 
@@ -1739,16 +1739,16 @@ def div (x y : Dec) : Result Dec :=
     ok (norm (roundQuot (n * 10 ^ (y.exp + DECIMAL_PLACES))
                         (y.scaled.natAbs * 10 ^ x.exp) .halfUp) DECIMAL_PLACES)
 
-/-- `x % y` under `bignumber.js`'s default `MODULO_MODE = EUCLID`:
-    `q = sign(y) · floor(x / |y|)`, `r = x - q·y`, `0 ≤ r < |y|` for `y ≠ 0`. -/
+/-- `x % y` under `bignumber.js`'s default `MODULO_MODE = ROUND_DOWN`:
+    the quotient is truncated toward zero, so the remainder takes the
+    dividend's sign — `Int.tmod`, `-5 % 3 = -2`. -/
 def mod (x y : Dec) : Result Dec :=
   if y.scaled = 0 then fail .divisionByZero
   else
     let m := Nat.max x.exp y.exp
     let xs := x.scaled * 10 ^ (m - x.exp)
     let ys := y.scaled * 10 ^ (m - y.exp)
-    let q := xs.ediv ys.natAbs * (if y.scaled < 0 then -1 else 1)
-    ok (norm (xs - q * ys) m)
+    ok (norm (xs.tmod ys) m)
 
 /-- `x^n` for a whole `n`. Negative `n` gives `1 / x^|n|`, rounded as `div` —
     the translator refuses `pow` with a non-integer exponent outright. -/
@@ -1792,8 +1792,10 @@ def isZero (x : Dec) : Bool := x.scaled = 0
 /-- `x.isNegative()`. -/
 def isNegative (x : Dec) : Bool := x.scaled < 0
 
-/-- `x.isPositive()`. -/
-def isPositive (x : Dec) : Bool := x.scaled > 0
+/-- `x.isPositive()`. `bignumber.js` tests the sign flag, which `+0`
+    also passes — `isPositive` is `x ≥ 0`, not `x > 0`. (`Dec` cannot hold
+    `-0`, whose sign `bignumber.js` reports as negative.) -/
+def isPositive (x : Dec) : Bool := x.scaled ≥ 0
 
 /-- `x.isInteger()`. -/
 def isInteger (x : Dec) : Bool := x.exp = 0
