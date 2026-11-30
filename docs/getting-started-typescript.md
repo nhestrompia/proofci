@@ -9,13 +9,7 @@ TypeScript support is [experimental](typescript.md#status-experimental): the
 translator accepts a subset of TypeScript ([the supported
 subset](typescript.md), kept honest in
 [`docs/skills/proofci/constructs.json`](skills/proofci/constructs.json)), refuses
-what it can't translate, and the released action `v0.1.1` is Rust-only — so the
-TypeScript action can't be installed into another repository until the
-TypeScript release: a commit pin resolves a toolchain image that is published
-only for commits on `main`. Until then, everything below works through the CLI
-and `proofci local`; for CI, build the toolchain image yourself
-(`docker build -f toolchain/Dockerfile`) and pass it through the action's
-`image` input (its provenance is not checked) — see section 7.
+what it can't translate. TypeScript ships in the `v0.2.0` action.
 
 ## 1. Install the CLI
 
@@ -73,7 +67,7 @@ overwrite anything, and it refuses a Rust package or a repo with no
   "targets": [ { "function": "src/pricing.ts::fee", "id": "fee", "theorem": "fee_spec" } ],
   "files": ["proofci.yaml", "proofci/Contract.lean", "proofci/Proofs.lean",
             ".github/workflows/proofci.yml"],
-  "action": "nhestrompia/proofci@v0.1.1"
+  "action": "nhestrompia/proofci@v0.2.0"
 }
 ```
 
@@ -174,31 +168,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: nhestrompia/proofci@v0.1.1   # <- Rust-only release; see below for TypeScript
+      - uses: nhestrompia/proofci@v0.2.0
         with:
           path: .
 ```
 
 It must be `pull_request_target`, not `pull_request` — otherwise a pull request
 could edit the check that judges it.
-
-One caveat until the TypeScript release: the `uses:` ref pins `v0.1.1`, which
-is Rust-only, and pinning a commit SHA of this repository instead fails — the
-action resolves `ghcr.io/.../proofci-toolchain:<sha>`, an image that exists
-only for commits on `main` (the action errors with "images exist for commits
-on its main branch"). The way to run TypeScript in CI today is to pin a commit
-SHA **and** build the toolchain image yourself:
-
-```yaml
-      - uses: nhestrompia/proofci@<commit-sha>
-        with:
-          path: .
-          image: ghcr.io/<you>/proofci-toolchain:<tag>   # built from toolchain/Dockerfile
-```
-
-The `image` input accepts any toolchain image — the action warns that its
-provenance is not checked. Once TypeScript ships in a release, `uses:` a tag
-and drop `image`.
 
 ## 8. Make the check required
 
@@ -252,14 +228,10 @@ permissions:
   contents: read
   pull-requests: write    # only needed for the comment
     ...
-      - uses: nhestrompia/proofci@<commit-sha>   # as in §7: v0.1.1 has no `comment` input yet
+      - uses: nhestrompia/proofci@v0.2.0
         with:
           comment: true
-          image: ghcr.io/<you>/proofci-toolchain:<tag>
 ```
-
-The `comment` input ships with the TypeScript release — on `v0.1.1` it doesn't
-exist. Until then it needs the same `@<commit-sha>` + `image` form as §7.
 
 - **Sticky:** one comment, found by a marker and updated on each run — it is
   never duplicated.
