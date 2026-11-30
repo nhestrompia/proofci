@@ -171,6 +171,8 @@ def _ints(text, guards, types):
         """'nat' (truncating), 'int' (signed exact), or None for a value path."""
         root = path.split(".", 1)[0]
         if ".val" in path:
+            if "toNat" in path.split("."):
+                return "nat"  # `.toNat` converts the projection to Nat
             type_ = types.get(root, "")
             if _INT_TYPES.search(type_) or type_.rsplit(".", 1)[-1] == "Num":
                 return "int"
@@ -226,8 +228,8 @@ def _ints(text, guards, types):
                 continue
             before = text[:candidate.start()].rstrip()
             after = text[candidate.end():].lstrip()
-            if (before and before[-1] in "*/%÷"
-                    or after and after[0] in "*/%÷"):
+            if (before and before[-1] in "*/%÷^"
+                    or after and after[0] in "*/%÷^"):
                 return None  # the subtraction's operands bind wider than this
             found = candidate
             break

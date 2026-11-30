@@ -160,6 +160,22 @@ class RenderTest(unittest.TestCase):
         self.assertIn("r = a - b (exact integers)", rendered)
         self.assertNotIn("max(0,", rendered)
 
+    def test_exponent_operands_fall_back(self):
+        for statement in [
+            "theorem t (a b : Std.U64) : f a b ⦃ r => r.val = a.val - b.val - 2 ^ 2 ⦄",
+            "theorem t (a b : Std.U64) : f a b ⦃ r => r.val = a.val ^ b.val - a.val ⦄",
+        ]:
+            self.assertEqual("raw Lean: " + statement,
+                             statements.render(statement, "m::f"))
+
+    def test_val_toNat_projection_is_clamped(self):
+        # `x.val.toNat` on a signed Js.Num converts to Nat: the clamp returns.
+        rendered = statements.render(
+            "theorem t (a b : Js.Num) : f a b "
+            "⦃ r => r.val = a.val.toNat - b.val ⦄",
+            "m::f")
+        self.assertIn("r = max(0, a.toNat - b) (exact integers)", rendered)
+
     def test_quoted_literals_are_opaque(self):
         rendered = statements.render(
             'theorem t : f ⦃ r => r = Js.Settled.fulfilled (js!"none") ⦄',
