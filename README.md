@@ -75,6 +75,21 @@ jobs:
 
 Then make `ProofCI / proofci` a required status check. A typical check takes about a minute.
 
+The default is read-only. To keep the result visible on the pull request, opt in
+and grant write access only to this job:
+
+```yaml
+jobs:
+  proofci:
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: nhestrompia/proofci@v0.1.1
+        with:
+          comment: true
+```
+
 ## Results
 
 | Status | Meaning |

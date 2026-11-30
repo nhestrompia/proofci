@@ -1,6 +1,19 @@
 """Markdown summary for CI job pages and pull request comments."""
 
+import copy
+import hashlib
+import re
+
 ICON = {"verified": "✅", "unproven": "❌", "unsupported": "⛔", "contract-stale": "⚠️", "error": "💥"}
+COMMENT_MARKER = "<!-- proofci-report-comment -->"
+COMMENT_LIMIT = 60000
+
+
+def comment_marker(path="."):
+    if path in ("", "."):
+        return COMMENT_MARKER
+    digest = hashlib.sha256(path.encode()).hexdigest()[:12]
+    return f"<!-- proofci-report-comment:{digest} -->"
 
 
 def _translator(report):
@@ -23,9 +36,9 @@ def _functions(report):
              f"of {len(functions)} function{'s' if len(functions) != 1 else ''}.", "",
              "| | Function | Status | Why | Seconds |", "|---|---|---|---|---|"]
     for f in functions:
-        why = (f["reason"] or "").replace("|", "\\|").replace("\n", " ")[:300]
+        why = _comment_text(f["reason"] or "")[:300]
         seconds = "" if f.get("seconds") is None else f["seconds"]
-        lines.append(f"| {BRIDGE_ICON[f['status']]} | `{f['function']}` | {BRIDGE_WORDS[f['status']]} | {why} | {seconds} |")
+        lines.append(f"| {BRIDGE_ICON[f['status']]} | `{_table(f['function'])}` | {BRIDGE_WORDS[f['status']]} | {why} | {seconds} |")
     for f in functions:
         for w in f.get("warnings") or []:
             lines.append(f"> ⚠️ {w}")
@@ -48,8 +61,8 @@ def _downgrades(report):
              "|---|---|---|---|---|---|"]
     for d in downgrades:
         now = "tested, not proved" if d["now"] == "tested" else d["now"]
-        why = (d["reason"] or "").replace("|", "\\|").replace("\n", " ")[:300]
-        lines.append(f"| {'✅' if d['accepted'] else '⛔'} | `{d['function']}` | {d['was']} | {now} | "
+        why = _comment_text(d["reason"] or "")[:300]
+        lines.append(f"| {'✅' if d['accepted'] else '⛔'} | `{_table(d['function'])}` | {d['was']} | {now} | "
                      f"{'yes' if d['accepted'] else 'no'} | {why} |")
     if stale:
         lines += ["", "Accepted under `accept_downgrades` but not a downgrade here — stale entries a "
@@ -63,7 +76,7 @@ def _downgrades(report):
 
 
 def _reason(g):
-    lines = ["```", g["reason"].strip()[:4000], "```"]
+    lines = ["```", _fence_text(g["reason"]).strip()[:4000], "```"]
     if g.get("hint"):
         lines += ["", "**How to fix:** " + g["hint"].strip()[:1000]]
     return lines
@@ -74,6 +87,10 @@ def _status(g):
     caused by a tool failure is an infrastructure failure, not unsupported
     code."""
     return "infrastructure failure" if g.get("infrastructure") else g["status"]
+
+
+def _table(value):
+    return str(value).replace("|", r"\|")
 
 
 def _claims(report):
@@ -111,6 +128,8 @@ def _weak(report):
 
 
 def _verdict(report):
+    if report.get("error"):
+        return "**Result: blocked** — ProofCI could not produce a report; see the job summary for the error."
     required = [g for g in report["guarantees"] if g["required"]]
     weak = _weak(report)
     if report["passed"]:
@@ -200,12 +219,14 @@ def markdown(report):
         if not approved and not report.get("first_adoption"):
             lines.append("Guarantees below were checked against the protected policy of the base branch.")
             lines.append("")
-    lines += ["| | Guarantee | Function | Theorem | Required | Status |",
-              "|---|---|---|---|---|---|"]
+    lines += ["| | Guarantee | Claim | Function | Theorem | Required | Status |",
+              "|---|---|---|---|---|---|---|"]
     for g in report["guarantees"]:
+        claim = (g.get("claim") or "*(no plain-English claim)*").replace("|", "\\|").replace("\n", " ")[:500]
         lines.append(
-            f"| {ICON.get(g['status'], '')} | `{g['target']}/{g['guarantee']}` | `{g['function']}` | "
-            f"`{g['theorem']}` | {'yes' if g['required'] else 'no'} | {_status(g)} |")
+            f"| {ICON.get(g['status'], '')} | `{_table(g['target'])}/{_table(g['guarantee'])}` | {claim} | "
+            f"`{_table(g['function'])}` | `{_table(g['theorem'])}` | "
+            f"{'yes' if g['required'] else 'no'} | {_status(g)} |")
     lines += _claims(report)
     lines += _functions(report)
     lines += _downgrades(report)
@@ -275,3 +296,62 @@ def markdown(report):
     if timings:
         lines += ["", "Timings: " + ", ".join(f"{k} {v}s" for k, v in timings.items())]
     return "\n".join(lines) + "\n"
+
+
+def _comment_text(value):
+    """Make report-controlled text inert while retaining the report layout."""
+    value = str(value).replace("\r", "").replace("\x00", "")
+    value = value.replace("proofci-report-comment", "proofci-report-text")
+    value = re.sub(r"\s+", " ", value)
+    value = re.sub(r"@", "@\u200b", value)
+    value = value.replace("<", "&lt;").replace(">", "&gt;")
+    value = value.replace("`", "\\`").replace("*", "\\*").replace("_", "\\_")
+    value = value.replace("#", "\\#").replace(":", "\\:")
+    value = value.replace("[", "\\[").replace("]", "\\]").replace("|", "\\|")
+    return value
+
+
+def _code_text(value):
+    value = str(value).replace("\x00", "")
+    value = value.replace("proofci-report-comment", "proofci-report-text")
+    value = re.sub(r"\s+", " ", value)
+    return value.replace("`", "'")
+
+
+def _fence_text(value):
+    value = str(value).replace("\r", "").replace("\x00", "")
+    value = value.replace("proofci-report-comment", "proofci-report-text")
+    return re.sub(r"`{3,}", lambda match: "'" * len(match.group()), value)
+
+
+_CODE_KEYS = {
+    "assumes", "assumed", "effects", "function", "guarantee", "hypotheses",
+    "statement", "target", "theorem",
+}
+_FENCE_KEYS = {"reason"}
+
+
+def _sanitize(value, key=None):
+    if isinstance(value, dict):
+        return {name: _sanitize(item, name) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_sanitize(item, key) for item in value]
+    if isinstance(value, str):
+        if key in _FENCE_KEYS:
+            return _fence_text(value)
+        return _code_text(value) if key in _CODE_KEYS else _comment_text(value)
+    return value
+
+
+def comment(report, summary_url, marker=COMMENT_MARKER):
+    """Render a bounded, non-mentioning comment from an untrusted report."""
+    safe = _sanitize(copy.deepcopy(report))
+    text = markdown(safe)
+    _, _, text = text.partition("\n\n")
+    first, _, rest = text.partition("\n")
+    text = (first + f" {marker}\n\n"
+            f"[Full ProofCI details are in the job summary.]({summary_url})\n" + rest)
+    if len(text) <= COMMENT_LIMIT:
+        return text
+    suffix = "\n\n_Report truncated; see the job summary for full details._\n"
+    return text[:COMMENT_LIMIT - len(suffix)].rsplit("\n", 1)[0] + suffix
