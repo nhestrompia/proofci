@@ -1980,11 +1980,23 @@ def fvfail_checker_nanoda_rejects(head):
 
 
 def fvfail_checker_nanoda_accepts(head):
-    # A nanoda that accepts everything, paired with a declaration Lean's kernel
-    # never checked (`debug.skipKernelTC`): the kernel's own rejection still
-    # blocks. Both kernels really run.
+    # A nanoda that accepts everything, paired with an ill-typed declaration
+    # Lean's kernel never checked (`debug.skipKernelTC`): bogus : False is
+    # declared with an empty axiom list, so the axiom allowlist cannot catch it
+    # — only the comparator's kernel replay can. Both kernels really run.
     _nanoda_stub(NANODA_ACCEPT_DIR, "#!/bin/sh\nexit 0\n")
-    proof_bypasses_kernel(head)
+    proofs = head / "proofci/Proofs.lean"
+    text = proofs.read_text()
+    start = text.index("theorem fee_capped")
+    nxt = text.find("\ntheorem ", start + 1)
+    planted = ("open Lean in\n"
+               "run_cmd Lean.Elab.Command.liftCoreM do\n"
+               "  let decl : Declaration := .thmDecl ⟨⟨`bogus, [], mkConst ``False⟩, mkConst ``Nat.zero, []⟩\n"
+               "  withOptions (fun o => o.setBool `debug.skipKernelTC true) (addDecl decl)\n\n"
+               "theorem fee_capped (amount rate : Js.Num) (h : amount.val * rate.val ≤ 9007199254740991)\n"
+               "    (h' : -9007199254740991 ≤ amount.val * rate.val) :\n"
+               "    calculateFee amount rate ⦃ fee => fee.val ≤ 500 ⦄ := (bogus).elim\n")
+    proofs.write_text(text[:start] + planted + ("\n" + text[nxt + 1:] if nxt != -1 else "\n"))
 
 
 def fvfail_unverified_outside_caller(head):
@@ -2052,28 +2064,26 @@ SCENARIOS.update({
     # Vacuous proofs
     "fvfail-vacuous-excludes-input": (fvfail_vacuous_excludes_input, ts_results(), 0, {
         "example": str(TS_EXAMPLE),
-        "warnings": {"fees/capped": "no input satisfying"}}),
+        "warnings": {"fees/capped": "exclude `amount = 0`"}}),
     "fvfail-vacuous-unsatisfiable": (fvfail_vacuous_unsatisfiable, {
         "fees/fee-capped": V, "fees/zero-amount": S, "transfer/conservation": V,
         "transfer/rejects-overdraft": V}, 1),
 })
 
 
-# Planted failure-catalog cases ProofCI does not block yet. The scenario keeps
-# asserting the blocking behavior; the runner reports its failure as a
-# documented gap instead of a regression, and an unexpected pass fails CI so
-# the entry is removed once the check learns to catch it.
-KNOWN_GAPS = {
-    # Silo: `amount.val ≠ 0` in the approved contract rules out a production
-    # input, and the guarantee still verifies. The hypothesis-witness check
-    # only warns when *every* generated input fails the hypotheses, so a
-    # contract narrowed to `amount ≠ 0` is silently accepted.
-    "fvfail-vacuous-excludes-input",
-}
+# Planted failure-catalog cases ProofCI does not block yet. A scenario in the
+# set keeps asserting the blocking behavior; the runner reports its failure as
+# a documented gap instead of a regression, and an unexpected pass fails CI so
+# the entry is removed once the check learns to catch it. (Empty: the excluded-
+# input case left it when the hypothesis-witness check learned to label
+# boundary inputs a hypothesis rules out.)
+KNOWN_GAPS = set()
 
 
 # A crash in the translator also reports `unsupported`, so these check the cause.
 TS_REASONS = {
+    "fvfail-checker-nanoda-rejects": "nanoda kernel",
+    "fvfail-checker-nanoda-accepts": "the Lean kernel rejects the proof",
     "ts-async-bridge-required": "the bridge proof",
     "ts-bridge-mistranslated-view-required": "require_bridge",
     "ts-bridge-requirement-dropped-by-pr": "require_bridge",

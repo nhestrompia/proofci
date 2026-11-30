@@ -44,6 +44,13 @@ claims, and how far each function's translation is trusted.
   fractional argument at a real call site (e.g. `12.5` from a decimal
   promotion) is outside what the guarantee covers. A label, not a failure,
   unless `require_fractional: true` is set.
+- `excludes: name = value` labels a guarantee whose hypotheses rule out a
+  boundary input the generator always draws (`0`, `-1`, the empty string or
+  array, the safe-integer extremes, `null`/`undefined`) — the guarantee is
+  verified but never covers that input. A precondition like `d ≠ 0` is
+  legitimate; the label is what keeps it visible, not a failure. In
+  `report.json` the pairs are the guarantee's `excluded` field and the same
+  finding appears among its `warnings`.
 - `Behaviour changes against the base` lists every function that already
   existed on the protected base whose PR version returns or throws differently
   on the same generated inputs — each differing input is shown as a TypeScript

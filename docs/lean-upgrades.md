@@ -13,12 +13,29 @@ Before merging a pin bump:
 1. **Review the soundness record since the current pin.** Check:
    - The Lean release notes for every version between the old and new pin.
    - [formalverification.fail](https://formalverification.fail) and the Lean
-     issue tracker for kernel soundness bugs (e.g. kernel bug #14576, the
-     `String.Slice`/`native_decide` contradiction, the 4.36.0 standalone
-     compiled-module checker that accepted a bogus proof of `False`).
-   - The nanoda repository for kernel fixes since the pin — nanoda has twice
-     accepted proofs of `False` (Oct 2026), and `lake comparator` trusts it as
-     the second kernel (`external_kernels` in `proofci/lean.py`).
+     issue tracker for kernel soundness bugs. Bugs recorded since the 4.35.0
+     pin, each with its primary source:
+     - leanprover/lean4[#16730](https://github.com/leanprover/lean4/issues/16730)
+       (2026-11-24): the compiled-module `leanchecker` accepted two modules
+       together proving `False` with no axioms — replay never compared the
+       stored `numParams`/`numIndices` of other mutual-block members. The
+       maintainers removed the compiled-module checking mode; the export-based
+       path `lake comparator` uses was not affected.
+     - [Postmortem for kernel bug #14576](https://leodemoura.github.io/blog/2026-8-1-postmortem-for-kernel-soundness-bug-14576/)
+       (2026-08-01): the kernel accepted an invalid disproof of Collatz that
+       reduced to `False`; an older nanoda accepted it too, for a different
+       reason.
+     - [Trail of Bits](https://blog.trailofbits.com/2026/09/09/a-proof-of-fermats-last-theorem-that-fits-the-margin/)
+       (2026-09-09): a `String.Slice` contradiction between the logical
+       definition and compiled code yielded an invalid proof of Fermat's Last
+       Theorem via `native_decide`, which adds an axiom trusting the
+       compiler's answer.
+   - The nanoda repository for kernel fixes since the pin — nanoda has
+     accepted axiom-free proofs of `False`
+     ([ammkrn/nanoda_lib#60](https://github.com/ammkrn/nanoda_lib/issues/60):
+     an unchecked `nfields` on a nested inductive's recursor rule, fixed
+     2026-10-27), and `lake comparator` trusts it as the second kernel
+     (`external_kernels` in `proofci/lean.py`).
    - Aeneas/Charon changelogs for translation-semantics changes; the Charon
      pin must stay at the commit Aeneas pins, and Aeneas's
      `backends/lean/lake-manifest.json` pins must keep building.

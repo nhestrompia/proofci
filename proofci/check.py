@@ -59,6 +59,7 @@ class Outcome:
     hypotheses: list = None         # named hypotheses of the contract theorem: what it only holds under
     scope: str = None               # "example" when the statement applies the function to fixed arguments only
     inputs: str = None              # "integers" when the generated inputs are safe integers only (Js.Num)
+    excluded: list = None           # boundary inputs a hypothesis rules out, as "name = value"
     infrastructure: bool = False    # the guarantee is unjudged because tooling failed, not because of the code
 
 
@@ -587,6 +588,13 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                                         f"{vacuity_errors[theorem]}")
                 for o in pending:
                     results = verdicts.get(o.theorem, [])
+                    excluded = _excluded_inputs(o, results, ts_inputs.get(o.function))
+                    if excluded:
+                        o.excluded = sorted(excluded)
+                        o.warnings.append(
+                            f"the hypotheses of `{o.theorem}` exclude "
+                            + ", ".join(f"`{e}`" for e in o.excluded)
+                            + " — inputs the comparison can never satisfy")
                     # The warning is evidence-based: every generated input must
                     # decidably fail. An input the check "could not decide" may
                     # satisfy the hypotheses for all it knows, so it vetoes the
@@ -789,6 +797,54 @@ def _integer_inputs(signature):
     for param in (signature or {}).get("params", []):
         has(param)
     return found
+
+
+# The boundary values the input generator always draws first (differential.mjs
+# `edgeValues`, plus the safe-integer extremes). A hypothesis ruling one of them
+# out is labelled — a precondition like `d ≠ 0` is legitimate, but the report
+# should say what inputs the guarantee never covers rather than let a spec
+# quietly exclude a production input (the Silo case).
+BOUNDARY_VALUES = (0, 1, -1, 0.5, "", "a", False, True, None,
+                   9007199254740991, -9007199254740991, [], {})
+
+
+def _excluded_inputs(o, results, inputs):
+    """`name = value` pairs a hypothesis of `o.theorem` rules out on the
+    generated boundary inputs. `results` parallels `inputs` (the JS argument
+    vectors); an `unsatisfied` verdict names the hypothesis that failed, and
+    the input binders it mentions give the excluded argument's position."""
+    if not results or not inputs or not o.statement:
+        return []
+    binders = claims.arguments(o.statement)
+    if not binders:
+        return []
+    positions = {name: i for i, name in enumerate(binders)}
+    excluded = set()
+    for i, verdict in enumerate(results):
+        if i >= len(inputs) or verdict.get("result") != "unsatisfied":
+            continue
+        hypothesis = verdict.get("hypothesis") or ""
+        mentioned = [name for name in binders
+                     if re.search(rf"(?<![\w.]){re.escape(name)}(?![\w'])", hypothesis)]
+        # Only a hypothesis over one input attributes the exclusion to it; a
+        # joint condition (`amount * rate ≤ …`) pins the pair, not a value.
+        if len(mentioned) != 1:
+            continue
+        name = mentioned[0]
+        args = inputs[i]
+        if isinstance(args, str):
+            # inputs-ts.json stores each case as a JSON-encoded string
+            try:
+                args = json.loads(args)
+            except json.JSONDecodeError:
+                continue
+        if not isinstance(args, list) or positions[name] >= len(args):
+            continue
+        value = args[positions[name]]
+        if any(value == boundary and type(value) is type(boundary)
+               for boundary in BOUNDARY_VALUES):
+            excluded.add(f"{name} = {json.dumps(value)}")
+    return sorted(excluded)
 
 
 def _no_conclusion_reason(o):
