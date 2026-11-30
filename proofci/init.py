@@ -28,10 +28,10 @@ from . import check as check_mod
 from . import manifest, typescript
 from .extract import lean_module_name
 
-# The action ref the scaffolded workflow pins: the latest release. v0.1.1 is
-# Rust-only, so the release that ships TypeScript bumps this constant -- the
-# scaffold's JSON and stderr both show which ref was written.
-ACTION_REF = "nhestrompia/proofci@v0.1.1"
+# The action ref the scaffolded workflow pins: the latest release. Each release
+# bumps this constant -- the scaffold's JSON and stderr both show which ref was
+# written.
+ACTION_REF = "nhestrompia/proofci@v0.2.0"
 
 # The workflow from docs/getting-started.md#6: pull_request_target, so a pull
 # request can't edit the check that judges it.
