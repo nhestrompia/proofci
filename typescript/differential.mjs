@@ -2154,6 +2154,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     const differences = [];
     let count = 0;
     let uncomparableSeen = false;
+    let timeoutStreak = 0;
     // Boundary inputs first: a change that only differs at an edge (a `0` where the
     // old guard was falsy) must not depend on the generator drawing it.
     const inputs_ = [...edgeInputs(signature.params, value)];
@@ -2229,12 +2230,20 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         // texts must not pass a required target as equal.
         if (effectTimedOut) {
           // A broad export drops the timed-out input and keeps testing — a
-          // later input can still prove a change. A required target that
-          // never settles is fail-closed: its run cannot be trusted.
-          if (entry.broad) { uncomparableSeen = true; continue; }
+          // later input can still prove a change. Inputs that keep timing out
+          // (a zero-argument export always pending) end the export's run early
+          // so they can't starve the exports still waiting: the export is
+          // listed as not compared. A required target that never settles is
+          // fail-closed: its run cannot be trusted.
+          if (entry.broad) {
+            timeoutStreak += 1;
+            uncomparableSeen = true;
+            if (timeoutStreak >= 3) break;
+            continue;
+          }
           if (!count) results[target] = uncompared(`${target}: the returned Effect did not settle`);
           break;
-        }
+        } else if (entry.broad) timeoutStreak = 0;
       }
       // A broad export whose return can't be compared (a function, a class
       // instance) can't be told apart — whether the texts match or not — when
