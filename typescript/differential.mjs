@@ -1816,16 +1816,19 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       const affected = affectedModules(root, changed, moduleFiles, headResolve);
       let capped = 0;
       for (const file of [...affected].sort()) {
+        const headText = readFileSync(join(root, file), "utf8");
         let source;
         try {
-          source = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"),
+          source = ts.createSourceFile(file, headText,
             ts.ScriptTarget.ES2022, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
         } catch { continue; }
         const exported = exportedFunctions(source);
-        if (!exported.length
-            && /(?:module\.exports|exports\.[A-Za-z_$][\w$]*\s*=)/.test(readFileSync(join(root, file), "utf8"))) {
-          // A CommonJS export is no ESM export — list it as not compared so a
-          // changed .cjs helper can't slip under behavior: block.
+        const baseText = existsSync(join(base, file)) ? readFileSync(join(base, file), "utf8") : null;
+        const cjs = text => /(?:module\.exports|exports\.[A-Za-z_$][\w$]*\s*=)/.test(text);
+        // A CommonJS export is no ESM export — list it as not compared so a
+        // changed .cjs helper can't slip under behavior: block. A new module
+        // has no baseline to compare against, like a new ESM export.
+        if (!exported.length && cjs(headText) && baseText !== null && cjs(baseText)) {
           coverage.exports += 1; coverage.skipped += 1;
           const key = `${file}::module.exports`;
           reported.set(key, join(realRoot, file));
