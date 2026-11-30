@@ -53,7 +53,8 @@ Design around them when a guarantee must reach `verified`.
   rather than producing a result, so the guarantee doesn't cover it.
 - `async`/`await` in a narrow form (listed `effects`, sequential awaits only —
   no `Promise.all`, loops/`finally` downgrade the bridge to `tested`).
-- `effect` (phase 1, `R = never`): `Effect.gen(function* () { yield* … })`,
+- `effect` (`R = never`, or `Context.Tag`/`Context.Service` requirements listed as
+  `service:`): `Effect.gen(function* () { yield* … })`,
   `Effect.fn("f")(gen, …combinators)`/`Effect.fnUntraced`, `pipe`/`x.pipe`
   chains, `succeed`/`fail`/`sync`/`try`, `map`/`flatMap`/`andThen`/`tap`/`as`/
   `zip*`, `Schema.TaggedError`/`Data.TaggedError` typed failures discriminated
@@ -67,9 +68,20 @@ Design around them when a guarantee must reach `verified`.
   effect 4.1.5 release: it is the comparison's oracle until a bridge proves the
   translation, so an unrecognised `effect` package (a tarball that only reports
   the version) refuses the same way. `Effect.log*`, `withSpan`/`withLogSpan` and the
-  `annotate*` members are modelled as no-ops — which holds only because phase 1
-  refuses Layers, so the default logger and tracer always apply; `Logger`/
-  `Tracer` customisation is refused (`effect-observability`).
+  `annotate*` members are modelled as no-ops — which holds only because Layers
+  are refused inside translated code, so the default logger and tracer always
+  apply; `Logger`/`Tracer` customisation is refused (`effect-observability`).
+
+  Services (`R ≠ never`): a `yield* Tag` or `yield* Effect.service(Tag)` gives an
+  opaque handle; `Tag.method(args)` calls are outside calls — each is an
+  `effects` entry `method: <Tag>#<name>` with the compiler's signature, and the
+  tag itself a `service: <file>::<Tag>` entry, so a guarantee can count and order
+  them (`calls X.charge at most once, after Auth.check`). Method results are
+  `Effect`s and settle on the program's channels. `Layer` composition,
+  `provide*`/`Layer.succeed` inside translated code, `Stream`, `Fiber`,
+  `Ref`/`FiberRef`/`Deferred`, `Schedule`/`retry` and `Cause` inspection stay
+  refused — the Node comparison provides the services itself
+  (`Effect.provideService` stubs replaying the recorded answers).
 
 ## Refusals: construct → smallest rewrite that worked in the pilots
 
@@ -101,7 +113,7 @@ named class/interface; `other` means the reason text carries the detail.
 | *(translates)* | `filter(...).includes().map()` over literal lists | The generated bridge proof goes STUCK — rewrite as `switch` on the inductive returning literals (proved in ~5 s vs timeout). |
 | `type-named`, `outside-package` | Package calls (`prisma.*`, `zod.*`, `date-fns`, imported fns) | `assumes` for pure named imports (exact signature), `effects` for awaited calls; else unreachable. |
 | `type-promise`, `type-named`, `unsupported-*` | `Promise.all`, `.then`, timers, generators, `for await` | Out of scope — keep orchestration outside guaranteed functions. |
-| `effect-services` | `yield*` a service tag, `R ≠ never`, `Layer`, `Context`/`provide*` | Keep `Effect<A, E, never>`; provide services at the edge (later phase). |
+| `effect-services` | `Layer`, `Context`/`provide*` wiring inside translated code, a service `effects` doesn't list | List the tag as `service:` and its methods as `method: <Tag>#<name>` under `effects`; keep `Layer`/`provide*` at the edge. |
 | `effect-run` | `Effect.runSync`/`runPromise` inside translated code | Return the `Effect`; run it at the edge. |
 | `effect-stream` | `Stream`/`Channel`/`acquireRelease`/`Scope` | Run the stream to a value at the edge and pass the value in. |
 | `effect-concurrency`, `effect-state` | `retry`/`Schedule`/clock/`Fiber`, `Ref`/`FiberRef`/`Deferred` | Sequential `all`/`forEach` only; thread values through `map`/`flatMap`. |

@@ -441,7 +441,8 @@ def ts_async_dropped_await(head):
     edit(head / ASYNC_LINK, "  const link = await getLink(linkId);\n", "  getLink(linkId);\n  const link = await getLink(linkId);\n")
 
 
-EFFECT_GUARANTEES = ("resolve-interaction-mode/exact-outcome", "resolve-project-id/exact-outcome",
+EFFECT_GUARANTEES = ("consume-proof-jti/records-once-after-check",
+                   "resolve-interaction-mode/exact-outcome", "resolve-project-id/exact-outcome",
                    "resolve-thread-id/exact-outcome")
 
 
@@ -471,6 +472,27 @@ def ts_effect_fake_package(head):
     lock = json.loads((head / "package-lock.json").read_text())
     lock["packages"]["node_modules/effect"]["integrity"] = f"sha512-{integrity}"
     (head / "package-lock.json").write_text(json.dumps(lock, indent=2) + "\n")
+
+
+def ts_effect_record_removed(head):
+    # The jti is checked but never recorded: `records-once-after-check` is false — and
+    # one failing proof takes every guarantee in the file down.
+    edit(head / "src/replayStore.ts", "  yield* store.record(jti);\n", "")
+
+
+def ts_effect_record_doubled(head):
+    # Recording twice breaks "exactly once".
+    edit(head / "src/replayStore.ts", "  yield* store.record(jti);\n",
+         "  yield* store.record(jti);\n  yield* store.record(jti);\n")
+
+
+def ts_effect_record_before_check(head):
+    # Recording before `seen` answers breaks "only after": the history is `record` then
+    # `seen`, not `seen` then `record`.
+    edit(head / "src/replayStore.ts", "  const replayed = yield* store.seen(jti);",
+         "  yield* store.record(jti);\n  const replayed = yield* store.seen(jti);")
+    edit(head / "src/replayStore.ts", "  yield* store.record(jti);\n  return \"recorded\";",
+         "  return \"recorded\";")
 
 
 def ts_effect_wrong_field(head):
@@ -1743,19 +1765,41 @@ SCENARIOS.update({
     # types happy is caught by the guarantee alone.
     "ts-effect-baseline": (None, dict.fromkeys(EFFECT_GUARANTEES, V), 0, {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
     "ts-effect-escalation-allowed": (ts_effect_escalation_allowed,
-                                   {"resolve-interaction-mode/exact-outcome": U,
+                                   {"consume-proof-jti/records-once-after-check": V,
+                                    "resolve-interaction-mode/exact-outcome": U,
                                     "resolve-project-id/exact-outcome": V,
                                     "resolve-thread-id/exact-outcome": V}, 1,
                                    {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
     # The proofs sit in one file: a proof that no longer checks takes the file down
     # with it, so `resolveThreadId_result` is unproven too.
     "ts-effect-wrong-field": (ts_effect_wrong_field,
-                              {"resolve-interaction-mode/exact-outcome": V,
+                              {"consume-proof-jti/records-once-after-check": V,
+                               "resolve-interaction-mode/exact-outcome": V,
                                "resolve-project-id/exact-outcome": U,
                                "resolve-thread-id/exact-outcome": U}, 1,
                               {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
     "ts-effect-fake-package": (ts_effect_fake_package, dict.fromkeys(EFFECT_GUARANTEES, X), 1,
                                {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
+    # `records-once-after-check` pins the service-call order and count; only its own
+    # proof falls when the call pattern changes — the sibling guarantees still check.
+    "ts-effect-record-removed": (ts_effect_record_removed,
+                                {"consume-proof-jti/records-once-after-check": U,
+                                 "resolve-interaction-mode/exact-outcome": V,
+                                 "resolve-project-id/exact-outcome": V,
+                                 "resolve-thread-id/exact-outcome": V}, 1,
+                                {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
+    "ts-effect-record-doubled": (ts_effect_record_doubled,
+                                {"consume-proof-jti/records-once-after-check": U,
+                                 "resolve-interaction-mode/exact-outcome": V,
+                                 "resolve-project-id/exact-outcome": V,
+                                 "resolve-thread-id/exact-outcome": V}, 1,
+                                {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
+    "ts-effect-record-before-check": (ts_effect_record_before_check,
+                                      {"consume-proof-jti/records-once-after-check": U,
+                                       "resolve-interaction-mode/exact-outcome": V,
+                                       "resolve-project-id/exact-outcome": V,
+                                       "resolve-thread-id/exact-outcome": V}, 1,
+                                      {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
     "ts-lists-its-own-assumption": (ts_lists_its_own_assumption, {**ts_results(), TS_SUM: X}, 1),
     "ts-javascript-beside-source": (ts_javascript_beside_source, dict.fromkeys(TS_GUARANTEES, X), 1),
     "ts-compiler-error-silenced": (ts_compiler_error_silenced, {**ts_results(), TS_FEE: X}, 1),

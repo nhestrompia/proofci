@@ -943,7 +943,7 @@ const PROBED = new Set(["then", "toJSON", "valueOf", "toString"]);
 // `strict` records a call to a method no declared effect covers — the equivalence run needs
 // those in the trace, or a call the pull request stopped declaring would disappear silently.
 // `effectModule` runs the returned value as an Effect program (`runPromiseExit`).
-export async function runAsync(fn, inputs, effects, seed, strict = false, effectModule) {
+export async function runAsync(fn, inputs, effects, seed, strict = false, effectModule, services = []) {
   const random = chance(seed);
   // A handle is a stand-in object. A call on it, `h.method(...)`, is the outside call listed for its class
   // and that method, and it is answered like any other. Reading anything else from it gives `undefined`.
@@ -962,6 +962,12 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
             if (key in target) return target[key];
             const call = `${target.__class}#${key}`;
             const effect = typeof key === "string" && effects.find(e => e.call === call);
+            // A service method returns an `Effect`: its call belongs to the trace when the
+            // effect runs, not when the value is built — one kept for later, yielded twice
+            // or never yielded records what actually happened.
+            if (effect && effect.settled && effectModule)
+              return (...args) => effectModule.Effect.suspend(() =>
+                globalThis.__proofciWorld(effect.id, [made.get(target.__proofciHandle), ...args]));
             if (effect) return (...args) => globalThis.__proofciWorld(effect.id, [made.get(target.__proofciHandle), ...args]);
             if (strict && typeof key === "string" && !PROBED.has(key)) {
               return (...args) => { trace.push({ id: call, args: args.map(a => text_(a)) }); };
@@ -975,23 +981,42 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
     return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, proxify(v)]));
   };
   const value = generator(seed + 7919);
-  globalThis.__proofciWorld = (id, args) => new Promise((resolve, reject) => {
+  // A `service:` entry's stand-in: the object `provideService` hands to `yield* Tag`. Its
+  // methods are the `Tag#method` effects, answered like any other outside call — but the
+  // answer is an `Effect` (`succeed`/`fail`/`die`), not a resolved promise.
+  const stubs = services.map(s => ({ ...s, stub: proxify({ __proofciHandle: s.handle, __class: s.tag }) }));
+  globalThis.__proofciWorld = (id, args) => {
     const effect = effects.find(e => e.id === id);
+    const settled = effect.settled && effectModule;
     const answer = random() < 0.2
       ? { reject: MESSAGES[Math.floor(random() * MESSAGES.length)], kind: ERRORS[Math.floor(random() * ERRORS.length)] }
-      : { value: proxify(emptied(effect.returns, value(effect.returns), random)) };
+      : settled && effect.returns.errors?.length && random() < 0.3
+        ? { failed: failureAnswer(effect.returns.errors, value, random) }
+        : { value: proxify(emptied(settled ? effect.returns.value : effect.returns, value(settled ? effect.returns.value : effect.returns), random)) };
     trace.push({ id, args: effect.params.map((_, i) => args[i]), answer });
-    const settle = () => (answer.reject !== undefined ? reject(new globalThis[answer.kind](answer.reject)) : resolve(answer.value));
-    const turns = Math.floor(random() * 3);
-    if (turns === 0) queueMicrotask(settle); else setTimeout(settle, turns - 1);
-  });
+    if (settled) {
+      return answer.reject !== undefined ? effectModule.Effect.die(new globalThis[answer.kind](answer.reject))
+        : answer.failed !== undefined ? effectModule.Effect.fail(answer.failed)
+        : effectModule.Effect.succeed(answer.value);
+    }
+    return new Promise((resolve, reject) => {
+      const settle = () => (answer.reject !== undefined ? reject(new globalThis[answer.kind](answer.reject)) : resolve(answer.value));
+      const turns = Math.floor(random() * 3);
+      if (turns === 0) queueMicrotask(settle); else setTimeout(settle, turns - 1);
+    });
+  };
   let outcome;
   if (effectModule) {
     try {
       const v = fn(...proxify(inputs));
-      outcome = effectModule.Effect?.isEffect?.(v)
-        ? { exit: await effectModule.Effect.runPromiseExit(v) }
-        : { value: await v };
+      // `provideService` only wraps an `Effect`: a Promise-returning target run with
+      // services still present must settle as itself, not a defect both sides share.
+      const provided = effectModule.Effect?.isEffect?.(v)
+        ? stubs.reduce((e, s) => s.tagClass ? effectModule.Effect.provideService(e, s.tagClass, s.stub) : e, v)
+        : v;
+      outcome = effectModule.Effect?.isEffect?.(provided)
+        ? { exit: await effectModule.Effect.runPromiseExit(provided) }
+        : { value: await provided };
     } catch (error) {
       outcome = { error };
     }
@@ -1025,6 +1050,7 @@ async function effectModule(root) {
 function expectedExit(effectNs, result, exit) {
   if (exit._tag === "Success") {
     const t = term(result.value, exit.value);
+
     return t === undefined ? "unmodelled" : `(Js.Settled.fulfilled ${t})`;
   }
   const found = effectNs.Cause.findErrorOption(exit.cause);
@@ -1033,30 +1059,57 @@ function expectedExit(effectNs, result, exit) {
     const entry = (result.errors ?? []).find(e => e.tag === error?._tag);
     if (!entry) return "undeclared";
     const fields = entry.fields.map(f => term(f.type, error[f.name]));
-    if (fields.includes(undefined)) return "unmodelled";
+    if (fields.includes(undefined)) { console.error("UNMODELLED fail:", JSON.stringify(error).slice(0,400)); return "unmodelled"; }
     const record = `(⟨${text(entry.tag)}${fields.length ? `, ${fields.join(", ")}` : ""}⟩ : _root_.${entry.lean})`;
     return `(Js.Settled.failed (Proofci.Effects.Failure.${entry.ctor} ${record}))`;
   }
-  return effectNs.Cause.hasDies(exit.cause) ? "defect" : "unmodelled";
+  { const r_ = effectNs.Cause.hasDies(exit.cause) ? "defect" : "unmodelled"; if (r_ === "unmodelled") console.error("UNMODELLED exit:", JSON.stringify(exit).slice(0,500)); return r_; }
 }
 
 // The oracle that replays Node's answers, and the check that the model asked the same questions.
-function replay(trace, effects) {
+// A service method's failed answer: a declared `TaggedError` of its `E`, as the plain
+// `{_tag, field: value, …}` object `Effect.fail` carries — `Exit.fail` and the model's
+// `Js.Settled.failed` compare on `_tag` and fields, so it needn't be the class.
+function failureAnswer(errors, value, random) {
+  const entry = errors[Math.floor(random() * errors.length)];
+  return { _tag: entry.tag, ctor: entry.ctor, lean: entry.lean,
+    ...Object.fromEntries(entry.fields.map(f => [f.name, value(f.type)])) };
+}
+
+function replay(trace, effects, singleOp) {
   const op = id => `Proofci.Effects.Op.${effects.find(e => e.id === id).lean}`;
-  const answer = (effect, a) => (a.reject !== undefined
-    ? `Js.Answer.reject ⟨${text(a.kind)}, ${text(a.reject)}⟩`
-    : `Js.Answer.value ${term(effect.returns, a.value)}`);
+  const answer = (effect, a) => {
+    if (a.reject !== undefined) return `Js.Answer.reject ⟨${text(a.kind)}, ${text(a.reject)}⟩`;
+    if (effect.settled) {
+      if (a.failed !== undefined) {
+        const fields = effect.returns.errors.find(e => e.tag === a.failed._tag)?.fields ?? [];
+        const terms = fields.map(f => term(f.type, a.failed[f.name]));
+        if (terms.includes(undefined)) return undefined;
+        const record = `(⟨${text(a.failed._tag)}${terms.length ? `, ${terms.join(", ")}` : ""}⟩ : _root_.${a.failed.lean})`;
+        return `Js.Answer.value (Js.Settled.failed (Proofci.Effects.Failure.${a.failed.ctor} ${record}))`;
+      }
+      const inner = term(effect.returns.value, a.value);
+      return inner === undefined ? undefined : `Js.Answer.value (Js.Settled.fulfilled ${inner})`;
+    }
+    return `Js.Answer.value ${term(effect.returns, a.value)}`;
+  };
   const arms = trace.map((call, i) => {
     const effect = effects.find(e => e.id === call.id);
     return `| ${i}, ${op(call.id)} => ${answer(effect, call.answer)}`;
   });
   const oracle = `(fun op _ hist => match hist.length, op with ${arms.join(" ")} | _, _ => Js.Answer.reject ⟨${text("Error")}, ${text("the test's world has no more answers")}⟩)`;
+  if (trace.some((call, i) => {
+    const effect = effects.find(e => e.id === call.id);
+    return effect && answer(effect, call.answer) === undefined;
+  })) return undefined;
   const checks = trace.map((call, i) => {
     const effect = effects.find(e => e.id === call.id);
     const terms = effect.params.map((type, j) => term(type, call.args[j]));
     if (terms.includes(undefined)) return undefined;
     const arg = terms.length === 0 ? "()" : terms.length === 1 ? terms[0] : `(${terms.join(", ")})`;
-    return `(match e${i} with | ⟨${op(call.id)}, a, _⟩ => decide (a = ${arg}) | _ => false)`;
+    // A world whose `Op` has one constructor makes `⟨op, a, _⟩` exhaustive on an
+    // event: the `| _ =>` arm would fail Lean's redundant-alternative check.
+    return `(match e${i} with | ⟨${op(call.id)}, a, _⟩ => decide (a = ${arg})${singleOp ? "" : " | _ => false"})`;
   });
   if (checks.includes(undefined)) return undefined;
   const pattern = `[${trace.map((_, i) => `e${i}`).join(", ")}]`;
@@ -1064,7 +1117,7 @@ function replay(trace, effects) {
   return { oracle, trace: trace_ };
 }
 
-export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {} }) {
+export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, services = [], effectsUsed = {} }) {
   const compiled = join(out, "js");
   // A call on an object (`Class#method`) has no declaration to replace: the object is the stand-in.
   const named = effects.filter(e => e.call.includes("::"));
@@ -1132,10 +1185,19 @@ export async function differential({ root, out, module, signatures, files, impor
       if (signature.result?.kind === "effect" && !effectNs) {
         skipped.push(`${target}: the \`effect\` package could not be loaded`); continue;
       }
+      // Each `service:` entry's tag class comes from the compiled module of the file that
+      // declares it; `runAsync` provides the stand-in under it with `Effect.provideService`.
+      const targetServices = effectNs && services.length
+        ? await Promise.all(services.map(async s => {
+          const [file, tag] = s.service.split("::");
+          const mod = await loadModule(out, join(compiled, module_(file))).catch(() => null);
+          return { ...s, tag, tagClass: mod?.[tag] ?? mod?.default?.[tag] };
+        }))
+        : [];
       let unmodelled = 0;
       for (let index = 0; index < cases; index += 1) {
         const inputs = signature.params.map(valueFor(index));
-        const { outcome, trace } = await runAsync(fn, structuredClone(inputs), effects, seed * 1000 + index, false, effectNs);
+        const { outcome, trace } = await runAsync(fn, structuredClone(inputs), effects, seed * 1000 + index, false, effectNs, targetServices);
         let expected;
         if ("exit" in outcome) {
           expected = expectedExit(effectNs, signature.result, outcome.exit);
@@ -1146,7 +1208,7 @@ export async function differential({ root, out, module, signatures, files, impor
           expected = `(Js.Settled.rejected ⟨${text(outcome.error.name)}, ${text(outcome.error.message)}⟩)`;
         }
         const args = signature.params.map((type, i) => term(type, inputs[i]));
-        const run = replay(trace, effects);
+        const run = replay(trace, effects, effects.length === 1);
         labels.push(`${target} ${show(inputs)}`);
         const label = labels.length - 1;
         if (args.includes(undefined) || !run) { emit(`#eval IO.println "PROOFCI_DIFF failed ${label}"`); continue; }
@@ -1825,7 +1887,7 @@ const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
 // parameter types, never the Lean translation). A difference on those is reported as
 // tested-on-generated-inputs, not proved; `budget` (seconds) bounds the whole run and
 // `maxExports` the number of non-target exports compared.
-export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false }) {
+export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false, services = [], effectsUsed = {} }) {
   const named = effects.filter(e => e.call.includes("::"));
   const names = named.map(e => e.call.split("::").at(-1));
   const ambiguous = new Set(names.filter((n, i) => names.indexOf(n) !== i));
@@ -2068,6 +2130,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   unisolated();
   let seed = 1, lastBase, lastHead;
   let sharedEffectNs, baseEffectNs;
+  const emittedCache = new Map(); // dir -> its emitted modules, for moved-tag lookups
   for (const [target, signature] of Object.entries(compare)) {
     const entry = results[target];
     if (!entry || entry.state === "new") continue;
@@ -2176,8 +2239,50 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       if (signature.async) {
         const caseSeed = seed * 1000 + index;
         // The effect world is a process-global stand-in; the two runs must not overlap.
-        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true, baseEffectNs);
-        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true, effectNs);
+        // Services each side's world provides: identical missing-service defects would
+        // compare equal whatever the code after the lookup changed. Only the services
+        // this target actually looks up matter — a tag nothing calls here can't hide
+        // a regression, and one a side lacks must not gate an unrelated target.
+        const usedEffects = new Set(effectsUsed[target] ?? []);
+        // Each side gets every service it can provide — a base that kept a lookup the
+        // pull request removed must still run.
+        const needed = services.filter(svc => usedEffects.has(svc.id));
+        const tagClasses = async dir => {
+          // A tag that moved files between base and pull request keeps its name: look
+          // it up wherever this side's emitted modules export it, not only at the
+          // path the manifest names.
+          if (!emittedCache.has(dir)) emittedCache.set(dir, emitted(dir));
+          const emittedModules = emittedCache.get(dir);
+          return await Promise.all(services.map(async svc => {
+            const [file, tag] = svc.service.split("::");
+            let mod = await loadModule(out, join(dir, module_(file))).catch(() => null);
+            let tagClass = mod?.[tag] ?? mod?.default?.[tag];
+            if (!tagClass) {
+              for (const [f, text] of Object.entries(emittedModules)) {
+                if (f === module_(file)) continue;
+                // Only a module that could export the tag is imported — an unrelated
+                // module's own import-time work must not reach this comparison.
+                if (!text.includes(tag)) continue;
+                const other = await loadModule(out, join(dir, f)).catch(() => null);
+                tagClass = other?.[tag] ?? other?.default?.[tag];
+                if (tagClass) break;
+              }
+            }
+            return { ...svc, tag, tagClass };
+          }));
+        };
+        const baseServices = services.length ? await tagClasses(entry.broad ? broadBaseDir : baseDir) : [];
+        const headServices = services.length ? await tagClasses(entry.broad ? broadHeadDir : headDir) : [];
+        // Only the pull request's own side must supply what its target looks up: a
+        // service the base lacks is itself the difference (the base dies at the
+        // lookup, as it really would), not a comparison that can't run.
+        const headMissing = needed.some(svc => !headServices.find(p => p.id === svc.id)?.tagClass);
+        if (headMissing) {
+          results[target] = uncompared(`${target}: a declared service's tag class could not be loaded`);
+          continue;
+        }
+        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true, baseEffectNs, baseServices);
+        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true, effectNs, headServices);
         baseText = b.outcome.exit !== undefined ? exitOutcome(b, baseEffectNs) : asyncOutcome(b);
         headText = h.outcome.exit !== undefined ? exitOutcome(h, effectNs) : asyncOutcome(h);
       } else {

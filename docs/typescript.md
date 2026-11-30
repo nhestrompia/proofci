@@ -525,6 +525,37 @@ the call, and a call that isn't listed stops with the entry to write. Handles wo
 code only; a synchronous function that holds one is `unsupported`. Handles are not module-level
 state either: a module-level `const db = new Db()` read after an `await` is still refused.
 
+### Effect services
+
+An `Effect` function may require `Context.Tag`/`Context.Service` services (`R ≠ never`).
+`yield* Tag` (or `yield* Effect.service(Tag)`) gives an opaque service handle; each
+`Tag.method(...)` call is an outside call recorded in the history like any other `effects`
+entry, with the service object as first argument. List the tag itself as `service:` and
+each method it calls as `method: <Tag>#<name>`:
+
+```yaml
+effects:
+  - id: replayStore
+    service: src/replayStore.ts::ReplayStore
+    kind: read
+  - id: replayStoreSeen
+    method: ReplayStore#seen
+    signature: "(jti: string): Effect<boolean, OrchestratorMcpFailure>"
+    kind: read
+```
+
+`signature` is what the compiler reports for the method (an `Effect<A, E, R>` may drop a
+trailing `, never`). The answer a `method` returns settles onto the program's own channels:
+a `fulfilled` value continues, a `failed` is a typed failure the function's `catchTag`/
+`catchAll` sees, a rejection is a defect. A guarantee can therefore order and count service
+calls — "calls `Billing.charge` at most once, only after `Auth.check`" — through the events
+`hist'` holds. Acquiring the tag itself records nothing.
+
+`Layer` composition, `provide*`/`Layer.succeed` inside translated code stay refused:
+services are wiring, provided at the edge. For the comparison the Node oracle provides the
+services itself — `Effect.provideService` stubs that replay the recorded answers, the same
+way the async oracle replays promises.
+
 ### Effects whose published types say `any`
 
 A function of the project that returns `Promise<any>`, or takes an `any` parameter, can't be

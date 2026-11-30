@@ -12,7 +12,29 @@ lean: proofci
 # `OrchestratorMcpFailure` declared `Schema.TaggedError`; the comparison runs the
 # programs through `Effect.runPromiseExit` and compares `Exit.fail` on `_tag` and
 # fields.
+# `consumeProofJti` asks its `ReplayStore` service: the tag itself as `service:` (the
+# `yield* ReplayStore` lookup is unobservable — the history records the calls made on
+# it), then each method as `method: <Tag>#<name>` with the compiler's own signature, so
+# a guarantee can say `record` runs at most once, after `seen` answered `false`.
+effects:
+  - id: replayStore
+    service: src/replayStore.ts::ReplayStore
+    kind: read
+  - id: replayStoreSeen
+    method: ReplayStore#seen
+    signature: "(jti: string): Effect<boolean, OrchestratorMcpFailure>"
+    kind: read
+  - id: replayStoreRecord
+    method: ReplayStore#record
+    signature: "(jti: string): Effect<void, OrchestratorMcpFailure>"
+    kind: write
+
 targets:
+  - id: consume-proof-jti
+    function: src/replayStore.ts::consumeProofJti
+    guarantees:
+      - id: records-once-after-check
+        theorem: consumeProofJti_result
   - id: resolve-interaction-mode
     function: src/delegatedTaskModes.ts::resolveInteractionMode
     guarantees:
