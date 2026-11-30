@@ -431,7 +431,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
             if report.language == "typescript":
                 report.behavior, eq_notes = typescript.equivalence(
                     base_checkout, active.crate, base.crate or active.crate, work, extraction,
-                    functions, literals=_literals(report.outcomes))
+                    functions, literals=_literals(report.outcomes), vendor_dir=vendor_dir)
                 report.notes += eq_notes
                 # An `accept_changes` entry marks the one change it was added for: only
                 # entries this pull request itself adds count, and only once that policy

@@ -1558,6 +1558,19 @@ const asyncOutcome = ({ outcome, trace }) => JSON.stringify({
   result: "value" in outcome ? `fulfilled ${text_(outcome.value)}` : `rejected ${outcome.error?.name ?? "Error"}: ${outcome.error?.message ?? outcome.error}`,
 });
 
+// An Effect run's settled outcome for the equivalence comparison: the `Exit` the
+// program ended in, printed the way `expectedExit` reads it.
+const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
+  calls: trace.map(c => [c.id, c.args]),
+  result: outcome.error !== undefined ? `rejected ${outcome.error?.name ?? "Error"}: ${outcome.error?.message ?? outcome.error}`
+    : outcome.exit?._tag === "Success" ? `fulfilled ${text_(outcome.exit.value)}`
+    : (() => {
+        const found = effectNs.Cause.findErrorOption(outcome.exit?.cause);
+        if (found?._tag === "Some") return `failed ${found.value?._tag} ${text_(found.value)}`;
+        return effectNs.Cause.hasDies(outcome.exit?.cause) ? "defect" : `exit ${outcome.exit?._tag}`;
+      })(),
+});
+
 // The refactor-equivalence check: for every PR target that the protected base already had,
 // run the base version and the PR version on the same generated inputs. Each differing input
 // is reported; a target the base cannot supply or run counts as uncompared (fail closed).
@@ -1679,6 +1692,14 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       continue;
     }
     if (signature.async && ambiguous.size) { results[target] = { state: "uncomparable", reason: `${target}: two effects have the same function name` }; continue; }
+    // An `Effect`-returning function is compared on its `Exit`, like the Lean comparison —
+    // the unrun `Effect` object two versions return would compare equal whatever it does.
+    const effectNs = signature.result?.kind === "effect"
+      ? await effectModule(root).catch(() => null) : null;
+    if (signature.result?.kind === "effect" && !effectNs) {
+      results[target] = { state: "uncomparable", reason: `${target}: the \`effect\` package could not be loaded` };
+      continue;
+    }
     const value = generator(seed++, literals[target] ?? {});
     const differences = [];
     let count = 0;
@@ -1691,9 +1712,10 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       if (signature.async) {
         const caseSeed = seed * 1000 + index;
         // The effect world is a process-global stand-in; the two runs must not overlap.
-        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true);
-        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true);
-        baseText = asyncOutcome(b); headText = asyncOutcome(h);
+        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true, effectNs);
+        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true, effectNs);
+        baseText = effectNs ? exitOutcome(b, effectNs) : asyncOutcome(b);
+        headText = effectNs ? exitOutcome(h, effectNs) : asyncOutcome(h);
       } else {
         // A caller can return a promise without `async` on its signature: settle it,
         // or the two handles compare equal whatever they resolve to.

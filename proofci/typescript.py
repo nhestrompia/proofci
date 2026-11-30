@@ -1026,7 +1026,7 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
 
 
 def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, work: Path, extraction,
-                functions, cases=None, literals=None):
+                functions, cases=None, literals=None, vendor_dir=None):
     """Run each of `functions` (PR targets the protected base already had) in Node,
     base version against PR version, on the same generated inputs.
 
@@ -1051,10 +1051,13 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     if cases is None:
         cases = max(25, min(200, MAX_CASES // max(len(signatures), 1)))
     checkout = extraction.checkout  # the copy with packages mounted
+    # The base gets the same vendored packages, staged beside the head's: without
+    # them the base's emitted modules cannot resolve package imports either.
+    base_staged, base_binds = prepare(base_checkout, work / "code-base", vendor_dir) if vendor_dir else (base_checkout, [])
     config = out / "config.json"
     config.write_text(json.dumps({
-        "root": str(checkout / package_rel), "base": str(base_checkout / base_package_rel),
-        "repository": str(checkout), "baseRepository": str(base_checkout),
+        "root": str(checkout / package_rel), "base": str(base_staged / base_package_rel),
+        "repository": str(checkout), "baseRepository": str(base_staged),
         "out": str(out), "cases": cases, "signatures": signatures, "files": extraction.files,
         "imports": extraction.imports, "effects": extraction.effect_list or [],
         "literals": literals or {}}))
@@ -1062,8 +1065,8 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     heap = os.environ.get("PROOFCI_NODE_HEAP") or ""
     node_args = [f"--max-old-space-size={int(heap)}"] if heap.isdigit() and 0 < int(heap) <= 16384 else []
     node = sandbox.run(["node", *node_args, str(program), str(config)],
-                       readable=[checkout, base_checkout, program.parent],
-                       binds=getattr(extraction, "binds", ()), writable=[out], cwd=out, timeout=120)
+                       readable=[checkout, base_staged, program.parent],
+                       binds=[*getattr(extraction, "binds", ()), *base_binds], writable=[out], cwd=out, timeout=120)
     if node.status != 0 or node.timed_out:
         # Fail closed: none of the functions could be compared.
         reason = f"the behaviour comparison could not run: {_node_failure(node)}"
