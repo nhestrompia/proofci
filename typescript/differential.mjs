@@ -1493,10 +1493,12 @@ const TEST_FILE = /[._-](test|spec|stories|e2e)\.[cm]?tsx?$/;
 // The package's .ts modules that differ between the base checkout and the pull
 // request's — added or modified files. A PR that touches no TypeScript module
 // returns an empty set and the broad check does no work at all.
-// A dependency bump changes behavior too: a changed package.json or lockfile
-// affects every module that imports a package (a non-relative specifier).
-const PACKAGE_FILES = ["package.json", "package-lock.json", "yarn.lock",
-  "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
+// A dependency bump changes behavior too: a changed, added or deleted
+// package.json or lockfile — the package's own or an ancestor's up to the
+// repository root — affects every module that imports a package (a
+// non-relative specifier).
+const PACKAGE_FILES = ["package.json", "package-lock.json", "npm-shrinkwrap.json",
+  "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
 function changedModules(base, root) {
   const realRoot = realpathSync(root);
   // A base without the package at all (a first adoption that adds one) counts
@@ -1510,9 +1512,13 @@ function changedModules(base, root) {
     if (!other || !existsSync(other) || readFileSync(other, "utf8") !== readFileSync(abs, "utf8")) changed.add(rel);
   }
   const packageChanged = PACKAGE_FILES.some(name => {
-    const headFile = join(realRoot, name), baseFile = realBase && join(realBase, name);
-    return existsSync(headFile) && (!baseFile || !existsSync(baseFile)
-      || readFileSync(baseFile, "utf8") !== readFileSync(headFile, "utf8"));
+    // The first ancestor that has the file on either side decides.
+    for (let headDir = realRoot, baseDir = realBase; ; headDir = dirname(headDir), baseDir = baseDir && dirname(baseDir)) {
+      const headFile = join(headDir, name), baseFile = baseDir && join(baseDir, name);
+      const headHas = existsSync(headFile), baseHas = !!(baseFile && existsSync(baseFile));
+      if (headHas || baseHas) return headHas !== baseHas || readFileSync(baseFile, "utf8") !== readFileSync(headFile, "utf8");
+      if (headDir === dirname(headDir) || (baseDir && baseDir === dirname(baseDir))) return false;
+    }
   });
   if (packageChanged) {
     const bare = s => (ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) && s.moduleSpecifier
@@ -1524,7 +1530,7 @@ function changedModules(base, root) {
       if (source.statements.some(bare)) changed.add(rel);
     }
   }
-  return changed;
+  return { changed, packageChanged };
 }
 
 // The changed modules plus every module that reaches one through the pull
@@ -1798,8 +1804,10 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   // their needs into a target's module could make it unloadable in Node and
   // block a required comparison on an advisory export's dependencies.
   const broadBase = {}, broadHead = {};
+  let packageChanged = false;
   if (broad) {
-    const changed = changedModules(base, root);
+    let changed;
+    ({ changed, packageChanged } = changedModules(base, root));
     if (changed.size) {
       const realRoot = realpathSync(root);
       const moduleFiles = sourceFiles(root).map(f => relative(realRoot, f))
@@ -1908,10 +1916,11 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   }
   // Identical emitted modules prove the refactor kept behaviour; nothing else to run.
   const headEmitted = emitted(headDir), baseEmitted = emitted(baseDir);
+  const broadHeadEmitted = emitted(broadHeadDir), broadBaseEmitted = emitted(broadBaseDir);
   const sameEmit = (a, b) => Object.keys(a).length === Object.keys(b).length
     && Object.entries(a).every(([f, t]) => b[f] === t);
   if (Object.keys(headEmitted).length > 0 && sameEmit(headEmitted, baseEmitted)
-    && sameEmit(emitted(broadHeadDir), emitted(broadBaseDir))) {
+    && sameEmit(broadHeadEmitted, broadBaseEmitted)) {
     // Identical emitted modules prove the refactor kept behaviour: every broad
     // export still standing counted as compared.
     coverage.compared += Object.values(results).filter(v => v.broad && v.state === "same").length;
@@ -1944,6 +1953,18 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     const baseReason = (entry.broad ? broadBaseReasons : baseReasons)[baseFile];
     if (headReason) { results[target] = uncompared(`${target}: ${headReason}`); continue; }
     if (baseReason) { results[target] = uncompared(`${target} on the base: ${baseReason}`); continue; }
+    // The pull request changed dependencies: an export whose module imports a
+    // package got a stand-in for it on both sides. Stand-ins compare equal
+    // whatever the real versions do, so the run says it could not compare
+    // rather than hide a dependency's behaviour change.
+    if (entry.broad && packageChanged
+      && ((broadHeadEmitted[module_(signature.file)] ?? "").includes("__stand_in_")
+        || (broadBaseEmitted[module_(baseFile)] ?? "").includes("__stand_in_"))) {
+      coverage.skipped += 1;
+      results[target] = { state: "skipped", broad: true, code: "behavior-uncomparable",
+        reason: "the pull request changed dependencies, and the installed version isn't available to compare" };
+      continue;
+    }
     const [headLoaded, baseLoaded] = await Promise.all([
       loadModule(out, join(entry.broad ? broadHeadDir : headDir, module_(signature.file)))
         .catch(error => `the pull request's module could not be run: ${error?.message ?? error}`),

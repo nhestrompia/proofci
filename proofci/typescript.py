@@ -841,8 +841,8 @@ _TEST_FILE = re.compile(r"[._-](test|spec|stories|e2e)\.[cm]?tsx?$")
 # in differential.mjs: package modules plus dependency manifests, whose changes
 # affect every module importing a package.
 MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts")
-PACKAGE_FILES = {"package.json", "package-lock.json", "yarn.lock",
-                 "pnpm-lock.yaml", "bun.lock", "bun.lockb"}
+PACKAGE_FILES = {"package.json", "package-lock.json", "npm-shrinkwrap.json",
+                 "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"}
 
 
 def _package_json(path: Path):
@@ -1051,12 +1051,29 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
         head_pkg, base_pkg = extraction.checkout / package_rel, base_checkout / base_package_rel
         watched = (
             f.is_file()
+            and not any(p in _SKIP_DIRS or p.startswith(".") for p in f.relative_to(head_pkg).parts)
             and (f.suffix in MODULE_SUFFIXES or f.parent == head_pkg and f.name in PACKAGE_FILES)
             and not _TEST_FILE.search(f.name))
         changed = any(
             not (base_pkg / f.relative_to(head_pkg)).is_file()
             or (base_pkg / f.relative_to(head_pkg)).read_bytes() != f.read_bytes()
             for f in head_pkg.rglob("*") if watched(f))
+        if not changed:
+            # Dependency manifests: the first ancestor on either side that has
+            # one decides — mirrors changedModules in differential.mjs.
+            pkg_dir, base_dir = head_pkg, base_pkg
+            while True:
+                found = False
+                for name in PACKAGE_FILES:
+                    head_f, base_f = pkg_dir / name, base_dir / name
+                    if head_f.is_file() or base_f.is_file():
+                        found = True
+                        if head_f.is_file() != base_f.is_file() or (
+                                head_f.is_file() and head_f.read_bytes() != base_f.read_bytes()):
+                            changed = True
+                if changed or found or pkg_dir == extraction.checkout or not pkg_dir.is_relative_to(extraction.checkout):
+                    break
+                pkg_dir, base_dir = pkg_dir.parent, base_dir.parent
     else:
         changed = True
     if not changed:

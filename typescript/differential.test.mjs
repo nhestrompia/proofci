@@ -1732,3 +1732,20 @@ test("equivalence: the coverage count includes clean comparisons", async () => {
   assert.equal(result.broad.compared, 3);
   assert.equal(result.equivalence["usage.ts::changed"].state, "differ");
 });
+
+test("equivalence: a dependency bump can't prove sameness through stand-ins", async () => {
+  const files = {
+    "package-lock.json": null, // filled per side
+    "usage.ts": 'import helper from "helpers";\n'
+      + "export function f(x: number): number { return helper(x); }\n",
+  };
+  const base = project({ ...files, "package-lock.json": '{"version":1}' });
+  const head = project({ ...files, "package-lock.json": '{"version":2}' });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 10 });
+  // The importer is affected, but a stand-in on both sides can't prove the
+  // upgraded dependency kept behaviour — it is listed as not compared.
+  const entry = result.equivalence["usage.ts::f"];
+  assert.equal(entry.state, "skipped");
+  assert.ok(entry.reason.includes("dependencies"));
+});
