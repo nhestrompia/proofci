@@ -22,9 +22,19 @@ const EFFECT_PACKAGE = /^effect($|\/)/;
 // stand in for it.
 const EFFECT_MANIFEST = JSON.parse(readFileSync(new URL("./effect-4.1.5.manifest.json", import.meta.url), "utf8"));
 
+// Hashed once per directory — every Effect target asks the same installation.
+const effectIntegritySeen = new Map();
+
 // The path that makes `dir` not the official effect 4.1.5 (a changed, added or
 // missing file), or null when the installed package matches it byte for byte.
 export function effectIntegrity(dir) {
+  if (effectIntegritySeen.has(dir)) return effectIntegritySeen.get(dir);
+  const bad = integrityMiss(dir);
+  effectIntegritySeen.set(dir, bad);
+  return bad;
+}
+
+function integrityMiss(dir) {
   const seen = new Set(), queue = [""];
   while (queue.length) {
     const rel = queue.pop();
