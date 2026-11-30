@@ -155,65 +155,99 @@ def _shorten(text, function):
 def _ints(text, guards, types):
     """Exact-integer arithmetic must not read as the source's operators.
 
-    `.val` fields (and `Nat`/`Int`/`U*` binders) are machine integers: `-`
-    truncates, `/` and `%` are floored. Returns ``(text, int_arith)`` with
-    `.val` paths kept (the later `.val` strip removes them) or ``None`` when
-    the arithmetic cannot be rendered faithfully.
+    `.val` paths are Nat unless their root binder is signed (`Int`, `Js.Num`),
+    and `Nat`/`Int`/`U*` binders are machine integers: Nat `-` truncates, `/`
+    and `%` are floored. Returns ``(text, int_arith)`` with `.val` paths kept
+    (the later `.val` strip removes them) or ``None`` when the arithmetic
+    cannot be rendered faithfully.
     """
-    nat_names = [n for n, t in types.items() if _NAT_TYPES.search(t)]
-    int_names = [n for n, t in types.items() if _INT_TYPES.search(t)]
-    nat = _VAL_OPERAND  # `.val` paths are Nat
-    if nat_names:
-        nat = rf"(?:{_VAL_OPERAND}|{'|'.join(map(re.escape, nat_names))})"
-    integer_operand = nat
-    if int_names:
-        integer_operand = rf"(?:{nat}|{'|'.join(map(re.escape, int_names))})"
-    pair = rf"(?:{integer_operand}|{_ATOM})"  # either side of a binary operator
+    nat_names = {n for n, t in types.items() if _NAT_TYPES.search(t)}
+    int_names = {n for n, t in types.items()
+                 if _INT_TYPES.search(t) or t.rsplit(".", 1)[-1] == "Num"}
+    pair = rf"(?:\x05[^\x06]*\x06|{_IDENT}(?:\.{_IDENT})*|{_ATOM})"
+    candidates = re.compile(rf"{_IDENT}(?:\.{_IDENT})*")
 
-    def names_re(names):
-        return rf"{'|'.join(map(re.escape, names))}" if names else r"(?!x)x"
+    def kind_of(path):
+        """'nat' (truncating), 'int' (signed exact), or None for a value path."""
+        root = path.split(".", 1)[0]
+        if ".val" in path:
+            type_ = types.get(root, "")
+            if _INT_TYPES.search(type_) or type_.rsplit(".", 1)[-1] == "Num":
+                return "int"
+            return "nat"  # `.val` on machine-integer wrappers is Nat
+        if root in nat_names:
+            return "nat"
+        if root in int_names:
+            return "int"
+        return None
 
-    def integer(match):
-        return bool(re.search(rf"{_VAL_OPERAND}\b|(?<![\w.])"
-                              rf"(?:{names_re(nat_names + int_names)})\b",
-                              match.group(0)))
+    def kinds(fragment):
+        frag = fragment.replace("\x05", " ").replace("\x06", " ")
+        return {kind_of(match.group(0)) for match in candidates.finditer(frag)}
 
-    def natural(match):
-        return bool(re.search(rf"{_VAL_OPERAND}\b|(?<![\w.])"
-                              rf"(?:{names_re(nat_names)})\b",
-                              match.group(0)))
+    def integer(*fragments):
+        return bool({"nat", "int"} & set().union(*(kinds(f) for f in fragments)))
 
-    for match in re.finditer(rf"{pair}\s*[/÷%]|[/÷%]\s*{pair}", text):
-        if integer(match):
+    def natural(*fragments):
+        return "nat" in set().union(*(kinds(f) for f in fragments))
+
+    for match in re.finditer(rf"({pair})\s*[/÷%]\s*({pair})", text):
+        if integer(match.group(1), match.group(2)):
             return None  # Nat/Int `x / y`, `x % y`: no faithful source reading
+
+    def guarded(right, left):
+        """`left - right` is non-negative only under a conjunctive hypothesis."""
+        for condition in guards:
+            for conjunct in re.split(r"∧", re.sub(r"\.val\b", "", condition)):
+                conjunct = conjunct.strip()
+                if "∨" in conjunct:
+                    continue
+                if re.fullmatch(
+                        rf"{re.escape(right)}\s*[≤<]\s*{re.escape(left)}|"
+                        rf"{re.escape(left)}\s*[≥>]\s*{re.escape(right)}",
+                        conjunct):
+                    return True
+        return False
+
     int_arith = [False]
     strip = lambda s: re.sub(r"\.val\b", "", s)
-    guards_text = re.sub(r"\.val\b", "", " ".join(guards))
-
-    def subtraction(match):
-        left, right = match.group(1), match.group(2)
-        if not integer(match):
-            return match.group(0)
+    while True:
+        # Regions already rewritten are opaque: never match inside them.
+        done = [match.span() for match in re.finditer(r"\x05[^\x06]*\x06", text)]
+        inside = lambda m: any(
+            m.start() > a and m.start() < b or m.end() > a and m.end() < b
+            for a, b in done)
+        found = None
+        for candidate in re.finditer(rf"({pair})\s*-\s*({pair})", text):
+            if inside(candidate):
+                continue
+            left, right = candidate.group(1), candidate.group(2)
+            if not integer(left, right):
+                continue
+            before = text[:candidate.start()].rstrip()
+            after = text[candidate.end():].lstrip()
+            if (before and before[-1] in "*/%÷"
+                    or after and after[0] in "*/%÷"):
+                return None  # the subtraction's operands bind wider than this
+            found = candidate
+            break
+        if found is None:
+            break
+        left, right = found.group(1), found.group(2)
         int_arith[0] = True
-        left, right = strip(left), strip(right)
-        if natural(match):
+        left, right = (re.sub(r"[\x05\x06]|\.val\b", "", operand)
+                       for operand in (left, right))
+        if natural(found.group(1), found.group(2)) and not guarded(right, left):
             # Nat subtraction truncates at 0; show max(0, …) unless the
             # statement itself proves it non-negative (`h : right ≤ left`).
-            if not re.search(rf"(?<![\w.]){re.escape(right)}\s*≤\s*"
-                             rf"{re.escape(left)}\b", guards_text):
-                return f"\x05max(0, {left} - {right})\x06"
-        return f"\x05{left} - {right}\x06"
-
-    text = re.sub(rf"({pair})\s*-\s*({pair})", subtraction, text)
-    # A leftover `-` next to an integer operand is a shape too complex to
-    # decide syntactically: the statement shows raw Lean instead.
-    residual = re.sub(r"\x05[^\x06]*\x06", "", text)
-    for match in re.finditer(rf"{pair}\s*-\s*{pair}", residual):
-        if integer(match):
-            return None
+            replacement = f"max(0, {left} - {right})"
+        else:
+            replacement = f"{left} - {right}"
+        text = (text[:found.start()] + "\x05" + replacement + "\x06"
+                + text[found.end():])
     if not int_arith[0]:
-        for match in re.finditer(rf"{pair}\s*[+*]\s*{pair}", residual):
-            if integer(match):
+        for match in re.finditer(rf"{pair}\s*[+*]\s*{pair}", text):
+            if integer(match.group(0)):
                 int_arith[0] = True
                 break
     text = text.replace("\x05", "").replace("\x06", "")

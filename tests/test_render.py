@@ -123,6 +123,43 @@ class RenderTest(unittest.TestCase):
             self.assertEqual("raw Lean: " + statement,
                              statements.render(statement, "m::f"))
 
+    def test_subtraction_with_wider_operands_falls_back(self):
+        # `a - b * c`: the `-` binds wider than `*`; rather than guess the
+        # grouping, the statement shows raw Lean.
+        statement = ("theorem t (a b c : Std.U64) : f a b c "
+                     "⦃ r => r.val = a.val - b.val * c.val ⦄")
+        self.assertEqual("raw Lean: " + statement,
+                         statements.render(statement, "m::f"))
+
+    def test_chained_subtraction_nests_max(self):
+        rendered = statements.render(
+            "theorem t (a b c : Std.U64) : f a b c "
+            "⦃ r => r.val = a.val - b.val - c.val ⦄",
+            "m::f")
+        self.assertIn("r = max(0, max(0, a - b) - c) (exact integers)", rendered)
+
+    def test_disjunctive_guard_does_not_lift_clamp(self):
+        # `b ≤ a ∨ a = 0` does not prove the subtraction non-negative.
+        rendered = statements.render(
+            "theorem t (a b : Std.U64) (h : b.val ≤ a.val ∨ a.val = 0) : "
+            "f a b ⦃ r => r.val = a.val - b.val ⦄",
+            "m::f")
+        self.assertIn("r = max(0, a - b) (exact integers)", rendered)
+
+    def test_integer_literal_divided_by_val_falls_back(self):
+        statement = ("theorem t (a : Std.U64) : f a "
+                     "⦃ r => r.val = 100 / a.val ⦄")
+        self.assertEqual("raw Lean: " + statement,
+                         statements.render(statement, "m::f"))
+
+    def test_js_num_val_subtraction_is_signed_not_clamped(self):
+        # `Js.Num.val : Int` is signed: no max(0, …), just the marker.
+        rendered = statements.render(
+            "theorem t (a b : Js.Num) : f a b ⦃ r => r.val = a.val - b.val ⦄",
+            "m::f")
+        self.assertIn("r = a - b (exact integers)", rendered)
+        self.assertNotIn("max(0,", rendered)
+
     def test_quoted_literals_are_opaque(self):
         rendered = statements.render(
             'theorem t : f ⦃ r => r = Js.Settled.fulfilled (js!"none") ⦄',
