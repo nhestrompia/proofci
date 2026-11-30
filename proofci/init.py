@@ -276,6 +276,12 @@ def run(repo: Path, package: str, targets=None, limit=3, as_json=False, vendor=N
         for temp, path in staged:
             temp.rename(path)
             made.append(str(path.relative_to(checkout)))
+    except check_mod.ConfigError:
+        for temp, _ in staged:
+            temp.unlink(missing_ok=True)
+        for rel in made:
+            (checkout / rel).unlink(missing_ok=True)
+        raise
     except OSError as error:
         for temp, _ in staged:
             temp.unlink(missing_ok=True)
