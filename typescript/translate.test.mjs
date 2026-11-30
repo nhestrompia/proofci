@@ -298,12 +298,19 @@ test("only what can be modelled can be thrown", () => {
   // An object in a coercion position runs `toString`/`valueOf` — user code.
   rejects("export function f(o: { x: number }) { throw new Error(`bad ${o}`); }", /non-primitive value inside a thrown/);
   rejects('export function f(o: { x: number }) { throw new Error("bad " + o); }', /non-primitive value inside a thrown/);
-  rejects('class E extends Error { constructor(o: { x: number }) { super("e"); } } export function f(o: { x: number }) { throw new E(o); }', /non-primitive value inside a thrown/);
+  // Object arguments the constructor only stores, and null checks on objects, aren't coercions.
+  emits('export function f(a: number) { throw new Error("bad", { cause: a }); }', "panic");
+  emits('export function f(a: number) { throw new AggregateError([new Error("x")], "bad"); }', "panic");
+  emits('export function f(o: { x: number }) { throw new Error(`bad ${o == null}`); }', "panic");
   // A user error class's constructor can write to module state or call effects.
   emits("class E extends Error {} export function f(a: number) { throw new E(); }", "panic");
   emits('class E extends Error { code = 1; constructor(a: number) { super("e"); } } export function f(a: number) { throw new E(a); }', "panic");
+  emits('class E extends Error { constructor(o: { x: number }) { super("e"); } } export function f(o: { x: number }) { throw new E(o); }', "panic");
   rejects('let n = 0; class E extends Error { constructor() { super("e"); n++; } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
   rejects('declare function g(): void; class E extends Error { constructor() { super("e"); g(); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  rejects('class E extends Error { constructor() { const m = "e"; super(m); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  emits("export function f(a: number) { throw new Error(String(Symbol(\"id\"))); }", "panic");
+  rejects('declare class Foo { constructor(o: { x: number }); } export function f(o: { x: number }) { throw new Error(String(new Foo(o))); }', /call inside a thrown/);
 });
 
 test("writes that could reach shared state are rejected", () => {

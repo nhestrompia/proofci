@@ -1880,12 +1880,13 @@ export class Scope {
     if (!declaration || !ts.isClassDeclaration(declaration)) return false;
     return declaration.members.every(member => {
       if (ts.isConstructorDeclaration(member)) {
-        const superCall = member.body?.statements.every(statement =>
-          ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
-          && statement.expression.expression.kind === ts.SyntaxKind.SuperKeyword);
-        const args = member.body?.statements.flatMap(statement =>
-          ts.isCallExpression(statement.expression) ? [...statement.expression.arguments] : []) ?? [];
-        return Boolean(superCall) && args.every(arg => this.isPrimitiveType(this.typeOf(arg)) && !this.scanThrownArg(arg));
+        // Only `super(...)` statements, over primitive arguments.
+        return (member.body?.statements ?? []).every(statement => {
+          const call = ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
+            && statement.expression.expression.kind === ts.SyntaxKind.SuperKeyword ? statement.expression : null;
+          return Boolean(call) && call.arguments.every(arg =>
+            this.isPrimitiveType(this.typeOf(arg)) && !this.scanThrownArg(arg));
+        });
       }
       if (ts.isPropertyDeclaration(member)) {
         return !member.initializer
@@ -1902,21 +1903,25 @@ export class Scope {
   isPrimitiveType(type) {
     return Boolean(type.flags
       & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike
-        | ts.TypeFlags.Undefined | ts.TypeFlags.Null))
+        | ts.TypeFlags.ESSymbolLike | ts.TypeFlags.Undefined | ts.TypeFlags.Null))
       || (type.isUnion() && type.types.every(member => this.isPrimitiveType(member)));
   }
 
   // Expression positions inside a thrown error's arguments where JavaScript
   // coerces to a primitive — running `toString`, `valueOf` or
-  // `Symbol.toPrimitive` when the operand is an object.
+  // `Symbol.toPrimitive` when the operand is an object. `new`/call arguments
+  // aren't here: a `new Error` argument is typed `string` (an object there is
+  // a compile error anyway), and options like `{cause}` or an error list are
+  // stored, not coerced. `o == null` checks nullishness, not the object.
   coerces(node) {
     if (ts.isTemplateSpan(node)) return [node.expression];
     if (ts.isPrefixUnaryExpression(node)
       && (node.operator === ts.SyntaxKind.PlusToken || node.operator === ts.SyntaxKind.MinusToken
         || node.operator === ts.SyntaxKind.TildeToken)) return [node.operand];
-    if (ts.isNewExpression(node)) return [...(node.arguments ?? [])];
-    if (ts.isCallExpression(node)) return [...node.arguments];
     if (!ts.isBinaryExpression(node)) return [];
+    if ((node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken
+        || node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken)
+      && (this.isNull(node.left) || this.isNull(node.right))) return [];
     const operators = new Set([
       ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.SlashToken,
       ts.SyntaxKind.PercentToken, ts.SyntaxKind.AsteriskAsteriskToken, ts.SyntaxKind.LessThanToken,
@@ -1934,6 +1939,9 @@ export class Scope {
     const write = writeTarget(node);
     if (write && !this.isBuiltinReceiver(node, write)) return { kind: "write", node };
     if (ts.isCallExpression(node) && !this.pureCall(node)) return { kind: "call", node };
+    // A nested `new` runs its constructor: only error classes pass the same
+    // check the outer `throw new` does.
+    if (ts.isNewExpression(node) && !this.errorConstructor(node)) return { kind: "call", node };
     if (this.coerces(node).some(operand => !this.isPrimitiveType(this.typeOf(operand)))) return { kind: "non-primitive value", node };
     let bad = null;
     ts.forEachChild(node, child => bad ??= this.scanThrownArg(child));
