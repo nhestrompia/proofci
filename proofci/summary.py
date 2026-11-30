@@ -1,11 +1,19 @@
 """Markdown summary for CI job pages and pull request comments."""
 
 import copy
+import hashlib
 import re
 
 ICON = {"verified": "✅", "unproven": "❌", "unsupported": "⛔", "contract-stale": "⚠️", "error": "💥"}
 COMMENT_MARKER = "<!-- proofci-report-comment -->"
 COMMENT_LIMIT = 60000
+
+
+def comment_marker(path="."):
+    if path in ("", "."):
+        return COMMENT_MARKER
+    digest = hashlib.sha256(path.encode()).hexdigest()[:12]
+    return f"<!-- proofci-report-comment:{digest} -->"
 
 
 def _translator(report):
@@ -307,13 +315,13 @@ def _sanitize(value):
     return value
 
 
-def comment(report, summary_url):
+def comment(report, summary_url, marker=COMMENT_MARKER):
     """Render a bounded, non-mentioning comment from an untrusted report."""
     safe = _sanitize(copy.deepcopy(report))
     text = markdown(safe)
     _, _, text = text.partition("\n\n")
     first, _, rest = text.partition("\n")
-    text = (first + f" {COMMENT_MARKER}\n\n"
+    text = (first + f" {marker}\n\n"
             f"[Full ProofCI details are in the job summary.]({summary_url})\n" + rest)
     if len(text) <= COMMENT_LIMIT:
         return text

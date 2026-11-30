@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "action"))
 
 import run  # noqa: E402
 import comment as comment_action  # noqa: E402
+from proofci.summary import comment_marker  # noqa: E402
 from proofci import summary  # noqa: E402
 
 HEAD = "a" * 40
@@ -160,8 +161,11 @@ class CommentTests(unittest.TestCase):
 
             def fake_request(method, url, token, payload=None, with_headers=False):
                 calls.append((method, url, payload))
+                if url.endswith("/user"):
+                    return {"login": "github-actions[bot]"}
                 if method == "GET":
-                    return ([{"id": 42, "body": "old " + summary.COMMENT_MARKER}], {})
+                    return ([{"id": 42, "body": "old " + comment_marker("."),
+                              "user": {"login": "github-actions[bot]"}}], {})
                 return {}
 
             env = {
@@ -171,7 +175,7 @@ class CommentTests(unittest.TestCase):
             }
             with mock.patch.dict(os.environ, env), mock.patch.object(comment_action, "request", side_effect=fake_request):
                 comment_action.main()
-            self.assertEqual([call[0] for call in calls], ["GET", "PATCH"])
+            self.assertEqual([call[0] for call in calls], ["GET", "GET", "PATCH"])
             self.assertNotIn("secret", json.dumps(calls))
 
 

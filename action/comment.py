@@ -9,7 +9,7 @@ from pathlib import Path
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from proofci.summary import COMMENT_MARKER, comment
+from proofci.summary import comment, comment_marker
 
 
 def request(method, url, token, payload=None, with_headers=False):
@@ -30,15 +30,19 @@ def main():
     repo = urllib.parse.quote(os.environ["REPOSITORY"], safe="/")
     number = os.environ["PR_NUMBER"]
     report = json.loads(Path(os.environ["REPORT"]).read_text())
+    marker = comment_marker(os.environ.get("PROOFCI_PATH", "."))
     summary_url = (f"{os.environ['SERVER_URL']}/{os.environ['REPOSITORY']}"
                    f"/actions/runs/{os.environ['RUN_ID']}")
-    body = comment(report, summary_url)
+    body = comment(report, summary_url, marker)
     base = f"{api}/repos/{repo}/issues/{number}/comments"
     existing = None
+    identity = request("GET", f"{api}/user", token).get("login")
     url = base + "?per_page=100"
     for _ in range(50):
         page, headers = request("GET", url, token, with_headers=True)
-        existing = next((item for item in page if COMMENT_MARKER in item.get("body", "")), None)
+        existing = next((item for item in page
+                         if marker in item.get("body", "")
+                         and item.get("user", {}).get("login") == identity), None)
         if existing:
             break
         match = re.search(r"<([^>]+)>;\s*rel=\"next\"", headers.get("Link", ""))
