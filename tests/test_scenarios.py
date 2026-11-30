@@ -1181,9 +1181,14 @@ def _ts_broad_ungeneratable_export(checkout):
 
 
 # The export is identical on both sides; its parameter type has no generator, so
-# it is listed as not compared rather than silently dropped.
+# it is listed as not compared rather than silently dropped. `prOnlyFlag` exists
+# on the pull request only — it makes `ledger.ts` a changed module (a new export
+# has no base version, so it isn't itself counted).
 def ts_broad_ungeneratable(head):
     _ts_broad_ungeneratable_export(head)
+    with open(head / TS_LEDGER, "a") as ledger:
+        ledger.write("\nexport function prOnlyFlag(n: number): number {\n"
+                     "  return n + 1;\n}\n")
 
 
 ts_broad_ungeneratable.also_base = _ts_broad_ungeneratable_export
