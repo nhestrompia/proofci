@@ -1892,8 +1892,12 @@ const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
 // tested-on-generated-inputs, not proved; `budget` (seconds) bounds the whole run and
 // `maxExports` the number of non-target exports compared.
 export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false, services = [], effectsUsed = {}, skip = [] }) {
-  skippedDirs = new Set([repository, baseRepository].flatMap(repo => skip.map(rel => join(repo, rel)))
-    .filter(p => existsSync(p)).map(p => realpathSync(p)));
+  // Only a real directory at that path is skipped: a symlink there could point
+  // the skip at package code.
+  skippedDirs = new Set([repository, baseRepository].filter(repo => repo && existsSync(repo)).flatMap(repo => {
+    const real = realpathSync(repo);
+    return skip.map(rel => join(real, rel)).filter(p => existsSync(p) && realpathSync(p) === p);
+  }));
   const named = effects.filter(e => e.call.includes("::"));
   const names = named.map(e => e.call.split("::").at(-1));
   const ambiguous = new Set(names.filter((n, i) => names.indexOf(n) !== i));
