@@ -1749,3 +1749,48 @@ test("equivalence: a dependency bump can't prove sameness through stand-ins", as
   assert.equal(entry.state, "skipped");
   assert.ok(entry.reason.includes("dependencies"));
 });
+
+// The dispatcher's real semantics are part of the model: the emitted module
+// imports the hash-verified helper transpiled from the vendored .ts, not a
+// stand-in — including remeda's own wrong-arity error.
+test("a verified remeda helper runs in Node, in both call forms and wrong arity", async () => {
+  const internal = file => readFileSync(new URL(`../examples/ts-remeda/src/internal/${file}`, import.meta.url), "utf8");
+  const constructs = JSON.parse(readFileSync(new URL("../docs/skills/proofci/constructs.json", import.meta.url), "utf8"));
+  const purryTs = constructs.refused.find(entry => entry.files?.["purry.ts"]).files["purry.ts"];
+  const dir = project({
+    "internal/purryByArity.ts": internal("purryByArity.ts"),
+    "internal/dataLastImplementation.ts": internal("dataLastImplementation.ts"),
+    "purry.ts": purryTs,
+    "a.ts": `import { purry2 } from "./internal/purryByArity";
+export function f(data: number, n: number): number;
+export function f(n: number): (data: number) => number;
+export function f(dataOrN: number, n?: number): unknown {
+  return purry2(fImpl, arguments.length, dataOrN, n);
+}
+const fImpl = (data: number, n: number) => data + n;
+`,
+    "g.ts": `import { purry } from "./purry";
+export function g(data: number, n: number): number;
+export function g(n: number): (data: number) => number;
+export function g(dataOrN: number, n?: number): unknown {
+  return purry(gImpl, arguments);
+}
+const gImpl = (data: number, n: number) => data + n;
+` });
+  const out = join(dir, "out");
+  const imports = {
+    "a.ts": { "./internal/purryByArity": join(dir, "internal/purryByArity.ts") },
+    "g.ts": { "./purry": join(dir, "purry.ts") },
+  };
+  const reasons = compile(dir, ["a.ts", "g.ts"], imports, out, [], { "a.ts": ["f"], "g.ts": ["g"] });
+  assert.deepEqual(reasons, {});
+  const a = await import(pathToFileURL(join(out, "a.mjs")));
+  const g = await import(pathToFileURL(join(out, "g.mjs")));
+  assert.equal(a.f(3, 4), 7);   // data-first
+  assert.equal(a.f(4)(3), 7);   // data-last, through the real dataLastImplementation1
+  assert.equal(g.g(3, 4), 7);
+  assert.equal(g.g(4)(3), 7);
+  // An extra argument still reaches `dataFirst` — remeda tolerates the
+  // excess; the model's purryN path never dispatches on it.
+  assert.equal(g.g(1, 2, 3), 3);
+});

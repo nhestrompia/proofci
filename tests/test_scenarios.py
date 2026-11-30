@@ -1431,6 +1431,19 @@ def ts_remeda_look_alike_purry(head):
          "argumentsLength >= 1\n    ? dataFirst(", "argumentsLength > 1\n    ? dataFirst(")
 
 
+def ts_remeda_look_alike_purry_dep(head):
+    # A changed helper import — `dataLastImplementation.ts` is part of the
+    # verified dispatch internals, so a same-name file with different bytes
+    # is a look-alike: refused, not proved.
+    edit(head / "src/internal/dataLastImplementation.ts", """
+      first,
+      second,
+    """, """
+      second,
+      first,
+    """)
+
+
 def ts_remeda_aux_only_mention(head):
     # A contract for `divide` that mentions only `src.clamp.Limits` — an
     # auxiliary constant under another function's namespace — is not about
@@ -1442,6 +1455,11 @@ def ts_remeda_aux_only_mention(head):
         (head / file).write_text(
             text[:start] + "theorem divide_last_by_self (limits : src.clamp.Limits) :"
             " limits.min = limits.min := by rfl\n" + text[end:])
+
+
+# The protected contract is the base's: the aux-only theorem has to land there
+# for the "doesn't mention the function" refusal to fire.
+ts_remeda_aux_only_mention.also_base = ts_remeda_aux_only_mention
 
 
 def policy_requires_bridge(head):
@@ -1729,6 +1747,10 @@ SCENARIOS.update({
     "ts-remeda-auxiliary-mention": (ts_remeda_aux_only_mention,
         {**dict.fromkeys(TS_REMEDA_GUARANTEES, V), "divide/last-by-self": S}, 1,
         {"example": TS_REMEDA_EXAMPLE}),
+    # A helper file the dispatcher imports (`dataLastImplementation.ts`) with
+    # different bytes is not the pinned release either: refused, not proved.
+    "ts-remeda-look-alike-purry-dep": (ts_remeda_look_alike_purry_dep,
+        dict.fromkeys(TS_REMEDA_GUARANTEES, X), 1, {"example": TS_REMEDA_EXAMPLE}),
     # The bridge proof never finishes for `canViewLink`, so the base can't prove it either;
     # the example accepts that explicitly in its policy (accept_downgrades).
     "ts-async-baseline": (None, dict.fromkeys(ASYNC_GUARANTEES, V), 0, {
@@ -1994,6 +2016,7 @@ TS_REASONS = {
     "ts-fractional-fee": "restate the contract on `Js.Dbl`",
     "ts-remeda-look-alike-purry": "look-alike",
     "ts-remeda-auxiliary-mention": "does not mention",
+    "ts-remeda-look-alike-purry-dep": "not the remeda",
     "ts-cast-hides-a-type": "only `number` operands",
     "ts-return-type-not-written": "add a return type of `number`",
     "ts-lists-its-own-assumption": "only `number` operands",

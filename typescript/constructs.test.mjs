@@ -28,7 +28,10 @@ function outcome(source, files = {}) {
   writeFileSync(join(root, "a.ts"), source);
   // Entries that need a helper file (e.g. a `purry` helper name-checks its own
   // filename) declare it as `files: { "<name>.ts": source }`.
-  for (const [file, text] of Object.entries(files)) writeFileSync(join(root, file), text);
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), text);
+  }
   return translate({ root, module: "M", targets: ["a.ts::f"] });
 }
 

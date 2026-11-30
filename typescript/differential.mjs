@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { protectedPaths } from "./paths.mjs";
 import { effectIntegrity } from "./effect.mjs";
-import { remedaHelperFile } from "./remeda.mjs";
+import { remedaHelperFile, remedaHelperFiles } from "./remeda.mjs";
 
 const MAX = Number.MAX_SAFE_INTEGER;
 const DBL_EDGES = [NaN, Infinity, -Infinity, -0, 0.1, 0.2, 0.5, -0.5, 2 ** 53, 2 ** 53 - 1, -(2 ** 53), 5e-324,
@@ -240,16 +240,10 @@ const STAND_IN = `const stub = new Proxy(function () {}, {
 export default stub;
 `;
 
-// A remeda `purry`/`purryN` dispatcher import is part of the model: the
-// dispatcher is a thin wrapper whose data-first/data-last calls the model
-// commits to, so the comparison runs the real dispatch semantics, not a
-// stand-in. Same shape remeda ships in `internal/purryByArity`.
-const PURRY_STAND_IN = `export const purry = (fn, args) => args.length >= fn.length ? fn(...args) : (data) => fn(data, ...args);
-export const purry1 = (fn, n, a) => n >= 1 ? fn(a) : fn;
-export const purry2 = (fn, n, a, b) => n >= 2 ? fn(a, b) : (data) => fn(data, a);
-export const purry3 = (fn, n, a, b, c) => n >= 3 ? fn(a, b, c) : (data) => fn(data, a, b);
-export default purry;
-`;
+// A verified remeda `purry`/`purryN` helper import is part of the model — the
+// dispatch semantics under test. Node runs the real, hash-verified helper (and
+// its verified imports), transpiled to .mjs beside the rewritten modules, so
+// wrong-arity errors and every dispatch rule are remeda's own.
 const PURRY_FILE = /purry(ByArity)?\.tsx?$/;
 
 // `await import()` thenable-assimilates the namespace it resolves with: a module that
@@ -883,12 +877,22 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
           replacement = null;
         }
       } else { /* fall through to the stand-in below */ }
-      // The purry stand-in only substitutes the verified remeda helper; a
+      // A verified remeda helper is part of the model: transpile it and its
+      // verified imports so Node runs the real dispatch, not a stand-in. A
       // look-alike gets no dispatch semantics (the translator refuses it).
       if (!replacement && target && PURRY_FILE.test(target) && remedaHelperFile(resolved).trusted) {
-        const stub = `__purry_${stubs += 1}.mjs`;
-        writeFileSync(join(out, stub), PURRY_STAND_IN);
-        replacement = posix.relative(dirname(module_(file)), stub);
+        for (const helper of remedaHelperFiles(resolved)) {
+          const rel = relative(realRoot, helper);
+          const path = join(out, module_(rel));
+          mkdirSync(dirname(path), { recursive: true });
+          writeFileSync(path, ts.transpileModule(readFileSync(helper, "utf8"), {
+            compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+            fileName: helper,
+          }).outputText.replace(
+            /(from\s+["']|import\s*\(\s*["'])(\.{1,2}\/[^"']+?)(["'])/g,
+            (m, a, spec, q) => a + (spec.endsWith(".mjs") || /\.[cm]?[jt]sx?$/.test(spec) ? spec : `${spec}.mjs`) + q));
+        }
+        replacement = posix.relative(dirname(module_(file)), module_(target));
       }
       if (!replacement) {
         const stub = `__stand_in_${stubs += 1}.mjs`;

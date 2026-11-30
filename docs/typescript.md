@@ -317,12 +317,13 @@ both call forms — `f(data, arg)` and `f(arg)(data)`. Helpers that attach lazy
 (`lazy-dispatch`): their metadata is invisible to the model.
 
 The dispatch is trusted only for the pinned remeda release (2.62.4): the
-callee's declaration must be the release's helper file byte for byte — the
-installed `node_modules/remeda` package (which must report that version), or a
-vendored copy whose content hash matches the official source, as in
-`examples/ts-remeda/src/internal/`. Any other `purry` — a same-name helper
-with different semantics — is refused (`purry-dispatch`), and the translator
-and the bridge's lowering share that check. See
+callee's declaration must be the release's helper file byte for byte, and so
+must every helper file it reaches through relative imports — a vendored copy
+whose content hash matches the official source, as in
+`examples/ts-remeda/src/internal/`. An installed `node_modules/remeda` ships
+compiled declarations, never the hashed `.ts` source, so it is refused like
+any other look-alike `purry` (`purry-dispatch`), and the translator and the
+bridge's lowering share that check. See
 [`examples/ts-remeda`](../examples/ts-remeda).
 
 ### In-place changes
