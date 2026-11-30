@@ -1781,17 +1781,20 @@ function exportParams(fn) {
 
 // Whether a value can be compared base-against-PR: JSON-comparable scalars,
 // arrays and plain objects (Map/Set through their entries); a function, a class
-// instance, a symbol or a cyclic structure has no comparison text.
+// instance, a symbol or a cyclic structure has no comparison text. A value
+// whose getters throw can't be compared either — and must not abort the run.
 function comparableValue(v, seen = new Set()) {
-  if (v === null || v === undefined) return true;
-  if (["string", "number", "boolean", "bigint"].includes(typeof v)) return true;
-  if (typeof v !== "object" || seen.has(v)) return false;
-  seen.add(v);
-  if (Array.isArray(v)) return v.every(x => comparableValue(x, seen));
-  if (v instanceof Map) return [...v].every(([k, x]) => comparableValue(k, seen) && comparableValue(x, seen));
-  if (v instanceof Set) return [...v].every(x => comparableValue(x, seen));
-  if (Object.getPrototypeOf(v) !== Object.prototype) return false;
-  return Object.values(v).every(x => comparableValue(x, seen));
+  try {
+    if (v === null || v === undefined) return true;
+    if (["string", "number", "boolean", "bigint"].includes(typeof v)) return true;
+    if (typeof v !== "object" || seen.has(v)) return false;
+    seen.add(v);
+    if (Array.isArray(v)) return v.every(x => comparableValue(x, seen));
+    if (v instanceof Map) return [...v].every(([k, x]) => comparableValue(k, seen) && comparableValue(x, seen));
+    if (v instanceof Set) return [...v].every(x => comparableValue(x, seen));
+    if (Object.getPrototypeOf(v) !== Object.prototype) return false;
+    return Object.values(v).every(x => comparableValue(x, seen));
+  } catch { return false; }
 }
 
 // An Effect run's settled outcome for the equivalence comparison: the `Exit` the
@@ -2147,6 +2150,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     const value = generator(seed++, literals[target] ?? {});
     const differences = [];
     let count = 0;
+    let uncomparableSeen = false;
     // Boundary inputs first: a change that only differs at an edge (a `0` where the
     // old guard was falsy) must not depend on the generator drawing it.
     const inputs_ = [...edgeInputs(signature.params, value)];
@@ -2164,6 +2168,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       }
       const inputs = index < inputs_.length ? inputs_[index] : signature.params.map(value);
       let headText, baseText;
+      let uncomparablePair = false;
       if (signature.async) {
         const caseSeed = seed * 1000 + index;
         // The effect world is a process-global stand-in; the two runs must not overlap.
@@ -2219,26 +2224,27 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         }
       }
       // A broad export whose return can't be compared (a function, a class
-      // instance) is listed as not compared rather than trusted on text alone.
-      // The tag decides: two outcomes of the same kind (both `returned`, both
-      // `fulfilled`) whose payloads can't be compared can't be told apart —
-      // whether the texts match or not. Different kinds (a success next to a
-      // failure) are a real difference whatever the payload was.
+      // instance) can't be told apart — whether the texts match or not — when
+      // the outcomes are the same kind (both `returned`, both `fulfilled`).
+      // That input is dropped from the comparison; a different kind (a success
+      // next to a failure) or a later comparable pair still proves a change.
       if (entry.broad && !signature.async
         && (!comparableValue(lastHead) || !comparableValue(lastBase))
         && baseText.split(" ")[0] === headText.split(" ")[0]) {
-        // A difference on an earlier input is real evidence even though later
-        // inputs produce returns the run can't compare.
-        if (!count) {
-          coverage.skipped += 1;
-          results[target] = { state: "skipped", broad: true, code: "behavior-uncomparable",
-            reason: "the return value can't be compared (a function or a class instance)" };
-        }
-        break;
+        uncomparablePair = true;
       }
+      if (uncomparablePair) { uncomparableSeen = true; continue; }
       if (baseText === headText) continue;
       count += 1;
       if (differences.length < 5) differences.push(`${target}(${inputs.map(text_).join(", ")}) — base ${baseText}, pull request ${headText}`);
+    }
+    // Every input pair was a same-kind outcome with a return the run can't
+    // compare: the export is listed as not compared rather than trusted on
+    // text alone.
+    if (results[target] === entry && !count && uncomparableSeen) {
+      coverage.skipped += 1;
+      results[target] = { state: "skipped", broad: true, code: "behavior-uncomparable",
+        reason: "the return value can't be compared (a function or a class instance)" };
     }
     if (results[target] === entry) {
       if (count) {
