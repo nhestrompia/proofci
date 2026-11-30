@@ -2242,8 +2242,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         // a regression, and one a side lacks must not gate an unrelated target.
         const usedEffects = new Set(effectsUsed[target] ?? []);
         // Each side gets every service it can provide — a base that kept a lookup the
-        // pull request removed must still run; only a service THIS target uses may
-        // gate the comparison, and only for a side that can't supply its tag class.
+        // pull request removed must still run.
         const needed = services.filter(svc => usedEffects.has(svc.id));
         const tagClasses = dir => Promise.all(services.map(async svc => {
           const [file, tag] = svc.service.split("::");
@@ -2252,9 +2251,11 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         }));
         const baseServices = services.length ? await tagClasses(entry.broad ? broadBaseDir : baseDir) : [];
         const headServices = services.length ? await tagClasses(entry.broad ? broadHeadDir : headDir) : [];
-        const provided = list => new Set(list.filter(svc => svc.tagClass).map(svc => svc.id));
-        const missing = side => needed.some(svc => !side.has(svc.id));
-        if (missing(provided(headServices)) || missing(provided(baseServices))) {
+        // Only the pull request's own side must supply what its target looks up: a
+        // service the base lacks is itself the difference (the base dies at the
+        // lookup, as it really would), not a comparison that can't run.
+        const headMissing = needed.some(svc => !headServices.find(p => p.id === svc.id)?.tagClass);
+        if (headMissing) {
           results[target] = uncompared(`${target}: a declared service's tag class could not be loaded`);
           continue;
         }
