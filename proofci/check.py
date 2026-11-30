@@ -90,7 +90,8 @@ class Report:
         return (policy_ok and not self.invalid_contract and bool(required)
                 and all(o.status == VERIFIED for o in required)
                 and all(d["accepted"] for d in self.downgrades)
-                and all(b["accepted"] or b.get("skipped") for b in self.behavior)
+                and all(b["accepted"] or b.get("skipped") or not b.get("blocking", True)
+                        for b in self.behavior)
                 and (not self.escapes or not self.strength_required)
                 and not (self.general_required and any(o.scope == "example" for o in self.outcomes))
                 and not (self.fractional_required and any(o.inputs == "integers" for o in self.outcomes)))
@@ -225,6 +226,8 @@ def policy_changes(base_checkout, base, head_checkout, head):
         changes.append(f"`accept_changes` changed (added: {added or 'none'}; removed: {removed or 'none'})")
     if old["require_fractional"] != new["require_fractional"]:
         changes.append(f"`require_fractional` changed from `{old['require_fractional']}` to `{new['require_fractional']}`")
+    if old.get("behavior", "report") != new.get("behavior", "report"):
+        changes.append(f"`behavior` changed from `{old.get('behavior', 'report')}` to `{new.get('behavior', 'report')}`")
     if _tree_digest(base_checkout, base.lean, "Contract") != _tree_digest(head_checkout, head.lean, "Contract"):
         changes.append(f"the contract `{head.contract}` changed")
     return changes
@@ -350,7 +353,10 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
             try:
                 extraction = typescript.extract(head_checkout, active.crate, work, functions, policy_checkout, active.assumes, vendor_dir, active.effects)
                 failures = extraction.failures
-                if len(failures) == len(functions):
+                # Every target failed means no Lean translation at all; the
+                # extraction still stands because the behaviour check's broad
+                # layer (every export of a changed module) needs its file list.
+                if functions and len(failures) == len(functions):
                     extraction = None
             except extract.Unsupported as error:
                 failures = dict.fromkeys(functions, str(error))
@@ -431,7 +437,8 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
             if report.language == "typescript":
                 report.behavior, eq_notes = typescript.equivalence(
                     base_checkout, active.crate, base.crate or active.crate, work, extraction,
-                    functions, literals=_literals(report.outcomes))
+                    functions, literals=_literals(report.outcomes),
+                    block=getattr(active, "behavior", "report") == "block")
                 report.notes += eq_notes
                 # An `accept_changes` entry marks the one change it was added for: only
                 # entries this pull request itself adds count, and only once that policy

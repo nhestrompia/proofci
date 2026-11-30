@@ -116,6 +116,11 @@ class Manifest:
     # model) is normally labelled; true makes it block the pull request. It is policy:
     # a pull request can't relax it for itself.
     require_fractional: bool = False
+    # TypeScript only. "report" (default): a behaviour difference on an exported
+    # function that is not a guarantee target is shown but never blocks. "block":
+    # such a difference blocks like a target's, accepted the same way through
+    # `accept_changes`. It is policy: a pull request can't relax it for itself.
+    behavior: str = "report"
 
     def bridge_required(self, function):
         return self.require_bridge is True or (isinstance(self.require_bridge, tuple) and function in self.require_bridge)
@@ -152,6 +157,7 @@ class Manifest:
             "require_general": self.require_general,
             "accept_changes": list(self.accept_changes),
             "require_fractional": self.require_fractional,
+            "behavior": self.behavior,
         }
 
 
@@ -316,6 +322,16 @@ def _accept_changes(value, language, functions):
     return tuple(sorted(set(value)))
 
 
+def _behavior(value, language):
+    if value in (None, "report"):
+        return "report"
+    if value != "block":
+        raise ManifestError("behavior must be `report` or `block`")
+    if language != "typescript":
+        raise ManifestError("behavior is only available for TypeScript")
+    return "block"
+
+
 def parse(data: bytes) -> Manifest:
     if len(data) > MAX_MANIFEST_BYTES:
         raise ManifestError("manifest is larger than 64 KiB")
@@ -325,7 +341,7 @@ def parse(data: bytes) -> Manifest:
         raise ManifestError(f"manifest is not valid YAML: {error}") from None
     _keys(raw, ("version", "language", "crate", "package", "lean", "targets", "policy", "assumes", "effects",
                 "require_bridge", "accept_downgrades", "require_strength", "require_general", "accept_changes",
-                "require_fractional"),
+                "require_fractional", "behavior"),
                 ("version", "targets"), "manifest")
     if raw["version"] != 1:
         raise ManifestError("only manifest version 1 is supported")
@@ -393,4 +409,5 @@ def parse(data: bytes) -> Manifest:
                     _require_strength(raw.get("require_strength", False), language),
                     _require_general(raw.get("require_general", False), language),
                     _accept_changes(raw.get("accept_changes", []), language, functions),
-                    _require_fractional(raw.get("require_fractional", False), language))
+                    _require_fractional(raw.get("require_fractional", False), language),
+                    _behavior(raw.get("behavior"), language))

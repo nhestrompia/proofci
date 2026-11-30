@@ -30,6 +30,10 @@ GAP_CODES = {
     "bridge-refusal": "bridge generation refuses or crashes",
     "node-crash": "the Node comparison crashes, runs out of memory, or times out",
     "behavior-diff": "the base-vs-PR behaviour comparison reports differing inputs, or can't run",
+    "behavior-generator": "a broad export's inputs can't be generated from its parameter types",
+    "behavior-uncomparable": "a broad export's return value can't be compared (function, class instance, async)",
+    "behavior-cap": "an export was over the behaviour check's function cap and not compared",
+    "behavior-budget": "the behaviour check ran out of its time budget before this export",
     "report-gap": "the report misleads or omits something a reader needs",
     "docs-gap": "the skill or other docs were wrong or missing the needed step",
 }

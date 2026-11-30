@@ -168,7 +168,10 @@ def _yaml(value):
 
 def _manifest(package_rel, plan):
     lines = ["version: 1", "language: typescript",
-             f"package: {_yaml(package_rel)}", "lean: proofci", "", "targets:"]
+             f"package: {_yaml(package_rel)}", "lean: proofci",
+             "", "# behavior: block    # make a behaviour change on any export of a changed",
+             "#                    # module block (default `report`: it warns only)",
+             "", "targets:"]
     for target in plan:
         lines += [f"  - id: {_yaml(target['id'])}", f"    function: {_yaml(target['function'])}",
                   "    guarantees:", "      - id: spec", f"        theorem: {_yaml(target['theorem'])}"]

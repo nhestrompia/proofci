@@ -63,7 +63,7 @@ yourself first.)
 
 - Never weaken a contract, edit `proofci.yaml` policy (`targets`, `assumes`,
   `effects`, `require_bridge`, `require_strength`, `require_general`,
-  `require_fractional`, `accept_downgrades`, `accept_changes`) to make a check pass, or
+  `require_fractional`, `accept_downgrades`, `accept_changes`, `behavior`) to make a check pass, or
   remove a `/--` doc comment. Those changes are reported to a human approver.
 - Every contract theorem needs a `/-- ... -/` doc comment: the plain-English
   claim a reviewer reads.
@@ -84,6 +84,12 @@ yourself first.)
   approves it. An entry marks only the change it was added for: once it is on
   the base it is stale and never applies again, so list a function per change,
   not permanently. When the change is not intended, fix the extraction instead.
+  The same comparison also covers every export of a module the pull request
+  affected (itself or through an import), including exports the translator
+  refuses — inputs come from the TypeScript parameter types. Those are reported
+  as `tested on N generated inputs, not proved` and don't block, unless the
+  policy sets `behavior: block`; an export whose inputs can't be generated or
+  whose return can't be compared is listed as `not compared` with a reason.
 - If a proof only goes through by making the statement false or vacuous, stop —
   that's a real bug in the code. Report it.
 
@@ -122,6 +128,10 @@ interface: they're added but never renamed — don't invent your own):
 | `bridge-refusal` | bridge generation refuses or crashes |
 | `node-crash` | the Node comparison crashes, runs out of memory, or times out |
 | `behavior-diff` | the base-vs-PR behaviour comparison reports differing inputs, or can't run |
+| `behavior-generator` | a broad export's inputs can't be generated from its parameter types |
+| `behavior-uncomparable` | a broad export's return value can't be compared (function, class instance, async) |
+| `behavior-cap` | an export was over the behaviour check's function cap and not compared |
+| `behavior-budget` | the behaviour check ran out of its time budget before this export |
 | `report-gap` | the report misleads or omits something a reader needs |
 | `docs-gap` | the skill or other docs were wrong or missing the needed step |
 
