@@ -7,12 +7,15 @@ status of every guarantee. Run inside the toolchain image:
     PROOFCI_TOOLCHAIN=1 python3 -m unittest tests.test_scenarios -v
 """
 
+import base64
+import hashlib
 import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -446,6 +449,26 @@ def ts_effect_escalation_allowed(head):
     edit(head / "src/delegatedTaskModes.ts",
          "interactionModeRank(resolved) > interactionModeRank(parentMode)",
          "interactionModeRank(resolved) < interactionModeRank(parentMode)")
+
+
+def ts_effect_fake_package(head):
+    # A tarball that only reports version 4.1.5: one runtime file differs, which the
+    # recorded release manifest must catch — the installed `effect` is the
+    # comparison's oracle, so a lookalike must not stand in for it.
+    tarball = head / "effect-4.1.5.tgz"
+    with tempfile.TemporaryDirectory() as tmp:
+        with tarfile.open(tarball) as t:
+            t.extractall(tmp)
+        victim = Path(tmp) / "package" / "dist" / "net" / "AddressResolver.js"
+        victim.write_text(victim.read_text() + "\n// tampered\n")
+        with tarfile.open(tarball, "w:gz") as t:
+            t.add(Path(tmp) / "package", arcname="package")
+    # The lockfile pins the tarball's bytes: re-pin it so `npm ci` installs the fake —
+    # it is the manifest check downstream that must refuse it.
+    integrity = base64.b64encode(hashlib.sha512(tarball.read_bytes()).digest()).decode()
+    lock = json.loads((head / "package-lock.json").read_text())
+    lock["packages"]["node_modules/effect"]["integrity"] = f"sha512-{integrity}"
+    (head / "package-lock.json").write_text(json.dumps(lock, indent=2) + "\n")
 
 
 def ts_effect_wrong_field(head):
@@ -1606,6 +1629,8 @@ SCENARIOS.update({
                                "resolve-project-id/exact-outcome": U,
                                "resolve-thread-id/exact-outcome": U}, 1,
                               {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
+    "ts-effect-fake-package": (ts_effect_fake_package, dict.fromkeys(EFFECT_GUARANTEES, X), 1,
+                               {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
     "ts-lists-its-own-assumption": (ts_lists_its_own_assumption, {**ts_results(), TS_SUM: X}, 1),
     "ts-javascript-beside-source": (ts_javascript_beside_source, dict.fromkeys(TS_GUARANTEES, X), 1),
     "ts-compiler-error-silenced": (ts_compiler_error_silenced, {**ts_results(), TS_FEE: X}, 1),
@@ -1812,6 +1837,7 @@ TS_REASONS = {
     "ts-import-for-side-effects": "side effects",
     "ts-declaration-file-lies": "no source",
     "ts-function-removed": "not a top-level function",
+    "ts-effect-fake-package": "unrecognised `effect` package",
     "ts-module-throws-when-loaded": "infrastructure failure",
     "ts-mutates-callers-array": "shared with the caller",
     "ts-alias-hides-a-write": "passed around or stored",

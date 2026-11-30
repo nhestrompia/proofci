@@ -63,7 +63,10 @@ Design around them when a guarantee must reach `verified`.
   and compares `Exit.fail` on `_tag` + fields. The model is pinned to
   `effect@4.1.x` — a project resolving a different major.minor refuses Effect
   targets (`effect-version`), since checking one version's semantics against
-  another's is meaningless. `Effect.log*`, `withSpan`/`withLogSpan` and the
+  another's is meaningless. The installed package must also be the official
+  effect 4.1.5 release: it is the comparison's oracle until a bridge proves the
+  translation, so an unrecognised `effect` package (a tarball that only reports
+  the version) refuses the same way. `Effect.log*`, `withSpan`/`withLogSpan` and the
   `annotate*` members are modelled as no-ops — which holds only because phase 1
   refuses Layers, so the default logger and tracer always apply; `Logger`/
   `Tracer` customisation is refused (`effect-observability`).
@@ -105,7 +108,7 @@ named class/interface; `other` means the reason text carries the detail.
 | `effect-async` | `Effect.promise`/`tryPromise` | Await the call as an `effects` entry in `async` code instead. |
 | `effect-cause` | `Cause` inspection (`catchAllCause`, `sandbox`) | Handle typed failures with `catchTag`/`orElseSucceed`; defects stay defects. |
 | `effect-observability` | `Logger`/`Tracer` customisation (`Effect.withLogger`, `Logger.make`, `tracer`, `track*`) | Keep the default logger — `log*`/`withSpan`/`annotate*` are no-ops. |
-| `effect-version` | a project resolving `effect` outside 4.1.x | Pin `effect@4.1.x` in package.json — the model is written against that version. |
+| `effect-version` | a project resolving `effect` outside 4.1.x, or an `effect` package that isn't the official 4.1.5 release | Pin `effect@4.1.5` in package.json — the model is written against that release, and the installed package is the comparison's oracle. |
 | `effect-member` | any other `Effect.*` member | Outside phase 1 — restructure around the supported members above. |
 
 ## Picking worthwhile functions

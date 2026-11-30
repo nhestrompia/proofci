@@ -11,6 +11,7 @@ import { dirname, join, posix, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { protectedPaths } from "./paths.mjs";
+import { effectIntegrity } from "./effect.mjs";
 
 const MAX = Number.MAX_SAFE_INTEGER;
 const DBL_EDGES = [NaN, Infinity, -Infinity, -0, 0.1, 0.2, 0.5, -0.5, 2 ** 53, 2 ** 53 - 1, -(2 ** 53), 5e-324,
@@ -996,9 +997,14 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
   return { outcome, trace };
 }
 
-// The `effect` package as the project under test resolves it (`Effect.runPromiseExit`, `Cause`).
+// The `effect` package as the project under test resolves it (`Effect.runPromiseExit`,
+// `Cause`). It is the comparison's oracle, so it must be the official 4.1.5 release:
+// a tarball that only reports the version would prove its own semantics, not Effect's.
 async function effectModule(root) {
   const req = createRequire(join(root, "package.json"));
+  const dir = dirname(req.resolve("effect/package.json"));
+  const bad = effectIntegrity(dir);
+  if (bad) throw new Error(`the project's \`effect\` is an unrecognised \`effect\` package — \`${bad}\` does not match the official effect 4.1.5 release it must be`);
   return await import(pathToFileURL(req.resolve("effect")).href);
 }
 

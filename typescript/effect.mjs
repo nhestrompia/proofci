@@ -10,7 +10,37 @@
 // (a `* as Effect` namespace import, or `import { Effect } from "effect"`), and an effect type
 // must be the package's `Effect` interface.
 
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+
 const EFFECT_PACKAGE = /^effect($|\/)/;
+
+// Every file of the official effect@4.1.5 release, hashed: the installed package is
+// the oracle the Node comparison settles Effect programs with — until a bridge proves
+// the translation faithful, a lookalike that merely reports version 4.1.5 must not
+// stand in for it.
+const EFFECT_MANIFEST = JSON.parse(readFileSync(new URL("./effect-4.1.5.manifest.json", import.meta.url), "utf8"));
+
+// The path that makes `dir` not the official effect 4.1.5 (a changed, added or
+// missing file), or null when the installed package matches it byte for byte.
+export function effectIntegrity(dir) {
+  const seen = new Set(), queue = [""];
+  while (queue.length) {
+    const rel = queue.pop();
+    for (const entry of readdirSync(join(dir, rel), { withFileTypes: true })) {
+      const r = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) { queue.push(r); continue; }
+      if (!entry.isFile()) continue;
+      seen.add(r);
+      if (!EFFECT_MANIFEST[r]
+          || createHash("sha256").update(readFileSync(join(dir, r))).digest("hex") !== EFFECT_MANIFEST[r])
+        return r;
+    }
+  }
+  for (const r in EFFECT_MANIFEST) if (!seen.has(r)) return r;
+  return null;
+}
 
 // Members that produce an `Effect` value or run one (handled in `Scope.eff`/`effectApply`).
 export const PRODUCERS = new Set([

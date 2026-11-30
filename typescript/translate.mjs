@@ -18,7 +18,7 @@ import { createHazards } from "./hazard.mjs";
 import { narrowedSources, narrowingProblem, withSources } from "./narrow.mjs";
 import { withHint } from "./hints.mjs";
 import { parseRegex } from "./regex.mjs";
-import { REFUSED as EFFECT_REFUSED, COMBINATORS as EFFECT_COMBINATORS, refuseEffect, effectMember, effectFnOf, effectTypeOf, taggedErrorOf, SCHEMA_FIELDS, effectPackageMember, refusePackageMember } from "./effect.mjs";
+import { REFUSED as EFFECT_REFUSED, COMBINATORS as EFFECT_COMBINATORS, refuseEffect, effectMember, effectFnOf, effectTypeOf, taggedErrorOf, SCHEMA_FIELDS, effectPackageMember, refusePackageMember, effectIntegrity } from "./effect.mjs";
 
 export class Unsupported extends Error {}
 
@@ -964,6 +964,12 @@ export class Translator {
         const [major, minor] = version.split(".");
         if (`${major}.${minor}` !== "4.1") {
           throw this.fail(node, `the project resolves \`effect\` ${version}, but the model is pinned to effect 4.1.x`);
+        }
+        // The installed package is the comparison's oracle: a tarball that only
+        // reports version 4.1.5 would prove the fake's semantics, not Effect's.
+        const bad = effectIntegrity(dir);
+        if (bad) {
+          throw this.fail(node, `the project's \`effect\` is an unrecognised \`effect\` package — \`${bad}\` does not match the official effect 4.1.5 release it must be`);
         }
       }
     }
