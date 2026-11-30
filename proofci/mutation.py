@@ -493,6 +493,11 @@ def _eval_outputs(ws, calls, module_text, timeout):
 ERROR_LINE_ANY = re.compile(r"(?:error: (Proofs(?:/[\w.-]+)*\.lean):(\d+):|(Proofs(?:/[\w.-]+)*\.lean):(\d+):(\d+): error)")
 
 
+_ATTRS = re.compile(r"^(?:@\[[^\]]*\]\s*)+")
+_NESTED = re.compile(r"\s+(?:#|@\[|(?:theorem|lemma|def|abbrev|instance|example|opaque|axiom|"
+                     r"namespace|section|end|open|variable|set_option)\b)")
+
+
 def _failed_declarations(root, output):
     """Map error locations in the judge's output back to declaration names."""
     files = {}
@@ -504,14 +509,21 @@ def _failed_declarations(root, output):
             text = (root / name).read_text()
         except OSError:
             continue
+        file_lines = text.splitlines()
         source = text.splitlines(keepends=True)
         masked = claims._mask(text)
         masked_lines = masked.splitlines()
         for start, end, _ in lean._blocks(source):
             if any(start < line <= end for line in lines):  # error lines are 1-based
-                # A block starts at its doc comment or attribute: find the name
-                # in the block with comments masked out.
-                m = lean.DECL_NAME.search("\n".join(masked_lines[start:end]))
+                # A block starts at its doc comment or attribute: the declaration
+                # is the first line left once comments are masked out.
+                head = next((i for i in range(start, end) if masked_lines[i].strip()), start)
+                m = lean.DECL_NAME.match(_ATTRS.sub("", file_lines[head]))
+                # An indented command or declaration later in the block is not
+                # part of this declaration: an error there stays unattributed.
+                stop = next((i for i in range(head + 1, end) if _NESTED.match(masked_lines[i])), end)
+                if any(line - 1 >= stop for line in lines if start < line <= end):
+                    continue
                 if m:
                     pos = sum(len(l) for l in source[:start])
                     failed.add(".".join([*claims._scope_at(masked, pos), m.group(1)]))
