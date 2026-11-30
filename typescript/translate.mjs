@@ -1421,11 +1421,11 @@ export class Scope {
       if (ts.isIdentifier(node)) this.names.add(node.text);
       const write = writeTarget(node);
       if (write && !this.isBuiltinReceiver(node, write)) this.noteWrite(write, nested, ts.isCallExpression(node));
-      ts.forEachChild(node, child => walk(child, nested || (ts.isFunctionLike(node) && node !== fn && !this.isForEachBody(node))));
+      ts.forEachChild(node, child => walk(child, nested ?? (ts.isFunctionLike(node) && node !== fn && !this.isForEachBody(node) ? node : null)));
     };
     this.owned = new Set();
     this.evolving = new Map(); // `let x;` variables and their types
-    walk(fn, false);
+    walk(fn, null);
     this.checkOwnership();
   }
 
@@ -1557,7 +1557,14 @@ export class Scope {
   noteWrite(target, nested, method) {
     target = unwrap(target);
     const root = rootOf(target);
-    if (nested) throw this.t.fail(target, "assignment inside a nested function is not supported yet");
+    if (nested) {
+      const call = nested.parent;
+      const callback = ts.isCallExpression(call) && ts.isPropertyAccessExpression(unwrap(call.expression)) ? unwrap(call.expression).name.text : undefined;
+      if (callback === "every" || callback === "some") {
+        throw this.t.fail(target, "assignment inside an array callback is not supported yet");
+      }
+      throw this.t.fail(target, "assignment inside a nested function is not supported yet");
+    }
     if (!ts.isIdentifier(root)) throw this.t.fail(target, "this write is not supported yet");
     const symbol = this.symbol(root);
     const declaration = symbol?.valueDeclaration;
@@ -1876,14 +1883,164 @@ export class Scope {
   throwing(statement, env) {
     if (this.async) return this.rejecting(statement, env);
     const thrown = unwrap(statement.expression);
-    let simple = ts.isNewExpression(thrown);
-    const walk = node => {
-      if (ts.isCallExpression(node) || (node !== thrown && ts.isNewExpression(node))) simple = false;
-      ts.forEachChild(node, walk);
-    };
-    walk(thrown);
-    if (!simple) throw this.t.fail(statement, "only `throw new SomeError(...)` is supported for now");
+    // The thrown value isn't part of the model — a throw is `.panic` whatever
+    // it carries. What the `new` expression's arguments compute doesn't have to
+    // be translated: a call or a template there still ends in one thrown
+    // exception, and any failure inside it is an exception in JavaScript too.
+    // A write inside them can't be skipped the same way — `xs.push(1)` in the
+    // message still changes `xs` for the `catch` in JavaScript.
+    if (!ts.isNewExpression(thrown)) throw this.t.fail(statement, "only `throw new SomeError(...)` is supported for now");
+    if (!this.errorConstructor(thrown)) {
+      throw this.t.fail(thrown, "only a built-in error class, or a subclass whose constructor is just `super(...)`, can be thrown");
+    }
+    const bad = this.scanThrownArg(thrown);
+    if (bad) throw this.t.fail(bad.node, `a ${bad.kind} inside a thrown error's arguments is not supported yet`);
     return ["Result.fail .panic"];
+  }
+
+  // The identifier names a built-in error class only when it resolves to a
+  // TypeScript lib declaration — a local `class RangeError` or an imported
+  // `Error` lookalike goes through the user-class check instead.
+  builtinError(node) {
+    const name = ts.isIdentifier(node) ? node.text
+      : ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)
+        && node.expression.text === "globalThis" ? node.name.text : undefined;
+    if (!name || !/^(Aggregate|Range|Type|Syntax|Reference|URI|Eval)?Error$/.test(name)) return false;
+    const declaration = this.symbol(node)?.valueDeclaration;
+    return Boolean(declaration) && this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile());
+  }
+
+  // The callee of a `new` expression is an error class that runs no code the
+  // model can't see: a built-in error, or a subclass whose `extends` heritage
+  // is itself one of these, whose constructor is only `super(...)` calls over
+  // primitive arguments, with primitive-only parameter defaults and field
+  // initialisers. `seen` breaks cycles through a constructor that news up its
+  // own class.
+  errorConstructor(node, seen = new Set()) {
+    const callee = unwrap(node.expression);
+    if (this.builtinError(callee)) return true;
+    const declaration = ts.isIdentifier(callee) ? this.symbol(callee)?.valueDeclaration : undefined;
+    if (!declaration || !ts.isClassDeclaration(declaration) || seen.has(declaration)) return false;
+    const checking = new Set(seen).add(declaration);
+    const pure = arg => !arg
+      || (this.isPrimitiveType(this.typeOf(arg)) && !this.scanThrownArg(arg, checking));
+    const heritage = declaration.heritageClauses
+      ?.filter(clause => clause.token === ts.SyntaxKind.ExtendsKeyword)
+      .flatMap(clause => [...clause.types]) ?? [];
+    const parentOk = heritage.every(parent =>
+      this.builtinError(unwrap(parent.expression))
+      || (ts.isIdentifier(unwrap(parent.expression))
+        && this.errorConstructor({ expression: parent.expression }, checking)));
+    return parentOk && declaration.members.every(member => {
+      if (ts.isConstructorDeclaration(member)) {
+        // Only `super(...)` statements, over primitive arguments.
+        return member.parameters.every(param => pure(param.initializer))
+          && (member.body?.statements ?? []).every(statement => {
+            const call = ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
+              && statement.expression.expression.kind === ts.SyntaxKind.SuperKeyword ? statement.expression : null;
+            return Boolean(call) && call.arguments.every(pure);
+          });
+      }
+      if (ts.isPropertyDeclaration(member)) {
+        return !member.initializer
+          || (this.isPrimitiveType(this.typeOf(member.initializer)) && !this.scanThrownArg(member.initializer, checking));
+      }
+      // A static block runs at class definition; methods and accessors don't
+      // run on construction.
+      return !ts.isClassStaticBlockDeclaration(member);
+    });
+  }
+
+  // A string, number, boolean or bigint — or a union of those plus
+  // null/undefined: a value JavaScript can coerce without running user code.
+  isPrimitiveType(type) {
+    return Boolean(type.flags
+      & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike
+        | ts.TypeFlags.ESSymbolLike | ts.TypeFlags.Undefined | ts.TypeFlags.Null))
+      || (type.isUnion() && type.types.every(member => this.isPrimitiveType(member)));
+  }
+
+  // An object/array literal whose members are data only — a getter, method or
+  // spread inside it can run `get`, `Symbol.iterator` or `next` when the
+  // constructor reads the member.
+  dataLiteral(node) {
+    if (ts.isObjectLiteralExpression(node)) return node.properties.every(member =>
+      ts.isPropertyAssignment(member) || ts.isShorthandPropertyAssignment(member));
+    if (ts.isArrayLiteralExpression(node)) return node.elements.every(element =>
+      !ts.isSpreadElement(element) || this.dataLiteral(element.expression));
+    return false;
+  }
+
+  // Expression positions inside a thrown error's arguments where JavaScript
+  // coerces to a primitive — running `toString`, `valueOf` or
+  // `Symbol.toPrimitive` when the operand is an object. `new`/call arguments
+  // aren't here: a `new Error` argument is typed `string` (an object there is
+  // a compile error anyway), and options like `{cause}` or an error list are
+  // stored, not coerced. `o == null` checks nullishness, not the object.
+  coerces(node) {
+    if (ts.isTemplateSpan(node)) return [node.expression];
+    if (ts.isPrefixUnaryExpression(node)
+      && (node.operator === ts.SyntaxKind.PlusToken || node.operator === ts.SyntaxKind.MinusToken
+        || node.operator === ts.SyntaxKind.TildeToken)) return [node.operand];
+    if (!ts.isBinaryExpression(node)) return [];
+    if ((node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken
+        || node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken)
+      && (this.isNull(node.left) || this.isNull(node.right))) return [];
+    const operators = new Set([
+      ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.SlashToken,
+      ts.SyntaxKind.PercentToken, ts.SyntaxKind.AsteriskAsteriskToken, ts.SyntaxKind.LessThanToken,
+      ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.GreaterThanEqualsToken,
+      ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken,
+    ]);
+    return operators.has(node.operatorToken.kind) ? [node.left, node.right] : [];
+  }
+
+  // The first position inside a thrown error's arguments where user code the
+  // model doesn't see could run: a write (a `catch` reads the mutated value),
+  // a call that isn't a built-in pure one, or a coercion on a non-primitive
+  // operand. Returns `{kind, node}` or null.
+  scanThrownArg(node, seen = new Set()) {
+    const write = writeTarget(node);
+    if (write && !this.isBuiltinReceiver(node, write)) return { kind: "write", node };
+    if (ts.isCallExpression(node) && !this.pureCall(node)) return { kind: "call", node };
+    // A nested `new` runs its constructor: only error classes pass the same
+    // check the outer `throw new` does.
+    if (ts.isNewExpression(node)) {
+      if (!this.errorConstructor(node, seen)) return { kind: "call", node };
+      // A variable argument can run a getter or an iterator when the
+      // constructor reads it (`Error` reads `options.cause`, `AggregateError`
+      // consumes its list); an object or array literal's contents are data,
+      // and `AggregateError`'s list may also be an array-typed value.
+      const aggregate = this.builtinError(unwrap(node.expression)) && unwrap(node.expression).text === "AggregateError";
+      if ((node.arguments ?? []).some((arg, index) => {
+        let inner = arg;
+        while (ts.isParenthesizedExpression(inner) || ts.isSatisfiesExpression(inner) || ts.isAsExpression(inner)) inner = inner.expression;
+        return !this.isPrimitiveType(this.typeOf(arg)) && !this.dataLiteral(inner)
+          && !(index === 0 && aggregate && !ts.isArrayLiteralExpression(inner)
+            && this.checker.isArrayType(this.typeOf(arg)));
+      })) return { kind: "non-primitive value", node };
+    }
+    if (this.coerces(node).some(operand => !this.isPrimitiveType(this.typeOf(operand)))) return { kind: "non-primitive value", node };
+    let bad = null;
+    ts.forEachChild(node, child => bad ??= this.scanThrownArg(child, seen));
+    return bad;
+  }
+
+  // The only calls that can appear inside a thrown error's arguments: ones that
+  // can't touch the world — conversions, `Math`/`JSON.stringify`, and methods on
+  // a primitive receiver, with primitive arguments (an object argument's
+  // `toString`/`toJSON` can be user code). Anything else (a project function, a
+  // declared effect, a lookalike method) could run an effect, write, or never
+  // return, and the model doesn't see it.
+  pureCall(node) {
+    const primitive = type => this.isPrimitiveType(type);
+    if (!node.arguments.every(arg => primitive(this.typeOf(arg)))) return false;
+    const callee = unwrap(node.expression);
+    if (ts.isIdentifier(callee)) return ["String", "Number", "Boolean", "BigInt", "Symbol"].includes(callee.text);
+    if (!ts.isPropertyAccessExpression(callee)) return false;
+    const receiver = unwrap(callee.expression);
+    if (ts.isIdentifier(receiver) && (receiver.text === "Math" || (receiver.text === "JSON" && callee.name.text === "stringify"))) return true;
+    return primitive(this.typeOf(receiver));
   }
 
   // In `async` code a thrown error is an outcome: the promise rejects with it, and a `catch`
@@ -2094,6 +2251,12 @@ export class Scope {
     return false;
   }
 
+  // A test that narrows, as a function producing the branch lines: a single
+  // null check, or a `&&`/`||`/`!` combination that splits into nested tests.
+  testNarrowing(test, env) {
+    return this.splits(test) ? arm => this.splitTest(test, env, arm) : this.narrowing(test, env);
+  }
+
   // A test whose left side narrows, such as `x !== null && x.y > 0`, is two
   // nested tests, so that the right side and the branch see the narrowed value.
   splitTest(test, env, arm) {
@@ -2124,9 +2287,7 @@ export class Scope {
     const whenFalse = statement.elseStatement;
     const trueExits = this.exits(whenTrue);
     const falseExits = whenFalse ? this.exits(whenFalse) : false;
-    const narrowed = this.splits(statement.expression)
-      ? arm => this.splitTest(statement.expression, env, arm)
-      : this.narrowing(statement.expression, env);
+    const narrowed = this.testNarrowing(statement.expression, env);
 
     // Neither branch leaves, so both can join the code that follows.
     if (!trueExits && !falseExits && rest.length && !this.jumps(whenTrue) && !this.jumps(whenFalse)) {
@@ -2395,7 +2556,7 @@ export class Scope {
   narrowing(test, env) {
     test = unwrap(test);
     if (ts.isPrefixUnaryExpression(test) && test.operator === ts.SyntaxKind.ExclamationToken) {
-      const inner = this.narrowing(test.operand, env);
+      const inner = this.testNarrowing(test.operand, env);
       return inner && (arm => inner((onPath, branchEnv) => arm(!onPath, branchEnv)));
     }
     // `if (x)` on a nullable object: objects are always truthy.
@@ -2812,7 +2973,37 @@ export class Scope {
       if (ts.isAsExpression(node) && ts.isConstTypeReference(node.type)) return this.expression(node.expression, env, lines);
       const caught = ts.isAsExpression(node) && this.caughtVariable(node);
       if (caught && env.get(this.symbol(caught))?.exn) return env.get(this.symbol(caught)).lean;
-      throw this.t.fail(node, "type assertions are not supported yet");
+      // `e as T` and `e satisfies T` are accepted exactly where an implicit
+      // conversion to `T` already is: the model either proves the value has
+      // `T`'s shape (a literal union `T` it can't tell from `number` is one),
+      // or checks it at the value (`x as number` on `number | undefined`
+      // unwraps, like `x!`).
+      const operand = unwrap(node.expression);
+      const asserted = this.checker.getTypeFromTypeNode(node.type);
+      // A literal keeps only the fields it writes — `({x: 1} as {x, y}).y` is
+      // `undefined` in JavaScript but has no value in the asserted shape. An
+      // array or `new` operand is emitted under the asserted type, which must
+      // therefore be a collection — `new Set([1]) as {size: number}` is
+      // assignable but has no collection shape to model.
+      // (`satisfies` can't reach this: the literal has to have the type already.)
+      if (ts.isObjectLiteralExpression(operand) || ts.isArrayLiteralExpression(operand) || ts.isNewExpression(operand)) {
+        const unwrapped = this.nullable(asserted) ? this.checker.getNonNullableType(asserted) : asserted;
+        const shaped = ts.isObjectLiteralExpression(operand) || this.checker.isArrayType(unwrapped)
+          || this.checker.isTupleType(unwrapped) || Boolean(this.t.collection(unwrapped));
+        if (!shaped || !this.checker.isTypeAssignableTo(this.typeOf(operand), asserted)) {
+          throw this.t.fail(node, "a type assertion on a literal is not supported yet");
+        }
+      }
+      // `none` stands for one nullish value; an assertion that drops or swaps
+      // it — `x as number | null` on `x: number | undefined` — would read
+      // `undefined` as `null`. `| null | undefined` is safe to add: a strict
+      // `=== null`/`=== undefined` on it is refused elsewhere already.
+      const fromKinds = this.nothing(this.typeOf(operand));
+      const toKinds = this.nothing(asserted);
+      if (fromKinds && toKinds && toKinds !== "both" && fromKinds !== toKinds) {
+        throw this.t.fail(node, "a type assertion can't trade `null` for `undefined` or the other way");
+      }
+      return this.convert(node.expression, asserted, env, lines);
     }
     if (ts.isStringLiteralLike(node)) return this.text(node.text);
     if (ts.isTemplateExpression(node)) return this.template(node, env, lines);
@@ -3267,7 +3458,7 @@ export class Scope {
   }
 
   ternary(node, env, lines, target) {
-    const narrowed = this.narrowing(node.condition, env);
+    const narrowed = this.testNarrowing(node.condition, env);
     const type = target ?? this.typeOf(node);
     const branch = (expression, branchEnv) => {
       const inner = [];
