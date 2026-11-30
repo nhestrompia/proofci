@@ -116,6 +116,8 @@ def _weak(report):
 
 
 def _verdict(report):
+    if report.get("error"):
+        return "**Result: blocked** — ProofCI could not produce a report; see the job summary for the error."
     required = [g for g in report["guarantees"] if g["required"]]
     weak = _weak(report)
     if report["passed"]:
@@ -286,9 +288,11 @@ def markdown(report):
 def _comment_text(value):
     """Make report-controlled text inert while retaining the report layout."""
     value = str(value).replace("\r", "").replace("\x00", "")
+    value = re.sub(r"\s+", " ", value)
     value = re.sub(r"@", "@\u200b", value)
     value = value.replace("<", "&lt;").replace(">", "&gt;")
     value = value.replace("`", "\\`").replace("*", "\\*").replace("_", "\\_")
+    value = value.replace("#", "\\#").replace(":", "\\:")
     value = value.replace("[", "\\[").replace("]", "\\]")
     return value
 

@@ -83,6 +83,8 @@ def bridge_limits():
 def run_image(base, head, policy, out):
     out.mkdir(parents=True, exist_ok=True)
     os.chmod(out, 0o777)
+    for stale in (out / "report.json", out / "summary.md"):
+        stale.unlink(missing_ok=True)
     vendor = WORK / f"vendor-{policy}"
     fetch(base, head, policy, vendor)
     command = [
@@ -162,6 +164,14 @@ def main():
     policy = os.environ.get("PROOFCI_POLICY", "base")
     status, report = run_image(base, head, policy, out)
     approver = os.environ.get("PROOFCI_APPROVER")
+    if report is None:
+        report = {
+            "passed": False, "policy_changes": [], "policy_source": policy,
+            "guarantees": [], "notes": [
+                "ProofCI did not produce a report; inspect the job summary for the infrastructure error."
+            ], "error": True,
+        }
+        (out / "report.json").write_text(json.dumps(report))
     summary = out / "summary.md"
     text = summary.read_text() if summary.exists() else "## ProofCI\n\nNo report was produced.\n"
     if report and report["policy_changes"] and policy != "head":

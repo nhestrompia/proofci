@@ -136,6 +136,13 @@ class CommentTests(unittest.TestCase):
         self.assertLessEqual(len(text), 400)
         self.assertIn("Report truncated", text)
 
+    def test_missing_report_is_a_blocked_verdict(self):
+        text = summary.comment({
+            "passed": False, "policy_changes": [], "policy_source": "base",
+            "guarantees": [], "notes": [], "error": True,
+        }, "https://github.test/run")
+        self.assertIn("could not produce a report", text)
+
     def test_check_step_has_no_token_or_pr_metadata(self):
         action = Path(__file__).parents[1].joinpath("action.yml").read_text()
         check = action.split("id: check-base", 1)[1].split("id: approve", 1)[0]
