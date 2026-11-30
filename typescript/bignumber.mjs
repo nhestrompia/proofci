@@ -358,7 +358,15 @@ function mathbnShape(e) {
     if (!inner || e.args.length < 2) return null;
     return { m: inner, seed: e.args[0], items: e.args.slice(1) };
   }
-  if (e.t === "call") return { m: e.m, seed: e.recv, items: e.args };
+  if (e.t === "call") {
+    // Arithmetic and comparison methods take one operand plus an optional
+    // radix — a second argument is a base, not an operand (`a.times(b, base)`),
+    // so a wrapper that forwards it computes something else.
+    const arity = { plus: 1, minus: 1, times: 1, div: 1, mod: 1, pow: 1,
+      gt: 1, ge: 1, lt: 1, le: 1, eq: 1, abs: 0 }[BN_OP[e.m]];
+    if (arity !== undefined && e.args.length > arity) return null;
+    return { m: e.m, seed: e.recv, items: e.args };
+  }
   if (e.t === "fold") return { m: e.m, seed: e.seed, items: [e.items] };
   if (e.t === "static") return { m: STATICS[e.m] ?? e.m, seed: null, items: e.args };
   return null;
