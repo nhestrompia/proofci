@@ -1584,7 +1584,11 @@ function baseExportLocal(source, name, baseDir, file, depth = 0) {
       for (const d of s.declarationList.declarations)
         if (ts.isIdentifier(d.name)) decls.set(d.name.text, exported);
     } else if (ts.isExportDeclaration(s) && s.exportClause && ts.isNamedExports(s.exportClause)) {
+      // Type-only exports (export type {T}, export {type T}) name no callable
+      // value — treating one as the export's base would compare against an
+      // unrelated runtime sibling of the same name.
       for (const el of s.exportClause.elements) {
+        if (s.isTypeOnly || el.isTypeOnly) continue;
         if (s.moduleSpecifier) reexports.set(el.name.text,
           [(el.propertyName ?? el.name).text, s.moduleSpecifier.text]);
         else aliases.set(el.name.text, (el.propertyName ?? el.name).text);
@@ -1857,9 +1861,9 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   const headImports = {};
   for (const [file, map] of Object.entries(imports)) headImports[file] = { ...map };
   const headDir = join(out, "js"), baseDir = join(out, "js-base");
-  let headReasons = {}, baseReasons = {}, headWalk = { files: [] };
+  let headReasons = {}, baseReasons = {}, headWalk = { files: [] }, walk = { files: [] };
   if (Object.keys(wanted).length) {
-    const walk = walkModules(base, Object.keys(wanted), baseResolve);
+    walk = walkModules(base, Object.keys(wanted), baseResolve);
     headWalk = walkModules(root, Object.keys(headNeeds), headResolve, headImports);
     headReasons = compile(root, [...new Set([...files, ...headWalk.files])], headImports, headDir, usable, headNeeds);
     baseReasons = compile(base, walk.files, walk.imports, baseDir, usable, wanted);
@@ -1867,15 +1871,21 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   // Broad exports emit separately, so a dependency only a broad export needs can
   // never stop a required target's module from loading. `imports` entries are
   // walk caches: the broad walk skips files the required walk already resolved,
-  // so those join the emit set explicitly — otherwise a broad module could
-  // compare a stand-in stub against real base code and report a false difference.
+  // so those join the emit set with the union of both walks' needed names —
+  // otherwise a broad module could compare a stand-in stub against real base
+  // code and report a false difference.
   const broadHeadDir = join(out, "js-broad"), broadBaseDir = join(out, "js-broad-base");
   let broadHeadReasons = {}, broadBaseReasons = {};
   if (Object.keys(broadHead).length) {
+    const mergeNeeds = (a, b) => {
+      const merged = {};
+      for (const m of [a, b]) for (const [f, ns] of Object.entries(m)) merged[f] = [...new Set([...(merged[f] ?? []), ...ns])];
+      return merged;
+    };
     const broadHeadWalk = walkModules(root, Object.keys(broadHead), headResolve, headImports);
-    broadHeadReasons = compile(root, [...new Set([...files, ...headWalk.files, ...broadHeadWalk.files])], headImports, broadHeadDir, usable, broadHead);
+    broadHeadReasons = compile(root, [...new Set([...files, ...headWalk.files, ...broadHeadWalk.files])], headImports, broadHeadDir, usable, mergeNeeds(headNeeds, broadHead));
     const broadWalk = walkModules(base, Object.keys(broadBase), baseResolve);
-    broadBaseReasons = compile(base, broadWalk.files, broadWalk.imports, broadBaseDir, usable, broadBase);
+    broadBaseReasons = compile(base, [...new Set([...walk.files, ...broadWalk.files])], broadWalk.imports, broadBaseDir, usable, mergeNeeds(wanted, broadBase));
   }
   // Identical emitted modules prove the refactor kept behaviour; nothing else to run.
   const headEmitted = emitted(headDir), baseEmitted = emitted(baseDir);
