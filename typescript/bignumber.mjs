@@ -380,6 +380,9 @@ export function mathbnSemantics(ts, classDecl, name, checker) {
   const method = classDecl.members.find(m => ts.isMethodDeclaration(m) && ts.isIdentifier(m.name)
     && m.name.text === name && m.body && (m.modifiers ?? []).some(x => x.kind === ts.SyntaxKind.StaticKeyword));
   if (!method?.body) return false;
+  // A defaulted operand (e.g. `max(a, floor = 0)`) is not the fold its name
+  // suggests: callers omitting it get a different operation than the model.
+  if (method.parameters.some(prm => prm.initializer)) return false;
   if (name === "convert") {
     const normalized = method.body.getText().replace(/^[{]|[}]$/g, "")
       .replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, "");
