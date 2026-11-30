@@ -1734,6 +1734,11 @@ function usesDoubles(declaration, checker) {
       const recv = unwrap(unwrap(node.expression).expression), fn = unwrap(node.expression).name.text;
       if (ts.isIdentifier(recv) && recv.text === "Math" && ["round", "sign"].includes(fn))
         trigger = `\`Math.${fn}\`${at(node)}`;
+      // `x.toNumber()` on a `BigNumber` yields a binary64 — a function that
+      // calls it works on doubles, or a fractional result is uncomputed.
+      if (fn === "toNumber") try {
+        if (bignumberTypeOf(ts, checker.getTypeAtLocation(recv), checker)) trigger = `the \`.toNumber()\` call${at(node)}`;
+      } catch { /* the type query is advisory */ }
       if (ts.isIdentifier(recv) && recv.text === "Number" && ["isFinite", "isNaN", "isInteger", "isSafeInteger"].includes(fn))
         trigger = `\`Number.${fn}\`${at(node)}`;
     } else if (ts.isCallExpression(node) && ts.isIdentifier(unwrap(node.expression))
@@ -5126,10 +5131,21 @@ export class Scope {
 
   // An integer `number` argument (`places`, an exponent) as a Lean `Int`.
   decInt(node, env, lines, what) {
-    if (!this.isNumber(node) || this.t.doubles) {
+    if (!this.isNumber(node)) {
       throw this.t.fail(node, `the \`bignumber.js\` ${what} must be an integer \`number\``);
     }
-    return `(${this.valueOf(node, env, lines)})`;
+    if (!this.t.doubles) return `(${this.valueOf(node, env, lines)})`;
+    // A doubles-mode function holds its numbers as binary64: a literal integer
+    // is still a Lean `Int`, and a computed one goes through `Js.Dbl.numOf`,
+    // which fails on a non-integer where `bignumber.js` would reject it too.
+    const literal = this.t.literal(node);
+    if (literal !== undefined) {
+      if (!Number.isInteger(literal)) {
+        throw this.t.fail(node, `the \`bignumber.js\` ${what} must be an integer \`number\``);
+      }
+      return `(${literal})`;
+    }
+    return `(${this.bind(`Js.Dbl.numOf ${this.numeric(node, env, lines)}`, lines)}.val)`;
   }
 
   // `new BigNumber(x)` / `BigNumber(x)` — the constructor converts its argument.
@@ -5156,6 +5172,19 @@ export class Scope {
       if (mathbnCtorOf(ts, this.checker, recv)) {
         const op = MATHBN[callee.name.text];
         if (!op) throw this.t.fail(node, `the \`MathBN.${callee.name.text}\` method is not supported yet`);
+        // The wrapper runs for real in the Node comparison, so its source file
+        // must be reached too — an import of an unlisted file is replaced by a
+        // stand-in and `MathBN.mult` would never execute.
+        let symbol = this.checker.getSymbolAtLocation(recv);
+        if (symbol && (symbol.flags & ts.SymbolFlags.Alias)) symbol = this.checker.getAliasedSymbol(symbol);
+        const file = (symbol?.getDeclarations() ?? []).find(ts.isClassDeclaration)?.getSourceFile();
+        if (file) {
+          const path = realpathSync(file.fileName);
+          if (file.isDeclarationFile || !(path === this.t.repository || path.startsWith(this.t.repository + sep))) {
+            throw this.t.fail(node, "the `MathBN` class is outside the translated package");
+          }
+          if (!this.t.fileChecks.has(file)) this.t.fileChecks.set(file, null);
+        }
         return this.mathbn(op, callee.name.text, node, env, lines);
       }
     }
@@ -5184,12 +5213,17 @@ export class Scope {
         return this.bind(`Js.Dec.pow ${a} ${this.decInt(args[0], env, lines, "exponent")}`, lines);
       }
       case "dp":
-        if (!args.length) return this.bind(`(Result.ok ${a})`, lines);
+        // `x.decimalPlaces()` with no argument is a *getter*: it returns the
+        // number of decimal places, not a rounded `BigNumber`.
+        if (!args.length) throw this.t.fail(node, `the \`BigNumber.${member}\` no-argument getter is not supported yet`);
         return this.bind(`Js.Dec.dp ${a} ${this.decInt(args[0], env, lines, "places")} ${rm(1)}`, lines);
       case "integerValue":
         return this.bind(`Js.Dec.integerValue ${a} ${rm(0)}`, lines);
       case "toFixed":
-        return this.bind(`Js.Dec.toFixed ${a} ${args.length ? this.decInt(args[0], env, lines, "places") : "(0)"} ${rm(1)}`, lines);
+        // `x.toFixed()` with no argument keeps every digit — `toString`, not
+        // `toFixed(0)`.
+        if (!args.length) return this.bind(`Js.Dec.toStringDec ${a}`, lines);
+        return this.bind(`Js.Dec.toFixed ${a} ${this.decInt(args[0], env, lines, "places")} ${rm(1)}`, lines);
       case "toNumber": {
         const d = this.bind(`Js.Dec.toNumber ${a}`, lines);
         return this.t.doubles ? d : this.bind(`Js.Dbl.numOf ${d}`, lines);
