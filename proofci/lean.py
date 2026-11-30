@@ -322,8 +322,9 @@ def proofciAudit (thm fn : Name) (models : List Name) : MetaM Unit := do
       let fixed ← calls.allM fun e => do
         (e.getAppArgs.mapIdx fun i a => (i, a)).allM fun (i, a) =>
           pure (worldParam[i]? == some true || (!a.hasFVar && !a.hasLooseBVars))
-      -- A contract about an overload form (`f.last`) counts as mentioning `f`.
-      pure (body.getUsedConstants.any (fun c => c == fn || fn.isPrefixOf c), hyp, body.isConstOf ``True || refl,
+      -- A contract about an overload form (`f.last`) counts as mentioning `f`;
+      -- an auxiliary `f.match_…`/`f._proof_…` does not.
+      pure (body.getUsedConstants.any (fun c => c == fn || c == fn.str "last"), hyp, body.isConstOf ``True || refl,
             proofciPostIgnoresResult body, bad, !calls.isEmpty && fixed)
     (conclusion, hypothesis, trivial, ignores, vacuous, exampleOnly) := r
   | some _ => kind := "other"

@@ -1418,6 +1418,32 @@ def ts_tree_total_drops_the_head(head):
     edit(head / TREE, "return list.value + total(list.next);", "return total(list.next);")
 
 
+# --- remeda: examples/ts-remeda, overloads plus the `purry` dispatch
+TS_REMEDA_EXAMPLE = ROOT / "examples" / "ts-remeda"
+TS_REMEDA_GUARANTEES = ("clamp/bounded", "clamp/last-bounded", "divide/by-self",
+                        "divide/last-by-self", "join/singleton", "join/last-singleton")
+
+
+def ts_remeda_look_alike_purry(head):
+    # A vendored `purry` that dispatches a 1-argument call differently keeps the
+    # file's name but not the remeda release's bytes: the model refuses it.
+    edit(head / "src/internal/purryByArity.ts",
+         "argumentsLength >= 1\n    ? dataFirst(", "argumentsLength > 1\n    ? dataFirst(")
+
+
+def ts_remeda_aux_only_mention(head):
+    # A contract for `divide` that mentions only `src.clamp.Limits` — an
+    # auxiliary constant under another function's namespace — is not about
+    # `divide` and stays refused.
+    for file in ("proofci/Contract.lean", "proofci/Proofs.lean"):
+        text = (head / file).read_text()
+        start = text.index("theorem divide_last_by_self")
+        end = text.index("\n\n", start) + 2
+        (head / file).write_text(
+            text[:start] + "theorem divide_last_by_self (limits : src.clamp.Limits) :"
+            " limits.min = limits.min := by rfl\n" + text[end:])
+
+
 def policy_requires_bridge(head):
     require_bridge(head)
 
@@ -1694,6 +1720,15 @@ SCENARIOS.update({
         **dict.fromkeys(TREE_GUARANTEES, V), "total/one-item": U}, 1),
     "ts-tree-mistranslated-view-seen-by-node": (None, dict.fromkeys(TREE_GUARANTEES, X), 1, {
         "env": RECURSIVE, "functions": {TREE + "::total": "failed"}}),
+    # A vendored `purry` with different dispatch semantics is not the pinned
+    # remeda helper: the dispatch is refused, not proved.
+    "ts-remeda-look-alike-purry": (ts_remeda_look_alike_purry,
+        dict.fromkeys(TS_REMEDA_GUARANTEES, X), 1, {"example": TS_REMEDA_EXAMPLE}),
+    # A contract that mentions only an auxiliary `f.…` name is still refused as
+    # not mentioning the function.
+    "ts-remeda-auxiliary-mention": (ts_remeda_aux_only_mention,
+        {**dict.fromkeys(TS_REMEDA_GUARANTEES, V), "divide/last-by-self": S}, 1,
+        {"example": TS_REMEDA_EXAMPLE}),
     # The bridge proof never finishes for `canViewLink`, so the base can't prove it either;
     # the example accepts that explicitly in its policy (accept_downgrades).
     "ts-async-baseline": (None, dict.fromkeys(ASYNC_GUARANTEES, V), 0, {
@@ -1957,6 +1992,8 @@ TS_REASONS = {
     "ts-dbl-mutant-isnan": "disagrees with Node",
     "ts-dbl-mutant-isint": "disagrees with Node",
     "ts-fractional-fee": "restate the contract on `Js.Dbl`",
+    "ts-remeda-look-alike-purry": "look-alike",
+    "ts-remeda-auxiliary-mention": "does not mention",
     "ts-cast-hides-a-type": "only `number` operands",
     "ts-return-type-not-written": "add a return type of `number`",
     "ts-lists-its-own-assumption": "only `number` operands",
