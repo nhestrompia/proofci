@@ -169,12 +169,20 @@ class RenderTest(unittest.TestCase):
                              statements.render(statement, "m::f"))
 
     def test_val_toNat_projection_is_clamped(self):
-        # `x.val.toNat` on a signed Js.Num converts to Nat: the clamp returns.
+        # `x.val.toNat` on a signed Js.Num converts to Nat: an all-Nat
+        # subtraction clamps, but next to an Int operand it coerces to Int.
         rendered = statements.render(
             "theorem t (a b : Js.Num) : f a b "
-            "⦃ r => r.val = a.val.toNat - b.val ⦄",
+            "⦃ r => r.val = a.val.toNat - b.val.toNat ⦄",
             "m::f")
-        self.assertIn("r = max(0, a.toNat - b) (exact integers)", rendered)
+        self.assertIn("r = max(0, a.toNat - b.toNat) (exact integers)",
+                      rendered)
+        rendered = statements.render(
+            "theorem t (a b : Js.Num) : f a b "
+            "⦃ r => r.val = a.val - b.val.toNat ⦄",
+            "m::f")
+        self.assertIn("r = a - b.toNat (exact integers)", rendered)
+        self.assertNotIn("max(0,", rendered)
 
     def test_quoted_literals_are_opaque(self):
         rendered = statements.render(

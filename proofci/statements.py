@@ -191,7 +191,11 @@ def _ints(text, guards, types):
         return bool({"nat", "int"} & set().union(*(kinds(f) for f in fragments)))
 
     def natural(*fragments):
-        return "nat" in set().union(*(kinds(f) for f in fragments))
+        # Nat semantics need every integer operand to be Nat: in a mixed
+        # `Int - Nat` expression Lean coerces the Nat to Int, so the
+        # subtraction is signed and must not show a zero clamp.
+        ops = set().union(*(kinds(f) for f in fragments))
+        return "nat" in ops and "int" not in ops
 
     for match in re.finditer(rf"({pair})\s*[/÷%]\s*({pair})", text):
         if integer(match.group(1), match.group(2)):
