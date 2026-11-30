@@ -131,7 +131,7 @@ def _claims(report):
                          "call argument is outside this guarantee")
         rests = []
         if g.get("hypotheses"):
-            rests.append("it holds only when " + ", ".join(f"`{h}`" for h in g["hypotheses"]))
+            rests.append("the hypotheses " + ", ".join(f"`{h}`" for h in g["hypotheses"]))
         for m in g.get("assumes") or []:
             rests.append(f"the trusted model of `{m}`")
         for c in g.get("assumed") or []:

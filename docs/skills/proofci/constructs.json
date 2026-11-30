@@ -23,6 +23,14 @@
       "source": "export function f(a: number | null, b: number | null): number { if (a === null) return 0; if (b === null) return 0; return a + b; }"
     },
     {
+      "construct": "a != null && b != null as one condition, and the same narrowing in ternary, || and ! forms",
+      "source": "export function f(a: number | null, b: number | null): number { return a != null && b != null ? a + b : 0; }"
+    },
+    {
+      "construct": "undefined check + narrowed use in one && condition",
+      "source": "export function f(value: number, min?: number): number { return (min !== undefined && value < min) ? min : value; }"
+    },
+    {
       "construct": "?? and || fallbacks",
       "source": "export function f(a: number | null, b: number): number { return (a ?? b) || 7; }"
     },
@@ -74,6 +82,14 @@
       "source": "export function f(a: number): number { if (a < 0) { throw new Error(\"neg\"); } return a; }"
     },
     {
+      "construct": "throw new RangeError with a template or method-call message",
+      "source": "export function f(size: number): number { if (size <= 0) { throw new RangeError(`Invalid size: ${size.toString()}`); } return size; }"
+    },
+    {
+      "construct": "`as` to a literal union or a compatible type (checked like `x!` for nullables)",
+      "source": "export function f(idx: number): number { return (idx !== -1 ? idx : 0) as 0 | 1 | 2 | 3 | 4 | 5 | 6; }"
+    },
+    {
       "construct": "in-place change to a fresh array copy, returned",
       "source": "export function f(xs: number[]): number[] { const ys = [...xs]; ys.push(1); return ys; }"
     },
@@ -104,11 +120,39 @@
       "code": "typeof-expression"
     },
     {
-      "construct": "a != null && b != null as one condition",
-      "workaround": "test each value for null on its own first (`if (a === null) return ...; if (b === null) return ...`)",
-      "source": "export function f(a: number | null, b: number | null): number { return a != null && b != null ? a + b : 0; }",
-      "reason": "null check is not supported",
-      "code": "null-check"
+      "construct": "assignment to an outer variable inside an `every`/`some` callback",
+      "workaround": "return `false` (or `true` for `some`) from the callback and set the variable from the result, or use a `for...of` loop or `forEach`",
+      "source": "export function f(xs: number[]): boolean { let bad = false; xs.every(x => { bad = x < 0; return true; }); return bad; }",
+      "reason": "inside an array callback is not supported",
+      "code": "assignment-in-array-callback"
+    },
+    {
+      "construct": "a call inside a thrown error's arguments",
+      "workaround": "compute the message first (`const m = f(xs)`), then `throw new Error(m)`",
+      "source": "function g(): number { return 1; } export function f(a: number): number { throw new Error(String(g())); }",
+      "reason": "a call inside a thrown error's arguments is not supported",
+      "code": "throw-argument-call"
+    },
+    {
+      "construct": "a write inside a thrown error's arguments",
+      "workaround": "compute the message first (`const m = f(xs)`), then `throw new Error(m)`",
+      "source": "export function f(): number { const xs = [1]; throw new Error(String(xs.push(2))); }",
+      "reason": "a write inside a thrown error's arguments is not supported",
+      "code": "throw-argument-write"
+    },
+    {
+      "construct": "an object coerced inside a thrown error's arguments",
+      "workaround": "compute the message first (`const m = f(xs)`), then `throw new Error(m)`",
+      "source": "export function f(o: { x: number }): number { throw new Error(`bad ${o}`); }",
+      "reason": "a non-primitive value inside a thrown error's arguments is not supported",
+      "code": "throw-argument-coercion"
+    },
+    {
+      "construct": "a user error class whose constructor runs code",
+      "workaround": "throw a built-in error (`new Error(m)`), or give the class a constructor that only calls `super(...)`",
+      "source": "let n = 0; class E extends Error { constructor() { super(\"e\"); n++; } } export function f(a: number): number { throw new E(); }",
+      "reason": "a subclass whose constructor is just `super(...)`",
+      "code": "throw-error-class"
     },
     {
       "construct": "`any` in a signature",

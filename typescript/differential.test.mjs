@@ -29,6 +29,7 @@ test("generator emits empty arrays sometimes", () => {
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { callersOf, compile, differential } from "./differential.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "differential-"));
@@ -1157,6 +1158,28 @@ test("equivalence: an effect call the pull request dropped still shows in the tr
   const result = await equivalence({ root: head, base, out: join(head, "eq"),
     signatures, files: ["a.ts"], imports: {}, cases: 10, effects: [] });
   assert.equal(result.equivalence["a.ts::f"].state, "differ");
+});
+
+test("a method call on a missing index receiver throws, like the model's .panic", async () => {
+  // `""[0]` is `undefined`: `.toUpperCase()` throws a TypeError in Node, which
+  // the translated `Js.unwrapPanic` reports as `.panic` — `Js.agree` counts it.
+  const dir = project({ "a.ts": `export function f(s: string): string { return s[0].toUpperCase(); }` });
+  const reasons = compile(dir, ["a.ts"], {}, join(dir, "out"), [], { "a.ts": ["f"] });
+  assert.deepEqual(reasons, {});
+  const mod = await import(pathToFileURL(join(dir, "out/a.mjs")));
+  assert.equal(mod.f("ok"), "O");
+  assert.throws(() => mod.f(""), TypeError);
+});
+
+test("a ?? fallback on an absent index-signature key returns the fallback", async () => {
+  // `m.missing` types as `number` but is `undefined` at runtime: the emitted
+  // `Js.recGet` Option takes the `none` arm, like Node takes the fallback.
+  const dir = project({ "a.ts": `export function f(m: Record<string, number>): number { return m.missing ?? 0; }` });
+  const reasons = compile(dir, ["a.ts"], {}, join(dir, "out"), [], { "a.ts": ["f"] });
+  assert.deepEqual(reasons, {});
+  const mod = await import(pathToFileURL(join(dir, "out/a.mjs")));
+  assert.equal(mod.f({}), 0);
+  assert.equal(mod.f({ missing: 7 }), 7);
 });
 
 // Pilot regression: remeda — a `.ts` file's generic arrow `<T>(xs) => ...` was

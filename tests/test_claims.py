@@ -107,7 +107,7 @@ class ClaimTests(unittest.TestCase):
         o.bridge = "tested"
         text = summary.markdown(check.Report(outcomes=[o], language="typescript").to_json())
         self.assertIn("`t/g` — **verified**: The fee never exceeds the cap", text)
-        self.assertIn("it holds only when `h : amount.val * rate.val ≤ 9007199254740991`", text)
+        self.assertIn("relies on the hypotheses `h : amount.val * rate.val ≤ 9007199254740991`", text)
         self.assertIn("the trusted model of `core::num::checked_add`", text)
         self.assertIn("tested against Node but not proved", text)
 

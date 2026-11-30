@@ -8,6 +8,10 @@ in a repository, paste the block below into that repository's `AGENTS.md`:
 ```md
 ## ProofCI
 
+- `proofci init --repo . [--targets file::fn,...] [--limit N] --json` scaffolds the adoption:
+  `proofci.yaml`, `proofci/Contract.lean` (one placeholder guarantee per target, which fails
+  until a real statement replaces it), `proofci/Proofs.lean` and the CI workflow. It never
+  overwrites files. TypeScript only.
 - `proofci scan --repo . --json` lists which exported functions translate; each refusal
   carries a `hint` — the smallest rewrite the translator accepts.
 - `proofci dev --repo . --json` iterates on proofs: Lean errors with file/line.
@@ -44,8 +48,9 @@ needs Python ≥ 3.11 and PyYAML); without installing, run
 `PYTHONPATH=/path/to/proofci python3 -P -m proofci` from the checkout instead.
 
 ```sh
+proofci init --repo <dir> [--package <subdir>] [--targets f.ts::fn,...] [--limit N] [--vendor <dir>] [--work-dir <dir>] [--json]
 proofci scan --repo <dir> [--package <subdir>] [--vendor <dir>] [--work-dir <dir>] [--json]
-proofci local --repo <dir> [--base <ref>] [--policy base|head] [--image <tag>] [--scan] [--fetch]
+proofci local --repo <dir> [--base <ref>] [--policy base|head] [--image <tag>] [--scan [--package <subdir>]] [--json] [--fetch]
 proofci dev  --repo <dir> --json
 proofci gaps [<gaps.jsonl> ...]
 ```
@@ -54,6 +59,38 @@ proofci gaps [<gaps.jsonl> ...]
 repository — one JSON object per refusal/workaround/stuck proof, see the skill)
 into a table ranked by time lost, so the constructs to design around (or fix
 next) are visible across repositories.
+
+## `proofci init` — onboarding a TypeScript repository
+
+`init` runs the same analysis as `scan` (it is `scan`, not a copy of it) and
+scaffolds the adoption in one step. With `--targets file::fn,...` it targets
+exactly those functions — each must be exported and translate, or the run
+fails with the scan's refusal and its `hint`. Without `--targets` it picks the
+top `--limit` (default 3) candidates: translated functions that other code in
+the repository calls, ranked so pure decision/arithmetic helpers (annotated
+`boolean`/`number`/`bigint` returns) come first; dead code is never a default
+target.
+
+It writes four files and refuses to run when any of them already exists (exit
+2, nothing written):
+
+- `proofci.yaml` — the manifest: `language: typescript`, the package, one
+  `spec` guarantee per target named `<fn>_spec`.
+- `proofci/Contract.lean` — imports the translated module, then one placeholder
+  per target: a `/-- TODO ... -/` doc comment and `theorem <name> : False :=
+  by sorry`. `False` mentions no function and cannot be proved, so the check
+  reports the guarantee `contract-stale` until an agent writes a real
+  statement — a scaffolded guarantee can never pass trivially.
+- `proofci/Proofs.lean` — the module import only; the proofs go here.
+- `.github/workflows/proofci.yml` — the `pull_request_target` workflow from
+  [getting started](getting-started.md#6-add-the-workflow-and-make-it-required).
+
+`init` is TypeScript-only: a Cargo package (or a Rust `proofci.yaml`) is
+refused with a pointer to the Rust walkthrough. A repository with no
+`package.json` is refused too.
+
+`--json` prints the document to stdout (`module`, `targets`, `files`, `next`);
+the human summary goes to stderr. Errors exit 2.
 
 ## `proofci scan` — the fast pass
 
@@ -84,7 +121,10 @@ functions that don't use it.
 
 A file the translator crashes on (e.g. a TypeScript debug failure) is reported
 the same way with code `translator-crash`, and the rest of the package still
-scans.
+scans. If Node itself dies mid-scan (crash, OOM, timeout), the result is the
+last checkpoint: functions of files it never reached carry `"translated": false,
+"skipped": true`, `summary.skipped` counts them, and `files_skipped` lists those
+files.
 
 `code` is a stable, machine-readable name for the refusal, defined in
 `typescript/hints.mjs` (`type-<name>` for an unsupported built-in or well-known

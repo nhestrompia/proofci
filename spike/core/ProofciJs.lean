@@ -99,6 +99,14 @@ def unwrap {α} (x : Option α) : Result α :=
   | some v => ok v
   | none => fail .undef
 
+/-- A method call on a `null`/`undefined` receiver throws a TypeError in
+    JavaScript — `.panic`, not `.undef`: `x!` and `as` keep going in JS, a
+    method call doesn't. `Js.agree` counts `.panic` against a Node throw. -/
+def unwrapPanic {α} (x : Option α) : Result α :=
+  match x with
+  | some v => ok v
+  | none => fail .panic
+
 /-- `xs.filter((x): x is T => ...)`: the type says every kept value is present. -/
 def unwrapAll {α} : List (Option α) → Result (List α)
   | [] => ok []
@@ -181,6 +189,9 @@ theorem mk_spec (v : Int) (h1 : -9007199254740991 ≤ v) (h2 : v ≤ 90071992547
 
 @[step] theorem unwrap_spec {α} (v : α) : unwrap (some v) ⦃ r => r = v ⦄ := by
   simp [unwrap, WP.spec_ok]
+
+@[step] theorem unwrapPanic_spec {α} (v : α) : unwrapPanic (some v) ⦃ r => r = v ⦄ := by
+  simp [unwrapPanic, WP.spec_ok]
 
 /-- `a / b` on `bigint`: truncates, and throws on zero. -/
 def bdiv (a b : Int) : Result Int := if b = 0 then fail .panic else ok (Int.tdiv a b)

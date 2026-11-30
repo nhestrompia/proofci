@@ -102,6 +102,35 @@ test("a null test on the wrong nullish value is rejected, not treated as null", 
   rejects("export function f(a: number | undefined) { if (a === null) return 0; return 1; }", /always false|TypeScript error/);
 });
 
+test("a null check narrows inside `&&`, `||` and ternary conditions", () => {
+  emits("export function f(value: number, min?: number) { return (min !== undefined && value < min) ? min : value; }", "match min with", "| some min_1 =>");
+  emits("export function f(a: number | null, b: number | null): number { return a != null && b != null ? a + b : 0; }", "| some a_1 =>", "| some b_1 =>");
+  emits("export function f(value: number, min?: number) { if (!(min === undefined || value >= min)) { return min; } return value; }", "match min with");
+  emits("export function f(value: number, min?: number) { const c = (min === undefined || value >= min) ? value : min; return c; }", "match min with");
+});
+
+test("`as` and `satisfies` are accepted where the value converts, refused otherwise", () => {
+  emits("export function f(idx: number) { return (idx !== -1 ? idx : 0) as 0 | 1 | 2 | 3 | 4 | 5 | 6; }", "def a.f");
+  emits("export function f(x?: number) { return (x as number) + 1; }", "Js.unwrap");
+  emits("export function f(a: number) { return a satisfies number; }", "def a.f");
+  emits("export function f() { return ([1, 2] satisfies number[]).length; }", "def a.f");
+  emits("export function f() { const m = new Map() as Map<string, number>; return m.size; }", "def a.f");
+  rejects("export function f(o: { x: number }) { return (o as { x: number, y: number }).y; }", /used as/);
+  rejects("export function f() { const o = { x: 1 } as { x: number, y: number }; return o.y; }", /assertion on a literal/);
+  // `{size: number}` is assignable but is no collection shape the model knows.
+  rejects("export function f() { const s = new Set([1]) as { size: number }; return s.size; }", /assertion on a literal/);
+  rejects("export function f(x?: number) { return (x as number | null) ?? 0; }", /trade `null` for `undefined`/);
+  rejects("export function f(x: number | null | undefined) { return (x as number | undefined) ?? 0; }", /trade `null` for `undefined`/);
+  emits("export function f(x?: number) { return (x as number | undefined) ?? 0; }", "def a.f");
+  emits("export function f(x?: number) { return (x satisfies number | null | undefined) ?? 0; }", "def a.f");
+});
+
+test("assignment to an outer variable inside `every`/`some` is refused", () => {
+  rejects("export function f(xs: number[]) { let bad = false; xs.every(x => { bad = x < 0; return true; }); return bad; }", /inside an array callback/);
+  rejects("export function f(xs: number[]) { let bad = false; xs.some(x => { bad = true; return false; }); return bad; }", /inside an array callback/);
+  rejects("export function f(xs: number[]) { let bad = false; const g = () => { bad = true; }; xs.every(g); return bad; }", /nested function/);
+});
+
 test("types the model can't represent exactly are rejected", () => {
   const cases = [
     ["export function f(a: symbol) { return 1; }", /type `symbol`/],
@@ -250,7 +279,58 @@ test("catch runs for throws, and can't see what it can't model", () => {
 
 test("only what can be modelled can be thrown", () => {
   rejects("export function f(a: number) { throw a; }", /throw new/);
-  rejects("function g() { return 1; } export function f(a: number) { throw new Error(String(g())); }", /throw new/);
+  rejects("export function f(a: number) { throw \"bad\"; }", /throw new/);
+  emits("export function f(size: number) { if (size <= 0) { throw new RangeError(`Invalid size: ${size.toString()}`); } return size; }", "panic");
+  emits("export function f(a: number) { throw new Error(`${String(a)} ${Math.abs(a)}`); }", "panic");
+  rejects("export function f() { const xs = [1]; throw new Error(String(xs.push(2))); }", /write inside a thrown/);
+  rejects("export function f(a: number) { let b = 0; throw new Error(`${b = 1}`); }", /write inside a thrown/);
+  // A call the model doesn't see — a project function, an outside one, a
+  // lookalike method — can run an effect or never return, so it stays refused.
+  rejects("function g() { return 1; } export function f(a: number) { throw new Error(String(g())); }", /call inside a thrown/);
+  rejects("interface L { format(x: number): string } declare const logger: L; export function f(a: number) { throw new Error(logger.format(a)); }", /call inside a thrown/);
+  emits("export function f(a: number) { throw new Error(a.toExponential().padStart(2)); }", "panic");
+  rejects("export function f(a: number) { throw new Error(`${Date.now()}`); }", /call inside a thrown/);
+  // `String`/`JSON.stringify` on an object run `toString`/`toJSON` — user code.
+  rejects("export function f(o: { x: number }) { throw new Error(String(o)); }", /call inside a thrown/);
+  rejects("export function f(o: { x: number }) { throw new Error(JSON.stringify(o)); }", /call inside a thrown/);
+  emits("export function f(a: number, n?: number) { throw new Error(`${String(n)} ${a}`); }", "panic");
+  emits("export function f(size: 0 | 1 | 2) { throw new RangeError(`Invalid size: ${size.toString()}`); }", "panic");
+  // An object in a coercion position runs `toString`/`valueOf` — user code.
+  rejects("export function f(o: { x: number }) { throw new Error(`bad ${o}`); }", /non-primitive value inside a thrown/);
+  rejects('export function f(o: { x: number }) { throw new Error("bad " + o); }', /non-primitive value inside a thrown/);
+  // Object arguments the constructor only stores, and null checks on objects, aren't coercions.
+  emits('export function f(a: number) { throw new Error("bad", { cause: a }); }', "panic");
+  emits('export function f(a: number) { throw new AggregateError([new Error("x")], "bad"); }', "panic");
+  emits('export function f(o: { x: number }) { throw new Error(`bad ${o == null}`); }', "panic");
+  // A variable argument can run a getter or an iterator when the constructor reads it.
+  rejects('declare const opts: { cause: number }; export function f(a: number) { throw new Error("bad", opts); }', /non-primitive value inside a thrown/);
+  // A user error class's constructor can write to module state or call effects.
+  emits("class E extends Error {} export function f(a: number) { throw new E(); }", "panic");
+  emits('class E extends Error { code = 1; constructor(a: number) { super("e"); } } export function f(a: number) { throw new E(a); }', "panic");
+  rejects('class E extends Error { constructor(o: { x: number }) { super("e"); } } export function f(o: { x: number }) { throw new E(o); }', /non-primitive value inside a thrown/);
+  rejects('let n = 0; class E extends Error { constructor() { super("e"); n++; } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  rejects('declare function g(): void; class E extends Error { constructor() { super("e"); g(); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  rejects('class E extends Error { constructor() { const m = "e"; super(m); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  rejects('class E extends Error { constructor(a = Date.now()) { super("e"); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  rejects('class E extends Error { constructor() { super(new E() ? "a" : "b"); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  emits("export function f(a: number) { throw new Error(String(Symbol(\"id\"))); }", "panic");
+  // The `extends` chain runs too: a parent's constructor and initialisers are checked.
+  emits('class E extends Error {} class F extends E { constructor(m: string) { super(m); } } export function f(a: number) { throw new F("x"); }', "panic");
+  rejects('let n = 0; class Base { constructor() { n++; } } class E extends Base { constructor(m: string) { super(m); } } export function f(a: number) { throw new E("x"); }', /subclass whose constructor/);
+  // A `*Error` name only counts as built-in when it is the lib declaration.
+  rejects('declare function g(): void; class RangeError { constructor() { g(); } } export function f(a: number) { throw new RangeError(); }', /subclass whose constructor/);
+  rejects('declare function g(): void; class Error { constructor() { g(); } } export function f(a: number) { throw new Error(); }', /subclass whose constructor/);
+  // `AggregateError` iterates its first argument: a list or an array, not a user iterable.
+  emits('declare const es: Error[]; export function f(a: number) { throw new AggregateError(es, "bad"); }', "panic");
+  emits('declare const es: Error[]; export function f(a: number) { throw new AggregateError([...[new Error("x")]], "bad"); }', "panic");
+  rejects('declare const es: Error[]; export function f(a: number) { throw new AggregateError([...es, new Error("x")], "bad"); }', /non-primitive value inside a thrown/);
+  emits('interface I { tag: string } class E extends Error implements I { tag = "e"; constructor(m: string) { super(m); } } export function f(a: number) { throw new E("x"); }', "panic");
+  emits('class E extends globalThis.Error {} export function f(a: number) { throw new E(); }', "panic");
+  emits('export function f(a: number) { throw new Error("bad", { cause: a } satisfies { cause: number }); }', "panic");
+  rejects('let n = 0; export function f(a: number) { throw new Error("bad", { get cause() { return n; } }); }', /non-primitive value inside a thrown/);
+  rejects('declare const it: Iterable<Error>; export function f(a: number) { throw new AggregateError([...it], "bad"); }', /non-primitive value inside a thrown/);
+  rejects('declare const it: Iterable<number>; export function f(a: number) { throw new AggregateError(it, "bad"); }', /non-primitive value inside a thrown/);
+  rejects('declare class Foo { constructor(o: { x: number }); } export function f(o: { x: number }) { throw new Error(String(new Foo(o))); }', /call inside a thrown/);
 });
 
 test("writes that could reach shared state are rejected", () => {
@@ -472,7 +552,8 @@ test("equality on optional values", () => {
   rejects("export function f(a: string | null, b?: string) { return a === b; }", /only supported/);
   rejects("export function f(a: string | null | undefined, b: string | null | undefined) { return a === b; }", /only supported/);
   emits(`type M = "a" | "b"; export function f(a: M, b: M) { return a === b; }`, "a = b");
-  rejects("export function f(a: 'x' | 'y', b: number) { return (a as string) === String(b); }", /assertion|supported/);
+  emits("export function f(a: 'x' | 'y', b: number) { return (a as string) === String(b); }", "a = (Js.numStr b)");
+  rejects("export function f(a: string | null, b: number) { return (a as number | null) === b; }", /used as|supported/);
 });
 
 test("switch handles grouped cases, default and a final break", () => {
@@ -1528,6 +1609,20 @@ test("library models: Number(), Array.isArray, padStart and padEnd", () => {
   emits("export function f(a: string) { return a.padStart(2, \"0\"); }", "Js.padStart a", "js!\"0\"");
   emits("export function f(a: string, n: number) { return a.padEnd(n); }", "Js.padEnd a n (js!\" \")");
   emits("export function f(a?: string) { return a?.trim().padStart(3, \"*\"); }", "Js.padStart");
+  // A redundant `?.` on a receiver TypeScript knows is non-nullable still dispatches.
+  emits("export function f(a: string): string { return a?.trim(); }", "Js.trim");
+  // `??` on a left that can't be missing emits it plainly — no `some`/`none` match.
+  emits("export function f(t: string, fb: string) { return t?.trim() ?? fb; }", "Js.trim t");
+  // An index read types as `string` but still emits `Js.at_`, an Option: `??` keeps the match.
+  emits("export function f(xs: string[], fb: string) { return xs[0] ?? fb; }", "match (Js.at_ xs", "| some value");
+  // `m.missing` on an index signature types as `number` but emits `Js.recGet`,
+  // an Option — the key may be absent at runtime: `??` keeps the match.
+  emits("export function f(m: Record<string, number>): number { return m.missing ?? 0; }", "Js.recGet m", "match");
+  // `v?.at(0)` is `undefined` both on a missing `v` and out of bounds: the
+  // `Js.strAt` Option is the result itself, not wrapped in another `some`.
+  emits("export function f(v?: string): boolean { return v!?.at(0) === undefined; }", "Js.strAt", "| none => Result.ok none");
+  // `x!?.trim()`: the `!` doesn't lift the `?.` — a missing value still skips.
+  emits("export function f(v?: string) { return v!?.trim(); }", "match v", "Js.trim");
   rejects("export function f(a?: string) { return Number(a); }", /isn't to a function/);
   rejects("export function f(a: { x: number }) { return Array.isArray(a); }", /typed as arrays/);
   rejects("export function f(a: string) { return a.padStart(2, \"0\", 1 as never); }", /arguments/);
@@ -1637,4 +1732,42 @@ export function f(a: bigint): bigint { return a + SINCE; }
   const emitted = readFileSync(join(out, "js/src/a.mjs"), "utf8");
   assert.match(emitted, /from "\.\.\/__stand_in_\d+\.mjs"/);
   assert.ok(!emitted.includes("differential/differential"), emitted);
+});
+
+test("a string method dispatches on a string-literal union receiver via `toJsStr`", () => {
+  // cal.com: `key.split("_")` where `key: IntervalLimitKey` is
+  // `keyof IntervalLimit`; an explicit `type K = "a" | "b"` is a Lean enum,
+  // converted to text by its generated `toJsStr`.
+  emits("interface IntervalLimit { DAY: number; WEEK: number }\n"
+    + "type IntervalLimitKey = keyof IntervalLimit;\n"
+    + "export function f(key: IntervalLimitKey) { return key.split(\"_\"); }",
+    "Js.split");
+  emits("type K = \"a\" | \"b\";\nexport function f(k: K) { return k.split(\"_\"); }",
+    ".toJsStr k", "Js.split");
+});
+
+test("a method on an index read throws like JS on a missing value", () => {
+  // cal.com: `locationName[0].toUpperCase()` — `noUncheckedIndexedAccess` types
+  // the read `string | undefined`, and a method call on a missing receiver is a
+  // TypeError in JS: `Js.unwrapPanic` (`.panic`), not `Js.unwrap` (`.undef`,
+  // kept for `!`/`as`, where JS carries on).
+  emits("export function f(locationName: string[]) { return locationName[0].toUpperCase(); }",
+    "Js.unwrapPanic", "Js.toUpper");
+  // `""[0]` is `undefined` in JS: `.toUpperCase()` throws — `.panic`, agreed.
+  emits("export function f(s: string) { return s[0].toUpperCase(); }",
+    "Js.unwrapPanic", "Js.toUpper");
+  emits("export function f(xs: string[][]) { return xs[0].includes(\"a\"); }",
+    "Js.unwrapPanic", "Js.includes");
+});
+
+test("a string-literal union value converts to `Js.Str` for `includes` and `Set.has`", () => {
+  emits("type K = \"a\" | \"b\";\nexport function f(k: K) { return [\"a\", \"b\"].includes(k); }",
+    "Js.includes", ".toJsStr k");
+  emits("type K = \"a\" | \"b\";\nexport function f(k: K) { return new Set([\"a\", \"b\"]).has(k); }",
+    "Js.setHas", ".toJsStr k");
+});
+
+test("a method on any other union receiver is refused plainly", () => {
+  rejects("interface P { a: number }\nexport function f(xs: P[]) { return xs[0].toString(); }",
+    /a method call on a `P \| undefined` receiver is only supported/);
 });

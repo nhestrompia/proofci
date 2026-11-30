@@ -17,8 +17,10 @@ is covered by a sync test — trust it over memory.
 ## Read first
 
 - `reference/commands.md` — the exact commands that work today (no installable
-  CLI; `local`/`scan`/`dev` and what a first-adoption run means) and the loop:
-  pick → declare → translate → state → prove → check.
+  CLI; `init`/`local`/`scan`/`dev` and what a first-adoption run means) and the loop:
+  scaffold → pick → declare → translate → state → prove → check. `proofci init`
+  writes the manifest, a placeholder contract that fails until filled in, and
+  the workflow in a repo that has none yet — start there.
 - `reference/typescript-subset.md` — what the translator accepts, every common
   refusal, and the smallest rewrite that works.
 - `reference/contracts.md` — guarantee statement shapes the contract checker

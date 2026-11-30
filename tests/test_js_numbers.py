@@ -9,6 +9,7 @@ Run inside the toolchain image:
 
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -218,3 +219,31 @@ class Numbers(unittest.TestCase):
                 self.assertEqual(differ[:5], [])
                 self.assertIn("compared with Node", notes[-1])
                 print(notes[-1])
+
+    def test_asserted_undefined_leaves_the_model(self):
+        # `(a as number)` on `a: number | undefined` emits `Js.unwrap`: an
+        # `undefined` input must count as leaving the model — "failed" in the
+        # comparison — never as agreement or a difference.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            package = work / "package"
+            (package / "src").mkdir(parents=True)
+            (package / "package.json").write_text(json.dumps({"name": "casts"}))
+            (package / "src/ops.ts").write_text(
+                "export function asserted(a: number | undefined): number { return (a as number) + 1; }")
+            (work / "lean-src").mkdir()
+            extraction = typescript.extract(package.parent, "package", work, ["src/ops.ts::asserted"])
+            self.assertEqual(extraction.failures, {})
+            (work / "lean-src/Contract.lean").write_text(f"import {extraction.module}\n")
+            ws = lean.assemble(work / "lean", extraction.lean_file, extraction.module,
+                               work / "lean-src", work / "lean-src")
+            self.assertIsNone(lean.build_translation(ws))
+            batch = work / "batch"
+            batch.mkdir()
+            differ, notes, infra = typescript.differential(package.parent, "package", batch, ws,
+                                                           extraction, cases=40, timeout=300)
+            self.assertIsNone(infra)
+            self.assertEqual(differ, [])
+            left = re.search(r"(\d+) inputs left", notes[-1])
+            self.assertIsNotNone(left, notes)
+            self.assertGreater(int(left.group(1)), 0, notes[-1])
