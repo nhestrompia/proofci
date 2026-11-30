@@ -377,7 +377,7 @@ const MATHBN_BODIES = {
 // source — the `BigNumberInput` coercion is wider than the grammar.
 export function mathbnSemantics(ts, classDecl, name) {
   const method = classDecl.members.find(m => ts.isMethodDeclaration(m) && ts.isIdentifier(m.name)
-    && m.name.text === name && (m.modifiers ?? []).some(x => x.kind === ts.SyntaxKind.StaticKeyword));
+    && m.name.text === name && m.body && (m.modifiers ?? []).some(x => x.kind === ts.SyntaxKind.StaticKeyword));
   if (!method?.body) return false;
   if (name === "convert") {
     const normalized = method.body.getText().replace(/^[{]|[}]$/g, "")
