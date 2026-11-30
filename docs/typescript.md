@@ -2,8 +2,8 @@
 
 ## Status: experimental
 
-TypeScript support is experimental and isn't in a release yet. Use it to try the idea
-on a function you care about, not to rely on it.
+TypeScript support ships in `v0.2.0` and is still experimental: the translator covers
+a fail-closed subset, so start with the few functions where a bug costs the most.
 
 **What works.** The pull request flow: a manifest names the functions, a pull request
 that breaks a proved one is blocked, and one that weakens the policy waits for a
