@@ -1178,14 +1178,22 @@ function referencing(source, matches) {
     const shadowed = id => {
       for (let p = id.parent; p && !ts.isSourceFile(p); p = p.parent) {
         if (ts.isFunctionLike(p)) {
-          if (p.parameters?.some(q => bindsName(q.name, id.text))) return true;
+          // A named function/class expression binds its own name inside itself — a
+          // recursive `helper(n-1)` names it, not the module-level `helper`.
+          if ((ts.isFunctionExpression(p) || ts.isClassExpression(p)) && p.name?.text === id.text)
+            return true;
+          // Parameters bind in the defaults and the body, but never in a computed
+          // member name, which is evaluated before they exist.
+          if ((!p.name || id.pos > p.name.end)
+              && p.parameters?.some(q => bindsName(q.name, id.text))) return true;
           // `var` is the one declaration whose scope is the whole body;
           // `let`/`const` and declarations are caught at their own block below.
           if (p.body && id.pos > p.body.pos) {
             let local = false;
             const w = n => {
               if (local) return;
-              if (n !== p.body && ts.isFunctionLike(n)) return;
+              // A class static block is its own scope: its `var`s stay inside.
+              if (n !== p.body && (ts.isFunctionLike(n) || ts.isClassStaticBlockDeclaration(n))) return;
               if (ts.isVariableDeclaration(n) && ts.isVariableDeclarationList(n.parent)
                   && !(n.parent.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) && bindsName(n.name, id.text))
                 local = true;
@@ -1195,12 +1203,12 @@ function referencing(source, matches) {
             if (local) return true;
           }
         } else if (ts.isBlock(p)) {
-          for (const s of p.statements) {
-            if (s.pos > id.pos) break;
+          // A `let`/`const`/declaration binds its whole block — a closure that runs
+          // after the declaration resolves to it even though the text comes first.
+          for (const s of p.statements)
             if ((ts.isVariableStatement(s) && s.declarationList.declarations.some(d => bindsName(d.name, id.text)))
                 || ((ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) && s.name?.text === id.text))
               return true;
-          }
         } else if (p.kind === ts.SyntaxKind.CaseBlock) {
           // Every clause of a switch shares the case block's one lexical scope.
           for (const clause of p.clauses)
@@ -1300,7 +1308,7 @@ function localNames(source, abs, target, name, resolve) {
 // The files in the repository that call `file::name` — same-file users, direct and
 // aliased imports, namespace calls and barrels. `inside` marks callers in the
 // target's own package; a caller outside it can be named but not isolated.
-function callersOf(packageRoot, repository, file, name, resolve) {
+export function callersOf(packageRoot, repository, file, name, resolve) {
   const realRoot = realpathSync(packageRoot), realRepo = realpathSync(repository);
   const target = realpathSync(join(realRoot, file));
   const found = [];

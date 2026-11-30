@@ -29,7 +29,7 @@ test("generator emits empty arrays sometimes", () => {
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compile, differential } from "./differential.mjs";
+import { callersOf, compile, differential } from "./differential.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "differential-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -1042,6 +1042,68 @@ test("equivalence: a sibling-block local does not shadow an outer use", async ()
   const result = await equivalence({ root: head, base, out: join(head, "eq"),
     signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
   assert.equal(result.equivalence["usage.ts::f"].state, "same");
+});
+
+test("callersOf: a computed member name is outside the method's parameter scope", () => {
+  const dir = project({
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+    "usage.ts": `import * as ns from "./core";\n`
+      + "export class C {\n  [ns.helper](ns: number): number { return ns; }\n}\n",
+  });
+  const found = callersOf(dir, dir, "core.ts", "helper", (spec, from) =>
+    spec.startsWith(".") ? realpathSync(join(from, "..", spec + ".ts")) : undefined);
+  assert.deepEqual(found.map(c => `${c.file}::${c.name}`), ["usage.ts::C#[ns.helper]"]);
+});
+
+test("equivalence: a var inside a class static block stays inside it", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export function f(x: number): number { class Inner { static { var helper = 0; void helper; } } return helper(x); }\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export function f(x: number): number { class Inner { static { var helper = 0; void helper; } } return helper(x); }\n",
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["usage.ts::f"].state, "same");
+});
+
+test("equivalence: a later block binding shadows a closure's earlier reference", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export function f(x: number): number { const g = () => helper(x); let helper = (n: number) => n; return g(); }\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export function f(x: number): number { const g = () => helper(x); let helper = (n: number) => n; return g(); }\n",
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.ok(!("usage.ts::f" in result.equivalence), JSON.stringify(result.equivalence));
+});
+
+test("equivalence: a named function expression's recursion is not a caller", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export const g = function helper(n: number): number { return n ? helper(n - 1) : 0; };\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export const g = function helper(n: number): number { return n ? helper(n - 1) : 0; };\n",
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.ok(!("usage.ts::g" in result.equivalence), JSON.stringify(result.equivalence));
 });
 
 test("equivalence: an export alias does not mask a private target", async () => {
