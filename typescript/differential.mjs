@@ -861,8 +861,16 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       if (target && reached.has(target)) {
         replacement = posix.relative(dirname(module_(file)), module_(target));
       } else if (effectSpec) {
-        replacement = pathToFileURL(createRequire(join(realRoot, "package.json")).resolve(specifier.text)).href;
-      } else {
+        try {
+          replacement = pathToFileURL(createRequire(join(realRoot, "package.json")).resolve(specifier.text)).href;
+        } catch {
+          // The package isn't installed here (a failed vendored install on the
+          // base): stand in like any other unresolvable import, so package-free
+          // comparisons still run and the effect entry lands on not-compared.
+          replacement = null;
+        }
+      } else { /* fall through to the stand-in below */ }
+      if (!replacement) {
         const stub = `__stand_in_${stubs += 1}.mjs`;
         writeFileSync(join(out, stub), STAND_IN + importedNames(statement).map(n => byName.has(n)
           ? asksWorld(n, byName.get(n))
@@ -2167,6 +2175,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         // A caller can return a promise without `async` on its signature: settle it,
         // or the two handles compare equal whatever they resolve to.
         lastBase = lastHead = undefined;
+        let effectTimedOut = false;
         const outcome = async (fn, set, ns) => {
           try {
             const v = fn(...structuredClone(inputs));
@@ -2180,7 +2189,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
                 ns.Effect.runPromiseExit(v),
                 new Promise(done => setTimeout(() => done(null), 5000)),
               ]);
-              if (exit === null) { set(v); return "uncomparable"; }
+              if (exit === null) { effectTimedOut = true; set(v); return "uncomparable"; }
               // A Success value is what a caller's consumers receive — compare
               // it structurally like any other return so an uncomparable payload
               // (a callback, a class instance) can't print `undefined` twice and
@@ -2202,10 +2211,16 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         };
         baseText = await outcome(baseFn, v => { lastBase = v; }, baseEffectNs);
         headText = await outcome(headFn, v => { lastHead = v; }, effectNs);
+        // An Effect that never settled can't be compared: identical "uncomparable"
+        // texts must not pass a required target as equal.
+        if (effectTimedOut) {
+          if (!count) results[target] = uncompared(`${target}: the returned Effect did not settle`);
+          break;
+        }
       }
       // A broad export whose return can't be compared (a function, a class
       // instance) is listed as not compared rather than trusted on text alone.
-      if (entry.broad && !signature.async && !baseText.startsWith("threw ") && !headText.startsWith("threw ")
+      if (entry.broad && !signature.async && baseText === headText && !baseText.startsWith("threw ")
         && (!comparableValue(lastHead) || !comparableValue(lastBase))) {
         // A difference on an earlier input is real evidence even though later
         // inputs produce returns the run can't compare.
