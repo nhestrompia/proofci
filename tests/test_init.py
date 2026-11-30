@@ -215,6 +215,21 @@ class Init(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("outside the checkout", err)
         self.assertFalse((outside / "workflows" / "proofci.yml").exists())
+        self.assertFalse((outside / "workflows").exists())
+
+    def test_an_existing_staging_sibling_is_refused(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name)
+        package(repo, {"src/a.ts": "export function f(): number {\n  return 1;\n}\n"})
+        sibling = repo / "proofci.yaml.proofci-tmp"
+        sibling.write_text("keep me\n")
+        outcome = probe_outcome(("src/a.ts::f", True))
+        with mock.patch("proofci.init.typescript.probe", return_value=outcome):
+            status, out, err = self.run_init(repo, "--targets", "src/a.ts::f")
+        self.assertEqual(status, 2)
+        self.assertIn("already exists", err)
+        self.assertEqual(sibling.read_text(), "keep me\n")
 
     def test_target_ids_stay_within_the_manifest_limit(self):
         taken = set()
