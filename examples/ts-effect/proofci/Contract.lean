@@ -53,3 +53,18 @@ theorem resolveInteractionMode_result (parentMode : src.contracts.ProviderIntera
             | .default => Js.Settled.fulfilled .default
           | .plan => Js.Settled.fulfilled .plan), hist) := by
   sorry
+
+/-- `record` is called exactly once, and only after `seen` answered `false`: when the
+program succeeds with `recorded`, the new events are exactly `seen` then `record`,
+each carrying the jti. A `replay` failure or a world rejection also records nothing new
+beyond the `seen` question. -/
+theorem consumeProofJti_result (jti : Js.Str) :
+    ∀ (o : Proofci.Effects.world.Oracle) (hist : Proofci.Effects.world.Hist),
+      Js.Eff.Spec (src.replayStore.consumeProofJti jti) o hist fun r hist' =>
+      r = Js.Settled.fulfilled (js!"recorded") →
+      hist' = hist ++
+        [⟨Proofci.Effects.Op.replayStoreSeen, ((⟨250299153614944⟩ : Js.Handle), jti),
+            Js.Answer.value (Js.Settled.fulfilled false)⟩,
+         ⟨Proofci.Effects.Op.replayStoreRecord, ((⟨250299153614944⟩ : Js.Handle), jti),
+            Js.Answer.value (Js.Settled.fulfilled ())⟩] := by
+  sorry

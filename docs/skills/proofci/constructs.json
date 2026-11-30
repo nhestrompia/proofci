@@ -1,420 +1,420 @@
 {
- "version": 1,
- "comment": "Machine-readable table behind docs/skills/proofci. Each entry is a complete a.ts compiled by typescript/constructs.test.mjs: `supported` must translate AND emit `def a.f` in the generated Lean, `refused` must fail with a reason containing the entry's `reason` substring and the stable `code` (refusalCode from typescript/hints.mjs — the value a gaps.jsonl `code` copies). `supported` means translates, not proves — entries with `bridge` often end STUCK in the generated faithfulness proof. Keep every construct the skill claims in sync with this file; leave out anything you can't test.",
- "supported": [
-  {
-   "construct": "arithmetic, comparisons, explicit types",
-   "source": "export function f(a: number, b: number): number { return a * 2 + b - 1; }"
-  },
-  {
-   "construct": "if / else if / else and early return",
-   "source": "export function f(a: number): number { if (a < 0) return 0; if (a === 0) return 1; return a; }"
-  },
-  {
-   "construct": "=== / !== null narrowing of T | null",
-   "source": "export function f(a: number | null): number { if (a === null) return 0; return a; }"
-  },
-  {
-   "construct": "undefined check on T | undefined",
-   "source": "export function f(a: number | undefined): number { return a === undefined ? 0 : a; }"
-  },
-  {
-   "construct": "a != null && b != null as separate nested tests",
-   "source": "export function f(a: number | null, b: number | null): number { if (a === null) return 0; if (b === null) return 0; return a + b; }"
-  },
-  {
-   "construct": "a != null && b != null as one condition, and the same narrowing in ternary, || and ! forms",
-   "source": "export function f(a: number | null, b: number | null): number { return a != null && b != null ? a + b : 0; }"
-  },
-  {
-   "construct": "undefined check + narrowed use in one && condition",
-   "source": "export function f(value: number, min?: number): number { return (min !== undefined && value < min) ? min : value; }"
-  },
-  {
-   "construct": "?? and || fallbacks",
-   "source": "export function f(a: number | null, b: number): number { return (a ?? b) || 7; }"
-  },
-  {
-   "construct": "?. on a nullable field chain",
-   "source": "interface A { n: number } export function f(a: A | null): number { return a?.n ?? 0; }",
-   "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
-  },
-  {
-   "construct": "string-literal union parameter and === cases",
-   "source": "type Role = \"admin\" | \"member\" | \"guest\"; export function f(r: Role): number { if (r === \"admin\") return 2; return 1; }"
-  },
-  {
-   "construct": "switch on a kind-tagged union",
-   "source": "type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }; export function f(s: Shape): number { switch (s.kind) { case \"circle\": return s.r; case \"square\": return s.side; } }"
-  },
-  {
-   "construct": "interface with plain fields",
-   "source": "interface P { x: number; y: number } export function f(p: P): number { return p.x + p.y; }",
-   "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
-  },
-  {
-   "construct": "arrays: length, indexing, map, filter, some, every, find, slice, includes, indexOf, join (strings only)",
-   "source": "export function f(xs: number[]): string { const ys = xs.map(x => x + 1).filter(x => x > 2); if (ys.some(x => x === 3) && xs.every(x => x >= 0)) return `${xs.map(x => `${x}`).join(\",\")}:${ys.slice(0, 2).length}:${ys.find(x => x > 4) ?? 0}:${xs.indexOf(1)}`; return \"none\"; }",
-   "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
-  },
-  {
-   "construct": "strings: length, startsWith, includes, slice, trim, split, toUpperCase",
-   "source": "export function f(s: string): number { const t = s.trim().toUpperCase(); if (t.startsWith(\"AB\") && t.includes(\"CD\")) return t.slice(1, 3).length + s.split(\",\").length; return t.length; }"
-  },
-  {
-   "construct": "template literals",
-   "source": "export function f(name: string, n: number): string { return `${name}-${n}`; }"
-  },
-  {
-   "construct": "remainder %, Math.floor/ceil/trunc of a / b, Math.abs/min/max",
-   "source": "export function f(a: number, b: number): number { return (a % 4) + Math.floor(a / b) + Math.ceil(a / 2) + Math.trunc(b / 3) + Math.abs(a) + Math.min(a, b) + Math.max(a, 0); }"
-  },
-  {
-   "construct": "reassignment, +=, ++, let assigned before read",
-   "source": "export function f(a: number): number { let x = a; x += 2; x++; let y: number; if (x > 0) { y = x; } else { y = 0; } return y; }"
-  },
-  {
-   "construct": "for, for...of, while, break, continue",
-   "source": "export function f(xs: number[]): number { let t = 0; for (const x of xs) { if (x < 0) continue; t += x; if (t > 100) break; } let i = 0; while (i < xs.length) { t += 1; i++; } return t; }"
-  },
-  {
-   "construct": "throw new Error inside a function",
-   "source": "export function f(a: number): number { if (a < 0) { throw new Error(\"neg\"); } return a; }"
-  },
-  {
-   "construct": "throw new RangeError with a template or method-call message",
-   "source": "export function f(size: number): number { if (size <= 0) { throw new RangeError(`Invalid size: ${size.toString()}`); } return size; }"
-  },
-  {
-   "construct": "`as` to a literal union or a compatible type (checked like `x!` for nullables)",
-   "source": "export function f(idx: number): number { return (idx !== -1 ? idx : 0) as 0 | 1 | 2 | 3 | 4 | 5 | 6; }"
-  },
-  {
-   "construct": "in-place change to a fresh array copy, returned",
-   "source": "export function f(xs: number[]): number[] { const ys = [...xs]; ys.push(1); return ys; }"
-  },
-  {
-   "construct": "a call to a named module-level function",
-   "source": "function g(x: number): number { return x + 1; } export function f(x: number): number { return g(x) * 2; }"
-  },
-  {
-   "construct": "inline callback calling a named function",
-   "source": "function g(x: number): number { return x + 1; } export function f(xs: number[]): number { return xs.map(x => g(x)).length; }"
-  },
-  {
-   "construct": "Record<string, V>: key read, `k in r`, Object.keys",
-   "source": "export function f(r: Record<string, number>, k: string): number { if (k in r) { const v = r[k]; return v === undefined ? 0 : v; } return Object.keys(r).length; }",
-   "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
-  },
-  {
-   "construct": "self-recursion",
-   "source": "export function f(n: number): number { if (n <= 0) return 0; return 1 + f(n - 1); }"
-  },
-  {
-   "construct": "Effect.gen + yield*",
-   "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> {\n  return Effect.gen(function* () {\n    const y = yield* Effect.succeed(x + 1);\n    return y * 2;\n  });\n}"
-  },
-  {
-   "construct": "Schema.TaggedError + Effect.fail + catchTag",
-   "source": "import { Effect, Schema } from \"effect\";\nclass Missing extends Schema.TaggedError<Missing>()(\"Missing\", { name: Schema.String }) {}\nexport function f(name: string): Effect.Effect<number, Missing> {\n  return Effect.fail(new Missing({ name })).pipe(Effect.catchTag(\"Missing\", e => Effect.succeed(e.name.length)));\n}"
-  },
-  {
-   "construct": "Effect.fn with curried combinators",
-   "source": "import { Effect, Schema } from \"effect\";\nconst g = Effect.fn(\"g\")(function* (x: number) { return x + 1; }, Effect.map(y => y * 2));\nexport function f(x: number): Effect.Effect<number> { return g(x); }"
-  },
-  {
-   "construct": "Effect.all (array + record)",
-   "source": "import { Effect, Schema } from \"effect\";\nexport function f(xs: number[]): Effect.Effect<number> {\n  return Effect.all({ n: Effect.succeed(xs.length), one: Effect.succeed(1) }).pipe(Effect.map(r => r.n + r.one));\n}"
-  },
-  {
-   "construct": "catchTags + orElseSucceed + mapError",
-   "source": "import { Effect, Schema } from \"effect\";\nclass E extends Schema.TaggedError<E>()(\"E\", {}) {}\nexport function f(x: number): Effect.Effect<number, E> {\n  return Effect.fail(new E({})).pipe(Effect.catchTags({ E: e => Effect.succeed(0) }), Effect.orElseSucceed(e => x), Effect.mapError(e => new E({})));\n}"
-  },
-  {
-   "construct": "Effect.try + orDie + tap/andThen/as",
-   "source": "import { Effect, Schema } from \"effect\";\nclass E extends Schema.TaggedError<E>()(\"E\", { m: Schema.String }) {}\nexport function f(x: number): Effect.Effect<number, E> {\n  return Effect.try({ try: () => x + 1, catch: u => new E({ m: \"failed\" }) }).pipe(Effect.tap(y => Effect.succeed(y)), Effect.andThen(Effect.succeed(0)), Effect.as(x));\n}"
-  },
-  {
-   "construct": "a != null && b != null as one condition",
-   "source": "export function f(a: number | null, b: number | null): number { return a != null && b != null ? a + b : 0; }"
-  },
-  {
-   "construct": "a literal-union member that is not a Lean name (`\"NOT IN\"`)",
-   "source": "type Op = \"IN\" | \"NOT IN\"; export function f(o: Op): number { return o === \"IN\" ? 1 : 0; }"
-  },
-  {
-   "construct": "a != null && b != null as one condition",
-   "source": "export function f(a: number | null, b: number | null): number { return a != null && b != null ? a + b : 0; }"
-  },
-  {
-   "construct": "bignumber.js decimals (`new BigNumber`, `plus`/`minus`/`times`/`div`)",
-   "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber, b: number): BigNumber { return a.plus(new BigNumber(b)).times(a.minus(1)); }"
-  },
-  {
-   "construct": "bignumber.js comparisons and `isZero`/`isNegative`",
-   "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber, b: BigNumber): boolean { return a.isZero() || a.gt(b) || b.isNegative(); }"
-  },
-  {
-   "construct": "`decimalPlaces`, `toFixed`/`toNumber` with `BigNumber.ROUND_*` modes",
-   "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): number { return a.decimalPlaces(2, BigNumber.ROUND_HALF_UP).toNumber(); }"
-  },
-  {
-   "construct": "MathBN totals wrappers, where its class source is in the project",
-   "source": "import BigNumber from \"bignumber.js\"\nclass MathBN { static add(...xs: BigNumber[]) { let r = xs[0]; for (let i = 1; i < xs.length; i++) r = r.plus(xs[i]); return r; } static gt(a: BigNumber, b: BigNumber) { return a.gt(b); } }\nexport function f(a: BigNumber, b: BigNumber): boolean { return MathBN.gt(MathBN.add(a, b), a); }"
-  }
- ],
- "refused": [
-  {
-   "construct": "typeof type-guard",
-   "workaround": "drop the typeof test or test for null/undefined directly (`x == null`); the declared type already says it",
-   "source": "export function f(x: string | undefined): number { if (typeof x !== \"string\") return 0; return x.length; }",
-   "reason": "`TypeOfExpression` is not supported",
-   "code": "typeof-expression"
-  },
-  {
-   "construct": "assignment to an outer variable inside an `every`/`some` callback",
-   "workaround": "return `false` (or `true` for `some`) from the callback and set the variable from the result, or use a `for...of` loop or `forEach`",
-   "source": "export function f(xs: number[]): boolean { let bad = false; xs.every(x => { bad = x < 0; return true; }); return bad; }",
-   "reason": "inside an array callback is not supported",
-   "code": "assignment-in-array-callback"
-  },
-  {
-   "construct": "a call inside a thrown error's arguments",
-   "workaround": "compute the message first (`const m = f(xs)`), then `throw new Error(m)`",
-   "source": "function g(): number { return 1; } export function f(a: number): number { throw new Error(String(g())); }",
-   "reason": "a call inside a thrown error's arguments is not supported",
-   "code": "throw-argument-call"
-  },
-  {
-   "construct": "a write inside a thrown error's arguments",
-   "workaround": "compute the message first (`const m = f(xs)`), then `throw new Error(m)`",
-   "source": "export function f(): number { const xs = [1]; throw new Error(String(xs.push(2))); }",
-   "reason": "a write inside a thrown error's arguments is not supported",
-   "code": "throw-argument-write"
-  },
-  {
-   "construct": "an object coerced inside a thrown error's arguments",
-   "workaround": "compute the message first (`const m = f(xs)`), then `throw new Error(m)`",
-   "source": "export function f(o: { x: number }): number { throw new Error(`bad ${o}`); }",
-   "reason": "a non-primitive value inside a thrown error's arguments is not supported",
-   "code": "throw-argument-coercion"
-  },
-  {
-   "construct": "a user error class whose constructor runs code",
-   "workaround": "throw a built-in error (`new Error(m)`), or give the class a constructor that only calls `super(...)`",
-   "source": "let n = 0; class E extends Error { constructor() { super(\"e\"); n++; } } export function f(a: number): number { throw new E(); }",
-   "reason": "a subclass whose constructor is just `super(...)`",
-   "code": "throw-error-class"
-  },
-  {
-   "construct": "`any` in a signature",
-   "workaround": "write the real type",
-   "source": "export function f(a: any): number { return 1; }",
-   "reason": "the type `any` is not supported",
-   "code": "type-any"
-  },
-  {
-   "construct": "`unknown` in a signature",
-   "workaround": "write the real type",
-   "source": "export function f(a: unknown): number { return 1; }",
-   "reason": "the type `unknown` is not supported",
-   "code": "type-unknown"
-  },
-  {
-   "construct": "Date parameter or field",
-   "workaround": "split the function at the boundary: pass a `string`/`number` the pure core needs (e.g. call `.toISOString()` in a thin wrapper)",
-   "source": "export function f(d: Date): number { return d.getTime(); }",
-   "reason": "the type `Date` is not supported",
-   "code": "type-date"
-  },
-  {
-   "construct": "enum type (e.g. a Prisma enum import)",
-   "workaround": "replace the enum with a string-literal union (`type T = \"a\" | \"b\"`) and compare with the strings",
-   "source": "enum Color { Red, Blue } export function f(c: Color): number { return c === Color.Red ? 1 : 0; }",
-   "reason": "module-level `let` or `var`",
-   "code": "module-level-mutable"
-  },
-  {
-   "construct": "missing parameter type (implicit `any`)",
-   "workaround": "write the parameter's type; annotate the return type too — the manifest requires written types on every function a guarantee reaches",
-   "source": "export function f(a): number { return a; }",
-   "reason": "implicitly has an 'any' type",
-   "code": "compile-error"
-  },
-  {
-   "construct": "optional indexing `?.[key]`",
-   "workaround": "guard with `!== undefined` then index plainly (`v !== undefined ? v[key] : ...`)",
-   "source": "export function f(r: Record<string, number> | undefined, k: string): number { return r?.[k] ?? 0; }",
-   "reason": "`[]` is only supported on arrays",
-   "code": "index-non-array"
-  },
-  {
-   "construct": "`in` operator on an interface",
-   "workaround": "read the field and compare with `undefined` (`x.field !== undefined`) when the field is only set when defined",
-   "source": "interface Q { tag?: string } export function f(q: Q): number { return \"tag\" in q ? 1 : 0; }",
-   "reason": "`in` is only supported on records",
-   "code": "in"
-  },
-  {
-   "construct": "in-place mutation of a parameter or a value another name can see",
-   "workaround": "change a copy (`const next = [...xs]` or `{ ...obj }`) and return it",
-   "source": "export function f(xs: number[]): number[] { xs.push(1); return xs; }",
-   "reason": "changed in place",
-   "code": "in-place-mutation"
-  },
-  {
-   "construct": "class or library object parameter",
-   "workaround": "pass the plain fields the function needs in an interface instead of the instance",
-   "source": "class Db { get(): number { return 1; } } export function f(db: Db): number { return db.get(); }",
-   "reason": "is not supported yet",
-   "code": "type-named"
-  },
-  {
-   "construct": "rest parameters",
-   "workaround": "take an array parameter instead",
-   "source": "export function f(...xs: number[]): number { return xs.length; }",
-   "reason": "rest parameters are not supported",
-   "code": "rest-parameters"
-  },
-  {
-   "construct": "tuple type",
-   "workaround": "use an interface with named fields",
-   "source": "export function f(p: [number, number]): number { return p[0]; }",
-   "reason": "is not supported yet",
-   "code": "type-tuple"
-  },
-  {
-   "construct": "interface with a method member",
-   "workaround": "keep only plain fields in the interface",
-   "source": "interface A { x: number; g(): void } export function f(a: A): number { return a.x; }",
-   "reason": "is not a plain field",
-   "code": "not-plain-field"
-  },
-  {
-   "construct": "JSON.parse / JSON.stringify",
-   "workaround": "parse at the boundary and pass typed values in; `JSON` has no model",
-   "source": "export function f(s: string): number { return JSON.parse(s).length; }",
-   "reason": "isn't to a function the translator can see",
-   "code": "unknown-callee"
-  },
-  {
-   "construct": "console.* inside the function",
-   "workaround": "remove the logging from the function a guarantee reaches",
-   "source": "export function f(a: number): number { console.log(a); return a; }",
-   "reason": "isn't to a function the translator can see",
-   "code": "unknown-callee"
-  },
-  {
-   "construct": "Math.pow / Math.round-unsupported members",
-   "workaround": "inline literal arithmetic (e.g. `quota * 8 / 10` for `Math.ceil(quota * 0.8)`)",
-   "source": "export function f(a: number): number { return Math.pow(a, 2); }",
-   "reason": "`Math.pow` is not supported",
-   "code": "math-member"
-  },
-  {
-   "construct": "index into a `Record<string, V>` module constant (const-map lookup)",
-   "workaround": "inline the literal where it is read, or replace the lookup with a `switch` that returns per-case literals",
-   "source": "const M: Record<string, number> = { a: 1, b: 2 }; export function f(k: string): number { return M[k] ?? 0; }",
-   "reason": "only built empty",
-   "code": "record-literal"
-  },
-  {
-   "construct": "`NoInfer<T>` and other inference-marker / schema-derived types (`z.infer` aliases)",
-   "workaround": "write the resolved type out by hand",
-   "source": "export function f<T>(x: T, y: NoInfer<T>): number { return 1; }",
-   "reason": "NoInfer<T>` is not supported",
-   "code": "type-named"
-  },
-  {
-   "construct": "Effect services (R ≠ never)",
-   "workaround": "keep functions to `Effect<A, E, never>` and provide services at the edge — `R` is a later phase",
-   "source": "import { Effect, Schema } from \"effect\";\nexport function f(): Effect.Effect<number, never, { db: number }> { return Effect.succeed(1); }",
-   "reason": "services (`R ≠ never`) are not supported yet",
-   "code": "effect-services"
-  },
-  {
-   "construct": "Effect.run* inside translated code",
-   "workaround": "return the `Effect` and run it at the edge",
-   "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Effect.succeed(Effect.runSync(Effect.succeed(x))); }",
-   "reason": "runs an effect — return the `Effect`",
-   "code": "effect-run"
-  },
-  {
-   "construct": "Stream/Channel",
-   "workaround": "run the stream to a value at the edge and pass the value in",
-   "source": "import { Effect, Stream } from \"effect\";\nexport function f(): Effect.Effect<number> { return Stream.runCollect(Stream.fromIterable([1])).pipe(Effect.map(a => a.length)); }",
-   "reason": "is a stream — `Stream` and `Channel` are not supported yet",
-   "code": "effect-stream"
-  },
-  {
-   "construct": "Effect.retry / Schedule / clock",
-   "workaround": "no `retry`, `delay`, `timeout` — retries and the clock are a later phase",
-   "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Effect.succeed(x).pipe(Effect.retry({ times: 2 })); }",
-   "reason": "runs effects concurrently or on a clock — not supported",
-   "code": "effect-concurrency"
-  },
-  {
-   "construct": "Effect.promise / tryPromise",
-   "workaround": "await the call as an `effects` entry in `async` code instead",
-   "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Effect.promise(() => Promise.resolve(x)); }",
-   "reason": "is an asynchronous effect — only synchronous effects are supported yet",
-   "code": "effect-async"
-  },
-  {
-   "construct": "Ref / FiberRef / mutable state",
-   "workaround": "thread the value through `map`/`flatMap` instead",
-   "source": "import { Effect, Ref } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Ref.make(x).pipe(Effect.flatMap(r => Ref.get(r))); }",
-   "reason": "is concurrent or mutable state — not supported",
-   "code": "effect-state"
-  },
-  {
-   "construct": "`Schema.Literals` of mixed kinds as a `TaggedError` field",
-   "workaround": "list literals of one kind (all strings or all numbers), or use `Schema.String`/`Schema.Number`",
-   "source": "import { Effect, Schema } from \"effect\";\nclass E extends Schema.TaggedError<E>()(\"E\", { code: Schema.Literals([\"a\", 1]) }) {}\nexport function f(x: number): Effect.Effect<number, E> {\n  return Effect.fail(new E({ code: \"a\" }));\n}",
-   "reason": "`Schema.Literals` must hold string or number literals only",
-   "code": "schema-literals"
-  },
-  {
-   "construct": "a union of different `Effect` results or failures in one return type",
-   "workaround": "give each branch the same `Effect<…>` result and failure types, or move the differing cases behind a helper",
-   "source": "import { Effect, Schema } from \"effect\";\nclass E extends Schema.TaggedError<E>()(\"E\", { m: Schema.String }) {}\ndeclare const g: Effect.Effect<string>;\nexport function f(x: number): Effect.Effect<number, E> | Effect.Effect<string> {\n  return x > 0 ? Effect.succeed(x) : g;\n}",
-   "reason": "a union of different `Effect` results or failures is not supported yet",
-   "code": "effect-union"
-  },
-  {
-   "construct": "`Logger`/`Tracer` customisation (`Effect.withLogger`, `Logger.make`, …)",
-   "workaround": "keep the default logger — `Effect.log*`, `withSpan` and `annotate*` are modelled as no-ops",
-   "source": "import { Effect, Logger } from \"effect\"\nexport function f(n: number): Effect.Effect<number> { return Effect.succeed(n).pipe(Effect.withLogger(Logger.defaultLogger)); }",
-   "reason": "`Effect.withLogger` is observability",
-   "code": "effect-observability"
-  },
-  {
-   "construct": "`BigNumber.config` / `BigNumber.clone` — anything that changes global rounding or precision",
-   "workaround": "restructure so the code runs under the defaults (DECIMAL_PLACES 20, ROUND_HALF_UP); the model pins exactly those",
-   "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): BigNumber { BigNumber.config({ DECIMAL_PLACES: 5 }); return a.plus(1); }",
-   "reason": "the `BigNumber.config` call configures `bignumber.js`",
-   "code": "bignumber-config"
-  },
-  {
-   "construct": "`pow` with a non-integer exponent (and `sqrt`)",
-   "workaround": "only whole-number exponents have an exact decimal model; compute roots/fractional powers outside the checked function and pass the result in",
-   "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): BigNumber { return a.pow(0.5); }",
-   "reason": "the `pow` exponent 0.5 is not an integer",
-   "code": "bignumber-pow"
-  },
-  {
-   "construct": "the unmodelled `BigNumber` surface (`toFormat`, `sqrt`, `exponential`, ... )",
-   "workaround": "format or convert in the host and pass the result in as a `BigNumber`, `string` or integer",
-   "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): string { return a.toFormat(2); }",
-   "reason": "the `BigNumber.toFormat` method is not supported yet",
-   "code": "bignumber-method"
-  },
-  {
-   "construct": "`===`/`!==` or `<`/`>` on `BigNumber` values",
-   "workaround": "`===` compares object identity and `<` coerces through `toString`; use `isEqualTo`/`isNotEqualTo`/`lt`/`gt` instead",
-   "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber, b: BigNumber): boolean { return a === b; }",
-   "reason": "compares object identity",
-   "code": "bignumber-method"
-  }
- ]
+  "version": 1,
+  "comment": "Machine-readable table behind docs/skills/proofci. Each entry is a complete a.ts compiled by typescript/constructs.test.mjs: `supported` must translate AND emit `def a.f` in the generated Lean, `refused` must fail with a reason containing the entry's `reason` substring and the stable `code` (refusalCode from typescript/hints.mjs — the value a gaps.jsonl `code` copies). `supported` means translates, not proves — entries with `bridge` often end STUCK in the generated faithfulness proof. Keep every construct the skill claims in sync with this file; leave out anything you can't test.",
+  "supported": [
+    {
+      "construct": "arithmetic, comparisons, explicit types",
+      "source": "export function f(a: number, b: number): number { return a * 2 + b - 1; }"
+    },
+    {
+      "construct": "if / else if / else and early return",
+      "source": "export function f(a: number): number { if (a < 0) return 0; if (a === 0) return 1; return a; }"
+    },
+    {
+      "construct": "=== / !== null narrowing of T | null",
+      "source": "export function f(a: number | null): number { if (a === null) return 0; return a; }"
+    },
+    {
+      "construct": "undefined check on T | undefined",
+      "source": "export function f(a: number | undefined): number { return a === undefined ? 0 : a; }"
+    },
+    {
+      "construct": "a != null && b != null as separate nested tests",
+      "source": "export function f(a: number | null, b: number | null): number { if (a === null) return 0; if (b === null) return 0; return a + b; }"
+    },
+    {
+      "construct": "a != null && b != null as one condition, and the same narrowing in ternary, || and ! forms",
+      "source": "export function f(a: number | null, b: number | null): number { return a != null && b != null ? a + b : 0; }"
+    },
+    {
+      "construct": "undefined check + narrowed use in one && condition",
+      "source": "export function f(value: number, min?: number): number { return (min !== undefined && value < min) ? min : value; }"
+    },
+    {
+      "construct": "?? and || fallbacks",
+      "source": "export function f(a: number | null, b: number): number { return (a ?? b) || 7; }"
+    },
+    {
+      "construct": "?. on a nullable field chain",
+      "source": "interface A { n: number } export function f(a: A | null): number { return a?.n ?? 0; }",
+      "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
+    },
+    {
+      "construct": "string-literal union parameter and === cases",
+      "source": "type Role = \"admin\" | \"member\" | \"guest\"; export function f(r: Role): number { if (r === \"admin\") return 2; return 1; }"
+    },
+    {
+      "construct": "switch on a kind-tagged union",
+      "source": "type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }; export function f(s: Shape): number { switch (s.kind) { case \"circle\": return s.r; case \"square\": return s.side; } }"
+    },
+    {
+      "construct": "interface with plain fields",
+      "source": "interface P { x: number; y: number } export function f(p: P): number { return p.x + p.y; }",
+      "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
+    },
+    {
+      "construct": "arrays: length, indexing, map, filter, some, every, find, slice, includes, indexOf, join (strings only)",
+      "source": "export function f(xs: number[]): string { const ys = xs.map(x => x + 1).filter(x => x > 2); if (ys.some(x => x === 3) && xs.every(x => x >= 0)) return `${xs.map(x => `${x}`).join(\",\")}:${ys.slice(0, 2).length}:${ys.find(x => x > 4) ?? 0}:${xs.indexOf(1)}`; return \"none\"; }",
+      "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
+    },
+    {
+      "construct": "strings: length, startsWith, includes, slice, trim, split, toUpperCase",
+      "source": "export function f(s: string): number { const t = s.trim().toUpperCase(); if (t.startsWith(\"AB\") && t.includes(\"CD\")) return t.slice(1, 3).length + s.split(\",\").length; return t.length; }"
+    },
+    {
+      "construct": "template literals",
+      "source": "export function f(name: string, n: number): string { return `${name}-${n}`; }"
+    },
+    {
+      "construct": "remainder %, Math.floor/ceil/trunc of a / b, Math.abs/min/max",
+      "source": "export function f(a: number, b: number): number { return (a % 4) + Math.floor(a / b) + Math.ceil(a / 2) + Math.trunc(b / 3) + Math.abs(a) + Math.min(a, b) + Math.max(a, 0); }"
+    },
+    {
+      "construct": "reassignment, +=, ++, let assigned before read",
+      "source": "export function f(a: number): number { let x = a; x += 2; x++; let y: number; if (x > 0) { y = x; } else { y = 0; } return y; }"
+    },
+    {
+      "construct": "for, for...of, while, break, continue",
+      "source": "export function f(xs: number[]): number { let t = 0; for (const x of xs) { if (x < 0) continue; t += x; if (t > 100) break; } let i = 0; while (i < xs.length) { t += 1; i++; } return t; }"
+    },
+    {
+      "construct": "throw new Error inside a function",
+      "source": "export function f(a: number): number { if (a < 0) { throw new Error(\"neg\"); } return a; }"
+    },
+    {
+      "construct": "throw new RangeError with a template or method-call message",
+      "source": "export function f(size: number): number { if (size <= 0) { throw new RangeError(`Invalid size: ${size.toString()}`); } return size; }"
+    },
+    {
+      "construct": "`as` to a literal union or a compatible type (checked like `x!` for nullables)",
+      "source": "export function f(idx: number): number { return (idx !== -1 ? idx : 0) as 0 | 1 | 2 | 3 | 4 | 5 | 6; }"
+    },
+    {
+      "construct": "in-place change to a fresh array copy, returned",
+      "source": "export function f(xs: number[]): number[] { const ys = [...xs]; ys.push(1); return ys; }"
+    },
+    {
+      "construct": "a call to a named module-level function",
+      "source": "function g(x: number): number { return x + 1; } export function f(x: number): number { return g(x) * 2; }"
+    },
+    {
+      "construct": "inline callback calling a named function",
+      "source": "function g(x: number): number { return x + 1; } export function f(xs: number[]): number { return xs.map(x => g(x)).length; }"
+    },
+    {
+      "construct": "Record<string, V>: key read, `k in r`, Object.keys",
+      "source": "export function f(r: Record<string, number>, k: string): number { if (k in r) { const v = r[k]; return v === undefined ? 0 : v; } return Object.keys(r).length; }",
+      "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
+    },
+    {
+      "construct": "self-recursion",
+      "source": "export function f(n: number): number { if (n <= 0) return 0; return 1 + f(n - 1); }"
+    },
+    {
+      "construct": "Effect.gen + yield*",
+      "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> {\n  return Effect.gen(function* () {\n    const y = yield* Effect.succeed(x + 1);\n    return y * 2;\n  });\n}"
+    },
+    {
+      "construct": "Schema.TaggedError + Effect.fail + catchTag",
+      "source": "import { Effect, Schema } from \"effect\";\nclass Missing extends Schema.TaggedError<Missing>()(\"Missing\", { name: Schema.String }) {}\nexport function f(name: string): Effect.Effect<number, Missing> {\n  return Effect.fail(new Missing({ name })).pipe(Effect.catchTag(\"Missing\", e => Effect.succeed(e.name.length)));\n}"
+    },
+    {
+      "construct": "Effect.fn with curried combinators",
+      "source": "import { Effect, Schema } from \"effect\";\nconst g = Effect.fn(\"g\")(function* (x: number) { return x + 1; }, Effect.map(y => y * 2));\nexport function f(x: number): Effect.Effect<number> { return g(x); }"
+    },
+    {
+      "construct": "Effect.all (array + record)",
+      "source": "import { Effect, Schema } from \"effect\";\nexport function f(xs: number[]): Effect.Effect<number> {\n  return Effect.all({ n: Effect.succeed(xs.length), one: Effect.succeed(1) }).pipe(Effect.map(r => r.n + r.one));\n}"
+    },
+    {
+      "construct": "catchTags + orElseSucceed + mapError",
+      "source": "import { Effect, Schema } from \"effect\";\nclass E extends Schema.TaggedError<E>()(\"E\", {}) {}\nexport function f(x: number): Effect.Effect<number, E> {\n  return Effect.fail(new E({})).pipe(Effect.catchTags({ E: e => Effect.succeed(0) }), Effect.orElseSucceed(e => x), Effect.mapError(e => new E({})));\n}"
+    },
+    {
+      "construct": "Effect.try + orDie + tap/andThen/as",
+      "source": "import { Effect, Schema } from \"effect\";\nclass E extends Schema.TaggedError<E>()(\"E\", { m: Schema.String }) {}\nexport function f(x: number): Effect.Effect<number, E> {\n  return Effect.try({ try: () => x + 1, catch: u => new E({ m: \"failed\" }) }).pipe(Effect.tap(y => Effect.succeed(y)), Effect.andThen(Effect.succeed(0)), Effect.as(x));\n}"
+    },
+    {
+      "construct": "a != null && b != null as one condition",
+      "source": "export function f(a: number | null, b: number | null): number { return a != null && b != null ? a + b : 0; }"
+    },
+    {
+      "construct": "a literal-union member that is not a Lean name (`\"NOT IN\"`)",
+      "source": "type Op = \"IN\" | \"NOT IN\"; export function f(o: Op): number { return o === \"IN\" ? 1 : 0; }"
+    },
+    {
+      "construct": "a != null && b != null as one condition",
+      "source": "export function f(a: number | null, b: number | null): number { return a != null && b != null ? a + b : 0; }"
+    },
+    {
+      "construct": "bignumber.js decimals (`new BigNumber`, `plus`/`minus`/`times`/`div`)",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber, b: number): BigNumber { return a.plus(new BigNumber(b)).times(a.minus(1)); }"
+    },
+    {
+      "construct": "bignumber.js comparisons and `isZero`/`isNegative`",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber, b: BigNumber): boolean { return a.isZero() || a.gt(b) || b.isNegative(); }"
+    },
+    {
+      "construct": "`decimalPlaces`, `toFixed`/`toNumber` with `BigNumber.ROUND_*` modes",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): number { return a.decimalPlaces(2, BigNumber.ROUND_HALF_UP).toNumber(); }"
+    },
+    {
+      "construct": "MathBN totals wrappers, where its class source is in the project",
+      "source": "import BigNumber from \"bignumber.js\"\nclass MathBN { static add(...xs: BigNumber[]) { let r = xs[0]; for (let i = 1; i < xs.length; i++) r = r.plus(xs[i]); return r; } static gt(a: BigNumber, b: BigNumber) { return a.gt(b); } }\nexport function f(a: BigNumber, b: BigNumber): boolean { return MathBN.gt(MathBN.add(a, b), a); }"
+    }
+  ],
+  "refused": [
+    {
+      "construct": "typeof type-guard",
+      "workaround": "drop the typeof test or test for null/undefined directly (`x == null`); the declared type already says it",
+      "source": "export function f(x: string | undefined): number { if (typeof x !== \"string\") return 0; return x.length; }",
+      "reason": "`TypeOfExpression` is not supported",
+      "code": "typeof-expression"
+    },
+    {
+      "construct": "assignment to an outer variable inside an `every`/`some` callback",
+      "workaround": "return `false` (or `true` for `some`) from the callback and set the variable from the result, or use a `for...of` loop or `forEach`",
+      "source": "export function f(xs: number[]): boolean { let bad = false; xs.every(x => { bad = x < 0; return true; }); return bad; }",
+      "reason": "inside an array callback is not supported",
+      "code": "assignment-in-array-callback"
+    },
+    {
+      "construct": "a call inside a thrown error's arguments",
+      "workaround": "compute the message first (`const m = f(xs)`), then `throw new Error(m)`",
+      "source": "function g(): number { return 1; } export function f(a: number): number { throw new Error(String(g())); }",
+      "reason": "a call inside a thrown error's arguments is not supported",
+      "code": "throw-argument-call"
+    },
+    {
+      "construct": "a write inside a thrown error's arguments",
+      "workaround": "compute the message first (`const m = f(xs)`), then `throw new Error(m)`",
+      "source": "export function f(): number { const xs = [1]; throw new Error(String(xs.push(2))); }",
+      "reason": "a write inside a thrown error's arguments is not supported",
+      "code": "throw-argument-write"
+    },
+    {
+      "construct": "an object coerced inside a thrown error's arguments",
+      "workaround": "compute the message first (`const m = f(xs)`), then `throw new Error(m)`",
+      "source": "export function f(o: { x: number }): number { throw new Error(`bad ${o}`); }",
+      "reason": "a non-primitive value inside a thrown error's arguments is not supported",
+      "code": "throw-argument-coercion"
+    },
+    {
+      "construct": "a user error class whose constructor runs code",
+      "workaround": "throw a built-in error (`new Error(m)`), or give the class a constructor that only calls `super(...)`",
+      "source": "let n = 0; class E extends Error { constructor() { super(\"e\"); n++; } } export function f(a: number): number { throw new E(); }",
+      "reason": "a subclass whose constructor is just `super(...)`",
+      "code": "throw-error-class"
+    },
+    {
+      "construct": "`any` in a signature",
+      "workaround": "write the real type",
+      "source": "export function f(a: any): number { return 1; }",
+      "reason": "the type `any` is not supported",
+      "code": "type-any"
+    },
+    {
+      "construct": "`unknown` in a signature",
+      "workaround": "write the real type",
+      "source": "export function f(a: unknown): number { return 1; }",
+      "reason": "the type `unknown` is not supported",
+      "code": "type-unknown"
+    },
+    {
+      "construct": "Date parameter or field",
+      "workaround": "split the function at the boundary: pass a `string`/`number` the pure core needs (e.g. call `.toISOString()` in a thin wrapper)",
+      "source": "export function f(d: Date): number { return d.getTime(); }",
+      "reason": "the type `Date` is not supported",
+      "code": "type-date"
+    },
+    {
+      "construct": "enum type (e.g. a Prisma enum import)",
+      "workaround": "replace the enum with a string-literal union (`type T = \"a\" | \"b\"`) and compare with the strings",
+      "source": "enum Color { Red, Blue } export function f(c: Color): number { return c === Color.Red ? 1 : 0; }",
+      "reason": "module-level `let` or `var`",
+      "code": "module-level-mutable"
+    },
+    {
+      "construct": "missing parameter type (implicit `any`)",
+      "workaround": "write the parameter's type; annotate the return type too — the manifest requires written types on every function a guarantee reaches",
+      "source": "export function f(a): number { return a; }",
+      "reason": "implicitly has an 'any' type",
+      "code": "compile-error"
+    },
+    {
+      "construct": "optional indexing `?.[key]`",
+      "workaround": "guard with `!== undefined` then index plainly (`v !== undefined ? v[key] : ...`)",
+      "source": "export function f(r: Record<string, number> | undefined, k: string): number { return r?.[k] ?? 0; }",
+      "reason": "`[]` is only supported on arrays",
+      "code": "index-non-array"
+    },
+    {
+      "construct": "`in` operator on an interface",
+      "workaround": "read the field and compare with `undefined` (`x.field !== undefined`) when the field is only set when defined",
+      "source": "interface Q { tag?: string } export function f(q: Q): number { return \"tag\" in q ? 1 : 0; }",
+      "reason": "`in` is only supported on records",
+      "code": "in"
+    },
+    {
+      "construct": "in-place mutation of a parameter or a value another name can see",
+      "workaround": "change a copy (`const next = [...xs]` or `{ ...obj }`) and return it",
+      "source": "export function f(xs: number[]): number[] { xs.push(1); return xs; }",
+      "reason": "changed in place",
+      "code": "in-place-mutation"
+    },
+    {
+      "construct": "class or library object parameter",
+      "workaround": "pass the plain fields the function needs in an interface instead of the instance",
+      "source": "class Db { get(): number { return 1; } } export function f(db: Db): number { return db.get(); }",
+      "reason": "is not supported yet",
+      "code": "type-named"
+    },
+    {
+      "construct": "rest parameters",
+      "workaround": "take an array parameter instead",
+      "source": "export function f(...xs: number[]): number { return xs.length; }",
+      "reason": "rest parameters are not supported",
+      "code": "rest-parameters"
+    },
+    {
+      "construct": "tuple type",
+      "workaround": "use an interface with named fields",
+      "source": "export function f(p: [number, number]): number { return p[0]; }",
+      "reason": "is not supported yet",
+      "code": "type-tuple"
+    },
+    {
+      "construct": "interface with a method member",
+      "workaround": "keep only plain fields in the interface",
+      "source": "interface A { x: number; g(): void } export function f(a: A): number { return a.x; }",
+      "reason": "is not a plain field",
+      "code": "not-plain-field"
+    },
+    {
+      "construct": "JSON.parse / JSON.stringify",
+      "workaround": "parse at the boundary and pass typed values in; `JSON` has no model",
+      "source": "export function f(s: string): number { return JSON.parse(s).length; }",
+      "reason": "isn't to a function the translator can see",
+      "code": "unknown-callee"
+    },
+    {
+      "construct": "console.* inside the function",
+      "workaround": "remove the logging from the function a guarantee reaches",
+      "source": "export function f(a: number): number { console.log(a); return a; }",
+      "reason": "isn't to a function the translator can see",
+      "code": "unknown-callee"
+    },
+    {
+      "construct": "Math.pow / Math.round-unsupported members",
+      "workaround": "inline literal arithmetic (e.g. `quota * 8 / 10` for `Math.ceil(quota * 0.8)`)",
+      "source": "export function f(a: number): number { return Math.pow(a, 2); }",
+      "reason": "`Math.pow` is not supported",
+      "code": "math-member"
+    },
+    {
+      "construct": "index into a `Record<string, V>` module constant (const-map lookup)",
+      "workaround": "inline the literal where it is read, or replace the lookup with a `switch` that returns per-case literals",
+      "source": "const M: Record<string, number> = { a: 1, b: 2 }; export function f(k: string): number { return M[k] ?? 0; }",
+      "reason": "only built empty",
+      "code": "record-literal"
+    },
+    {
+      "construct": "`NoInfer<T>` and other inference-marker / schema-derived types (`z.infer` aliases)",
+      "workaround": "write the resolved type out by hand",
+      "source": "export function f<T>(x: T, y: NoInfer<T>): number { return 1; }",
+      "reason": "NoInfer<T>` is not supported",
+      "code": "type-named"
+    },
+    {
+      "construct": "Effect requirements that aren't `Context.Service`/`Context.Tag` services",
+      "workaround": "only `Context.Service`/`Context.Tag` services listed under `effects` are supported — provide anything else at the edge",
+      "source": "import { Effect, Schema } from \"effect\";\nexport function f(): Effect.Effect<number, never, { db: number }> { return Effect.succeed(1); }",
+      "reason": "may only ask for `Context.Service`/`Context.Tag` services",
+      "code": "effect-requirements"
+    },
+    {
+      "construct": "Effect.run* inside translated code",
+      "workaround": "return the `Effect` and run it at the edge",
+      "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Effect.succeed(Effect.runSync(Effect.succeed(x))); }",
+      "reason": "runs an effect — return the `Effect`",
+      "code": "effect-run"
+    },
+    {
+      "construct": "Stream/Channel",
+      "workaround": "run the stream to a value at the edge and pass the value in",
+      "source": "import { Effect, Stream } from \"effect\";\nexport function f(): Effect.Effect<number> { return Stream.runCollect(Stream.fromIterable([1])).pipe(Effect.map(a => a.length)); }",
+      "reason": "is a stream — `Stream` and `Channel` are not supported yet",
+      "code": "effect-stream"
+    },
+    {
+      "construct": "Effect.retry / Schedule / clock",
+      "workaround": "no `retry`, `delay`, `timeout` — retries and the clock are a later phase",
+      "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Effect.succeed(x).pipe(Effect.retry({ times: 2 })); }",
+      "reason": "runs effects concurrently or on a clock — not supported",
+      "code": "effect-concurrency"
+    },
+    {
+      "construct": "Effect.promise / tryPromise",
+      "workaround": "await the call as an `effects` entry in `async` code instead",
+      "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Effect.promise(() => Promise.resolve(x)); }",
+      "reason": "is an asynchronous effect — only synchronous effects are supported yet",
+      "code": "effect-async"
+    },
+    {
+      "construct": "Ref / FiberRef / mutable state",
+      "workaround": "thread the value through `map`/`flatMap` instead",
+      "source": "import { Effect, Ref } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Ref.make(x).pipe(Effect.flatMap(r => Ref.get(r))); }",
+      "reason": "is concurrent or mutable state — not supported",
+      "code": "effect-state"
+    },
+    {
+      "construct": "`Schema.Literals` of mixed kinds as a `TaggedError` field",
+      "workaround": "list literals of one kind (all strings or all numbers), or use `Schema.String`/`Schema.Number`",
+      "source": "import { Effect, Schema } from \"effect\";\nclass E extends Schema.TaggedError<E>()(\"E\", { code: Schema.Literals([\"a\", 1]) }) {}\nexport function f(x: number): Effect.Effect<number, E> {\n  return Effect.fail(new E({ code: \"a\" }));\n}",
+      "reason": "`Schema.Literals` must hold string or number literals only",
+      "code": "schema-literals"
+    },
+    {
+      "construct": "a union of different `Effect` results or failures in one return type",
+      "workaround": "give each branch the same `Effect<…>` result and failure types, or move the differing cases behind a helper",
+      "source": "import { Effect, Schema } from \"effect\";\nclass E extends Schema.TaggedError<E>()(\"E\", { m: Schema.String }) {}\ndeclare const g: Effect.Effect<string>;\nexport function f(x: number): Effect.Effect<number, E> | Effect.Effect<string> {\n  return x > 0 ? Effect.succeed(x) : g;\n}",
+      "reason": "a union of different `Effect` results or failures is not supported yet",
+      "code": "effect-union"
+    },
+    {
+      "construct": "`Logger`/`Tracer` customisation (`Effect.withLogger`, `Logger.make`, …)",
+      "workaround": "keep the default logger — `Effect.log*`, `withSpan` and `annotate*` are modelled as no-ops",
+      "source": "import { Effect, Logger } from \"effect\"\nexport function f(n: number): Effect.Effect<number> { return Effect.succeed(n).pipe(Effect.withLogger(Logger.defaultLogger)); }",
+      "reason": "`Effect.withLogger` is observability",
+      "code": "effect-observability"
+    },
+    {
+      "construct": "`BigNumber.config` / `BigNumber.clone` — anything that changes global rounding or precision",
+      "workaround": "restructure so the code runs under the defaults (DECIMAL_PLACES 20, ROUND_HALF_UP); the model pins exactly those",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): BigNumber { BigNumber.config({ DECIMAL_PLACES: 5 }); return a.plus(1); }",
+      "reason": "the `BigNumber.config` call configures `bignumber.js`",
+      "code": "bignumber-config"
+    },
+    {
+      "construct": "the unmodelled `BigNumber` surface (`toFormat`, `sqrt`, `exponential`, ... )",
+      "workaround": "format or convert in the host and pass the result in as a `BigNumber`, `string` or integer",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): string { return a.toFormat(2); }",
+      "reason": "the `BigNumber.toFormat` method is not supported yet",
+      "code": "bignumber-method"
+    },
+    {
+      "construct": "`===`/`!==` or `<`/`>` on `BigNumber` values",
+      "workaround": "`===` compares object identity and `<` coerces through `toString`; use `isEqualTo`/`isNotEqualTo`/`lt`/`gt` instead",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber, b: BigNumber): boolean { return a === b; }",
+      "reason": "compares object identity",
+      "code": "bignumber-method"
+    },
+    {
+      "construct": "`pow` with a non-integer exponent (and `sqrt`)",
+      "workaround": "only whole-number exponents have an exact decimal model; compute roots/fractional powers outside the checked function and pass the result in",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): BigNumber { return a.pow(0.5); }",
+      "reason": "the `pow` exponent 0.5 is not an integer",
+      "code": "bignumber-pow"
+    }
+  ]
 }

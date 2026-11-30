@@ -353,8 +353,14 @@ export const HINTS = [
   [/with (these )?arguments is not supported yet/, "call it with the arguments listed for strings in docs/typescript.md"],
   [/only an inline function is supported here/, "write the callback inline (`xs.map(x => g(x))`)"],
   [/this function must take exactly \S+ parameter/, "drop the extra parameters; for an index, use a `for` loop over the indices"],
-  // Effect (`effect` package, phase 1: `R = never`)
-  [/services \(`R ≠ never`\) are not supported/, "keep the function to `Effect<A, E, never>` and provide services at the edge — `R` is a later phase"],
+  // Effect (`effect` package, phase 1: `R = never`; phase 2 adds services)
+  [/services \(`R ≠ never`\) are not supported/, "list the services under `effects` as `service: <file>::<Tag>` entries, or keep the function to `Effect<A, E, never>` and provide services at the edge"],
+  [/asks for the service `.*`, which `effects` doesn't list|asks for a service `effects` doesn't list/, "list the tag under `effects` in proofci.yaml as `service: <file>::<Tag>` (a policy change a maintainer approves), then list the methods it calls as `method: <Tag>#<name>` entries"],
+  [/is a call on the service `.*`, which `effects` doesn't list/, "list it under `effects` as `method: <Tag>#<name>` with the method's `Effect<A, E>` signature (a policy change a maintainer approves)"],
+  [/`R` may only ask for `Context.Service`\/`Context.Tag` services/, "only `Context.Service`/`Context.Tag` requirements listed under `effects` are supported — provide anything else at the edge"],
+  [/asks for a service — `effects` needs a `service:` entry/, "give the values as parameters, or make the tag a `Context.Service`/`Context.Tag` listed under `effects` as `service:`"],
+  [/`Effect\.service` takes one service tag/, "call it as `Effect.service(Tag)` with exactly one argument"],
+  [/`Effect\.service` takes a `Context\.Service`\/`Context\.Tag` tag/, "pass the service tag class itself (e.g. `Effect.service(Store)`), or use `yield* Store` in a generator"],
   [/`Effect\.\w+` takes a name and then the generator|`Effect\.fn` takes a name and then the generator/, "write `Effect.fn(\"name\")(function* (args) { … })`"],
   [/`Effect\.\w+` can't be chained further/, "pass combinators as extra arguments (`Effect.fn(\"f\")(body, Effect.map(f), …)`), not as another call"],
   [/`Effect\.\w+` needs a generator function/, "pass a `function*`"],
@@ -514,6 +520,10 @@ const FIXED_STRING_CODES = [
   [/a subclass whose constructor is just `super/, "throw-error-class"],
   // Effect (`effect` package, phase 1). Codes name the refused family; members
   // phase 2 may still support keep them.
+  [/asks for the service .*`effects` doesn't list|asks for a service `effects` doesn't list/, "effect-service-undeclared"],
+  [/is a call on the service `.*`, which `effects` doesn't list/, "effect-service-method"],
+  [/`R` may only ask for `Context.Service`\/`Context.Tag` services/, "effect-requirements"],
+  [/`Effect\.service` takes/, "effect-services"],
   [/asks for a service|is a service or layer|services \(`R ≠ never`\) are not supported yet/, "effect-services"],
   [/is a scoped resource or stream|`Stream` and `Channel` are not supported|is a stream/, "effect-stream"],
   [/runs effects concurrently or on a clock|only sequential `Effect\.forEach` is supported/, "effect-concurrency"],
