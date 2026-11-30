@@ -26,7 +26,7 @@ They want one of:
 |---|---|
 | False "verified" | The Lean model is regenerated from the PR's Rust by the pinned Charon/Aeneas; committed translations are ignored. Statements come from the protected contract. `lake comparator` checks each theorem's statement and every constant it uses against the contract, allows only `propext`, `Quot.sound` and `Classical.choice`, and replays the proofs in **both** the Lean kernel and nanoda. Proof code (`#eval`, `run_cmd`, tactics) only ever runs in disposable copies of the workspace; each comparator run starts from a workspace where only the extracted model and the contract were built. Build scripts and proc macros run with every source file read-only. |
 | Weaker policy | `proofci.yaml` and the contract are read from the **base** commit. Any difference is reported and blocks, unless someone allowed by the base policy (`policy.approvers`, or by default an owner/member/collaborator who is not the author) approved that exact commit. `approvers: []` makes the policy unchangeable in a PR. |
-| Secrets | The workflow runs under `pull_request_target`, so it comes from the base branch. Both commits are checked out as data with no persisted credentials. The job has only a read-only token, used outside the container to read reviews. No secret is passed to any container. |
+| Secrets | The workflow runs under `pull_request_target`, so it comes from the base branch. Both commits are checked out as data with no persisted credentials. The check step has no token at all, and no token is passed to any container. By default the job needs only read access; when enabled, a later runner step reads only the generated report and updates the marked PR comment with a write token. |
 | Runner control | Below. |
 
 ### Isolation layers

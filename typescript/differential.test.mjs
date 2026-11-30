@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 
-import { generator } from "./differential.mjs";
+import { equivalence, generator } from "./differential.mjs";
 
 const hits = (seeds, make) => seeds.map(s => generator(s)(make));
 
@@ -26,11 +26,11 @@ test("generator emits empty arrays sometimes", () => {
   assert.ok(hits([...Array(40).keys()], type).some(v => v.length === 0));
 });
 
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { compile, differential } from "./differential.mjs";
+import { callersOf, compile, differential } from "./differential.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "differential-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -459,6 +459,751 @@ if (typeof window !== "undefined") throw new Error("browser only");
   });
   const reasons = compile(dir, ["a.ts"], {}, join(dir, "out"), [], { "a.ts": ["f"] });
   assert.deepEqual(reasons, {});
+});
+const sig = params => ({ "a.ts::f": { file: "a.ts", name: "f", params, result: { kind: "number" }, exported: true, async: false } });
+const run = (root, base, signatures) =>
+  equivalence({ root, base, out: join(root, "eq"), signatures, files: ["a.ts"], imports: {}, cases: 60 });
+
+test("equivalence: an identical refactor compares clean", async () => {
+  const base = project({ "a.ts": "function h(x: number): number { return x + 1; }\nexport function f(x: number): number { return h(x); }\n" });
+  const head = project({ "a.ts": "export function f(x: number): number { return x + 1; }\n" });
+  assert.equal((await run(head, base, sig([{ kind: "number" }]))).equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: a changed condition is reported with the differing inputs", async () => {
+  const base = project({ "a.ts": "export function f(x: number): number { return x > 0 ? x : 0; }\n" });
+  const head = project({ "a.ts": "export function f(x: number): number { return x > 0 ? x : 1; }\n" });
+  const entry = (await run(head, base, sig([{ kind: "number" }]))).equivalence["a.ts::f"];
+  assert.equal(entry.state, "differ");
+  assert.ok(entry.count >= 1);
+  assert.match(entry.differences[0], /^a\.ts::f\(.+\) — base returned .+, pull request returned .+$/);
+});
+
+test("equivalence: a function the base never had is skipped, not compared", async () => {
+  const base = project({ "a.ts": "export const k = 1;\n" });
+  const head = project({ "a.ts": "export function f(x: number): number { return x; }\n" });
+  assert.equal((await run(head, base, sig([{ kind: "number" }]))).equivalence["a.ts::f"].state, "new");
+});
+
+test("equivalence: a target that is not exported is still compared", async () => {
+  // The emitted module appends the export a wanted name lacks — a private target is
+  // loadable the same way, so it is compared rather than guessed.
+  const base = project({ "a.ts": "export function f(x: number): number { return x + 1; }\n" });
+  const head = project({ "a.ts": "export function f(x: number): number { return x + 2; }\n" });
+  const signatures = { "a.ts::f": { file: "a.ts", name: "f", params: [{ kind: "number" }], result: { kind: "number" }, exported: false, async: false } };
+  const entry = (await run(head, base, signatures)).equivalence["a.ts::f"];
+  assert.equal(entry.state, "differ");
+});
+
+// The base checkout doesn't go through the translator, so its imports are resolved in the
+// check — with the same rules the candidate's were, or real base code becomes a stand-in.
+test("equivalence: a `.js` import resolves to its `.ts` file on the base too", async () => {
+  const files = {
+    "a.ts": `import { h } from "./helper.js";\nexport function f(x: number): number { return h(x); }\n`,
+    "helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  };
+  const base = project(files), head = project(files);
+  const imports = { "a.ts": { "./helper.js": realpathSync(join(head, "helper.ts")) } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: Object.keys(files), imports, cases: 60 });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: tsconfig path aliases resolve on the base too", async () => {
+  const files = {
+    "tsconfig.json": `{ "compilerOptions": { "paths": { "@lib": ["lib/helper.ts"] } } }`,
+    "a.ts": `import { h } from "@lib";\nexport function f(x: number): number { return h(x); }\n`,
+    "lib/helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  };
+  const base = project(files), head = project(files);
+  const imports = { "a.ts": { "@lib": realpathSync(join(head, "lib/helper.ts")) } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: ["a.ts", "lib/helper.ts"], imports, cases: 60 });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: a bare import that matches a local filename stays a stand-in", async () => {
+  // No `baseUrl` declared anywhere: `helper` resolves nowhere, so both sides stand it in
+  // and `h(x)` throws identically.
+  const files = {
+    "a.ts": `import { h } from "helper";\nexport function f(x: number): number { return h(x); }\n`,
+    "helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  };
+  const base = project(files), head = project(files);
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: ["a.ts"], imports: {}, cases: 60 });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: a declared baseUrl resolves on the base too", async () => {
+  // The base still imports by its tsconfig `baseUrl`, the pull request switched to a
+  // relative import — a style refactor must not read as a behaviour change.
+  const cfg = `{ "compilerOptions": { "baseUrl": "." } }`;
+  const base = project({
+    "tsconfig.json": cfg,
+    "a.ts": `import { h } from "helper";\nexport function f(x: number): number { return h(x); }\n`,
+    "helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  });
+  const head = project({
+    "a.ts": `import { h } from "./helper";\nexport function f(x: number): number { return h(x); }\n`,
+    "helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  });
+  const imports = { "a.ts": { "./helper": realpathSync(join(head, "helper.ts")) } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: ["a.ts", "helper.ts"], imports, cases: 60 });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: a declared baseUrl resolves on the candidate too", async () => {
+  // The other direction: the base is relative, the pull request switched to the baseUrl
+  // import the protected tsconfig already declared — which the translator does not resolve.
+  // The check fills it under the protected configuration.
+  const cfg = `{ "compilerOptions": { "baseUrl": "." } }`;
+  const base = project({
+    "tsconfig.json": cfg,
+    "a.ts": `import { h } from "./helper";\nexport function f(x: number): number { return h(x); }\n`,
+    "helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  });
+  const head = project({
+    "tsconfig.json": cfg,
+    "a.ts": `import { h } from "helper";\nexport function f(x: number): number { return h(x); }\n`,
+    "helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  });
+  // The translator's map lacks "helper" (its program has no baseUrl); the check fills it.
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: ["a.ts"], imports: {}, cases: 60 });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: a declared paths alias resolves on the base too", async () => {
+  // The base imports through its tsconfig `paths` alias; the pull request switched to a
+  // relative import — again a style refactor, not a behaviour change.
+  const cfg = `{ "compilerOptions": { "baseUrl": ".", "paths": { "@lib/*": ["lib/*"] } } }`;
+  const base = project({
+    "tsconfig.json": cfg,
+    "a.ts": `import { h } from "@lib/helper";\nexport function f(x: number): number { return h(x); }\n`,
+    "lib/helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  });
+  const head = project({
+    "a.ts": `import { h } from "./lib/helper";\nexport function f(x: number): number { return h(x); }\n`,
+    "lib/helper.ts": "export function h(x: number): number { return x + 1; }\n",
+  });
+  const imports = { "a.ts": { "./lib/helper": realpathSync(join(head, "lib/helper.ts")) } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: ["a.ts", "lib/helper.ts"], imports, cases: 60 });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: a test tsconfig's resolution does not apply", async () => {
+  // Only `tsconfig.jest.json` declares the baseUrl that points at mocks — production
+  // never resolves it, so neither side may. Otherwise the base runs the mock while the
+  // candidate keeps its stand-in, faking a difference.
+  const files = {
+    "tsconfig.json": `{ "compilerOptions": {} }`,
+    "tsconfig.jest.json": `{ "compilerOptions": { "baseUrl": "test" } }`,
+    "a.ts": `import { d } from "db";\nexport function f(x: number): number { return d() + x; }\n`,
+    "test/mocks/db.ts": "export function d(): number { return -1; }\n",
+  };
+  const base = project(files), head = project(files);
+  const imports = { "a.ts": { "db": realpathSync(join(head, "test/mocks/db.ts")) + ".missing" } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: ["a.ts"], imports, cases: 60 });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: a moved check is compared through its caller", async () => {
+  // The medusa shape: the base has the check inline in the caller; the pull request
+  // extracted it into a new target and rewrote `limit &&` as `limit !== null`.
+  const base = project({
+    "usage.ts": "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { isBudgetExceeded } from "./core";\n`
+      + "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return isBudgetExceeded(limit, used);\n}\n",
+    "core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 200 });
+  assert.equal(result.equivalence["core.ts::isBudgetExceeded"].state, "new");
+  const caller = result.equivalence["usage.ts::overBudget"];
+  assert.equal(caller.state, "differ");
+  // The difference at limit = 0 must be among the reported inputs.
+  assert.ok(caller.differences.some(d => d.includes("(0,")), JSON.stringify(caller.differences));
+});
+
+test("equivalence: a faithful extraction leaves the caller the same", async () => {
+  const base = project({
+    "usage.ts": "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { isBudgetExceeded } from "./core";\n`
+      + "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return isBudgetExceeded(limit, used);\n}\n",
+    "core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 60 });
+  assert.equal(result.equivalence["usage.ts::overBudget"].state, "same");
+});
+
+test("equivalence: a class-member caller is reported, not skipped", async () => {
+  // The wrapper moved into a method (the MathBN shape): not isolatable, so the gap is
+  // named instead of passing silently.
+  const base = project({
+    "usage.ts": "class Budget {\n  over(limit: number, used: number): boolean {\n"
+      + "    return !!(limit && used > limit);\n  }\n}\nexport { Budget };\n",
+  });
+  const head = project({
+    "usage.ts": `import { isBudgetExceeded } from "./core";\nclass Budget {\n`
+      + "  over(limit: number, used: number): boolean {\n"
+      + "    return isBudgetExceeded(limit, used);\n  }\n}\nexport { Budget };\n",
+    "core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 60 });
+  const caller = result.equivalence["usage.ts::Budget#over"];
+  assert.equal(caller.state, "uncomparable");
+  assert.match(caller.reason, /class member/);
+});
+
+test("equivalence: a caller that is itself new is not compared", async () => {
+  const base = project({ "a.ts": "export function f(x: number): number { return x; }\n" });
+  const head = project({
+    "a.ts": `import { g } from "./core";\n`
+      + "export function f(x: number): number { return x; }\n"
+      + "export function caller(x: number): number { return g(x); }\n",
+    "core.ts": "export function g(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::g": { file: "core.ts", name: "g",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "a.ts"], imports: {}, cases: 60 });
+  assert.equal(result.equivalence["core.ts::g"].state, "new");
+  assert.equal(result.equivalence["a.ts::caller"], undefined);
+});
+
+test("equivalence: an aliased import caller is compared", async () => {
+  const base = project({
+    "usage.ts": "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { isBudgetExceeded as exceeded } from "./core";\n`
+      + "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return exceeded(limit, used);\n}\n",
+    "core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 200 });
+  assert.equal(result.equivalence["usage.ts::overBudget"].state, "differ");
+});
+
+test("equivalence: a namespace or barrel import caller is compared", async () => {
+  const base = project({
+    "usage.ts": "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const head = project({
+    "index.ts": 'export * from "./core";\n',
+    "usage.ts": `import * as core from "./index";\n`
+      + "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return core.isBudgetExceeded(limit, used);\n}\n",
+    "core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["index.ts", "core.ts", "usage.ts"], imports: {}, cases: 200 });
+  assert.equal(result.equivalence["usage.ts::overBudget"].state, "differ");
+});
+
+test("equivalence: a caller outside the package is reported, not skipped", async () => {
+  const repo = project({
+    "pkg/usage.ts": "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+    "app/usage.ts": "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const head = project({
+    "pkg/core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+    "app/usage.ts": `import { isBudgetExceeded } from "../pkg/core";\n`
+      + "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return isBudgetExceeded(limit, used);\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: join(head, "pkg"), repository: head,
+    base: join(repo, "pkg"), baseRepository: repo, out: join(head, "eq"),
+    signatures, files: ["core.ts"], imports: {}, cases: 60 });
+  const caller = result.equivalence["app/usage.ts::overBudget"];
+  assert.equal(caller.state, "uncomparable");
+  assert.match(caller.reason, /outside the package/);
+});
+
+test("equivalence: a caller with an array parameter gets array inputs", async () => {
+  const base = project({
+    "usage.ts": "export function overBudget(limits: number[], used: number): boolean {\n"
+      + "  return limits.every(l => used > l);\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { exceeded } from "./core";\n`
+      + "export function overBudget(limits: number[], used: number): boolean {\n"
+      + "  return limits.every(l => exceeded(used, l));\n}\n",
+    "core.ts": "export function exceeded(used: number, l: number): boolean {\n  return used > l;\n}\n",
+  });
+  const signatures = { "core.ts::exceeded": { file: "core.ts", name: "exceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 60 });
+  // same behaviour — and the inputs are real arrays, so a throw-every-time
+  // comparison can't hide a change.
+  assert.equal(result.equivalence["usage.ts::overBudget"].state, "same");
+});
+
+test("equivalence: a caller returning a promise without async is still compared", async () => {
+  const base = project({
+    "usage.ts": "export function overBudget(limit: number, used: number): Promise<boolean> {\n"
+      + "  return Promise.resolve(!!(limit && used > limit));\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { isBudgetExceeded } from "./core";\n`
+      + "export function overBudget(limit: number, used: number): Promise<boolean> {\n"
+      + "  return Promise.resolve(isBudgetExceeded(limit, used));\n}\n",
+    "core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 200 });
+  assert.equal(result.equivalence["usage.ts::overBudget"].state, "differ");
+});
+
+test("equivalence: an `export * as` barrel does not abort the caller scan", async () => {
+  const base = project({
+    "usage.ts": "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const head = project({
+    "index.ts": 'export * as core from "./core";\n',
+    "usage.ts": `import { core } from "./index";\n`
+      + "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return core.isBudgetExceeded(limit, used);\n}\n",
+    "core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["index.ts", "core.ts", "usage.ts"], imports: {}, cases: 200 });
+  assert.equal(result.equivalence["usage.ts::overBudget"].state, "differ");
+});
+
+test("equivalence: a namespace import's other members are not callers", async () => {
+  const base = project({
+    "usage.ts": "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const head = project({
+    "index.ts": 'export * as core from "./core";\n',
+    "usage.ts": `import { core } from "./index";\n`
+      + "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && core.helper(used));\n}\n",
+    "core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n"
+      + "export function helper(used: number): boolean { return used > 0; }\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["index.ts", "core.ts", "usage.ts"], imports: {}, cases: 40 });
+  assert.equal(result.equivalence["usage.ts::overBudget"], undefined);
+});
+
+test("equivalence: a `T | undefined` caller gets optional inputs", async () => {
+  const base = project({
+    "usage.ts": "export function label(prefix: string | undefined): string {\n"
+      + "  return (prefix ?? \"none\") + \"!\";\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { tagged } from "./core";\n`
+      + "export function label(prefix: string | undefined): string {\n"
+      + "  return tagged(prefix) + \"!\";\n}\n",
+    "core.ts": "export function tagged(prefix: string | undefined): string {\n"
+      + "  return prefix ?? \"none\";\n}\n",
+  });
+  const signatures = { "core.ts::tagged": { file: "core.ts", name: "tagged",
+    params: [{ kind: "optional", nothing: "undefined", inner: { kind: "string" } }],
+    async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 60 });
+  assert.equal(result.equivalence["usage.ts::label"].state, "same");
+});
+
+test("equivalence: wrapping a result in a promise is a difference", async () => {
+  const base = project({
+    "usage.ts": "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { isBudgetExceeded } from "./core";\n`
+      + "export function overBudget(limit: number, used: number) {\n"
+      + "  return Promise.resolve(isBudgetExceeded(limit, used));\n}\n",
+    "core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 40 });
+  const caller = result.equivalence["usage.ts::overBudget"];
+  assert.equal(caller.state, "differ");
+  assert.match(caller.differences[0], /returned .* resolved|resolved .* returned/s);
+});
+
+test("equivalence: a caller-name collision is reported, not overwritten", async () => {
+  const repo = project({
+    "pkg/usage.ts": "export function f(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+    "usage.ts": "export function f(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const head = project({
+    "pkg/core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+    "pkg/usage.ts": `import { isBudgetExceeded } from "./core";\n`
+      + "export function f(limit: number, used: number): boolean {\n"
+      + "  return isBudgetExceeded(limit, used);\n}\n",
+    "usage.ts": `import { isBudgetExceeded } from "./pkg/core";\n`
+      + "export function f(limit: number, used: number): boolean {\n"
+      + "  return isBudgetExceeded(limit, used);\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: join(head, "pkg"), repository: head,
+    base: join(repo, "pkg"), baseRepository: repo, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 40 });
+  const caller = result.equivalence["usage.ts::f"];
+  // The key can only carry one of the two `f`s — whichever wins, the entry must
+  // not read as a clean comparison of the other.
+  assert.ok(caller.state === "differ"
+    || (caller.state === "uncomparable" && /another function is already reported/.test(caller.reason)),
+    `unexpected state: ${JSON.stringify(caller)}`);
+});
+
+test("equivalence: a private caller named toString still gets compared", async () => {
+  const base = project({
+    "usage.ts": "function toString(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n"
+      + "export function report(limit: number, used: number): boolean { return toString(limit, used); }\n",
+  });
+  const head = project({
+    "usage.ts": `import { isBudgetExceeded } from "./core";\n`
+      + "function toString(limit: number, used: number): boolean {\n"
+      + "  return isBudgetExceeded(limit, used);\n}\n"
+      + "export function report(limit: number, used: number): boolean { return toString(limit, used); }\n",
+    "core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 60 });
+  assert.equal(result.equivalence["usage.ts::toString"].state, "differ");
+});
+
+test("equivalence: a default-exported caller still gets compared", async () => {
+  const base = project({
+    "usage.ts": "export default function report(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { isBudgetExceeded } from "./core";\n`
+      + "export default function report(limit: number, used: number): boolean {\n"
+      + "  return isBudgetExceeded(limit, used);\n}\n",
+    "core.ts": "export function isBudgetExceeded(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+  });
+  const signatures = { "core.ts::isBudgetExceeded": { file: "core.ts", name: "isBudgetExceeded",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 60 });
+  assert.equal(result.equivalence["usage.ts::report"].state, "differ");
+});
+
+test("equivalence: an export named then does not stall the module load", async () => {
+  const body = "export function then(limit: number, used: number): boolean { return used > limit; }\n";
+  const base = project({ "a.ts": body }), head = project({ "a.ts": body });
+  const signatures = { "a.ts::then": { file: "a.ts", name: "then",
+    params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["a.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["a.ts::then"].state, "same");
+});
+
+test("equivalence: an unchanged member caller is reported when the emit differs", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export class C {\n  static m(x: number): number { return helper(x); }\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export class C {\n  static m(x: number): number { return helper(x); }\n}\n",
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  const caller = result.equivalence["usage.ts::C#m"];
+  assert.equal(caller.state, "uncomparable");
+  assert.match(caller.reason, /class member/);
+});
+
+test("equivalence: an unchanged caller still catches a changed callee", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export function f(x: number): number { return helper(x); }\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export function f(x: number): number { return helper(x); }\n",
+    "core.ts": "export function helper(x: number): number { return x + 2; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["usage.ts::f"].state, "differ");
+});
+
+test("equivalence: a parameter shadowing the target name is not a caller", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export class C {\n  static m(helper: number): number { return helper; }\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export class C {\n  static m(helper: number): number { return helper; }\n}\n",
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.ok(!("usage.ts::C#m" in result.equivalence), JSON.stringify(result.equivalence));
+});
+
+test("equivalence: a namespace call is still a caller beside a same-named parameter", async () => {
+  const base = project({
+    "usage.ts": "function fee(x: number): number { return x + 1; }\n"
+      + "export function f(fee: number): number { return fee * 2; }\n",
+  });
+  const head = project({
+    "usage.ts": `import * as ns from "./core";\n`
+      + "export function f(fee: number): number { return ns.fee(fee); }\n",
+    "core.ts": "export function fee(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::fee": { file: "core.ts", name: "fee",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["usage.ts::f"].state, "differ");
+});
+
+test("equivalence: a sibling-block local does not shadow an outer use", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export function f(x: number): number { const r = helper(x); { const helper = 3; void helper; } return r; }\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export function f(x: number): number { const r = helper(x); { const helper = 3; void helper; } return r; }\n",
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["usage.ts::f"].state, "same");
+});
+
+test("callersOf: a computed member name is outside the method's parameter scope", () => {
+  const dir = project({
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+    "usage.ts": `import * as ns from "./core";\n`
+      + "export class C {\n  [ns.helper](ns: number): number { return ns; }\n}\n",
+  });
+  const found = callersOf(dir, dir, "core.ts", "helper", (spec, from) =>
+    spec.startsWith(".") ? realpathSync(join(from, "..", spec + ".ts")) : undefined);
+  assert.deepEqual(found.map(c => `${c.file}::${c.name}`), ["usage.ts::C#[ns.helper]"]);
+});
+
+test("equivalence: a var inside a class static block stays inside it", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export function f(x: number): number { class Inner { static { var helper = 0; void helper; } } return helper(x); }\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export function f(x: number): number { class Inner { static { var helper = 0; void helper; } } return helper(x); }\n",
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["usage.ts::f"].state, "same");
+});
+
+test("equivalence: a later block binding shadows a closure's earlier reference", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export function f(x: number): number { const g = () => helper(x); let helper = (n: number) => n; return g(); }\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export function f(x: number): number { const g = () => helper(x); let helper = (n: number) => n; return g(); }\n",
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.ok(!("usage.ts::f" in result.equivalence), JSON.stringify(result.equivalence));
+});
+
+test("equivalence: a named function expression's recursion is not a caller", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export const g = function helper(n: number): number { return n ? helper(n - 1) : 0; };\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export const g = function helper(n: number): number { return n ? helper(n - 1) : 0; };\n",
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.ok(!("usage.ts::g" in result.equivalence), JSON.stringify(result.equivalence));
+});
+
+test("equivalence: a var in a static block binds inside the block", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export class C {\n  static m(x: number): number { class Inner { static { { var helper = 0; } void helper; } } return x; }\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export class C {\n  static m(x: number): number { class Inner { static { { var helper = 0; } void helper; } } return x; }\n}\n",
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.ok(!("usage.ts::C#m" in result.equivalence), JSON.stringify(result.equivalence));
+});
+
+test("equivalence: a using binding stays inside its block", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export function f(x: number): number { { using helper = { [Symbol.dispose]() {} }; void helper; } return helper(x); }\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export function f(x: number): number { { using helper = { [Symbol.dispose]() {} }; void helper; } return helper(x); }\n",
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  // The caller is detected — the module-level `helper` is what `helper(x)` names
+  // here, the block-scoped `using` notwithstanding.
+  assert.ok("usage.ts::f" in result.equivalence, JSON.stringify(result.equivalence));
+});
+
+test("equivalence: an empty emit on both sides is not proof", async () => {
+  const body = "export function f(): number { return missing(); }\n";
+  const base = project({ "a.ts": body }), head = project({ "a.ts": body });
+  const signatures = { "a.ts::f": { file: "a.ts", name: "f",
+    params: [], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["a.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["a.ts::f"].state, "uncomparable");
+});
+
+test("equivalence: an export alias does not mask a private target", async () => {
+  const base = project({
+    "a.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "function other(x: number): number { return x; }\n"
+      + "export { other as helper };\n",
+  });
+  const head = project({
+    "a.ts": "function helper(x: number): number { return x + 2; }\n"
+      + "function other(x: number): number { return x; }\n"
+      + "export { other as helper };\n",
+  });
+  const signatures = { "a.ts::helper": { file: "a.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["a.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["a.ts::helper"].state, "differ");
+});
+
+test("equivalence: a recursive input type still gets compared", async () => {
+  const body = "export function depth(n: { next?: unknown }): number { return n.next ? 1 : 0; }\n";
+  const base = project({ "a.ts": body }), head = project({ "a.ts": body });
+  const node = { kind: "record", lean: "Node", fields: [{ name: "next", type: { kind: "optional", nothing: "undefined", inner: { kind: "recursive", lean: "Node" } } }] };
+  const signatures = { "a.ts::depth": { file: "a.ts", name: "depth", params: [node], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["a.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["a.ts::depth"].state, "same");
+});
+
+test("equivalence: awaiting a handle does not hang the comparison", async () => {
+  // `await db` probes `then` on the stand-in: fabricated, it would be a promise that never settles.
+  const body = "export async function f(db: any): Promise<number> { const x = await db; return x === undefined ? 1 : 0; }\n";
+  const base = project({ "a.ts": body }), head = project({ "a.ts": body });
+  const signatures = { "a.ts::f": { file: "a.ts", name: "f",
+    params: [{ kind: "handle", name: "Db" }], result: { kind: "number" }, exported: true, async: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["a.ts"], imports: {}, cases: 10, effects: [] });
+  assert.equal(result.equivalence["a.ts::f"].state, "same");
+});
+
+test("equivalence: an effect call the pull request dropped still shows in the trace", async () => {
+  // The call sits in a try/catch, so on the base it throws silently — only the trace can tell.
+  const base = project({ "a.ts": `export async function f(db: any): Promise<string> {
+  try { await db.audit("x"); } catch { }
+  return "ok";
+}\n` });
+  const head = project({ "a.ts": `export async function f(db: any): Promise<string> { return "ok"; }\n` });
+  const signatures = { "a.ts::f": { file: "a.ts", name: "f",
+    params: [{ kind: "handle", name: "Db" }], result: { kind: "string" }, exported: true, async: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["a.ts"], imports: {}, cases: 10, effects: [] });
+  assert.equal(result.equivalence["a.ts::f"].state, "differ");
 });
 
 test("a method call on a missing index receiver throws, like the model's .panic", async () => {

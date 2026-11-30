@@ -20,6 +20,17 @@ instead (see "In the image" below).
 ## What works today
 
 ```sh
+# Scaffold the adoption in a TypeScript repo: runs the scan, picks targets
+# (--targets file::fn,... or the top --limit ranked ones — translated, called,
+# decision/arithmetic first; dead code is never a default), writes
+# proofci.yaml, proofci/Contract.lean (a `/-- TODO -/` + `theorem <name> :
+# False := by sorry` placeholder per target that fails `contract-stale` until a
+# real statement replaces it), proofci/Proofs.lean (imports only) and
+# .github/workflows/proofci.yml. Refuses to overwrite anything (exit 2),
+# refuses Rust (Cargo.toml or a Rust manifest). --json: document on stdout,
+# summary on stderr.
+proofci init --repo <dir> [--package <subdir>] [--targets f.ts::fn,...] [--limit N] [--json]
+
 # List which exported functions translate; each refusal has reason + hint +
 # a stable `code`; `summary.by_code` counts them. Per-function: a refusal or a
 # file-level translator crash (`translator-crash`) blocks only the functions
@@ -99,6 +110,12 @@ faster than `dev`): copy `proofci/Proofs.lean` + `Contract.lean` into the
 
 ## The loop
 
+0. **Scaffold** (a repo with no `proofci.yaml` yet): `proofci init --repo . --json`
+   writes the manifest, a placeholder contract that fails until filled in, an
+   empty proofs file and the CI workflow. Give it `--targets` when you already
+   know the functions; fix each refusal it reports before re-running. Then
+   continue at step 4 — the statements are yours to write, init only places
+   them.
 1. **Pick targets.** Pure functions that decide something a reviewer cares
    about: money, limits, parsing, permissions, ordering. Small named helpers
    (`isLeapYear`, `validateCode`) are ideal first targets. Skip async/Prisma

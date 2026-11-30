@@ -8,6 +8,10 @@ in a repository, paste the block below into that repository's `AGENTS.md`:
 ```md
 ## ProofCI
 
+- `proofci init --repo . [--targets file::fn,...] [--limit N] --json` scaffolds the adoption:
+  `proofci.yaml`, `proofci/Contract.lean` (one placeholder guarantee per target, which fails
+  until a real statement replaces it), `proofci/Proofs.lean` and the CI workflow. It never
+  overwrites files. TypeScript only.
 - `proofci scan --repo . --json` lists which exported functions translate; each refusal
   carries a `hint` — the smallest rewrite the translator accepts.
 - `proofci dev --repo . --json` iterates on proofs: Lean errors with file/line.
@@ -48,6 +52,7 @@ needs Python ≥ 3.11 and PyYAML); without installing, run
 `PYTHONPATH=/path/to/proofci python3 -P -m proofci` from the checkout instead.
 
 ```sh
+proofci init --repo <dir> [--package <subdir>] [--targets f.ts::fn,...] [--limit N] [--vendor <dir>] [--work-dir <dir>] [--json]
 proofci scan --repo <dir> [--package <subdir>] [--vendor <dir>] [--work-dir <dir>] [--json]
 proofci local --repo <dir> [--base <ref>] [--policy base|head] [--image <tag>] [--scan [--package <subdir>]] [--json] [--fetch]
 proofci dev  --repo <dir> --json
@@ -58,6 +63,38 @@ proofci gaps [<gaps.jsonl> ...]
 repository — one JSON object per refusal/workaround/stuck proof, see the skill)
 into a table ranked by time lost, so the constructs to design around (or fix
 next) are visible across repositories.
+
+## `proofci init` — onboarding a TypeScript repository
+
+`init` runs the same analysis as `scan` (it is `scan`, not a copy of it) and
+scaffolds the adoption in one step. With `--targets file::fn,...` it targets
+exactly those functions — each must be exported and translate, or the run
+fails with the scan's refusal and its `hint`. Without `--targets` it picks the
+top `--limit` (default 3) candidates: translated functions that other code in
+the repository calls, ranked so pure decision/arithmetic helpers (annotated
+`boolean`/`number`/`bigint` returns) come first; dead code is never a default
+target.
+
+It writes four files and refuses to run when any of them already exists (exit
+2, nothing written):
+
+- `proofci.yaml` — the manifest: `language: typescript`, the package, one
+  `spec` guarantee per target named `<fn>_spec`.
+- `proofci/Contract.lean` — imports the translated module, then one placeholder
+  per target: a `/-- TODO ... -/` doc comment and `theorem <name> : False :=
+  by sorry`. `False` mentions no function and cannot be proved, so the check
+  reports the guarantee `contract-stale` until an agent writes a real
+  statement — a scaffolded guarantee can never pass trivially.
+- `proofci/Proofs.lean` — the module import only; the proofs go here.
+- `.github/workflows/proofci.yml` — the `pull_request_target` workflow from
+  [getting started](getting-started.md#6-add-the-workflow-and-make-it-required).
+
+`init` is TypeScript-only: a Cargo package (or a Rust `proofci.yaml`) is
+refused with a pointer to the Rust walkthrough. A repository with no
+`package.json` is refused too.
+
+`--json` prints the document to stdout (`module`, `targets`, `files`, `next`);
+the human summary goes to stderr. Errors exit 2.
 
 ## `proofci scan` — the fast pass
 
@@ -149,10 +186,13 @@ The object `check` and `local` print (`base` is added by `local` only):
 | `passed` | `true` only when every guarantee verified and every bridge check passed |
 | `base` | The commit `local` checked out as the trusted base |
 | `language`, `policy_source`, `policy_changes`, `policy_approvers` | As in CI |
-| `guarantees[]` | `target`, `guarantee`, `function`, `theorem`, `status` (`VERIFIED`, `UNPROVEN`, `UNSUPPORTED`, `CONTRACT_STALE`, `ERROR`), `reason`, `hint`, `bridge`, `claim`, `previous_claim`, `statement`, `hypotheses`, `scope` (`example` when the statement checks only literal inputs), `infrastructure` (`true` when the guarantee is unjudged because tooling failed — Node crashed or timed out — shown in the report as an infrastructure failure, still failing closed), `warnings`, `errors` (structured Lean errors, see below) |
+| `guarantees[]` | `target`, `guarantee`, `function`, `theorem`, `status` (`VERIFIED`, `UNPROVEN`, `UNSUPPORTED`, `CONTRACT_STALE`, `ERROR`), `reason`, `hint`, `bridge`, `claim`, `previous_claim`, `statement`, `hypotheses`, `scope` (`example` when the statement checks only literal inputs), `inputs` (`integers` when number inputs are modelled as safe-integer `Js.Num`), `infrastructure` (`true` when the guarantee is unjudged because tooling failed — Node crashed or timed out — shown in the report as an infrastructure failure, still failing closed), `warnings`, `errors` (structured Lean errors, see below) |
 | `invalid_contract` | `true` when an approved contract is missing a required `/--` doc comment; blocks like a failed guarantee |
 | `downgrades[]` | Functions proved on the base branch but not proved now; an entry the policy's `accept_downgrades` didn't accept blocks the run |
 | `stale_accepts[]` | `accept_downgrades` entries that name no downgrade here |
+| `behavior[]` | TypeScript only: base-vs-PR results `{function, compared, count, differences, reason, for, accepted}` — `for` names the new target a compared caller now calls |
+| `stale_changes[]` | `accept_changes` entries carried over from the base — reported, never honoured |
+| `require_fractional` | `true` when the active policy blocks on integer-modelled (`inputs: integers`) guarantees |
 | `escapes[]` | Verified guarantees a planted defect still passed; each names `guarantee`, `theorem`, `function`, `accepts` (one plain sentence per mutant: what the guarantee would also accept) |
 | `require_strength` | `true` when the active policy blocks on `escapes` |
 | `require_general` | `true` when the active policy blocks on `example`-scoped guarantees |

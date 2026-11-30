@@ -17,8 +17,10 @@ is covered by a sync test — trust it over memory.
 ## Read first
 
 - `reference/commands.md` — the exact commands that work today (no installable
-  CLI; `local`/`scan`/`dev` and what a first-adoption run means) and the loop:
-  pick → declare → translate → state → prove → check.
+  CLI; `init`/`local`/`scan`/`dev` and what a first-adoption run means) and the loop:
+  scaffold → pick → declare → translate → state → prove → check. `proofci init`
+  writes the manifest, a placeholder contract that fails until filled in, and
+  the workflow in a repo that has none yet — start there.
 - `reference/typescript-subset.md` — what the translator accepts, every common
   refusal, and the smallest rewrite that works.
 - `reference/contracts.md` — guarantee statement shapes the contract checker
@@ -61,7 +63,7 @@ yourself first.)
 
 - Never weaken a contract, edit `proofci.yaml` policy (`targets`, `assumes`,
   `effects`, `require_bridge`, `require_strength`, `require_general`,
-  `accept_downgrades`) to make a check pass, or
+  `require_fractional`, `accept_downgrades`, `accept_changes`) to make a check pass, or
   remove a `/--` doc comment. Those changes are reported to a human approver.
 - Every contract theorem needs a `/-- ... -/` doc comment: the plain-English
   claim a reviewer reads.
@@ -71,6 +73,17 @@ yourself first.)
 - Refactor the *code* to fit the supported subset (extract a pure core), never
   the statement to fit the code. The original code must call the extracted
   function; a parallel copy it never calls is dead code ProofCI will flag.
+  The extraction must keep behaviour **identical**: CI runs the base version
+  and your version in Node on the same generated inputs and reports every
+  differing input — and because a changed body is what moved, each function
+  that already existed on the base and now calls your extracted target is
+  compared too (one that can't be isolated, like a class method, is reported
+  as `could not be compared`, never skipped silently — it blocks). If the behaviour
+  change is intended, mark it with `accept_changes` in `proofci.yaml` — that
+  is a policy change, shown in the report, and blocks until a maintainer
+  approves it. An entry marks only the change it was added for: once it is on
+  the base it is stale and never applies again, so list a function per change,
+  not permanently. When the change is not intended, fix the extraction instead.
 - If a proof only goes through by making the statement false or vacuous, stop —
   that's a real bug in the code. Report it.
 
@@ -108,6 +121,7 @@ interface: they're added but never renamed — don't invent your own):
 | `bridge-stuck` | a bridge proof times out or comes back STUCK |
 | `bridge-refusal` | bridge generation refuses or crashes |
 | `node-crash` | the Node comparison crashes, runs out of memory, or times out |
+| `behavior-diff` | the base-vs-PR behaviour comparison reports differing inputs, or can't run |
 | `report-gap` | the report misleads or omits something a reader needs |
 | `docs-gap` | the skill or other docs were wrong or missing the needed step |
 

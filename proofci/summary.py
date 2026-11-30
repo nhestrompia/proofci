@@ -1,6 +1,19 @@
 """Markdown summary for CI job pages and pull request comments."""
 
+import copy
+import hashlib
+import re
+
 ICON = {"verified": "✅", "unproven": "❌", "unsupported": "⛔", "contract-stale": "⚠️", "error": "💥"}
+COMMENT_MARKER = "<!-- proofci-report-comment -->"
+COMMENT_LIMIT = 60000
+
+
+def comment_marker(path="."):
+    if path in ("", "."):
+        return COMMENT_MARKER
+    digest = hashlib.sha256(path.encode()).hexdigest()[:12]
+    return f"<!-- proofci-report-comment:{digest} -->"
 
 
 def _translator(report):
@@ -23,9 +36,9 @@ def _functions(report):
              f"of {len(functions)} function{'s' if len(functions) != 1 else ''}.", "",
              "| | Function | Status | Why | Seconds |", "|---|---|---|---|---|"]
     for f in functions:
-        why = (f["reason"] or "").replace("|", "\\|").replace("\n", " ")[:300]
+        why = _comment_text(f["reason"] or "")[:300]
         seconds = "" if f.get("seconds") is None else f["seconds"]
-        lines.append(f"| {BRIDGE_ICON[f['status']]} | `{f['function']}` | {BRIDGE_WORDS[f['status']]} | {why} | {seconds} |")
+        lines.append(f"| {BRIDGE_ICON[f['status']]} | `{_table(f['function'])}` | {BRIDGE_WORDS[f['status']]} | {why} | {seconds} |")
     for f in functions:
         for w in f.get("warnings") or []:
             lines.append(f"> ⚠️ {w}")
@@ -48,8 +61,8 @@ def _downgrades(report):
              "|---|---|---|---|---|---|"]
     for d in downgrades:
         now = "tested, not proved" if d["now"] == "tested" else d["now"]
-        why = (d["reason"] or "").replace("|", "\\|").replace("\n", " ")[:300]
-        lines.append(f"| {'✅' if d['accepted'] else '⛔'} | `{d['function']}` | {d['was']} | {now} | "
+        why = _comment_text(d["reason"] or "")[:300]
+        lines.append(f"| {'✅' if d['accepted'] else '⛔'} | `{_table(d['function'])}` | {d['was']} | {now} | "
                      f"{'yes' if d['accepted'] else 'no'} | {why} |")
     if stale:
         lines += ["", "Accepted under `accept_downgrades` but not a downgrade here — stale entries a "
@@ -62,8 +75,47 @@ def _downgrades(report):
     return lines
 
 
+def _behavior(report):
+    """Functions whose behaviour differs from the protected base, or could not be compared."""
+    entries = report.get("behavior") or []
+    if not entries:
+        return []
+    lines = ["", "### Behaviour changes against the base", "",
+             "Every target that already existed on the protected base — and each pre-existing "
+             "function that now calls a new target — was run in Node, base version against the "
+             "pull request's, on the same generated inputs.", "",
+             "| | Function | Result | Accepted |",
+             "|---|---|---|---|"]
+    for b in entries:
+        what = (f"{b['count']} input{'s' if b['count'] != 1 else ''} differ"
+                if b.get("compared")
+                else "not compared" if b.get("skipped") else "could not be compared")
+        if b.get("for"):
+            what += f" — calls the new `{b['for']}`"
+        mark = "✅" if b["accepted"] else "⚠️" if b.get("skipped") else "⛔"
+        accepted = "yes" if b["accepted"] else "—" if b.get("skipped") else "no"
+        lines.append(f"| {mark} | `{b['function']}` | {what} | {accepted} |")
+    for b in entries:
+        if b.get("compared"):
+            lines += ["", f"Inputs where `{b['function']}` differs:"]
+            lines += [f"- `{d}`" for d in b["differences"]]
+            if b["count"] > len(b["differences"]):
+                lines.append(f"- … and {b['count'] - len(b['differences'])} more")
+        elif b.get("skipped"):
+            lines += ["", f"`{b['function']}` was not compared: {b['reason']} — this does not block"]
+        else:
+            lines += ["", f"`{b['function']}` could not be compared: {b['reason']}"]
+    if any(not b["accepted"] and not b.get("skipped") for b in entries):
+        lines += ["", "A maintainer marks an intended change by listing the function under `accept_changes` in "
+                  "`proofci.yaml`; that is a policy change and is approved the same way. An entry marks the "
+                  "one change it was added for: the pull request's own `accept_changes` does not count until "
+                  "the policy change is approved, and an entry carried over from the base is stale — it is "
+                  "reported but never applies."]
+    return lines
+
+
 def _reason(g):
-    lines = ["```", g["reason"].strip()[:4000], "```"]
+    lines = ["```", _fence_text(g["reason"]).strip()[:4000], "```"]
     if g.get("hint"):
         lines += ["", "**How to fix:** " + g["hint"].strip()[:1000]]
     return lines
@@ -74,6 +126,10 @@ def _status(g):
     caused by a tool failure is an infrastructure failure, not unsupported
     code."""
     return "infrastructure failure" if g.get("infrastructure") else g["status"]
+
+
+def _table(value):
+    return str(value).replace("|", r"\|")
 
 
 def _claims(report):
@@ -87,6 +143,9 @@ def _claims(report):
             lines.append(f"  - before this change it claimed: {g['previous_claim'] or '*(nothing)*'}")
         if g.get("scope") == "example":
             lines.append("  - scope: **example** — checks one fixed input only, not the general case")
+        if g.get("inputs") == "integers":
+            lines.append("  - inputs: **integers** — covers integer-valued inputs only; a fractional "
+                         "call argument is outside this guarantee")
         rests = []
         if g.get("hypotheses"):
             rests.append("the hypotheses " + ", ".join(f"`{h}`" for h in g["hypotheses"]))
@@ -111,6 +170,8 @@ def _weak(report):
 
 
 def _verdict(report):
+    if report.get("error"):
+        return "**Result: blocked** — ProofCI could not produce a report; see the job summary for the error."
     required = [g for g in report["guarantees"] if g["required"]]
     weak = _weak(report)
     if report["passed"]:
@@ -129,10 +190,20 @@ def _verdict(report):
                         f"({', '.join(f'`{g['target']}/{g['guarantee']}`' for g in example)}) check "
                         "one fixed input only: see the scope labels — set `require_general` in "
                         "`proofci.yaml` to block on this.")
+        integers = [g for g in report["guarantees"] if g.get("inputs") == "integers"]
+        if integers:
+            plural = len(integers) > 1
+            verdict += (f" {len(integers)} guarantee{'s' if plural else ''} cover integer inputs "
+                        "only: see the inputs labels — set `require_fractional` in `proofci.yaml` "
+                        "to block on this.")
         stale = report.get("stale_accepts") or []
         if stale:
             verdict += (" `accept_downgrades` lists " + ", ".join(f"`{f}`" for f in stale)
                         + ", not a downgrade here — a stale entry a maintainer may remove.")
+        stale_changes = report.get("stale_changes") or []
+        if stale_changes:
+            verdict += (" `accept_changes` lists " + ", ".join(f"`{f}`" for f in stale_changes)
+                        + " — carried over from the base, so it does not apply to this pull request.")
         return verdict
     reasons = []
     if report["policy_changes"] and report["policy_source"] != "head":
@@ -172,11 +243,33 @@ def _verdict(report):
         reasons.append(" and ".join(f"`{f}`" for f in unknown)
                        + " may have been proved on the base branch — the base could not be checked — and "
                        + ("are" if plural else "is") + " not proved now")
+    behaviour = [b for b in report.get("behavior") or [] if not b["accepted"]]
+    differ = [b["function"] for b in behaviour if b.get("compared")]
+    if differ:
+        plural = len(differ) > 1
+        reasons.append((f"{len(differ)} functions behave" if plural else f"`{differ[0]}` behaves")
+                       + (" differently from the base: " + " and ".join(f"`{f}`" for f in differ)
+                          if plural else " differently from the base"))
+    uncomparable = [b["function"] for b in behaviour
+                    if not b.get("compared") and not b.get("skipped")]
+    if uncomparable:
+        reasons.append("the behaviour comparison could not run for "
+                       + " and ".join(f"`{f}`" for f in uncomparable))
+    if report.get("require_fractional"):
+        integers = [g for g in report["guarantees"] if g.get("inputs") == "integers"]
+        if integers:
+            plural = len(integers) > 1
+            reasons.append(f"{len(integers)} guarantee{'s' if plural else ''} cover integer inputs "
+                           "only — `require_fractional` is set")
     verdict = "**Result: blocked** — " + "; ".join(reasons) + "."
     stale = report.get("stale_accepts") or []
     if stale:
         verdict += (" `accept_downgrades` lists " + ", ".join(f"`{f}`" for f in stale)
                     + ", not a downgrade here — a stale entry a maintainer may remove.")
+    stale_changes = report.get("stale_changes") or []
+    if stale_changes:
+        verdict += (" `accept_changes` lists " + ", ".join(f"`{f}`" for f in stale_changes)
+                    + " — carried over from the base, so it does not apply to this pull request.")
     return verdict
 
 
@@ -200,15 +293,18 @@ def markdown(report):
         if not approved and not report.get("first_adoption"):
             lines.append("Guarantees below were checked against the protected policy of the base branch.")
             lines.append("")
-    lines += ["| | Guarantee | Function | Theorem | Required | Status |",
-              "|---|---|---|---|---|---|"]
+    lines += ["| | Guarantee | Claim | Function | Theorem | Required | Status |",
+              "|---|---|---|---|---|---|---|"]
     for g in report["guarantees"]:
+        claim = (g.get("claim") or "*(no plain-English claim)*").replace("|", "\\|").replace("\n", " ")[:500]
         lines.append(
-            f"| {ICON.get(g['status'], '')} | `{g['target']}/{g['guarantee']}` | `{g['function']}` | "
-            f"`{g['theorem']}` | {'yes' if g['required'] else 'no'} | {_status(g)} |")
+            f"| {ICON.get(g['status'], '')} | `{_table(g['target'])}/{_table(g['guarantee'])}` | {claim} | "
+            f"`{_table(g['function'])}` | `{_table(g['theorem'])}` | "
+            f"{'yes' if g['required'] else 'no'} | {_status(g)} |")
     lines += _claims(report)
     lines += _functions(report)
     lines += _downgrades(report)
+    lines += _behavior(report)
     details = [g for g in report["guarantees"] if g["reason"]]
     reasons = {(g["reason"], g.get("hint")) for g in details}
     if details and len(reasons) == 1 and len(details) == len(report["guarantees"]):
@@ -275,3 +371,62 @@ def markdown(report):
     if timings:
         lines += ["", "Timings: " + ", ".join(f"{k} {v}s" for k, v in timings.items())]
     return "\n".join(lines) + "\n"
+
+
+def _comment_text(value):
+    """Make report-controlled text inert while retaining the report layout."""
+    value = str(value).replace("\r", "").replace("\x00", "")
+    value = value.replace("proofci-report-comment", "proofci-report-text")
+    value = re.sub(r"\s+", " ", value)
+    value = re.sub(r"@", "@\u200b", value)
+    value = value.replace("<", "&lt;").replace(">", "&gt;")
+    value = value.replace("`", "\\`").replace("*", "\\*").replace("_", "\\_")
+    value = value.replace("#", "\\#").replace(":", "\\:")
+    value = value.replace("[", "\\[").replace("]", "\\]").replace("|", "\\|")
+    return value
+
+
+def _code_text(value):
+    value = str(value).replace("\x00", "")
+    value = value.replace("proofci-report-comment", "proofci-report-text")
+    value = re.sub(r"\s+", " ", value)
+    return value.replace("`", "'")
+
+
+def _fence_text(value):
+    value = str(value).replace("\r", "").replace("\x00", "")
+    value = value.replace("proofci-report-comment", "proofci-report-text")
+    return re.sub(r"`{3,}", lambda match: "'" * len(match.group()), value)
+
+
+_CODE_KEYS = {
+    "assumes", "assumed", "effects", "function", "guarantee", "hypotheses",
+    "statement", "target", "theorem",
+}
+_FENCE_KEYS = {"reason"}
+
+
+def _sanitize(value, key=None):
+    if isinstance(value, dict):
+        return {name: _sanitize(item, name) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_sanitize(item, key) for item in value]
+    if isinstance(value, str):
+        if key in _FENCE_KEYS:
+            return _fence_text(value)
+        return _code_text(value) if key in _CODE_KEYS else _comment_text(value)
+    return value
+
+
+def comment(report, summary_url, marker=COMMENT_MARKER):
+    """Render a bounded, non-mentioning comment from an untrusted report."""
+    safe = _sanitize(copy.deepcopy(report))
+    text = markdown(safe)
+    _, _, text = text.partition("\n\n")
+    first, _, rest = text.partition("\n")
+    text = (first + f" {marker}\n\n"
+            f"[Full ProofCI details are in the job summary.]({summary_url})\n" + rest)
+    if len(text) <= COMMENT_LIMIT:
+        return text
+    suffix = "\n\n_Report truncated; see the job summary for full details._\n"
+    return text[:COMMENT_LIMIT - len(suffix)].rsplit("\n", 1)[0] + suffix
