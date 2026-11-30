@@ -1181,13 +1181,17 @@ export class Translator {
     return `(Proofci.Effects.Failure.${entry.ctor} ${scope.convert(node, type, env, lines)})`;
   }
 
-  // The `errors` list of a signature's `effect` result: one entry per `TaggedError` class met.
-  failureDescribes() {
-    return [...this.taggedErrors.values()].map(entry => ({
+  failureDescribe(entry) {
+    return {
       tag: entry.tag, ctor: entry.ctor, lean: entry.lean,
       fields: entry.fields.map(f => ({ name: f.name, lean: name(f.name), optional: Boolean(f.optional),
         type: f.optional && f.desc?.kind !== "optional" ? { kind: "optional", inner: f.desc } : f.desc })),
-    }));
+    };
+  }
+
+  // The `errors` list of a signature's `effect` result: the `TaggedError` classes its own `E` names.
+  failureDescribes(type, node) {
+    return this.failureEntries(type, node).map(e => this.failureDescribe(e));
   }
 
   nullish(type) {
@@ -1210,7 +1214,7 @@ export class Translator {
         const described = this.describe(this.checker.getTypeAtLocation(p), p);
         return p.initializer && described.kind !== "optional" ? { kind: "optional", nothing: "undefined", inner: described } : described;
       }),
-      result: effT ? { kind: "effect", value: this.describe(effT.a, fn), errors: this.failureDescribes() }
+      result: effT ? { kind: "effect", value: this.describe(effT.a, fn), errors: this.failureDescribes(effT.e, fn) }
         : this.describe(this.isAsync(fn) ? this.promised(written, fn) : written, fn),
       ...(this.isAsync(fn) || effT ? { async: true } : {}),
     };
@@ -1440,9 +1444,8 @@ export class Translator {
     const effT = this.effectOf(returned, node);
     let result, returns, settled = false;
     if (effT) {
-      this.failureEntries(effT.e, node);
       result = `Js.Settled ${this.type(effT.a, node)} Proofci.Effects.Failure`;
-      returns = { kind: "effect", value: this.describe(effT.a, node), errors: this.failureDescribes() };
+      returns = { kind: "effect", value: this.describe(effT.a, node), errors: this.failureDescribes(effT.e, node) };
       settled = true;
     } else {
       const promised = this.promised(returned, node);

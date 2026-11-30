@@ -962,6 +962,12 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
             if (key in target) return target[key];
             const call = `${target.__class}#${key}`;
             const effect = typeof key === "string" && effects.find(e => e.call === call);
+            // A service method returns an `Effect`: its call belongs to the trace when the
+            // effect runs, not when the value is built — one kept for later, yielded twice
+            // or never yielded records what actually happened.
+            if (effect && effect.settled && effectModule)
+              return (...args) => effectModule.Effect.suspend(() =>
+                globalThis.__proofciWorld(effect.id, [made.get(target.__proofciHandle), ...args]));
             if (effect) return (...args) => globalThis.__proofciWorld(effect.id, [made.get(target.__proofciHandle), ...args]);
             if (strict && typeof key === "string" && !PROBED.has(key)) {
               return (...args) => { trace.push({ id: call, args: args.map(a => text_(a)) }); };
@@ -1875,7 +1881,7 @@ const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
 // parameter types, never the Lean translation). A difference on those is reported as
 // tested-on-generated-inputs, not proved; `budget` (seconds) bounds the whole run and
 // `maxExports` the number of non-target exports compared.
-export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false }) {
+export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false, services = [] }) {
   const named = effects.filter(e => e.call.includes("::"));
   const names = named.map(e => e.call.split("::").at(-1));
   const ambiguous = new Set(names.filter((n, i) => names.indexOf(n) !== i));
@@ -2226,8 +2232,17 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       if (signature.async) {
         const caseSeed = seed * 1000 + index;
         // The effect world is a process-global stand-in; the two runs must not overlap.
-        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true, baseEffectNs);
-        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true, effectNs);
+        // Services each side's world provides: identical missing-service defects would
+        // compare equal whatever the code after the lookup changed.
+        const tagClasses = dir => Promise.all(services.map(async svc => {
+          const [file, tag] = svc.service.split("::");
+          const mod = await loadModule(out, join(dir, module_(file))).catch(() => null);
+          return { ...svc, tag, tagClass: mod?.[tag] ?? mod?.default?.[tag] };
+        }));
+        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true, baseEffectNs,
+          services.length ? await tagClasses(entry.broad ? broadBaseDir : baseDir) : []);
+        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true, effectNs,
+          services.length ? await tagClasses(entry.broad ? broadHeadDir : headDir) : []);
         baseText = b.outcome.exit !== undefined ? exitOutcome(b, baseEffectNs) : asyncOutcome(b);
         headText = h.outcome.exit !== undefined ? exitOutcome(h, effectNs) : asyncOutcome(h);
       } else {
