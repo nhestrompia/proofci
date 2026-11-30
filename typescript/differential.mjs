@@ -800,7 +800,11 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       // needs) still has to be loadable: expose it.
       const exposed = new Set();
       for (const s of parsed.statements) {
-        if (ts.getModifiers?.(s)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword))
+        const mods = ts.getModifiers?.(s) ?? [];
+        // `export default function f` exports `default`, not `f`: its local name
+        // still needs the appended export below.
+        if (mods.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) exposed.add("default");
+        else if (mods.some(m => m.kind === ts.SyntaxKind.ExportKeyword))
           boundNames(s).forEach(n => exposed.add(n));
         if (ts.isExportDeclaration(s) && s.exportClause && ts.isNamedExports(s.exportClause))
           s.exportClause.elements.forEach(el => exposed.add(el.name.text));
