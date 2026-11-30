@@ -52,7 +52,7 @@ agent can write them; they either check or they don't.
 
 ## Add it to a repository
 
-Follow [Getting started](docs/getting-started.md). The workflow is short:
+Follow [Getting started](docs/getting-started.md) — or [Getting started with TypeScript](docs/getting-started-typescript.md) for a TypeScript repository. The workflow is short:
 
 ```yaml
 name: ProofCI
@@ -100,7 +100,7 @@ or editing the contract also blocks, until someone allowed by
 
 **Not supported:**
 
-- Other languages. TypeScript is [experimental](docs/typescript.md#status-experimental): it is not in a release and covers a small share of real code. Each function a guarantee names is reported as *proved* (a generated theorem, checked on every run, ties its Lean view to a model of JavaScript), *tested, not proved* (the view is only compared with Node on generated inputs, as for `async` code, which has no bridge yet), or *failed* (Node disagrees). `require_bridge` in `proofci.yaml` makes *tested, not proved* block
+- Other languages. TypeScript is [experimental](docs/typescript.md#status-experimental): the pull-request flow works end to end — `proofci init` scaffolds the adoption and your coding agent writes the contract and proofs — but it is not in a release yet (the `v0.1.1` action is Rust-only) and covers a small share of real code. See [Getting started with TypeScript](docs/getting-started-typescript.md). Each function a guarantee names is reported as *proved* (a generated theorem, checked on every run, ties its Lean view to a model of JavaScript), *tested, not proved* (the view is only compared with Node on generated inputs, as for `async` code, which has no bridge yet), or *failed* (Node disagrees). `require_bridge` in `proofci.yaml` makes *tested, not proved* block
 - Git dependencies and `[patch]`
 - Verified functions that reach raw pointers, threads, I/O or async, or call into
   a dependency's functions
@@ -113,6 +113,7 @@ A guarantee is only as good as its statement, so review contracts like code.
 ## Docs
 
 - [Getting started](docs/getting-started.md): from an empty repository to a required check
+- [Getting started with TypeScript](docs/getting-started-typescript.md): adopting ProofCI in an existing TS repo (experimental)
 - [Writing proofs](docs/writing-proofs.md): patterns worth giving to your coding agent
 - [Security model](SECURITY.md): what it defends against and what it trusts
 - [Development](docs/development.md): the toolchain, tests and CI
