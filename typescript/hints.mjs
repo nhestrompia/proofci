@@ -332,7 +332,7 @@ export const HINTS = [
   [/`await` is only supported on a call/, "await the call where it is made (`await f(x)`), not a stored promise"],
   [/too many arguments/, "pass only the parameters the function declares"],
   [/a missing argument/, "pass every argument, or give the parameter a default or `?`"],
-  [/a `null` argument where the parameter has a default/, "pass `undefined` (it takes the default) or the real value — `null` would reach the parameter but the model would read it as absent"],
+  [/a `null` argument where the parameter is optional/, "pass `undefined` (it means absent) or the real value — `null` would reach the parameter but the model would read it as absent"],
   [/is generic in a way that can't be assumed yet|has a type parameter with a bound, so it can't be assumed yet/, none("only generic functions whose type parameters have no bound can be listed")],
   [/is generic, so it can't be|takes a rest parameter, so it can't be|a call through an object or a function-typed parameter/, none("such calls can't be assumed or listed as effects")],
   [/has the signature .*, but `(assumes|effects)` lists/, "copy the signature the compiler reports into proofci.yaml (a policy change, so a maintainer approves it), or change the code back"],

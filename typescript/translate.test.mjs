@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { differential } from "./differential.mjs";
 import { translate } from "./translate.mjs";
@@ -435,6 +436,25 @@ test("parameters can be optional, defaulted or destructured", () => {
   emits("export function f(a = 2) { return a; }", "a_arg", "| none => do");
   emits("export function f({ x, y: z }: { x: number; y: number }) { return x + z; }", "arg0.x", "arg0.y");
   emits("function g(a: number, b = 1) { return a + b; } export function f(a: number) { return g(a) + g(a, 2); }", "none", "(some ");
+});
+
+test("a null-capable argument into a defaulted parameter is refused, also through `f.last`", () => {
+  // `undefined` does take the JavaScript default, so it stays supported.
+  emits("function g(a: number, b: number | null = 1) { return a; } export function f(a: number) { return g(a, undefined); }", "none");
+  rejects("function g(a: number, b: number | null = 1) { return a; } export function f(a: number) { return g(a, null); }", /`null` argument where the parameter is optional/);
+  rejects("function g(a: number, b: number | null = 1) { return a; } export function f(x: number | null) { return g(1, x); }", /`null` argument where the parameter is optional/);
+  const constructs = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)),
+    "..", "docs", "skills", "proofci", "constructs.json"), "utf8"));
+  const files = constructs.refused.find(e => e.files?.["purry.ts"])?.files;
+  rejects(`import { purry } from "./purry";
+export function g(data: number, n: number | null): number;
+export function g(n?: number | null): (data: number) => number;
+export function g(dataOrN: number, n?: number | null): unknown {
+  return purry(gImpl, [...arguments]);
+}
+function gImpl(data: number, n: number | null): number { return data + (n ?? 0); }
+export function f(x: number | null): number { g(x)(1); return 0; }`,
+    /`null` argument where the parameter is optional/, files);
 });
 
 test("optional fields read as options, and a literal may omit them", () => {
