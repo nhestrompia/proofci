@@ -61,7 +61,8 @@ named class/interface; `other` means the reason text carries the detail.
 | `typeof-expression` | `typeof x === "string"` guard | Test for `null`/`undefined` (`x == null`); the declared type already says it. |
 | `null-check` | A null check remembered in a variable (`const ok = x !== undefined && …`) | Test `x` where it's used — the narrowing doesn't survive the alias. |
 | `assignment-in-array-callback` | Assignment to an outer variable inside `every`/`some`/`map` callbacks | `const bad = !xs.every(x => …)`, a `for...of` loop, `forEach`, or `reduce` to carry the running value. |
-| `throw-argument-call`, `throw-argument-write` | Call or write inside `throw new ...` arguments | Compute the message first (`const m = f(xs)`), then `throw new Error(m)`. |
+| `throw-argument-call`, `throw-argument-write`, `throw-argument-coercion` | Call, write or object coercion inside `throw new ...` arguments | Compute the message first (`const m = f(xs)`), then `throw new Error(m)`. |
+| `throw-error-class` | `throw new MyErr(...)` where the constructor runs code | Built-in error (`new Error(m)`, `new RangeError(m)`), or a constructor that only calls `super(...)`. |
 | `type-any`, `type-unknown` | `any`, `unknown` | Write the real type (or `narrowed` on an `effects` entry). |
 | `type-date` | `Date` param/field | Split at the boundary: pass the `string`/`number` the pure core needs; `.toISOString()` in a thin wrapper. |
 | `module-level-mutable` | `enum` / Prisma enum import (`Type as ActivityType`) | String-literal union `type T = "a" \| "b"`, compare strings. |

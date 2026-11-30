@@ -141,6 +141,20 @@
       "code": "throw-argument-write"
     },
     {
+      "construct": "an object coerced inside a thrown error's arguments",
+      "workaround": "compute the message first (`const m = f(xs)`), then `throw new Error(m)`",
+      "source": "export function f(o: { x: number }): number { throw new Error(`bad ${o}`); }",
+      "reason": "a non-primitive value inside a thrown error's arguments is not supported",
+      "code": "throw-argument-coercion"
+    },
+    {
+      "construct": "a user error class whose constructor runs code",
+      "workaround": "throw a built-in error (`new Error(m)`), or give the class a constructor that only calls `super(...)`",
+      "source": "let n = 0; class E extends Error { constructor() { super(\"e\"); n++; } } export function f(a: number): number { throw new E(); }",
+      "reason": "a subclass whose constructor is just `super(...)`",
+      "code": "throw-error-class"
+    },
+    {
       "construct": "`any` in a signature",
       "workaround": "write the real type",
       "source": "export function f(a: any): number { return 1; }",

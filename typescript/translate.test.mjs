@@ -295,6 +295,15 @@ test("only what can be modelled can be thrown", () => {
   rejects("export function f(o: { x: number }) { throw new Error(JSON.stringify(o)); }", /call inside a thrown/);
   emits("export function f(a: number, n?: number) { throw new Error(`${String(n)} ${a}`); }", "panic");
   emits("export function f(size: 0 | 1 | 2) { throw new RangeError(`Invalid size: ${size.toString()}`); }", "panic");
+  // An object in a coercion position runs `toString`/`valueOf` — user code.
+  rejects("export function f(o: { x: number }) { throw new Error(`bad ${o}`); }", /non-primitive value inside a thrown/);
+  rejects('export function f(o: { x: number }) { throw new Error("bad " + o); }', /non-primitive value inside a thrown/);
+  rejects('class E extends Error { constructor(o: { x: number }) { super("e"); } } export function f(o: { x: number }) { throw new E(o); }', /non-primitive value inside a thrown/);
+  // A user error class's constructor can write to module state or call effects.
+  emits("class E extends Error {} export function f(a: number) { throw new E(); }", "panic");
+  emits('class E extends Error { code = 1; constructor(a: number) { super("e"); } } export function f(a: number) { throw new E(a); }', "panic");
+  rejects('let n = 0; class E extends Error { constructor() { super("e"); n++; } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  rejects('declare function g(): void; class E extends Error { constructor() { super("e"); g(); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
 });
 
 test("writes that could reach shared state are rejected", () => {

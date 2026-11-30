@@ -1860,17 +1860,84 @@ export class Scope {
     // A write inside them can't be skipped the same way — `xs.push(1)` in the
     // message still changes `xs` for the `catch` in JavaScript.
     if (!ts.isNewExpression(thrown)) throw this.t.fail(statement, "only `throw new SomeError(...)` is supported for now");
-    let writes = false, calls = null;
-    const walk = node => {
-      const write = writeTarget(node);
-      if (write && !this.isBuiltinReceiver(node, write)) writes = true;
-      if (ts.isCallExpression(node) && !this.pureCall(node)) calls ??= node;
-      ts.forEachChild(node, walk);
-    };
-    walk(thrown);
-    if (writes) throw this.t.fail(statement, "a write inside a thrown error's arguments is not supported yet");
-    if (calls) throw this.t.fail(calls, "a call inside a thrown error's arguments is not supported yet");
+    if (!this.errorConstructor(thrown)) {
+      throw this.t.fail(thrown, "only a built-in error class, or a subclass whose constructor is just `super(...)`, can be thrown");
+    }
+    const bad = this.scanThrownArg(thrown);
+    if (bad) throw this.t.fail(bad.node, `a ${bad.kind} inside a thrown error's arguments is not supported yet`);
     return ["Result.fail .panic"];
+  }
+
+  // The callee of `new`: a built-in error class (Error, TypeError, RangeError,
+  // ...) or a class whose constructor and field initialisers can't run user
+  // code — absent, or only `super(...)` over primitive arguments, with field
+  // initialisers over primitive expressions.
+  errorConstructor(node) {
+    const callee = unwrap(node.expression);
+    if (!ts.isIdentifier(callee)) return false;
+    if (/^(Aggregate|Range|Type|Syntax|Reference|URI|Eval)?Error$/.test(callee.text)) return true;
+    const declaration = this.symbol(callee)?.valueDeclaration;
+    if (!declaration || !ts.isClassDeclaration(declaration)) return false;
+    return declaration.members.every(member => {
+      if (ts.isConstructorDeclaration(member)) {
+        const superCall = member.body?.statements.every(statement =>
+          ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
+          && statement.expression.expression.kind === ts.SyntaxKind.SuperKeyword);
+        const args = member.body?.statements.flatMap(statement =>
+          ts.isCallExpression(statement.expression) ? [...statement.expression.arguments] : []) ?? [];
+        return Boolean(superCall) && args.every(arg => this.isPrimitiveType(this.typeOf(arg)) && !this.scanThrownArg(arg));
+      }
+      if (ts.isPropertyDeclaration(member)) {
+        return !member.initializer
+          || (this.isPrimitiveType(this.typeOf(member.initializer)) && !this.scanThrownArg(member.initializer));
+      }
+      // A static block runs at class definition; methods and accessors don't
+      // run on construction.
+      return !ts.isClassStaticBlockDeclaration(member);
+    });
+  }
+
+  // A string, number, boolean or bigint — or a union of those plus
+  // null/undefined: a value JavaScript can coerce without running user code.
+  isPrimitiveType(type) {
+    return Boolean(type.flags
+      & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike
+        | ts.TypeFlags.Undefined | ts.TypeFlags.Null))
+      || (type.isUnion() && type.types.every(member => this.isPrimitiveType(member)));
+  }
+
+  // Expression positions inside a thrown error's arguments where JavaScript
+  // coerces to a primitive — running `toString`, `valueOf` or
+  // `Symbol.toPrimitive` when the operand is an object.
+  coerces(node) {
+    if (ts.isTemplateSpan(node)) return [node.expression];
+    if (ts.isPrefixUnaryExpression(node)
+      && (node.operator === ts.SyntaxKind.PlusToken || node.operator === ts.SyntaxKind.MinusToken
+        || node.operator === ts.SyntaxKind.TildeToken)) return [node.operand];
+    if (ts.isNewExpression(node)) return [...(node.arguments ?? [])];
+    if (ts.isCallExpression(node)) return [...node.arguments];
+    if (!ts.isBinaryExpression(node)) return [];
+    const operators = new Set([
+      ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.SlashToken,
+      ts.SyntaxKind.PercentToken, ts.SyntaxKind.AsteriskAsteriskToken, ts.SyntaxKind.LessThanToken,
+      ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.GreaterThanEqualsToken,
+      ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken,
+    ]);
+    return operators.has(node.operatorToken.kind) ? [node.left, node.right] : [];
+  }
+
+  // The first position inside a thrown error's arguments where user code the
+  // model doesn't see could run: a write (a `catch` reads the mutated value),
+  // a call that isn't a built-in pure one, or a coercion on a non-primitive
+  // operand. Returns `{kind, node}` or null.
+  scanThrownArg(node) {
+    const write = writeTarget(node);
+    if (write && !this.isBuiltinReceiver(node, write)) return { kind: "write", node };
+    if (ts.isCallExpression(node) && !this.pureCall(node)) return { kind: "call", node };
+    if (this.coerces(node).some(operand => !this.isPrimitiveType(this.typeOf(operand)))) return { kind: "non-primitive value", node };
+    let bad = null;
+    ts.forEachChild(node, child => bad ??= this.scanThrownArg(child));
+    return bad;
   }
 
   // The only calls that can appear inside a thrown error's arguments: ones that
@@ -1880,10 +1947,7 @@ export class Scope {
   // declared effect, a lookalike method) could run an effect, write, or never
   // return, and the model doesn't see it.
   pureCall(node) {
-    const primitive = type => Boolean(type.flags
-      & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike
-        | ts.TypeFlags.Undefined | ts.TypeFlags.Null))
-      || (type.isUnion() && type.types.every(primitive));
+    const primitive = type => this.isPrimitiveType(type);
     if (!node.arguments.every(arg => primitive(this.typeOf(arg)))) return false;
     const callee = unwrap(node.expression);
     if (ts.isIdentifier(callee)) return ["String", "Number", "Boolean", "BigInt", "Symbol"].includes(callee.text);
