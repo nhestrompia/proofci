@@ -159,12 +159,18 @@ def _theorem(function, taken):
     return candidate
 
 
+def _yaml(value):
+    """A scalar for the manifest: JSON quoting is valid YAML and escapes any
+    `:`/`#`/space a path or name could hold."""
+    return json.dumps(value)
+
+
 def _manifest(package_rel, plan):
     lines = ["version: 1", "language: typescript",
-             f"package: {package_rel}", "lean: proofci", "", "targets:"]
+             f"package: {_yaml(package_rel)}", "lean: proofci", "", "targets:"]
     for target in plan:
-        lines += [f"  - id: {target['id']}", f"    function: {target['function']}",
-                  "    guarantees:", "      - id: spec", f"        theorem: {target['theorem']}"]
+        lines += [f"  - id: {_yaml(target['id'])}", f"    function: {_yaml(target['function'])}",
+                  "    guarantees:", "      - id: spec", f"        theorem: {_yaml(target['theorem'])}"]
     return "\n".join(lines) + "\n"
 
 
