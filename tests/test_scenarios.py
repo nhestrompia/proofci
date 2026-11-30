@@ -1093,6 +1093,7 @@ def ts_broad_base(checkout):
 
 
 def ts_broad_change(head):
+    ts_broad_base(head)
     edit(head / TS_LEDGER, "n > 100", "n > 10")
 
 
