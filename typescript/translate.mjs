@@ -5576,7 +5576,23 @@ export function translate({ root, module, targets, paths, repository, policyRoot
   const header = ["import Aeneas", "import ProofciJs", ...(translator.usesWorld || translator.usesHandles ? ["import ProofciAsync"] : []), "", "open Aeneas Aeneas.Std Result", ""];
   // The world lists every effect any async function calls, so it comes after all types and before the code.
   const order = translator.usesWorld
-    ? [...translator.order.filter(t => translator.typeTexts.has(t)), translator.worldBlock(), ...translator.order.filter(t => !translator.typeTexts.has(t))]
+    ? (() => {
+      // A `method:` the current code never calls still belongs to the world it was
+      // declared for: contracts name ops, and a removed call must not shrink `Op`
+      // out from under them.
+      for (const [key, entry] of translator.methodEffects) {
+        const [tag, member] = key.split("#");
+        const svcType = [...translator.serviceTypes].find(([, name]) => name === tag)?.[0];
+        const prop = svcType && translator.checker.getPropertyOfType(svcType, member);
+        const node = prop?.valueDeclaration ?? prop?.declarations?.[0];
+        // A member can be a method signature or a function-typed property: go through
+        // its type so `getSignatureFromDeclaration`'s requirements don't apply.
+        const signature = node && translator.checker.getSignaturesOfType(
+          translator.checker.getTypeOfSymbolAtLocation(prop, node), ts.SignatureKind.Call)[0];
+        if (signature) translator.declareEffect(key, entry, signature, signature.getParameters(), node, tag);
+      }
+      return [...translator.order.filter(t => translator.typeTexts.has(t)), translator.worldBlock(), ...translator.order.filter(t => !translator.typeTexts.has(t))];
+    })()
     : translator.order;
   const reached = [...translator.fileChecks.keys()];
   const packages = Object.fromEntries([...translator.packages.values()].filter(Boolean).map(p => [p.name, p.version]));

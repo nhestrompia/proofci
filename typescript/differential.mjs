@@ -1118,12 +1118,6 @@ function replay(trace, effects, singleOp) {
 }
 
 export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, services = [], effectsUsed = {} }) {
-  // `Op` gets one constructor per call op any target uses (`service:` lookups have
-  // none): a single-op world makes the event pattern exhaustive, no `| _ =>` arm.
-  const opCtors = new Set(Object.values(effectsUsed).flat().filter(id => {
-    const effect = effects.find(e => e.id === id);
-    return effect && !effect.service;
-  }));
   const compiled = join(out, "js");
   // A call on an object (`Class#method`) has no declaration to replace: the object is the stand-in.
   const named = effects.filter(e => e.call.includes("::"));
@@ -1214,7 +1208,7 @@ export async function differential({ root, out, module, signatures, files, impor
           expected = `(Js.Settled.rejected ⟨${text(outcome.error.name)}, ${text(outcome.error.message)}⟩)`;
         }
         const args = signature.params.map((type, i) => term(type, inputs[i]));
-        const run = replay(trace, effects, opCtors.size === 1);
+        const run = replay(trace, effects, effects.length === 1);
         labels.push(`${target} ${show(inputs)}`);
         const label = labels.length - 1;
         if (args.includes(undefined) || !run) { emit(`#eval IO.println "PROOFCI_DIFF failed ${label}"`); continue; }
