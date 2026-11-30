@@ -1824,7 +1824,20 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         } catch { continue; }
         const exported = exportedFunctions(source);
         const baseText = existsSync(join(base, file)) ? readFileSync(join(base, file), "utf8") : null;
-        const cjs = text => /(?:module\.exports\b|exports\s*(?:\.[A-Za-z_$][\w$]*|\[\s*['"`][^'"\]`]*['"`]\s*\])\s*=)/.test(text);
+        // An assignment whose target is exports.foo / exports["foo"] /
+        // module.exports[.x] = — AST-based so a manifest.exports["."] property
+        // on another object isn't mistaken for CommonJS.
+        const cjs = text => {
+          let found = false;
+          const visit = n => {
+            if (found) return;
+            if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken
+                && /^(exports\.|exports\[|module\.exports\b)/.test(n.left.getText())) found = true;
+            ts.forEachChild(n, visit);
+          };
+          try { visit(ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true)); } catch { /* not CJS */ }
+          return found;
+        };
         // A CommonJS export is no ESM export — list it as not compared so a
         // changed .cjs helper can't slip under behavior: block. A new module
         // has no baseline to compare against, like a new ESM export.
