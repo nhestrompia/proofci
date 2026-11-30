@@ -2228,6 +2228,10 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         // An Effect that never settled can't be compared: identical "uncomparable"
         // texts must not pass a required target as equal.
         if (effectTimedOut) {
+          // A broad export drops the timed-out input and keeps testing — a
+          // later input can still prove a change. A required target that
+          // never settles is fail-closed: its run cannot be trusted.
+          if (entry.broad) { uncomparableSeen = true; continue; }
           if (!count) results[target] = uncompared(`${target}: the returned Effect did not settle`);
           break;
         }
