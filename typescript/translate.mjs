@@ -5532,7 +5532,9 @@ export function translate({ root, module, targets, paths, repository, policyRoot
       signatures[target] = translator.signature(declaration);
       if (translator.dblTrigger) signatures[target].dbl = translator.dblTrigger;
       assumed[target] = [...translator.assumedBy.get(declaration) ?? []].sort();
-      if (translator.isAsync(translator.bodyOf(declaration))) {
+      // `isAsync` covers Promise functions; an `Effect`-returning one relies on
+      // effects too (its service lookups) — record what either kind used.
+      if (translator.isAsync(translator.bodyOf(declaration)) || signatures[target]?.result?.kind === "effect") {
         effectsUsed[target] = [...translator.effectsBy.get(declaration) ?? []].sort();
         argumentsRelied[target] = [...translator.argsBy.get(declaration) ?? []].sort();
         constantsRelied[target] = [...translator.constsBy.get(declaration) ?? []].sort();

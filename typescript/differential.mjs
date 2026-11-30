@@ -2241,17 +2241,20 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         // this target actually looks up matter — a tag nothing calls here can't hide
         // a regression, and one a side lacks must not gate an unrelated target.
         const usedEffects = new Set(effectsUsed[target] ?? []);
+        // Each side gets every service it can provide — a base that kept a lookup the
+        // pull request removed must still run; only a service THIS target uses may
+        // gate the comparison, and only for a side that can't supply its tag class.
         const needed = services.filter(svc => usedEffects.has(svc.id));
-        const tagClasses = dir => Promise.all(needed.map(async svc => {
+        const tagClasses = dir => Promise.all(services.map(async svc => {
           const [file, tag] = svc.service.split("::");
           const mod = await loadModule(out, join(dir, module_(file))).catch(() => null);
           return { ...svc, tag, tagClass: mod?.[tag] ?? mod?.default?.[tag] };
         }));
-        const baseServices = needed.length ? await tagClasses(entry.broad ? broadBaseDir : baseDir) : [];
-        const headServices = needed.length ? await tagClasses(entry.broad ? broadHeadDir : headDir) : [];
-        // A tag whose class a side can't load — moved files, a private export — is
-        // a comparison that can't run, not a difference in behaviour.
-        if (headServices.some(svc => !svc.tagClass) || baseServices.some(svc => !svc.tagClass)) {
+        const baseServices = services.length ? await tagClasses(entry.broad ? broadBaseDir : baseDir) : [];
+        const headServices = services.length ? await tagClasses(entry.broad ? broadHeadDir : headDir) : [];
+        const provided = list => new Set(list.filter(svc => svc.tagClass).map(svc => svc.id));
+        const missing = side => needed.some(svc => !side.has(svc.id));
+        if (missing(provided(headServices)) || missing(provided(baseServices))) {
           results[target] = uncompared(`${target}: a declared service's tag class could not be loaded`);
           continue;
         }
