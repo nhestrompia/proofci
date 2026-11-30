@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "comment": "Machine-readable table behind docs/skills/proofci. Each entry is a complete a.ts compiled by typescript/constructs.test.mjs: `supported` must translate AND emit `def a.f` in the generated Lean, `refused` must fail with a reason containing the entry's `reason` substring and the stable `code` (refusalCode from typescript/hints.mjs \u2014 the value a gaps.jsonl `code` copies). `supported` means translates, not proves \u2014 entries with `bridge` often end STUCK in the generated faithfulness proof. Keep every construct the skill claims in sync with this file; leave out anything you can't test.",
+  "comment": "Machine-readable table behind docs/skills/proofci. Each entry is a complete a.ts compiled by typescript/constructs.test.mjs: `supported` must translate AND emit `def a.f` in the generated Lean, `refused` must fail with a reason containing the entry's `reason` substring and the stable `code` (refusalCode from typescript/hints.mjs — the value a gaps.jsonl `code` copies). `supported` means translates, not proves — entries with `bridge` often end STUCK in the generated faithfulness proof. Keep every construct the skill claims in sync with this file; leave out anything you can't test.",
   "supported": [
     {
       "construct": "arithmetic, comparisons, explicit types",
@@ -37,7 +37,7 @@
     {
       "construct": "?. on a nullable field chain",
       "source": "interface A { n: number } export function f(a: A | null): number { return a?.n ?? 0; }",
-      "bridge": "often STUCK \u2014 rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
+      "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
     },
     {
       "construct": "string-literal union parameter and === cases",
@@ -50,12 +50,12 @@
     {
       "construct": "interface with plain fields",
       "source": "interface P { x: number; y: number } export function f(p: P): number { return p.x + p.y; }",
-      "bridge": "often STUCK \u2014 rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
+      "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
     },
     {
       "construct": "arrays: length, indexing, map, filter, some, every, find, slice, includes, indexOf, join (strings only)",
       "source": "export function f(xs: number[]): string { const ys = xs.map(x => x + 1).filter(x => x > 2); if (ys.some(x => x === 3) && xs.every(x => x >= 0)) return `${xs.map(x => `${x}`).join(\",\")}:${ys.slice(0, 2).length}:${ys.find(x => x > 4) ?? 0}:${xs.indexOf(1)}`; return \"none\"; }",
-      "bridge": "often STUCK \u2014 rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
+      "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
     },
     {
       "construct": "strings: length, startsWith, includes, slice, trim, split, toUpperCase",
@@ -104,7 +104,7 @@
     {
       "construct": "Record<string, V>: key read, `k in r`, Object.keys",
       "source": "export function f(r: Record<string, number>, k: string): number { if (k in r) { const v = r[k]; return v === undefined ? 0 : v; } return Object.keys(r).length; }",
-      "bridge": "often STUCK \u2014 rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
+      "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
     },
     {
       "construct": "self-recursion",
@@ -220,7 +220,7 @@
     },
     {
       "construct": "missing parameter type (implicit `any`)",
-      "workaround": "write the parameter's type; annotate the return type too \u2014 the manifest requires written types on every function a guarantee reaches",
+      "workaround": "write the parameter's type; annotate the return type too — the manifest requires written types on every function a guarantee reaches",
       "source": "export function f(a): number { return a; }",
       "reason": "implicitly has an 'any' type",
       "code": "compile-error"
@@ -310,45 +310,45 @@
       "code": "type-named"
     },
     {
-      "construct": "Effect services (R \u2260 never)",
-      "workaround": "keep functions to `Effect<A, E, never>` and provide services at the edge \u2014 `R` is a later phase",
+      "construct": "Effect services (R ≠ never)",
+      "workaround": "keep functions to `Effect<A, E, never>` and provide services at the edge — `R` is a later phase",
       "source": "import { Effect, Schema } from \"effect\";\nexport function f(): Effect.Effect<number, never, { db: number }> { return Effect.succeed(1); }",
-      "reason": "services (`R \u2260 never`) are not supported yet",
+      "reason": "services (`R ≠ never`) are not supported yet",
       "code": "effect-services"
     },
     {
       "construct": "Effect.run* inside translated code",
       "workaround": "return the `Effect` and run it at the edge",
       "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Effect.succeed(Effect.runSync(Effect.succeed(x))); }",
-      "reason": "runs an effect \u2014 return the `Effect`",
+      "reason": "runs an effect — return the `Effect`",
       "code": "effect-run"
     },
     {
       "construct": "Stream/Channel",
       "workaround": "run the stream to a value at the edge and pass the value in",
       "source": "import { Effect, Stream } from \"effect\";\nexport function f(): Effect.Effect<number> { return Stream.runCollect(Stream.fromIterable([1])).pipe(Effect.map(a => a.length)); }",
-      "reason": "is a stream \u2014 `Stream` and `Channel` are not supported yet",
+      "reason": "is a stream — `Stream` and `Channel` are not supported yet",
       "code": "effect-stream"
     },
     {
       "construct": "Effect.retry / Schedule / clock",
-      "workaround": "no `retry`, `delay`, `timeout` \u2014 retries and the clock are a later phase",
+      "workaround": "no `retry`, `delay`, `timeout` — retries and the clock are a later phase",
       "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Effect.succeed(x).pipe(Effect.retry({ times: 2 })); }",
-      "reason": "runs effects concurrently or on a clock \u2014 not supported",
+      "reason": "runs effects concurrently or on a clock — not supported",
       "code": "effect-concurrency"
     },
     {
       "construct": "Effect.promise / tryPromise",
       "workaround": "await the call as an `effects` entry in `async` code instead",
       "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Effect.promise(() => Promise.resolve(x)); }",
-      "reason": "is an asynchronous effect \u2014 only synchronous effects are supported yet",
+      "reason": "is an asynchronous effect — only synchronous effects are supported yet",
       "code": "effect-async"
     },
     {
       "construct": "Ref / FiberRef / mutable state",
       "workaround": "thread the value through `map`/`flatMap` instead",
       "source": "import { Effect, Ref } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Ref.make(x).pipe(Effect.flatMap(r => Ref.get(r))); }",
-      "reason": "is concurrent or mutable state \u2014 not supported",
+      "reason": "is concurrent or mutable state — not supported",
       "code": "effect-state"
     },
     {
@@ -360,17 +360,47 @@
     },
     {
       "construct": "a union of different `Effect` results or failures in one return type",
-      "workaround": "give each branch the same `Effect<\u2026>` result and failure types, or move the differing cases behind a helper",
+      "workaround": "give each branch the same `Effect<…>` result and failure types, or move the differing cases behind a helper",
       "source": "import { Effect, Schema } from \"effect\";\nclass E extends Schema.TaggedError<E>()(\"E\", { m: Schema.String }) {}\ndeclare const g: Effect.Effect<string>;\nexport function f(x: number): Effect.Effect<number, E> | Effect.Effect<string> {\n  return x > 0 ? Effect.succeed(x) : g;\n}",
       "reason": "a union of different `Effect` results or failures is not supported yet",
       "code": "effect-union"
     },
     {
-      "construct": "`Logger`/`Tracer` customisation (`Effect.withLogger`, `Logger.make`, \u2026)",
-      "workaround": "keep the default logger \u2014 `Effect.log*`, `withSpan` and `annotate*` are modelled as no-ops",
+      "construct": "`Logger`/`Tracer` customisation (`Effect.withLogger`, `Logger.make`, …)",
+      "workaround": "keep the default logger — `Effect.log*`, `withSpan` and `annotate*` are modelled as no-ops",
       "source": "import { Effect, Logger } from \"effect\"\nexport function f(n: number): Effect.Effect<number> { return Effect.succeed(n).pipe(Effect.withLogger(Logger.defaultLogger)); }",
       "reason": "`Effect.withLogger` is observability",
       "code": "effect-observability"
+    },
+    {
+      "construct": "a call the compiler resolves to an overloaded function's implementation signature",
+      "workaround": "call one of the declared overloads; the implementation signature isn't callable",
+      "source": "import { g } from \"./b\";\nexport function f(): number { return g(1, 2); }",
+      "reason": "is overloaded and this call resolves to its implementation signature",
+      "code": "ambiguous-overload",
+      "files": {
+        "b.ts": "export function g(a: number, b?: number): number { return a + (b ?? 0); }\nexport function g(a: number): number;"
+      }
+    },
+    {
+      "construct": "a remeda `purry`/`purryN` dispatcher that isn't a single `return purry(impl, args)` or `return purryN(impl, arguments.length, …)`",
+      "workaround": "keep the dispatcher a single `return purry(impl, args)` or `return purryN(impl, arguments.length, …)` over the dispatcher's own parameters",
+      "files": {
+        "purry.ts": "export function purry(fn: any, args: any): any { return args.length >= fn.length ? fn(...args) : (data: any) => fn(data, ...args); }"
+      },
+      "source": "import { purry } from \"./purry\";\nexport function f(data: number, n: number): number;\nexport function f(n: number): (data: number) => number;\nexport function f(dataOrN: number, n?: number): unknown {\n  return purry(42, arguments);\n}\nfunction fImpl(data: number, n: number): number { return data + n; }",
+      "reason": "the `purry` call doesn't name an implementation function the translator can see",
+      "code": "purry-dispatch"
+    },
+    {
+      "construct": "a remeda `purryWithLazyN`/`lazy`-family dispatcher (lazy `pipe` fusion)",
+      "workaround": "dispatch with `purry`/`purryN` instead — lazy `pipe` fusion has no model, and the plain dispatcher's calls behave the same",
+      "files": {
+        "purryWithLazyByArity.ts": "export function purryWithLazy2(fn: any, lazy: any, argumentsLength: number, a: any, b: any): any { return argumentsLength >= 2 ? fn : lazy; }"
+      },
+      "source": "import { purryWithLazy2 } from \"./purryWithLazyByArity\";\nexport function f(data: number, n: number): number;\nexport function f(n: number): (data: number) => number;\nexport function f(dataOrN: number, n?: number): unknown {\n  return purryWithLazy2(fImpl, lazyImpl, arguments.length, dataOrN, n);\n}\nfunction fImpl(data: number, n: number): number { return data + n; }\nfunction lazyImpl(n: number): unknown { return n; }",
+      "reason": "is a remeda `lazy`/`purryOn`-style dispatch helper",
+      "code": "lazy-dispatch"
     }
   ]
 }

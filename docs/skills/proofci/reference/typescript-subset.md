@@ -45,6 +45,16 @@ Design around them when a guarantee must reach `verified`.
   value only one name can see (a fresh `[...xs]` or `{ ...o }` copy).
 - Module-level function calls, self-recursion, inline callbacks that call named
   functions (`xs.map(x => g(x))`).
+- Overload declarations: a function may declare one data-first overload
+  (`f(data, arg): R`) and at most one data-last overload
+  (`f(arg): (data) => R`) plus the implementation signature. The declared
+  shapes are what callers and guarantees see; the implementation body is what
+  translates. A remeda-style dispatcher is modelled when its body is a single
+  `return purry(impl, args)` or `return purryN(impl, arguments.length, …)` over
+  the dispatcher's own parameters: `impl` is emitted under the exported name
+  `f`, plus a `f.last` wrapper `= data => impl(data, ...args)` for the
+  data-last overload, and guarantees can be written on either form.
+  `purryWithLazy*`/`lazy`-family dispatchers (lazy `pipe` fusion) are refused.
 - `e as T` / `e satisfies T` exactly where an implicit conversion to `T` works:
   a literal union (`x as 0 | 1 | 2`), a compatible widening (`'x' | 'y'` →
   `string`), or a nullable value asserted present (`x as number` on
@@ -110,6 +120,9 @@ named class/interface; `other` means the reason text carries the detail.
 | `effect-observability` | `Logger`/`Tracer` customisation (`Effect.withLogger`, `Logger.make`, `tracer`, `track*`) | Keep the default logger — `log*`/`withSpan`/`annotate*` are no-ops. |
 | `effect-version` | a project resolving `effect` outside 4.1.x, or an `effect` package that isn't the official 4.1.5 release | Pin `effect@4.1.5` in package.json — the model is written against that release, and the installed package is the comparison's oracle. |
 | `effect-member` | any other `Effect.*` member | Outside phase 1 — restructure around the supported members above. |
+| `ambiguous-overload` | a call the compiler resolves to an overloaded function's implementation signature | Call one of the declared overloads; the implementation signature isn't callable. |
+| `purry-dispatch` | a `purry`/`purryN` dispatcher that isn't a single `return purry(impl, args)` or `return purryN(impl, arguments.length, …)`, or declared overloads that aren't one data-first + at most one data-last | Keep the dispatcher a thin `return purryN(impl, arguments.length, …)` over its own parameters and declare the two overload shapes. |
+| `lazy-dispatch` | a `purryWithLazy*`/`lazy`-family dispatcher | Dispatch with `purry`/`purryN` instead — lazy `pipe` fusion has no model. |
 
 ## Picking worthwhile functions
 

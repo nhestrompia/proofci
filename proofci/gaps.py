@@ -62,6 +62,8 @@ REFUSAL_CODES = frozenset({
     "effect-observability", "effect-inspect", "effect-member", "effect-union",
     "schema-literals", "pipe",
     "yield", "effect-fn",
+    # Overloads and remeda's `purry` dispatch
+    "ambiguous-overload", "lazy-dispatch", "purry-dispatch",
 })
 REFUSAL_PREFIXES = ("type-", "unsupported-", "method-")
 

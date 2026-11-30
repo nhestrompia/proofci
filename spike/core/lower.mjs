@@ -505,6 +505,29 @@ export function lower(root, targets, { paths, eff } = {}) {
         if (t.symbol?.flags & ts.SymbolFlags.Class) return `.callM (${E(o)}) ${lean(m)} [${e.arguments.map(E).join(", ")}]`;
         throw new Error(`method ${e.getText()}`);
       }
+      // A remeda `purry`/`purryN` dispatcher call is the worker applied to the
+      // dispatcher's own parameters: the model emits the worker under the
+      // exported name, so `purryN(w, arguments.length, a…)` is the call `w(a…)`
+      // and `purry(w, arguments)` is `w` applied to every parameter.
+      if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && /^purry\d*$/.test(e.expression.text)) {
+        const d = resolve(e.expression)?.valueDeclaration;
+        const file = d?.getSourceFile?.().fileName.split(sep).join("/") ?? "";
+        if (file.includes("/remeda/") || /purry(ByArity|WithLazyByArity)?\.tsx?$/.test(file)) {
+          const worker = e.arguments[0];
+          if (!ts.isIdentifier(worker)) throw new Error(`purry call ${e.getText()}`);
+          const wd = resolve(worker)?.valueDeclaration;
+          const wf = wd && ts.isVariableDeclaration(wd) && wd.initializer
+            && (ts.isArrowFunction(wd.initializer) || ts.isFunctionExpression(wd.initializer))
+            ? (wd.initializer.__top ??= wd.name.text, wd.initializer) : wd;
+          if (!wf || !(ts.isFunctionDeclaration(wf) || ts.isArrowFunction(wf) || ts.isFunctionExpression(wf))) throw new Error(`purry call ${e.getText()}`);
+          if (!done.has(fnKey(wf))) { done.set(fnKey(wf), null); queue.push(wf); }
+          const args = e.expression.text === "purry"
+            ? decl.parameters.map(p => `.var ${lean(p.name.text)}`)
+            : e.arguments.slice(2).map(E);
+          const padded = [...args, ...wf.parameters.slice(args.length).map(() => ".lit .undef")];
+          return `.call ${lean(fnKey(wf))} [${padded.join(", ")}]`;
+        }
+      }
       if (ts.isCallExpression(e) && ts.isIdentifier(e.expression)) {
         let d = resolve(e.expression)?.valueDeclaration;
         if (d && ts.isVariableDeclaration(d) && d.initializer && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer)) && d.parent.parent.parent === d.getSourceFile()) {
@@ -904,7 +927,10 @@ export function lower(root, targets, { paths, eff } = {}) {
   for (const t of targets) {
     const [file, name] = t.split("::");
     const sf = program.getSourceFile(join(root, file));
-    let decl = sf.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === name);
+    // Overloaded functions declare the same name several times; the bridge
+    // lowers the declaration with a body (the implementation/dispatcher).
+    let decl = sf.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === name && s.body)
+      ?? sf.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === name);
     if (!decl) {
       const v = sf.statements.filter(ts.isVariableStatement).flatMap(s => s.declarationList.declarations).find(d => d.name.getText() === name);
       const f = v?.initializer && (ts.isArrowFunction(v.initializer) || ts.isFunctionExpression(v.initializer)) ? v.initializer : null;

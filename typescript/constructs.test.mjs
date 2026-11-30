@@ -18,7 +18,7 @@ const dir = mkdtempSync(join(tmpdir(), "constructs-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 let count = 0;
 
-function outcome(source) {
+function outcome(source, files = {}) {
   const root = join(dir, `p${count++}`);
   mkdirSync(root);
   // Packages the translator's own install pins (`effect` for Effect support) resolve the
@@ -26,6 +26,9 @@ function outcome(source) {
   const modules = join(dirname(fileURLToPath(import.meta.url)), "node_modules");
   if (existsSync(modules)) symlinkSync(modules, join(root, "node_modules"), "dir");
   writeFileSync(join(root, "a.ts"), source);
+  // Entries that need a helper file (e.g. a `purry` helper name-checks its own
+  // filename) declare it as `files: { "<name>.ts": source }`.
+  for (const [file, text] of Object.entries(files)) writeFileSync(join(root, file), text);
   return translate({ root, module: "M", targets: ["a.ts::f"] });
 }
 
@@ -45,7 +48,7 @@ for (const entry of table.supported) {
 
 for (const entry of table.refused) {
   test(`skill table: "${entry.construct}" is refused`, () => {
-    const result = outcome(entry.source);
+    const result = outcome(entry.source, entry.files);
     const reason = result.failures["a.ts::f"] ?? result.fatal;
     assert.ok(reason, `accepted:\n${entry.source}`);
     // Refused for the *expected* reason: a typo or a different unsupported

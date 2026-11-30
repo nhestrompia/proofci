@@ -239,6 +239,18 @@ const STAND_IN = `const stub = new Proxy(function () {}, {
 export default stub;
 `;
 
+// A remeda `purry`/`purryN` dispatcher import is part of the model: the
+// dispatcher is a thin wrapper whose data-first/data-last calls the model
+// commits to, so the comparison runs the real dispatch semantics, not a
+// stand-in. Same shape remeda ships in `internal/purryByArity`.
+const PURRY_STAND_IN = `export const purry = (fn, args) => args.length >= fn.length ? fn(...args) : (data) => fn(data, ...args);
+export const purry1 = (fn, n, a) => n >= 1 ? fn(a) : fn;
+export const purry2 = (fn, n, a, b) => n >= 2 ? fn(a, b) : (data) => fn(data, a);
+export const purry3 = (fn, n, a, b, c) => n >= 3 ? fn(a, b, c) : (data) => fn(data, a, b);
+export default purry;
+`;
+const PURRY_FILE = /purry(ByArity)?\.tsx?$/;
+
 // `await import()` thenable-assimilates the namespace it resolves with: a module that
 // exports a callable `then` is invoked as the promise's resolver and never settles. A
 // one-line probe re-exports the namespace under a safe name, so the promise resolves
@@ -870,6 +882,11 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
           replacement = null;
         }
       } else { /* fall through to the stand-in below */ }
+      if (!replacement && target && PURRY_FILE.test(target)) {
+        const stub = `__purry_${stubs += 1}.mjs`;
+        writeFileSync(join(out, stub), PURRY_STAND_IN);
+        replacement = posix.relative(dirname(module_(file)), stub);
+      }
       if (!replacement) {
         const stub = `__stand_in_${stubs += 1}.mjs`;
         writeFileSync(join(out, stub), STAND_IN + importedNames(statement).map(n => byName.has(n)
@@ -1187,6 +1204,28 @@ export async function differential({ root, out, module, signatures, files, impor
       witness(target, args, inputs);
       emit(`#eval Js.agree "${labels.length - 1}" (_root_.${signature.lean} ${typeArgs}${args.join(" ")}) `
         + (expected === undefined ? "none" : `(some ${expected})`) + ` ${threw}`);
+    }
+    // Each declared overload form (`{lean, curried, params, result}`) is a
+    // second way to call the same function: `f(extras…)(data)` for a `purry`
+    // data-last overload. The input list is extras then data; `curried` splits
+    // it between the two Node applications, while the model takes them all.
+    for (const alt of signature.overloads ?? []) {
+      for (let index = 0; index < cases; index += 1) {
+        const inputs = alt.params.map(valueFor(index));
+        let expected, threw = false;
+        try {
+          const curried = fn(...structuredClone(inputs).slice(0, alt.curried));
+          expected = term(alt.result, curried(...structuredClone(inputs).slice(alt.curried)));
+        } catch {
+          threw = true;
+        }
+        const args = alt.params.map((type, i) => term(type, inputs[i]));
+        labels.push(`${target} ${show(inputs)}`);
+        if (args.includes(undefined)) { emit(`#eval IO.println "PROOFCI_DIFF failed ${labels.length - 1}"`); continue; }
+        witness(target, args, inputs);
+        emit(`#eval Js.agree "${labels.length - 1}" (_root_.${alt.lean} ${typeArgs}${args.join(" ")}) `
+          + (expected === undefined ? "none" : `(some ${expected})`) + ` ${threw}`);
+      }
     }
   }
   writeSync(witnessOut, `${openTarget === null ? "" : "]"}}`);
