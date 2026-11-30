@@ -1885,7 +1885,7 @@ const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
 // parameter types, never the Lean translation). A difference on those is reported as
 // tested-on-generated-inputs, not proved; `budget` (seconds) bounds the whole run and
 // `maxExports` the number of non-target exports compared.
-export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false, services = [] }) {
+export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false, services = [], effectsUsed = {} }) {
   const named = effects.filter(e => e.call.includes("::"));
   const names = named.map(e => e.call.split("::").at(-1));
   const ambiguous = new Set(names.filter((n, i) => names.indexOf(n) !== i));
@@ -2237,14 +2237,18 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         const caseSeed = seed * 1000 + index;
         // The effect world is a process-global stand-in; the two runs must not overlap.
         // Services each side's world provides: identical missing-service defects would
-        // compare equal whatever the code after the lookup changed.
-        const tagClasses = dir => Promise.all(services.map(async svc => {
+        // compare equal whatever the code after the lookup changed. Only the services
+        // this target actually looks up matter — a tag nothing calls here can't hide
+        // a regression, and one a side lacks must not gate an unrelated target.
+        const usedEffects = new Set(effectsUsed[target] ?? []);
+        const needed = services.filter(svc => usedEffects.has(svc.id));
+        const tagClasses = dir => Promise.all(needed.map(async svc => {
           const [file, tag] = svc.service.split("::");
           const mod = await loadModule(out, join(dir, module_(file))).catch(() => null);
           return { ...svc, tag, tagClass: mod?.[tag] ?? mod?.default?.[tag] };
         }));
-        const baseServices = services.length ? await tagClasses(entry.broad ? broadBaseDir : baseDir) : [];
-        const headServices = services.length ? await tagClasses(entry.broad ? broadHeadDir : headDir) : [];
+        const baseServices = needed.length ? await tagClasses(entry.broad ? broadBaseDir : baseDir) : [];
+        const headServices = needed.length ? await tagClasses(entry.broad ? broadHeadDir : headDir) : [];
         // A tag whose class a side can't load — moved files, a private export — is
         // a comparison that can't run, not a difference in behaviour.
         if (headServices.some(svc => !svc.tagClass) || baseServices.some(svc => !svc.tagClass)) {

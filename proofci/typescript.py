@@ -1122,6 +1122,7 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
         "out": str(out), "cases": cases, "signatures": signatures, "files": extraction.files,
         "imports": extraction.imports, "effects": extraction.effect_list or [],
         "services": extraction.service_list or [],
+        "effectsUsed": extraction.effects or {},
         "literals": literals or {},
         "budget": int(os.environ.get("PROOFCI_BEHAVIOR_BUDGET") or 90)}))
     program = support_dir() / "differential.mjs"
