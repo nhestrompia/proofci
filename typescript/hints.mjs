@@ -532,7 +532,7 @@ const FIXED_STRING_CODES = [
   // Overloads and remeda's `purry` dispatch
   [/is overloaded and this call resolves to its implementation signature/, "ambiguous-overload"],
   [/is a remeda `lazy`\/`purryOn`-style dispatch helper/, "lazy-dispatch"],
-  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its second argument is `arguments\.length`|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters|declared signatures don't pick|declares no data-first overload|data-last overload doesn't return)/, "purry-dispatch"],
+  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its second argument is `arguments\.length`|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters|declared signatures don't pick|declares no data-first overload|data-last overload doesn't return|is not the remeda .* helper|look-alike)/, "purry-dispatch"],
 ];
 
 export function refusalCode(reason) {

@@ -55,6 +55,9 @@ Design around them when a guarantee must reach `verified`.
   `f`, plus a `f.last` wrapper `= data => impl(data, ...args)` for the
   data-last overload, and guarantees can be written on either form.
   `purryWithLazy*`/`lazy`-family dispatchers (lazy `pipe` fusion) are refused.
+  Only the pinned remeda 2.62.4 helper is trusted: the declaration must live in
+  `node_modules/remeda` at that version or be a vendored copy hashing to the
+  official file; a look-alike `purry` is refused (`purry-dispatch`).
 - `e as T` / `e satisfies T` exactly where an implicit conversion to `T` works:
   a literal union (`x as 0 | 1 | 2`), a compatible widening (`'x' | 'y'` →
   `string`), or a nullable value asserted present (`x as number` on

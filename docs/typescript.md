@@ -314,7 +314,15 @@ under the exported name `f`, and the data-last overload gets a `f.last`
 wrapper (`f.last n data = f data n`). Guarantees and the Node comparison cover
 both call forms — `f(data, arg)` and `f(arg)(data)`. Helpers that attach lazy
 `pipe`-fusion metadata (`purryWithLazy*` and the `lazy` family) are refused
-(`lazy-dispatch`): their metadata is invisible to the model. See
+(`lazy-dispatch`): their metadata is invisible to the model.
+
+The dispatch is trusted only for the pinned remeda release (2.62.4): the
+callee's declaration must be the release's helper file byte for byte — the
+installed `node_modules/remeda` package (which must report that version), or a
+vendored copy whose content hash matches the official source, as in
+`examples/ts-remeda/src/internal/`. Any other `purry` — a same-name helper
+with different semantics — is refused (`purry-dispatch`), and the translator
+and the bridge's lowering share that check. See
 [`examples/ts-remeda`](../examples/ts-remeda).
 
 ### In-place changes

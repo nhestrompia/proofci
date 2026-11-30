@@ -5,6 +5,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { realpathSync } from "node:fs";
 import { createHazards } from "../../typescript/hazard.mjs";
 import { parseRegex } from "../../typescript/regex.mjs";
+import { remedaHelperFile } from "../../typescript/remeda.mjs";
 
 const OPS = { "+": "add", "-": "sub", "*": "mul", "<": "lt", "<=": "le", ">": "gt", ">=": "ge", "===": "eq", "!==": "ne", "/": "div", "%": "rem" };
 const lean = s => JSON.stringify(s);
@@ -512,7 +513,10 @@ export function lower(root, targets, { paths, eff } = {}) {
       if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && /^purry\d*$/.test(e.expression.text)) {
         const d = resolve(e.expression)?.valueDeclaration;
         const file = d?.getSourceFile?.().fileName.split(sep).join("/") ?? "";
-        if (file.includes("/remeda/") || /purry(ByArity|WithLazyByArity)?\.tsx?$/.test(file)) {
+        // The same trusted-remeda check the translator makes: only the pinned
+        // release's helper file gets dispatch semantics — a look-alike `purry`
+        // keeps its ordinary call.
+        if (remedaHelperFile(file).trusted) {
           const worker = e.arguments[0];
           if (!ts.isIdentifier(worker)) throw new Error(`purry call ${e.getText()}`);
           const wd = resolve(worker)?.valueDeclaration;

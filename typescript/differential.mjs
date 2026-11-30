@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { protectedPaths } from "./paths.mjs";
 import { effectIntegrity } from "./effect.mjs";
+import { remedaHelperFile } from "./remeda.mjs";
 
 const MAX = Number.MAX_SAFE_INTEGER;
 const DBL_EDGES = [NaN, Infinity, -Infinity, -0, 0.1, 0.2, 0.5, -0.5, 2 ** 53, 2 ** 53 - 1, -(2 ** 53), 5e-324,
@@ -882,7 +883,9 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
           replacement = null;
         }
       } else { /* fall through to the stand-in below */ }
-      if (!replacement && target && PURRY_FILE.test(target)) {
+      // The purry stand-in only substitutes the verified remeda helper; a
+      // look-alike gets no dispatch semantics (the translator refuses it).
+      if (!replacement && target && PURRY_FILE.test(target) && remedaHelperFile(resolved).trusted) {
         const stub = `__purry_${stubs += 1}.mjs`;
         writeFileSync(join(out, stub), PURRY_STAND_IN);
         replacement = posix.relative(dirname(module_(file)), stub);
