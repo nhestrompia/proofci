@@ -1930,6 +1930,17 @@ export class Scope {
       || (type.isUnion() && type.types.every(member => this.isPrimitiveType(member)));
   }
 
+  // An object/array literal whose members are data only — a getter, method or
+  // spread inside it can run `get`, `Symbol.iterator` or `next` when the
+  // constructor reads the member.
+  dataLiteral(node) {
+    if (ts.isObjectLiteralExpression(node)) return node.properties.every(member =>
+      ts.isPropertyAssignment(member) || ts.isShorthandPropertyAssignment(member));
+    if (ts.isArrayLiteralExpression(node)) return node.elements.every(element =>
+      !ts.isSpreadElement(element));
+    return false;
+  }
+
   // Expression positions inside a thrown error's arguments where JavaScript
   // coerces to a primitive — running `toString`, `valueOf` or
   // `Symbol.toPrimitive` when the operand is an object. `new`/call arguments
@@ -1974,9 +1985,9 @@ export class Scope {
       if ((node.arguments ?? []).some((arg, index) => {
         let inner = arg;
         while (ts.isParenthesizedExpression(inner) || ts.isSatisfiesExpression(inner) || ts.isAsExpression(inner)) inner = inner.expression;
-        return !this.isPrimitiveType(this.typeOf(arg))
-          && !ts.isObjectLiteralExpression(inner) && !ts.isArrayLiteralExpression(inner)
-          && !(index === 0 && aggregate && this.checker.isArrayType(this.typeOf(arg)));
+        return !this.isPrimitiveType(this.typeOf(arg)) && !this.dataLiteral(inner)
+          && !(index === 0 && aggregate && !ts.isArrayLiteralExpression(inner)
+            && this.checker.isArrayType(this.typeOf(arg)));
       })) return { kind: "non-primitive value", node };
     }
     if (this.coerces(node).some(operand => !this.isPrimitiveType(this.typeOf(operand)))) return { kind: "non-primitive value", node };
