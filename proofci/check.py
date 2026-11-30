@@ -13,6 +13,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -980,8 +981,15 @@ def fetch(base_checkout: Path, head_checkout: Path, vendor_dir: Path, policy="ba
         # dependency must not have the base compared under the upgraded package.
         with tempfile.TemporaryDirectory(prefix="proofci-fetch-", dir=vendor_dir) as tmp:
             typescript.install(head_checkout, active.crate, vendor_dir, Path(tmp))
-            base = _manifest_or_none(base_checkout)
-            typescript.install(base_checkout, (base or active).crate, vendor_dir / "base", Path(tmp) / "base")
+            # The base's packages go under `base/` too — a pull request that upgrades a
+            # dependency must not have the base compared under the upgraded package. A
+            # base that cannot be installed (a stale lockfile the pull request repairs)
+            # falls back to the head's packages rather than blocking the check.
+            try:
+                base = _manifest_or_none(base_checkout)
+                typescript.install(base_checkout, (base or active).crate, vendor_dir / "base", Path(tmp) / "base")
+            except Exception:
+                shutil.rmtree(vendor_dir / "base", ignore_errors=True)
         return
     with tempfile.TemporaryDirectory(prefix="proofci-fetch-") as tmp:
         extract.fetch(head_checkout, active.crate, vendor_dir, Path(tmp))

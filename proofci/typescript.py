@@ -1052,10 +1052,11 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     if cases is None:
         cases = max(25, min(200, MAX_CASES // max(len(signatures), 1)))
     checkout = extraction.checkout  # the copy with packages mounted
-    # The base gets the same vendored packages, staged beside the head's: without
-    # them the base's emitted modules cannot resolve package imports either.
+    # The base's emitted modules resolve package imports from its own vendored
+    # packages when `fetch` installed them; otherwise the head's.
+    base_vendor = vendor_dir / "base" if vendor_dir and (vendor_dir / "base" / INDEX).is_file() else vendor_dir
     base_staged, base_binds = prepare(base_checkout, work / "code-base",
-                                      vendor_dir / "base" if vendor_dir else None) if vendor_dir else (base_checkout, [])
+                                      base_vendor) if vendor_dir else (base_checkout, [])
     config = out / "config.json"
     config.write_text(json.dumps({
         "root": str(checkout / package_rel), "base": str(base_staged / base_package_rel),

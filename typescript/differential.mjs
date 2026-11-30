@@ -1675,7 +1675,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     && Object.entries(headEmitted).every(([f, t]) => baseEmitted[f] === t)) return { equivalence: results };
   unisolated();
   let seed = 1;
-  let sharedEffectNs;
+  let sharedEffectNs, baseEffectNs;
   for (const [target, signature] of Object.entries(compare)) {
     const entry = results[target];
     if (!entry || entry.state === "new") continue;
@@ -1703,8 +1703,11 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     // Callers of a new target carry no result kind, so `sharedEffectNs` is resolved for
     // every async run and `isEffect` decides per returned value.
     sharedEffectNs ??= await effectModule(root).catch(() => null);
+    // The base's `effect` may be a different version: its `isEffect` recognises the
+    // objects the base builds — the head's module would take them for unrun values.
+    baseEffectNs ??= await effectModule(base).catch(() => null);
     const effectNs = sharedEffectNs;
-    if (signature.result?.kind === "effect" && !effectNs) {
+    if (signature.result?.kind === "effect" && (!effectNs || !baseEffectNs)) {
       results[target] = { state: "uncomparable", reason: `${target}: the \`effect\` package could not be loaded` };
       continue;
     }
@@ -1720,10 +1723,10 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       if (signature.async) {
         const caseSeed = seed * 1000 + index;
         // The effect world is a process-global stand-in; the two runs must not overlap.
-        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true, effectNs);
+        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true, baseEffectNs);
         const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true, effectNs);
-        const outcomeText = r => r.outcome.exit !== undefined ? exitOutcome(r, effectNs) : asyncOutcome(r);
-        baseText = outcomeText(b); headText = outcomeText(h);
+        baseText = b.outcome.exit !== undefined ? exitOutcome(b, baseEffectNs) : asyncOutcome(b);
+        headText = h.outcome.exit !== undefined ? exitOutcome(h, effectNs) : asyncOutcome(h);
       } else {
         // A caller can return a promise without `async` on its signature: settle it,
         // or the two handles compare equal whatever they resolve to.
