@@ -393,10 +393,16 @@ export function mathbnSemantics(ts, classDecl, name, checker) {
   const method = classDecl.members.find(m => ts.isMethodDeclaration(m) && ts.isIdentifier(m.name)
     && m.name.text === name && m.body && (m.modifiers ?? []).some(x => x.kind === ts.SyntaxKind.StaticKeyword));
   if (!method?.body) return false;
+  // `defaultsFrom` is the first operand position with an initializer: a call
+  // that omits it (like `max(amount)` on `max(a, floor = 0)`) runs a different
+  // operation than the model, so that callsite is refused — explicit calls are
+  // still translated.
+  const defaultsFrom = method.parameters.findIndex(prm => prm.initializer);
+  const arity = { defaultsFrom: defaultsFrom < 0 ? Infinity : defaultsFrom };
   if (name === "convert") {
     const normalized = method.body.getText().replace(/^[{]|[}]$/g, "")
       .replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, "");
-    return normalized === MATHBN_CONVERT && MATHBN[name];
+    return normalized === MATHBN_CONVERT && { op: MATHBN[name], ...arity };
   }
   let shape;
   try {
@@ -406,7 +412,7 @@ export function mathbnSemantics(ts, classDecl, name, checker) {
   }
   if (!shape) return false;
   shape.m = BN_OP[shape.m] ?? shape.m;
-  return MATHBN_BODIES[name]?.(shape) ? MATHBN[name] : false;
+  return MATHBN_BODIES[name]?.(shape) ? { op: MATHBN[name], ...arity } : false;
 }
 export const RMODES = {
   ROUND_UP: "up", ROUND_DOWN: "down", ROUND_CEIL: "ceil", ROUND_FLOOR: "floor",
