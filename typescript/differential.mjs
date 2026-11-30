@@ -1797,6 +1797,9 @@ function comparableValue(v, seen = new Set()) {
   } catch { return false; }
 }
 
+// Sentinel for a Promise/Effect race that timed out — a legit `null` resolution
+// must not read as a hang.
+const neverSettled = Symbol("neverSettled");
 // An Effect run's settled outcome for the equivalence comparison: the `Exit` the
 // program ended in, printed the way `expectedExit` reads it.
 const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
@@ -2203,9 +2206,15 @@ export async function equivalence({ root, out, base, repository, baseRepository,
               return exitOutcome({ outcome: { exit }, trace: [] }, ns);
             }
             // A promise reports `resolved` — wrapping a value changes what the caller's
-            // consumers receive even when it settles to the same result.
+            // consumers receive even when it settles to the same result. One that never
+            // settles must not hang the run: the promise itself goes to the
+            // comparability check, which can't compare it.
             if (v?.then) {
-              const settled = await v;
+              const settled = await Promise.race([
+                v,
+                new Promise(done => setTimeout(() => done(neverSettled), 5000)),
+              ]);
+              if (settled === neverSettled) { effectTimedOut = true; set(v); return "uncomparable"; }
               set(settled);
               return `resolved ${text_(settled)}`;
             }
