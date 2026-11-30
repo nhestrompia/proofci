@@ -1038,7 +1038,8 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
 
 
 def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, work: Path, extraction,
-                functions, cases=None, literals=None, block=False, vendor_dir=None):
+                functions, cases=None, literals=None, block=False, vendor_dir=None, broad=True,
+                base_prepared=None):
     """Run each of `functions` (PR targets the protected base already had) in Node,
     base version against PR version, on the same generated inputs.
 
@@ -1112,8 +1113,11 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     base_missing = bool(base_index is not None and base_index.is_file()
                         and "error" in json.loads(base_index.read_text()))
     base_vendor = vendor_dir / "base" if base_index is not None and base_index.is_file() else vendor_dir
-    base_staged, base_binds = prepare(base_checkout, work / "code-base",
-                                      base_vendor) if vendor_dir else (base_checkout, [])
+    if base_prepared is not None:  # a copy already staged, with its package mounts
+        base_staged, base_binds = base_prepared
+    else:
+        base_staged, base_binds = prepare(base_checkout, work / "code-base",
+                                          base_vendor) if vendor_dir else (base_checkout, [])
     config = out / "config.json"
     config.write_text(json.dumps({
         "root": str(checkout / package_rel), "base": str(base_staged / base_package_rel),
@@ -1123,7 +1127,7 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
         "imports": extraction.imports, "effects": extraction.effect_list or [],
         "services": extraction.service_list or [],
         "effectsUsed": extraction.effects or {},
-        "literals": literals or {},
+        "literals": literals or {}, "broad": broad,
         "budget": int(os.environ.get("PROOFCI_BEHAVIOR_BUDGET") or 90)}))
     program = support_dir() / "differential.mjs"
     heap = os.environ.get("PROOFCI_NODE_HEAP") or ""

@@ -20,6 +20,10 @@ in a repository, paste the block below into that repository's `AGENTS.md`:
 - Never weaken a contract or edit `proofci.yaml` policy (`targets`, `assumes`,
   `effects`, `require_bridge`, `require_strength`, `require_general`, `behavior`) to make a check pass. Those changes are reported
   to a human approver.
+- With each proof, commit buggy versions of the function under
+  `proofci/mutants/<module path>/<function>/<name>.ts` (the whole module, only that
+  function changed); the proofs must reject every one. Never delete or edit one that is
+  already on the base branch — that is a policy change too.
 ```
 
 ## The agent skill
@@ -194,6 +198,8 @@ The object `check` and `local` print (`base` is added by `local` only):
 | `stale_changes[]` | `accept_changes` entries carried over from the base — reported, never honoured |
 | `require_fractional` | `true` when the active policy blocks on integer-modelled (`inputs: integers`) guarantees |
 | `escapes[]` | Verified guarantees a planted defect still passed; each names `guarantee`, `theorem`, `function`, `accepts` (one plain sentence per mutant: what the guarantee would also accept) |
+| `mutants[]` | TypeScript only: committed mutants (`<lean dir>/mutants/<module path>/<function>/<name>.ts`), one entry each: `mutant` (`<file>::<function>/<name>`), `function`, `name`, `file`, `origin` (`base` or `head`), `outcome` (`killed`, `survived`, `equivalent`, `invalid`, `skipped`, `error`), `reason`, `code` (`mutant-invalid` when invalid), `ts` (TypeScript `file:line` of the changed line) and `src` (that line), `killed_by` (theorems that failed), `infrastructure` (`true` for `error`), `blocking` (a crash, or a base mutant not killed). A survived mutant also appears in `escapes[]` |
+| `mutant_counts` | Counts of `mutants[]` per `outcome` |
 | `require_strength` | `true` when the active policy blocks on `escapes` |
 | `require_general` | `true` when the active policy blocks on `example`-scoped guarantees |
 | `functions[]` | Per translated function: `function`, `status` (`proved`, `tested, not proved`, `failed`), `reason`, `hint`, `warnings` (e.g. nothing in the repository imports the function, or the target is not exported) |

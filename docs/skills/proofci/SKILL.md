@@ -59,10 +59,22 @@ identity function, a constant, or an always-fail?* If yes, it pins down nothing
 — strengthen it before writing any code. (CI will run this check too; run it
 yourself first.)
 
+Then commit the bugs you tried to rule out. For each target, write two or three
+plausible buggy versions — an off-by-one, a flipped comparison, a dropped case,
+a constant — as `proofci/mutants/<module path>/<function>/<name>.ts`: a copy of
+the whole module in which **only that function's body** differs (e.g.
+`proofci/mutants/src/text.ts/take/off-by-one.ts`). CI translates each one,
+checks in Node that it really behaves differently, and builds your proofs
+against it: a proof must fail (killed). A mutant whose proofs still build is a
+weak guarantee (an escape); one that behaves like the code is ignored; one that
+touches anything else or doesn't translate is `mutant-invalid`. See
+`reference/proving.md#committed-mutants`.
+
 ## Non-negotiable rules
 
 - Never weaken a contract, edit `proofci.yaml` policy (`targets`, `assumes`,
   `effects`, `require_bridge`, `require_strength`, `require_general`,
+  committed mutants already on the base branch (`proofci/mutants/`),
   `require_fractional`, `accept_downgrades`, `accept_changes`, `behavior`) to make a check pass, or
   remove a `/--` doc comment. Those changes are reported to a human approver.
 - Every contract theorem needs a `/-- ... -/` doc comment: the plain-English

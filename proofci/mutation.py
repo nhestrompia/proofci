@@ -516,14 +516,17 @@ def _failed_declarations(root, output):
     return failed
 
 
-def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, sigs=None):
+def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, sigs=None,
+          deadline=None, skipped=None):
     """`inputs`: {function: [arg terms]} from the comparison with Node;
     `names`: {function: lean def name}; `candidates`: the guarantees under
     test; `all_outcomes`: every verified guarantee (a mutant is rejected when
     any guarantee of the function fails it, not only those under test).
     Returns (escaped, planted): escaped maps each theorem that rejected no
     behavioural mutant to the mutant descriptions it let through; planted maps
-    each candidate function to how many mutants were planted in it."""
+    each candidate function to how many mutants were planted in it.
+    `deadline` (monotonic) defaults to PROOFCI_MUTATION_BUDGET from now; each
+    mutant the budget left untried appends its function to `skipped`."""
     pending = {}
     for o in candidates:
         if o.function in pending or not inputs.get(o.function) or o.function not in names:
@@ -533,7 +536,12 @@ def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, 
             pending[o.function] = mutants
     if not pending:
         return {}, {}
-    deadline = time.monotonic() + BUDGET
+    if deadline is None:
+        deadline = time.monotonic() + BUDGET
+    if deadline - time.monotonic() <= 0:
+        if skipped is not None:
+            skipped += [f for f in pending for _ in pending[f]]
+        return {}, {f: len(m) for f, m in pending.items()}
 
     # Evaluate the original view on every input once; a mutant that produces
     # the same repr on all of them changes no observable behaviour.
@@ -555,6 +563,8 @@ def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, 
         i, f, kind, line, src, mutant = entry
         left = deadline - time.monotonic()
         if left <= 0:
+            if skipped is not None:
+                skipped.append(f)
             return None
         copy = lean.clone(ws, work / f"mutant-{i}")
         (copy.root / f"{copy.crate_module}.lean").write_text(mutant)

@@ -86,6 +86,46 @@ The default is `false`. A guarantee whose function got no generated inputs, or
 into which no defect could be planted, is flagged too — the report says which
 happened, per guarantee.
 
+**Committed mutants.** The planted defects are small rewrites of the
+generated Lean, and on a lot of real code none of them match. So the agent
+that writes a proof also commits plausible buggy versions of the function, and
+CI checks that the verified guarantees reject each one. A mutant is a file
+
+```
+proofci/mutants/<module path>/<function>/<name>.ts
+```
+
+(under the manifest's `lean` directory) holding the **whole module** as it
+would read with the bug — copy the module, change only the body of the named
+function. For `src/text.ts::take`, `proofci/mutants/src/text.ts/take/off-by-one.ts`
+is `src/text.ts` with `return s.slice(0, n);` changed to
+`return s.slice(0, n + 1);`. Comments and layout outside the function don't
+matter; any other change does.
+
+For each mutant CI splices its version of the function into the pull request's
+module, translates the result with the normal translator, and checks in Node
+that it returns something different from the code on at least one generated
+input. Then it swaps the mutant's Lean view into a scratch copy of the
+workspace and builds the proofs against it:
+
+| Result | Meaning |
+|---|---|
+| killed | a proof fails against the mutant — the guarantees rule this bug out |
+| survived | every proof still builds: an `escapes[]` entry and a **strength:** line, like a planted defect; it blocks under `require_strength: true` |
+| equivalent, ignored | behaves like the code on every generated input; proves nothing, counted neither way |
+| mutant-invalid | refused by the translator, does not compile against the contract, changes anything besides the named function (its signature included), or names no target; never counted as killed |
+| skipped | the `PROOFCI_MUTATION_BUDGET` ran out first, or the function has no verified guarantee — listed, not dropped |
+| infrastructure | the check itself crashed or timed out; blocks, never a pass |
+
+Committed mutants run before the planted defects and share their budget.
+Mutants are read from both the protected base and the pull request: one on
+the base must still be there and still be killed — it blocks if it survives,
+is equivalent or is invalid against the pull request's code. Removing or
+editing a base mutant is a policy change that waits for maintainer approval;
+under the protected policy the base version still runs. Mutants the pull
+request adds only add evidence. The report lists each mutant with its
+TypeScript file and line (`mutants[]`, `mutant_counts` in `report.json`).
+
 **Example-only guarantees.** A guarantee whose statement applies the target
 only to literal arguments (no bound variable reaches the target's arguments)
 is labelled `scope: example` in the report — "checks one fixed input only".

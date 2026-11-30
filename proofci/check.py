@@ -8,6 +8,7 @@ policy change is reported and blocks until it is approved, in which case the
 caller re-runs with `policy="head"`.
 """
 
+import collections
 import hashlib
 import itertools
 import json
@@ -22,8 +23,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import (bridge, claims, extract, lean, manifest as manifest_mod, mutation,
-              statements, typescript)
+from . import (bridge, claims, extract, lean, manifest as manifest_mod, mutants as mutants_mod,
+              mutation, statements, typescript)
 
 VERIFIED = "verified"
 UNPROVEN = "unproven"
@@ -84,6 +85,7 @@ class Report:
     stale_changes: list = field(default_factory=list)  # `accept_changes` entries carried over from the base — not honoured
     first_adoption: bool = False  # the base checkout has no proofci.yaml at all: the change introduces ProofCI
     escapes: list = field(default_factory=list)      # TypeScript only: verified guarantees a planted defect escaped
+    mutants: list = field(default_factory=list)      # TypeScript only: committed mutants and what became of each
     behavior: list = field(default_factory=list)     # TypeScript only: functions behaving differently from the base
     strength_required: bool = False                  # from the policy's `require_strength`: escapes block
     general_required: bool = False                   # from the policy's `require_general`: example-scope guarantees block
@@ -103,6 +105,9 @@ class Report:
                         and (b["accepted"] or b.get("skipped") or not b.get("blocking", True))
                         for b in self.behavior)
                 and (not self.escapes or not self.strength_required)
+                # A protected base mutant must still be killed, and a check
+                # that crashed is never a pass.
+                and not any(m.get("blocking") for m in self.mutants)
                 and not (self.general_required and any(o.scope == "example" for o in self.outcomes))
                 and not (self.fractional_required and any(o.inputs == "integers" for o in self.outcomes)))
 
@@ -125,6 +130,8 @@ class Report:
             "stale_changes": self.stale_changes,
             "first_adoption": self.first_adoption,
             "escapes": self.escapes,
+            "mutants": self.mutants,
+            "mutant_counts": mutants_mod.counts(self.mutants),
             "behavior": self.behavior,
             "require_strength": self.strength_required,
             "require_general": self.general_required,
@@ -240,6 +247,8 @@ def policy_changes(base_checkout, base, head_checkout, head):
         changes.append(f"`behavior` changed from `{old.get('behavior', 'report')}` to `{new.get('behavior', 'report')}`")
     if _tree_digest(base_checkout, base.lean, "Contract") != _tree_digest(head_checkout, head.lean, "Contract"):
         changes.append(f"the contract `{head.contract}` changed")
+    changes += mutants_mod.policy_changes(mutants_mod.discover(base_checkout, base.lean),
+                                          mutants_mod.discover(head_checkout, head.lean))
     return changes
 
 
@@ -652,6 +661,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     o.reason = single.reason
 
         first = judge([o.theorem for o in candidates]) if candidates else None
+        clean_proofs = None  # the Proofs build without failing declarations, when they had any
         if first and first.accepted:
             for o in candidates:
                 o.status, o.reason = VERIFIED, ""
@@ -659,6 +669,8 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
         if candidates:
             trial = lean.clone(ws, work / "proofs-build")
             removed = lean.build_proofs(trial)
+            if removed:
+                clean_proofs = trial
             if removed is None:
                 for o in candidates:
                     o.status, o.reason = UNPROVEN, "the proofs do not build (see the job log)"
@@ -700,6 +712,36 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
         inputs_file = work / "differential" / "inputs.json"
         inputs = (json.loads(inputs_file.read_text()) if active.language == "typescript"
                   and inputs_file.is_file() else {})
+        deadline = time.monotonic() + mutation.BUDGET
+        committed_escapes = {}
+        if verified and active.language == "typescript" and extraction is not None:
+            # Committed mutants run first, on the shared mutation budget.
+            chosen = mutants_mod.active(
+                {} if report.first_adoption else mutants_mod.discover(base_checkout, base.lean),
+                mutants_mod.discover(head_checkout, head.lean) if head is not None else {},
+                "head" if report.first_adoption else policy)
+            if chosen:
+                by_function = {}
+                for o in verified:
+                    by_function.setdefault(o.function, []).append(o.theorem)
+                ctx = mutants_mod.Context(
+                    head_checkout=head_checkout, base_checkout=None if report.first_adoption else base_checkout,
+                    package_rel=active.crate, base_package_rel=base.crate, work=work / "committed-mutants",
+                    ws=ws, extraction=extraction, functions=functions, verified=by_function,
+                    policy_checkout=policy_checkout, assumes=active.assumes, effects=active.effects,
+                    vendor_dir=vendor_dir, proofs_from=clean_proofs, jobs=PARALLEL_JUDGES)
+                ctx.work.mkdir()
+                report.mutants = mutants_mod.run(chosen, ctx, deadline)
+                for m in report.mutants:
+                    if m["outcome"] == mutants_mod.SURVIVED:
+                        m["plain"] = mutants_mod.plain(m)
+                        m["kind"] = "committed"
+                        for o in verified:
+                            if o.function == m["function"]:
+                                committed_escapes.setdefault(o.theorem, []).append(m)
+                tally = mutants_mod.counts(report.mutants)
+                report.notes.append("committed mutants: " + ", ".join(
+                    f"{n} {k}" for k, n in tally.items() if n))
         if verified and inputs and mutation.BUDGET > 0:
             module_text = (ws.root / f"{ws.crate_module}.lean").read_text()
             # Default: sweep only guarantees whose statement is new or changed
@@ -718,15 +760,22 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
             escaped, planted = {}, {}
             if suspects:
                 defs = {o.function: lean_names.get(o.function, lean_function(o.function)) for o in suspects}
+                skipped = []
                 escaped, planted = mutation.check(ws, work, module_text, inputs, defs,
                                                   PARALLEL_JUDGES, suspects, verified,
-                                                  sigs=extraction.signatures)
+                                                  sigs=extraction.signatures,
+                                                  deadline=deadline, skipped=skipped)
+                for function, count in sorted(collections.Counter(skipped).items()):
+                    report.notes.append(f"the mutation budget (PROOFCI_MUTATION_BUDGET) ran out "
+                                        f"before {count} planted defects in `{function}` were tried")
             for o in suspects:
                 if not inputs.get(o.function):
                     o.strength.append(
                         f"the mutation check could not exercise `{o.theorem}`: the comparison with "
                         f"Node generated no inputs for `{o.function}`")
-                elif not planted.get(o.function):
+                elif not planted.get(o.function) and not any(
+                        m["function"] == o.function and m["outcome"] == mutants_mod.KILLED
+                        for m in report.mutants):
                     o.strength.append(
                         f"the mutation check planted 0 defects in `{o.function}` (no mutation "
                         f"operator matched the translated code), so `{o.theorem}` was not "
@@ -737,18 +786,30 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                         f"`{o.theorem}` still verifies with a planted defect in `{o.function}`; "
                         f"it would also pass if `{short}` {m['plain']} — tighten it, "
                         "or confirm this path is meant to be uncovered")
-            report.escapes = [{"guarantee": f"{o.target}/{o.guarantee}", "theorem": o.theorem,
-                               "function": o.function,
-                               "accepts": [f"`{o.function.split('::')[-1]}` {m['plain']}"
-                                          for m in escaped[o.theorem]],
-                               "defects": [{"kind": m["kind"], "line": m["line"], "ts": m["ts"],
-                                            "src": m["src"], "desc": m["desc"]}
-                                           for m in escaped[o.theorem]]}
-                              for o in suspects if o.theorem in escaped]
+            for theorem, found in escaped.items():
+                committed_escapes.setdefault(theorem, [])[:0] = found
             total = sum(planted.values())
             if total:
                 report.notes.append(f"planted {total} defects in the translated code to test the "
                                     "verified guarantees")
+        for o in verified:
+            short = o.function.split("::")[-1]
+            for m in committed_escapes.get(o.theorem, []):
+                if m.get("outcome") == mutants_mod.SURVIVED:
+                    o.strength.append(
+                        f"`{o.theorem}` still verifies with the committed mutant `{m['name']}` of "
+                        f"`{o.function}`; it would also pass if `{short}` {m['plain']} — tighten it, "
+                        "or confirm this path is meant to be uncovered")
+        report.escapes = [{"guarantee": f"{o.target}/{o.guarantee}", "theorem": o.theorem,
+                           "function": o.function,
+                           "accepts": [f"`{o.function.split('::')[-1]}` {m['plain']}"
+                                      for m in committed_escapes[o.theorem]],
+                           "defects": [{"kind": m.get("kind", "committed"), "line": m.get("line"),
+                                        "ts": m["ts"], "src": m["src"],
+                                        "desc": m.get("desc", f"committed mutant `{m.get('name')}`")}
+                                       | ({"mutant": m["mutant"]} if m.get("mutant") else {})
+                                       for m in committed_escapes[o.theorem]]}
+                          for o in verified if o.theorem in committed_escapes]
         report.timings["mutation"] = round(time.monotonic() - t0, 1)
     if active.language == "typescript":
         for o in report.outcomes:

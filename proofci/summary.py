@@ -185,6 +185,44 @@ def _claims(report):
     return lines
 
 
+_MUTANT_RESULT = {
+    "killed": "killed",
+    "survived": "survived — the proofs still build",
+    "equivalent": "equivalent, ignored",
+    "invalid": "mutant-invalid",
+    "skipped": "skipped",
+    "error": "could not be checked (infrastructure)",
+}
+
+
+def _mutants(report):
+    entries = report.get("mutants") or []
+    if not entries:
+        return []
+    counts = report.get("mutant_counts") or {}
+    lines = ["", "### Committed mutants", "",
+             "Each buggy version of a target committed under `mutants/` was translated, checked "
+             "in Node to differ from the code on a generated input, and the proofs were built "
+             "against it: " + ", ".join(f"{n} {k}" for k, n in counts.items() if n) + ".", "",
+             "| | Mutant | Changed line | Result | Origin |",
+             "|---|---|---|---|---|"]
+    for m in entries:
+        bad = m.get("blocking")
+        mark = "❌" if bad else "⚠️" if m["outcome"] in ("survived", "invalid", "skipped") else "✅"
+        line = f"`{m['ts']}`: `{m['src']}`" if m.get("ts") and m.get("src") else (f"`{m['ts']}`" if m.get("ts") else "")
+        result = _MUTANT_RESULT.get(m["outcome"], m["outcome"])
+        if m.get("killed_by"):
+            result += " by " + ", ".join(f"`{t}`" for t in m["killed_by"])
+        elif m.get("reason") and m["outcome"] != "survived":
+            result += f": {m['reason']}"
+        origin = "protected base" if m["origin"] == "base" else "this pull request"
+        lines.append(f"| {mark} | `{m['mutant']}` | {line} | {result} | {origin} |")
+    if any(m.get("blocking") for m in entries):
+        lines += ["", "A mutant on the protected base must still exist and still be killed; a check "
+                  "that could not run blocks rather than passes."]
+    return lines
+
+
 def _weak(report):
     """Verified guarantees that let a planted defect through."""
     return [e["guarantee"] for e in report.get("escapes") or []]
@@ -283,6 +321,16 @@ def _verdict(report):
             plural = len(integers) > 1
             reasons.append(f"{len(integers)} guarantee{'s' if plural else ''} cover integer inputs "
                            "only — `require_fractional` is set")
+    held = [m["mutant"] for m in report.get("mutants") or []
+            if m.get("blocking") and m["outcome"] != "error"]
+    if held:
+        reasons.append("the protected base's committed mutant" + ("s " if len(held) > 1 else " ")
+                       + " and ".join(f"`{k}`" for k in held)
+                       + (" are" if len(held) > 1 else " is") + " no longer killed")
+    crashed = [m["mutant"] for m in report.get("mutants") or [] if m["outcome"] == "error"]
+    if crashed:
+        reasons.append("the committed mutant check could not run for "
+                       + " and ".join(f"`{k}`" for k in crashed))
     verdict = "**Result: blocked** — " + "; ".join(reasons) + "."
     stale = report.get("stale_accepts") or []
     if stale:
@@ -327,6 +375,7 @@ def markdown(report):
     lines += _functions(report)
     lines += _downgrades(report)
     lines += _behavior(report)
+    lines += _mutants(report)
     details = [g for g in report["guarantees"] if g["reason"]]
     reasons = {(g["reason"], g.get("hint")) for g in details}
     if details and len(reasons) == 1 and len(details) == len(report["guarantees"]):

@@ -229,3 +229,25 @@ image (~2 s). `dev --json` truncates Lean errors mid-message — use `--show`.
 `sorry`, extra `axiom`s, `native_decide`, kernel-check-off theorems, and
 importing `Contract` are all rejected. A proof that survives a deliberate
 mutation says nothing — try to break the code before finishing.
+
+## Committed mutants
+
+Commit the bugs you tried, so CI keeps checking them:
+`proofci/mutants/<module path>/<function>/<name>.ts`, the whole module with
+only the named function's body changed.
+
+- Pick bugs a reviewer would plausibly write: off-by-one bounds, `<` for `<=`,
+  a dropped branch, the wrong field, a constant result. Each should break a
+  guarantee you wrote — if none would, the guarantee is weak.
+- It must behave differently from the code on a generated input, or it is
+  `equivalent, ignored` (e.g. `const t = s.slice(0, n); return t;`).
+- Keep the signature; change nothing outside the function (comments and layout
+  don't count). The translator must accept the mutant, and the contract must
+  still elaborate against its translation (same types and number mode),
+  otherwise it is `mutant-invalid`.
+- Killed means some proof in `Proofs.lean` fails against it; survived means
+  every proof still builds — the report shows the mutant's TypeScript line in
+  the guarantee's **strength:** note.
+- Mutants on the base branch are policy: deleting or editing one waits for
+  maintainer approval. When the code changes, add new mutants rather than
+  editing old ones; an old mutant that no longer fits the module blocks.
