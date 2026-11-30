@@ -5589,7 +5589,17 @@ export function translate({ root, module, targets, paths, repository, policyRoot
         // its type so `getSignatureFromDeclaration`'s requirements don't apply.
         const signature = node && translator.checker.getSignaturesOfType(
           translator.checker.getTypeOfSymbolAtLocation(prop, node), ts.SignatureKind.Call)[0];
-        if (signature) translator.declareEffect(key, entry, signature, signature.getParameters(), node, tag);
+        if (!signature) continue;
+        // An uncalled member has no call site to take the numeric mode from; use the
+        // mode its own declaration would translate under, not whichever target ran last.
+        const doubles = translator.doubles;
+        translator.doubles = usesDoubles(node, translator.checker);
+        try { translator.declareEffect(key, entry, signature, signature.getParameters(), node, tag); }
+        // A listed-but-uncalled member whose types can't be modelled simply stays out
+        // of the world — refusing it is the call site's job, and contracts that name it
+        // go stale on their own.
+        catch { /* unused and unmodellable */ }
+        finally { translator.doubles = doubles; }
       }
       return [...translator.order.filter(t => translator.typeTexts.has(t)), translator.worldBlock(), ...translator.order.filter(t => !translator.typeTexts.has(t))];
     })()
