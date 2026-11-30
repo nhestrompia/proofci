@@ -176,10 +176,15 @@ const MATHBN_CONVERT = `if(num==null){returnnewBigNumberJS(0)}letnum_=numif(numi
 function bignumberRecvOf(ts, checker, node) {
   let n = node;
   while (ts.isParenthesizedExpression(n)) n = n.expression;
-  if (!ts.isIdentifier(n)) return false;
+  // `BigNumber` itself, or `BN.BigNumber` through a namespace import — the
+  // constructor's own symbol resolution handles both.
   if (bignumberCtorOf(ts, checker, n)) return true;
+  if (!ts.isIdentifier(n)) return false;
+  // A `const M = BigNumber` alias: `const` only — a `let`/`var` may be
+  // reassigned to a different implementation after its initializer ran.
   const decl = checker.getSymbolAtLocation(n)?.valueDeclaration;
   return Boolean(decl && ts.isVariableDeclaration(decl) && decl.initializer
+    && ts.isVariableDeclarationList(decl.parent) && (decl.parent.flags & ts.NodeFlags.Const)
     && ts.isIdentifier(decl.initializer)
     && bignumberCtorOf(ts, checker, decl.initializer));
 }
@@ -196,7 +201,9 @@ function mathbnBody(ts, method, checker) {
     if (ts.isIdentifier(node)) {
       if (env.has(node.text)) return env.get(node.text);
       const p = params.get(node.text);
-      return p ? (p.rest ? { t: "rest", from: 0 } : { t: "arg", i: p.i }) : null;
+      if (p) return p.rest ? { t: "rest", from: 0 } : { t: "arg", i: p.i };
+      if (checker && bignumberCtorOf(ts, checker, node)) return { t: "bignumber" };
+      return null;
     }
     if (ts.isNumericLiteral(node)) return { t: "num", v: Number(node.text) };
     if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken
