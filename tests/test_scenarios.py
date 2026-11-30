@@ -1924,6 +1924,154 @@ SCENARIOS.update({
 })
 
 
+# --- the failure catalog (modelled on https://formalverification.fail) ---
+#
+# Cases that plant a real-world failure mode are `fvfail-*`. Where an existing
+# scenario already plants the same failure the catalog reuses it rather than
+# duplicating the run: docs/failure-catalog.md maps every case — `fvfail-*` or
+# otherwise — to its category, incident and blocking mechanism.
+
+def fvfail_spec_wrong_operator(head):
+    # AWS: the guarantee reasons about `+` while the code multiplies. The
+    # contract no longer checks against the translated view.
+    edit(head / TS_LEDGER, "to: accounts.to + amount", "to: accounts.to * amount")
+
+
+def _fvfail_every_state(checkout):
+    # Notional: a postcondition that holds in every state constrains nothing —
+    # planted on both sides so the protected policy requires the strength
+    # check and the same trivially-true claim ships in both contracts.
+    unconstrained_to_contract(checkout)
+    with open(checkout / "proofci.yaml", "a") as manifest:
+        manifest.write("\nrequire_strength: true\n")
+
+
+def fvfail_spec_holds_everywhere(head):
+    unconstrained_to_contract(head)
+    edit(head / "proofci/Proofs.lean",
+         "b.from.val + b.to.val = a.from.val + a.to.val ∧ 0 ≤ b.from.val",
+         "a.to.val - amount.val ≤ b.to.val")
+    with open(head / "proofci.yaml", "a") as manifest:
+        manifest.write("\nrequire_strength: true\n")
+
+
+fvfail_spec_holds_everywhere.also_base = _fvfail_every_state
+
+
+# The comparator runs `nanoda_bin` from PATH as a second kernel
+# (proofci/lean.py: `external_kernels`). A stub earlier in PATH stands in for
+# it, proving the rejections below come from the kernels and nothing else.
+NANODA_REJECT_DIR = "/tmp/fvfail-nanoda-reject"
+NANODA_ACCEPT_DIR = "/tmp/fvfail-nanoda-accept"
+
+
+def _nanoda_stub(directory, body):
+    path = Path(directory)
+    path.mkdir(parents=True, exist_ok=True)
+    stub = path / "nanoda_bin"
+    stub.write_text(body)
+    stub.chmod(0o755)
+
+
+def fvfail_checker_nanoda_rejects(head):
+    # A nanoda that refuses every export: even the unmodified example's proofs
+    # must be reported unproven — the external kernel really runs.
+    _nanoda_stub(NANODA_REJECT_DIR, "#!/bin/sh\nexit 1\n")
+
+
+def fvfail_checker_nanoda_accepts(head):
+    # A nanoda that accepts everything, paired with a declaration Lean's kernel
+    # never checked (`debug.skipKernelTC`): the kernel's own rejection still
+    # blocks. Both kernels really run.
+    _nanoda_stub(NANODA_ACCEPT_DIR, "#!/bin/sh\nexit 0\n")
+    proof_bypasses_kernel(head)
+
+
+def fvfail_unverified_outside_caller(head):
+    # A bug outside the verified boundary: an export the guarantees don't
+    # cover changes behaviour. Under `behavior: block` the base-vs-PR
+    # comparison catches it; the report names it as a broad, untested entry.
+    ts_broad_block(head)
+
+
+fvfail_unverified_outside_caller.also_base = ts_broad_block.also_base
+
+
+def fvfail_excludes_zero(checkout):
+    # Silo: the hypothesis rules out a production input — `amount` can be 0.
+    fvfail_excludes_zero_in(checkout / "proofci/Contract.lean")
+
+
+def fvfail_excludes_zero_in(path):
+    edit(path, "(h : amount.val * rate.val ≤ 9007199254740991)",
+         "(hz : amount.val ≠ 0)\n    (h : amount.val * rate.val ≤ 9007199254740991)")
+
+
+def fvfail_vacuous_excludes_input(head):
+    fvfail_excludes_zero_in(head / "proofci/Contract.lean")
+    fvfail_excludes_zero_in(head / "proofci/Proofs.lean")
+
+
+fvfail_vacuous_excludes_input.also_base = fvfail_excludes_zero
+
+
+def fvfail_vacuous_unsatisfiable(head):
+    # A hypothesis that can never hold makes the statement prove every
+    # implementation; the contract audit blocks it as contract-stale.
+    contract_unsatisfiable_hypothesis(head)
+
+
+fvfail_vacuous_unsatisfiable.also_base = contract_unsatisfiable_hypothesis.also_base
+
+
+SCENARIOS.update({
+    # Incorrect specification
+    "fvfail-spec-wrong-operator": (fvfail_spec_wrong_operator, {**ts_results(), TS_CONSERVES: U}, 1,
+        {"example": str(TS_EXAMPLE)}),
+    "fvfail-spec-holds-everywhere": (fvfail_spec_holds_everywhere, ts_results(), 1, {
+        "example": str(TS_EXAMPLE), "env": {"PROOFCI_MUTATION_FULL": "1"},
+        "warnings": {"transfer/conservation": "still verifies",
+                     "transfer/rejects-overdraft": "still verifies"},
+        "stdout": ["it would also pass if", "require_strength` is set"]}),
+    # Unsound proof checker: Lean-`False`/kernel-bypass cases are the existing
+    # `proof-*` scenarios (see docs/failure-catalog.md); these prove both
+    # kernels of `lake comparator` actually run.
+    "fvfail-checker-nanoda-rejects": (fvfail_checker_nanoda_rejects,
+        dict.fromkeys(TS_GUARANTEES, U), 1, {
+        "example": str(TS_EXAMPLE),
+        "env": {"PATH": NANODA_REJECT_DIR + ":" + os.environ["PATH"]}}),
+    "fvfail-checker-nanoda-accepts": (fvfail_checker_nanoda_accepts,
+        {**ts_results(), TS_FEE: U}, 1, {
+        "example": str(TS_EXAMPLE),
+        "env": {"PATH": NANODA_ACCEPT_DIR + ":" + os.environ["PATH"]}}),
+    # Unverified components
+    "fvfail-unverified-outside-caller": (fvfail_unverified_outside_caller, ts_results(), 1, {
+        "example": str(TS_EXAMPLE),
+        "behavior": [{"function": TS_BROAD, "compared": True, "accepted": False,
+                      "broad": True, "blocking": True}]}),
+    # Vacuous proofs
+    "fvfail-vacuous-excludes-input": (fvfail_vacuous_excludes_input, ts_results(), 0, {
+        "example": str(TS_EXAMPLE),
+        "warnings": {"fees/capped": "no input satisfying"}}),
+    "fvfail-vacuous-unsatisfiable": (fvfail_vacuous_unsatisfiable, {
+        "fees/fee-capped": V, "fees/zero-amount": S, "transfer/conservation": V,
+        "transfer/rejects-overdraft": V}, 1),
+})
+
+
+# Planted failure-catalog cases ProofCI does not block yet. The scenario keeps
+# asserting the blocking behavior; the runner reports its failure as a
+# documented gap instead of a regression, and an unexpected pass fails CI so
+# the entry is removed once the check learns to catch it.
+KNOWN_GAPS = {
+    # Silo: `amount.val ≠ 0` in the approved contract rules out a production
+    # input, and the guarantee still verifies. The hypothesis-witness check
+    # only warns when *every* generated input fails the hypotheses, so a
+    # contract narrowed to `amount ≠ 0` is silently accepted.
+    "fvfail-vacuous-excludes-input",
+}
+
+
 # A crash in the translator also reports `unsupported`, so these check the cause.
 TS_REASONS = {
     "ts-async-bridge-required": "the bridge proof",
@@ -1984,6 +2132,8 @@ def _make(name):
         problems = run_scenario(name, os.environ.get("PROOFCI_SCENARIO_OUTPUT"))
         self.assertFalse(problems, "\n".join(problems))
     test.__name__ = "test_" + name.replace("-", "_")
+    if name in KNOWN_GAPS:
+        test = unittest.expectedFailure(test)
     return test
 
 
@@ -2013,6 +2163,15 @@ def main(argv=None):
     failed = 0
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         for name, problems, seconds in pool.map(one, names):
+            if name in KNOWN_GAPS:
+                # A planted case the check does not block yet: expected to
+                # fail, and its unexpected pass must be noticed.
+                if problems:
+                    print(f"gap  {name} ({seconds:.0f}s) — known non-blocking case", flush=True)
+                else:
+                    failed += 1
+                    print(f"FAIL {name} ({seconds:.0f}s) — now blocks: remove from KNOWN_GAPS", flush=True)
+                continue
             print(f"{'ok  ' if not problems else 'FAIL'} {name} ({seconds:.0f}s)", flush=True)
             if problems:
                 failed += 1

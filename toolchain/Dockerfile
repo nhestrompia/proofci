@@ -11,6 +11,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # ---------------------------------------------------------------- Lean 4.35.0
+# Do not bump this pin without following docs/lean-upgrades.md (advisory
+# review + the failure catalog rerun on both architectures).
 FROM base AS lean
 ARG TARGETARCH
 ARG LEAN_VERSION=4.35.0
