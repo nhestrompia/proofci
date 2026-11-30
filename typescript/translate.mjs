@@ -948,10 +948,15 @@ export class Translator {
   // major.minor would check one version's semantics against another's, so it refuses.
   effectVersion(node) {
     if (this.effectChecked) return;
-    this.effectChecked = true;
+    // Only the project's own `node_modules/effect` counts: a dependency may vendor its
+    // own nested copy the target never resolves. The shallowest match is that copy.
+    const dirs = [];
     for (const f of this.program.getSourceFiles()) {
       const dir = f.fileName.match(/^(.*node_modules[\/]effect)[\/]/)?.[1];
-      if (!dir) continue;
+      if (dir) dirs.push(dir);
+    }
+    const shallow = Math.min(...dirs.map(d => (d.match(/node_modules/g) ?? []).length));
+    for (const dir of dirs.filter(d => (d.match(/node_modules/g) ?? []).length === shallow)) {
       const manifest = join(dir, "package.json");
       if (!existsSync(manifest)) continue;
       const { name: pkg, version } = JSON.parse(readFileSync(manifest, "utf8"));
@@ -962,6 +967,9 @@ export class Translator {
         }
       }
     }
+    // Set after the loop: a thrown refusal must not mark the check done, or later
+    // exports in the same batch would skip it.
+    this.effectChecked = true;
   }
 
   // `cond ? Effect.succeed(x) : Effect.fail(e)` types as a union of `Effect`s;
@@ -1138,7 +1146,8 @@ export class Translator {
   failureDescribes() {
     return [...this.taggedErrors.values()].map(entry => ({
       tag: entry.tag, ctor: entry.ctor, lean: entry.lean,
-      fields: entry.fields.map(f => ({ name: f.name, lean: name(f.name), optional: Boolean(f.optional), type: f.desc })),
+      fields: entry.fields.map(f => ({ name: f.name, lean: name(f.name), optional: Boolean(f.optional),
+        type: f.optional && f.desc?.kind !== "optional" ? { kind: "optional", inner: f.desc } : f.desc })),
     }));
   }
 
@@ -2185,7 +2194,14 @@ export class Scope {
   throwing(statement, env) {
     // A `throw` in Effect code is a defect: not an outcome the model can name. The one
     // exception is the `try` part of `Effect.try`, where it is the value `catch` maps.
-    if (this.effMode && !this.thunkReject) return this.catchable ? this.rejecting(statement, env) : ["Js.Eff.die"];
+    if (this.effMode && !this.thunkReject) {
+      // A `throw yield* e` runs `e` first: a typed failure there propagates as the
+      // generator's own failure, so `e`'s Effect comes before the defect.
+      const lines = [];
+      const thrown = unwrap(statement.expression);
+      if (ts.isYieldExpression(thrown)) this.yielding(thrown, env, lines);
+      return [...lines, ...(this.catchable ? this.rejecting(statement, env) : ["Js.Eff.die"])];
+    }
     if (this.async) return this.rejecting(statement, env);
     const thrown = unwrap(statement.expression);
     // The thrown value isn't part of the model — a throw is `.panic` whatever
