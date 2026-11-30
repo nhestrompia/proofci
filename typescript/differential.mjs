@@ -1164,10 +1164,17 @@ function sourceFiles(dir) {
 function referencing(source, matches) {
   const hits = [];
   const mentions = node => {
+    // A local binding (parameter, `const`, inner function) shadows the module-level
+    // name: occurrences in its scope name the local, not the target.
+    const shadowed = id => {
+      for (let p = id.parent; p && !ts.isSourceFile(p); p = p.parent)
+        if (ts.isFunctionLike(p) && localBindings(p).has(id.text)) return true;
+      return false;
+    };
     let hit = false;
     const visit = n => {
       if (hit) return;
-      if (ts.isIdentifier(n) && matches(n)) hit = true;
+      if (ts.isIdentifier(n) && matches(n) && !shadowed(n)) hit = true;
       else n.forEachChild(visit);
     };
     visit(node);

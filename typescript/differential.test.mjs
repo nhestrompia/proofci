@@ -993,6 +993,23 @@ test("equivalence: an unchanged caller still catches a changed callee", async ()
   assert.equal(result.equivalence["usage.ts::f"].state, "differ");
 });
 
+test("equivalence: a parameter shadowing the target name is not a caller", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export class C {\n  static m(helper: number): number { return helper; }\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export class C {\n  static m(helper: number): number { return helper; }\n}\n",
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.ok(!("usage.ts::C#m" in result.equivalence), JSON.stringify(result.equivalence));
+});
+
 test("equivalence: an export alias does not mask a private target", async () => {
   const base = project({
     "a.ts": "function helper(x: number): number { return x + 1; }\n"
