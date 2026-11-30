@@ -463,7 +463,9 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     report.behavior, eq_notes = typescript.equivalence(
                         base_checkout, active.crate, base.crate or active.crate, work, extraction,
                         functions, literals=_literals(report.outcomes), vendor_dir=vendor_dir,
-                        block=getattr(active, "behavior", "report") == "block")
+                        block=getattr(active, "behavior", "report") == "block",
+                        skip=sorted({f"{active.lean}/{mutants_mod.DIR}",
+                                     f"{(head or active).lean}/{mutants_mod.DIR}"}))
                 except Exception as error:
                     # The behaviour check crashing is infrastructure, not a
                     # pass: every target is uncompared, which blocks, and the

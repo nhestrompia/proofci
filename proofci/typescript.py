@@ -1039,7 +1039,7 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
 
 def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, work: Path, extraction,
                 functions, cases=None, literals=None, block=False, vendor_dir=None, broad=True,
-                base_prepared=None):
+                base_prepared=None, skip=()):
     """Run each of `functions` (PR targets the protected base already had) in Node,
     base version against PR version, on the same generated inputs.
 
@@ -1071,6 +1071,7 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
         def watched(f):
             return (f.is_file()
                     and not any(p in _SKIP_DIRS or p.startswith(".") for p in f.relative_to(head_pkg).parts)
+                    and not any(f.is_relative_to(extraction.checkout / s) for s in skip)
                     and (f.suffix in MODULE_SUFFIXES or f.parent == head_pkg and f.name in PACKAGE_FILES)
                     and not _TEST_FILE.search(f.name))
         changed = any(
@@ -1127,7 +1128,7 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
         "imports": extraction.imports, "effects": extraction.effect_list or [],
         "services": extraction.service_list or [],
         "effectsUsed": extraction.effects or {},
-        "literals": literals or {}, "broad": broad,
+        "literals": literals or {}, "broad": broad, "skip": list(skip),
         "budget": int(os.environ.get("PROOFCI_BEHAVIOR_BUDGET") or 90)}))
     program = support_dir() / "differential.mjs"
     heap = os.environ.get("PROOFCI_NODE_HEAP") or ""
