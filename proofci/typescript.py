@@ -1018,13 +1018,13 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     signatures = {t: extraction.signatures[t] for t in candidates if t in extraction.signatures}
     for t in functions:
         if extraction.assumed.get(t):
-            entries.append({"function": t, "compared": False,
+            entries.append({"function": t, "compared": False, "skipped": True,
                             "reason": "it relies on an assumed outside call — there is no modelled body to compare"})
         elif t not in extraction.signatures:
-            entries.append({"function": t, "compared": False,
+            entries.append({"function": t, "compared": False, "skipped": True,
                             "reason": "it has no signature to generate inputs for"})
     if not signatures:
-        return entries, []
+        return entries, _skipped_notes(entries)
     if cases is None:
         cases = max(25, min(200, MAX_CASES // max(len(signatures), 1)))
     checkout = extraction.checkout  # the copy with packages mounted
@@ -1065,6 +1065,19 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
             entry.update(compared=True, count=state["count"], differences=state["differences"])
             entries.append(entry)
             continue
-        entries.append(entry | {"compared": False, "reason": state["reason"]})
+        entries.append(entry | {"compared": False, "reason": state["reason"],
+                                "skipped": _skipped(state["reason"])})
     notes.append(f"behaviour compared with the base: {compared} functions, {differ} differ")
-    return entries, notes
+    return entries, notes + _skipped_notes(entries)
+
+
+def _skipped_notes(entries):
+    return [f"not compared with the base: {e['function']} — {e['reason']}"
+            for e in entries if e.get("skipped")]
+
+
+def _skipped(reason):
+    """Whether an uncomparable entry is a declared skip — it warns and does not
+    block — rather than a tooling failure (a module that crashes on load, a Node
+    failure), which fails closed like the rest of the Node comparison."""
+    return "could not be run" not in reason

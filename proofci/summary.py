@@ -75,20 +75,24 @@ def _behavior(report):
              "|---|---|---|---|"]
     for b in entries:
         what = (f"{b['count']} input{'s' if b['count'] != 1 else ''} differ"
-                if b.get("compared") else "could not be compared")
+                if b.get("compared")
+                else "not compared" if b.get("skipped") else "could not be compared")
         if b.get("for"):
             what += f" — calls the new `{b['for']}`"
-        lines.append(f"| {'✅' if b['accepted'] else '⛔'} | `{b['function']}` | {what} | "
-                     f"{'yes' if b['accepted'] else 'no'} |")
+        mark = "✅" if b["accepted"] else "⚠️" if b.get("skipped") else "⛔"
+        accepted = "yes" if b["accepted"] else "—" if b.get("skipped") else "no"
+        lines.append(f"| {mark} | `{b['function']}` | {what} | {accepted} |")
     for b in entries:
         if b.get("compared"):
             lines += ["", f"Inputs where `{b['function']}` differs:"]
             lines += [f"- `{d}`" for d in b["differences"]]
             if b["count"] > len(b["differences"]):
                 lines.append(f"- … and {b['count'] - len(b['differences'])} more")
+        elif b.get("skipped"):
+            lines += ["", f"`{b['function']}` was not compared: {b['reason']} — this does not block"]
         else:
             lines += ["", f"`{b['function']}` could not be compared: {b['reason']}"]
-    if any(not b["accepted"] for b in entries):
+    if any(not b["accepted"] and not b.get("skipped") for b in entries):
         lines += ["", "A maintainer marks an intended change by listing the function under `accept_changes` in "
                   "`proofci.yaml`; that is a policy change and is approved the same way. An entry marks the "
                   "one change it was added for: the pull request's own `accept_changes` does not count until "
@@ -227,7 +231,8 @@ def _verdict(report):
         reasons.append((f"{len(differ)} functions behave" if plural else f"`{differ[0]}` behaves")
                        + (" differently from the base: " + " and ".join(f"`{f}`" for f in differ)
                           if plural else " differently from the base"))
-    uncomparable = [b["function"] for b in behaviour if not b.get("compared")]
+    uncomparable = [b["function"] for b in behaviour
+                    if not b.get("compared") and not b.get("skipped")]
     if uncomparable:
         reasons.append("the behaviour comparison could not run for "
                        + " and ".join(f"`{f}`" for f in uncomparable))

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from proofci import check, bridge  # noqa: E402
+from proofci import check, bridge, summary, typescript  # noqa: E402
 
 F = "src/ledger.ts::transfer"
 
@@ -158,6 +158,41 @@ class BaseStatusTests(unittest.TestCase):
         self.assertTrue(check._deps_changed(self.base_checkout, head, "packages/x"))
         (head / "packages" / "x" / "pnpm-workspace.yaml").write_text("packages: []")
         self.assertTrue(check._deps_changed(self.base_checkout, head, "packages/x"))
+
+
+class BehaviourTests(unittest.TestCase):
+    """An uncomparable function warns when the comparison was skipped, and
+    blocks only when the comparison itself failed."""
+
+    def report(self, entry):
+        report = check.Report(language="typescript")
+        report.outcomes = [check.Outcome("t", "g", F, "thm", True, check.VERIFIED)]
+        report.behavior = [entry]
+        return report
+
+    def test_a_skipped_comparison_warns_without_blocking(self):
+        entry = {"function": F, "compared": False, "skipped": True, "accepted": False,
+                 "reason": "it relies on an assumed outside call — there is no modelled body to compare"}
+        report = self.report(entry)
+        self.assertTrue(report.passed)
+        text = summary.markdown(report.to_json())
+        self.assertIn(f"⚠️ | `{F}` | not compared", text)
+        self.assertIn(f"`{F}` was not compared:", text)
+        self.assertNotIn("the behaviour comparison could not run", text)
+        self.assertNotIn("accept_changes", text)
+
+    def test_a_crashed_comparison_still_blocks(self):
+        entry = {"function": F, "compared": False, "accepted": False,
+                 "reason": f"{F}: the pull request's module could not be run: SyntaxError"}
+        report = self.report(entry)
+        self.assertFalse(report.passed)
+        text = summary.markdown(report.to_json())
+        self.assertIn(f"⛔ | `{F}` | could not be compared", text)
+        self.assertIn(f"the behaviour comparison could not run for `{F}`", text)
+
+    def test_skip_classification(self):
+        self.assertTrue(typescript._skipped("it relies on an assumed outside call"))
+        self.assertFalse(typescript._skipped(f"{F}: the base module could not be run: x"))
 
 
 if __name__ == "__main__":

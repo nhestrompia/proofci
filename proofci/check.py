@@ -90,7 +90,7 @@ class Report:
         return (policy_ok and not self.invalid_contract and bool(required)
                 and all(o.status == VERIFIED for o in required)
                 and all(d["accepted"] for d in self.downgrades)
-                and all(b["accepted"] for b in self.behavior)
+                and all(b["accepted"] or b.get("skipped") for b in self.behavior)
                 and (not self.escapes or not self.strength_required)
                 and not (self.general_required and any(o.scope == "example" for o in self.outcomes))
                 and not (self.fractional_required and any(o.inputs == "integers" for o in self.outcomes)))
