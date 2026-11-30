@@ -731,7 +731,8 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     package_rel=active.crate, base_package_rel=base.crate, work=work / "committed-mutants",
                     ws=ws, extraction=extraction, functions=functions, verified=by_function,
                     policy_checkout=policy_checkout, assumes=active.assumes, effects=active.effects,
-                    vendor_dir=vendor_dir, proofs_from=clean_proofs, jobs=PARALLEL_JUDGES)
+                    vendor_dir=vendor_dir, proofs_from=clean_proofs, jobs=PARALLEL_JUDGES,
+                    literals=_literals(report.outcomes))
                 ctx.work.mkdir()
                 report.mutants = mutants_mod.run(chosen, ctx, deadline)
                 for m in report.mutants:

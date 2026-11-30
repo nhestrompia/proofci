@@ -121,6 +121,7 @@ class Context:
     effects: tuple = ()
     vendor_dir: Path = None
     proofs_from: object = None  # workspace whose Proofs build clean, when the submitted ones don't
+    literals: dict = None       # contract-named literals per function, for the input generator
     jobs: int = 1
 
 
@@ -209,7 +210,8 @@ def _one(m, ctx, index, deadline):
     head = ctx.extraction
     entries, _ = typescript.equivalence(
         head.checkout, ctx.package_rel, ctx.package_rel, sub / "node", extraction, [m.function],
-        broad=False, base_prepared=(head.checkout, list(getattr(head, "binds", ()) or ())))
+        literals=ctx.literals, broad=False,
+        base_prepared=(head.checkout, list(getattr(head, "binds", ()) or ())))
     compared = next((e for e in entries if e["function"] == m.function), None)
     if compared is None:
         return _entry(m, EQUIVALENT, "behaves like the code on every generated input", **where)
