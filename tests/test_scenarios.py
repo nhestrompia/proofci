@@ -893,6 +893,12 @@ MONEY_FNS = [TS_MONEY + "::" + f for f in ("lineTotal", "taxOnDiscounted", "spli
 MONEY_BRIDGE = {"functions": dict.fromkeys(MONEY_FNS, "tested")}
 
 
+def mathbn_lookalike(head):
+    edit(head / "src/money.ts",
+         "static mult(a: BigNumber, b: BigNumber): BigNumber { return a.times(b) }",
+         "static mult(a: BigNumber, b: BigNumber): BigNumber { return a.times(b).decimalPlaces(4) }")
+
+
 def money_results():
     return dict.fromkeys(TS_MONEY_GUARANTEES, V)
 
@@ -1632,6 +1638,11 @@ SCENARIOS.update({
     # `times` swapped for `plus`: Node disagrees.
     "ts-money-mutant-mul-add": (None, dict.fromkeys(TS_MONEY_GUARANTEES, X), 1, {
         "fetch": True, "env": dbl_mut("dec_mul_add"), "functions": {TS_MONEY + "::lineTotal": "failed"}}),
+    # A look-alike `MathBN` whose `mult` rounds instead of multiplying: the
+    # name is trusted for nothing, the body doesn't reduce to `times`, so every
+    # function reaching it is refused — never proved.
+    "ts-money-mathbn-lookalike": (mathbn_lookalike, dict.fromkeys(TS_MONEY_GUARANTEES, X), 1, {
+        "fetch": True}),
     "ts-dbl-mutant-max": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
         "example": TS_DBL_SHELF_EXAMPLE,
         "env": dbl_mut("dbl_max"), "functions": {DBL_SHELF: "failed"}}),
@@ -1955,6 +1966,7 @@ SCENARIOS.update({
 
 # A crash in the translator also reports `unsupported`, so these check the cause.
 TS_REASONS = {
+    "ts-money-mathbn-lookalike": "MathBN.mult",
     "ts-async-bridge-required": "the bridge proof",
     "ts-bridge-mistranslated-view-required": "require_bridge",
     "ts-bridge-requirement-dropped-by-pr": "require_bridge",
