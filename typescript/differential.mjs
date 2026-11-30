@@ -1824,7 +1824,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         } catch { continue; }
         const exported = exportedFunctions(source);
         const baseText = existsSync(join(base, file)) ? readFileSync(join(base, file), "utf8") : null;
-        const cjs = text => /(?:module\.exports|exports\.[A-Za-z_$][\w$]*\s*=)/.test(text);
+        const cjs = text => /(?:module\.exports\b|exports\s*(?:\.[A-Za-z_$][\w$]*|\[\s*['"`][^'"\]`]*['"`]\s*\])\s*=)/.test(text);
         // A CommonJS export is no ESM export — list it as not compared so a
         // changed .cjs helper can't slip under behavior: block. A new module
         // has no baseline to compare against, like a new ESM export.
