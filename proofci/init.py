@@ -257,19 +257,34 @@ def run(repo: Path, package: str, targets=None, limit=3, as_json=False, vendor=N
         checkout / "proofci" / "Proofs.lean": _proofs(module),
         checkout / ".github" / "workflows" / "proofci.yml": WORKFLOW,
     }
-    made = []
+    # Stage every file as a temp sibling first, then rename them all: a failed
+    # write leaves nothing behind, so a re-run still passes the overwrite check.
+    made, staged = [], []
     try:
         for path, text in files.items():
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
+            parent = path.parent.resolve()
+            if parent != checkout and checkout not in parent.parents:
+                raise check_mod.ConfigError(
+                    f"{path.parent} resolves outside the checkout; refusing to write there")
+            temp = path.with_name(path.name + ".proofci-tmp")
+            temp.write_text(text)
+            staged.append((temp, path))
+        for temp, path in staged:
+            temp.rename(path)
             made.append(str(path.relative_to(checkout)))
     except OSError as error:
+        for temp, _ in staged:
+            temp.unlink(missing_ok=True)
+        for rel in made:
+            (checkout / rel).unlink(missing_ok=True)
         raise check_mod.ConfigError(f"could not write {error.filename}: {error.strerror}")
 
     document = {
         "version": 1, "module": module,
         "targets": plan,
         "files": made,
+        "action": ACTION_REF,
         "next": [
             "fill in each placeholder theorem in proofci/Contract.lean",
             "prove them in proofci/Proofs.lean (iterate with `proofci dev --repo . --json`)",
