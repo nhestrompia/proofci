@@ -30,6 +30,7 @@ TS_DBL_EXAMPLE = ROOT / "examples" / "ts-dbl"
 TS_INIT_EXAMPLE = ROOT / "tests" / "fixtures" / "ts-init"
 TS_ASYNC_EXAMPLE = ROOT / "examples" / "ts-async"
 TS_EFFECT_EXAMPLE = ROOT / "examples" / "ts-effect"
+TS_TEXT_EXAMPLE = ROOT / "examples" / "ts-text"
 TS_TREE_EXAMPLE = ROOT / "examples" / "ts-tree"
 GUARANTEES = ("fees/fee-capped", "fees/zero-amount", "transfer/conservation", "transfer/rejects-overdraft")
 V, U, X, S = "verified", "unproven", "unsupported", "contract-stale"
@@ -1501,6 +1502,10 @@ def pr_replaces_the_bridge_and_breaks_a_function(head):
 
 
 SCENARIOS.update({
+    # String content lemmas and value-level callback specs: split/join round trips,
+    # slice lengths and arithmetic `map` callbacks are short proofs now.
+    "ts-text-baseline": (None, {"roundtrip/identity": V, "take/length": V, "take/prefix": V,
+                                "tax/pointwise": V}, 0, {"example": TS_TEXT_EXAMPLE}),
     "ts-baseline": (None, ts_results(), 0, {"functions": BR_ALL_PROVED,
         "summary": {"proved": 3, "tested": 0, "failed": 0},
         "inputs": dict.fromkeys(TS_GUARANTEES, "integers"), "behavior": []}),
