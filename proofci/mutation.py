@@ -504,12 +504,14 @@ def _failed_declarations(root, output):
             text = (root / name).read_text()
         except OSError:
             continue
-        file_lines = text.splitlines()
         source = text.splitlines(keepends=True)
         masked = claims._mask(text)
+        masked_lines = masked.splitlines()
         for start, end, _ in lean._blocks(source):
             if any(start < line <= end for line in lines):  # error lines are 1-based
-                m = lean.DECL_NAME.match(file_lines[start])
+                # A block starts at its doc comment or attribute: find the name
+                # in the block with comments masked out.
+                m = lean.DECL_NAME.search("\n".join(masked_lines[start:end]))
                 if m:
                     pos = sum(len(l) for l in source[:start])
                     failed.add(".".join([*claims._scope_at(masked, pos), m.group(1)]))
