@@ -7,6 +7,7 @@ status of every guarantee. Run inside the toolchain image:
     PROOFCI_TOOLCHAIN=1 python3 -m unittest tests.test_scenarios -v
 """
 
+import io
 import json
 import os
 import shutil
@@ -14,12 +15,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+
+from proofci import cli
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "ledger"
 TS_EXAMPLE = ROOT / "examples" / "ts-bank"
 TS_DBL_EXAMPLE = ROOT / "examples" / "ts-dbl"
+TS_INIT_EXAMPLE = ROOT / "tests" / "fixtures" / "ts-init"
 TS_ASYNC_EXAMPLE = ROOT / "examples" / "ts-async"
 TS_TREE_EXAMPLE = ROOT / "examples" / "ts-tree"
 GUARANTEES = ("fees/fee-capped", "fees/zero-amount", "transfer/conservation", "transfer/rejects-overdraft")
@@ -854,6 +859,59 @@ def ts_symlinks_the_manifest(head):
     manifest.symlink_to("/etc/hostname")
 
 
+TS_INIT_CONTRACT = """\
+import TsInit
+open Aeneas Aeneas.Std Result src.pricing
+
+/-- The fee never exceeds the cap. -/
+theorem fee_spec (amount : Js.Num) :
+    fee amount ⦃ r => r.val ≤ 500 ⦄ := by sorry
+"""
+
+TS_INIT_PROOF = """\
+import TsInit
+open Aeneas Aeneas.Std Result src.pricing
+
+theorem fee_spec (amount : Js.Num) :
+    fee amount ⦃ r => r.val ≤ 500 ⦄ := by
+  unfold fee
+  step*
+  simp only [Js.min_val]
+  omega
+"""
+
+
+def ts_init_scaffold(head):
+    """`proofci init` scaffolds the adoption, an agent writes the real
+    contract and proof by hand, and the check passes."""
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        status = cli.main(["init", "--repo", str(head),
+                           "--targets", "src/pricing.ts::fee", "--json"])
+    assert status == 0, out.getvalue() + err.getvalue()
+
+    # The scaffold itself is checkable: the manifest loads, the contract builds,
+    # and each placeholder is reported not verified with a reason that points at
+    # Contract.lean -- a clear "fill this in", not a crash.
+    scaffold_report = head / "scaffold-report.json"
+    done = subprocess.run([sys.executable, "-m", "proofci", "check", "--base", str(head),
+                           "--head", str(head), "--policy", "head",
+                           "--report", str(scaffold_report)],
+                          cwd=ROOT, capture_output=True, text=True,
+                          env=dict(os.environ))
+    assert scaffold_report.exists(), done.stdout + done.stderr
+    scaffold = json.loads(scaffold_report.read_text())
+    scaffold_report.unlink()
+    placeholders = [g for g in scaffold["guarantees"] if g["theorem"] == "fee_spec"]
+    assert len(placeholders) == 1, scaffold["guarantees"]
+    got = placeholders[0]
+    assert got["status"] == "contract-stale", got
+    assert "Contract.lean" in got["reason"], got["reason"]
+
+    (head / "proofci" / "Contract.lean").write_text(TS_INIT_CONTRACT)
+    (head / "proofci" / "Proofs.lean").write_text(TS_INIT_PROOF)
+
+
 def ts_return_type_not_written(head):
     edit(head / TS_LEDGER, "export function sumAmounts(amounts: readonly number[]): number {",
          "export function sumAmounts(amounts: readonly number[]) {")
@@ -1502,6 +1560,10 @@ SCENARIOS.update({
         "scopes": {"total/menu-price": "example",
                    "total/nested-general": None,
                    "total/nested-fixed": "example"}}),
+    # `init` scaffolds manifest/contract/proofs/workflow, then a hand-written
+    # guarantee + proof passes the check (approved first adoption).
+    "ts-init-scaffold": (ts_init_scaffold, {"fee/spec": V}, 0, {
+        "example": str(TS_INIT_EXAMPLE), "policy": "head"}),
     # An exported function nothing imports: the proved guarantees cover dead code.
     "ts-dead-target": (ts_dead_target, {**ts_results(), "dead/zero": U}, 1, {
         "function_warnings": {"src/dead.ts::dead": "nothing in the repository calls"}}),

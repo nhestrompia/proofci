@@ -704,7 +704,8 @@ def _no_conclusion_reason(o):
             f"`{o.function} x = ok <expr>` (a spec equation), "
             f"`¬∃ r, {o.function} x = ok r ∧ P r`, or `{o.function} x ≠ ok <bad>` "
             "(the last two are satisfied by an always-fail implementation — "
-            "pair them with a guarantee that it returns ok)")
+            "pair them with a guarantee that it returns ok). "
+            "Write the real statement in the contract file (`Contract.lean`)")
 
 
 def _contract_text(checkout: Path, lean_dir: str):
