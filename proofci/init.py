@@ -28,9 +28,14 @@ from . import check as check_mod
 from . import manifest, typescript
 from .extract import lean_module_name
 
+# The action ref the scaffolded workflow pins: the latest release. v0.1.1 is
+# Rust-only, so the release that ships TypeScript bumps this constant -- the
+# scaffold's JSON and stderr both show which ref was written.
+ACTION_REF = "nhestrompia/proofci@v0.1.1"
+
 # The workflow from docs/getting-started.md#6: pull_request_target, so a pull
 # request can't edit the check that judges it.
-WORKFLOW = """name: ProofCI
+WORKFLOW = f"""name: ProofCI
 on:
   pull_request_target:
     types: [opened, synchronize, reopened]
@@ -45,7 +50,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: nhestrompia/proofci@v0.1.1
+      - uses: {ACTION_REF}
         with:
           path: .
 """
@@ -263,4 +268,5 @@ def run(repo: Path, package: str, targets=None, limit=3, as_json=False, vendor=N
     print("proofci: each contract theorem is a `False` placeholder that fails until a real "
           "statement replaces it; then prove it in proofci/Proofs.lean and run `proofci local`.",
           file=sys.stderr)
+    print(f"proofci: the workflow pins {ACTION_REF}", file=sys.stderr)
     return 0
