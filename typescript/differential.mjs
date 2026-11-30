@@ -809,7 +809,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       parsed = ts.createSourceFile("out.mjs", js, ts.ScriptTarget.ES2022, true);
       // A wanted name the file does not export (a private helper the comparison
       // needs) still has to be loadable: expose it.
-      const exposed = new Set();
+      const exposed = new Set(), aliases = new Set();
       for (const s of parsed.statements) {
         const mods = ts.getModifiers?.(s) ?? [];
         // `export default function f` exports `default`, not `f`: its local name
@@ -818,18 +818,29 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
         else if (mods.some(m => m.kind === ts.SyntaxKind.ExportKeyword))
           boundNames(s).forEach(n => exposed.add(n));
         if (ts.isExportDeclaration(s) && s.exportClause && ts.isNamedExports(s.exportClause))
-          s.exportClause.elements.forEach(el => exposed.add(el.name.text));
+          for (const el of s.exportClause.elements) {
+            exposed.add(el.name.text);
+            // `export { other as n }` exposes the name n but binds a different local.
+            if ((el.propertyName ?? el.name).text !== el.name.text) aliases.add(el.name.text);
+          }
         if (ts.isExportDeclaration(s) && s.exportClause && ts.isNamespaceExport(s.exportClause))
           exposed.add(s.exportClause.name.text);
         if (ts.isExportAssignment(s)) exposed.add("default");
       }
       // Only a locally bound name can be appended: one the file re-exports gets its
       // own `export { n } from <provider>` line below, and writing `export { n }`
-      // for it too is a duplicate export.
-      const local = new Set(parsed.statements.flatMap(s => [...boundNames(s)]));
-      const missing = wantedNames.filter(n => !exposed.has(n) && local.has(n)
-        && !Object.hasOwn(reexports[file] ?? {}, n));
-      if (missing.length) js += `\nexport { ${missing.join(", ")} };\n`;
+      // for it too is a duplicate export. The appended export goes out under a
+      // `__proofci_` name so an export alias can never point the lookup at a
+      // different local — and a name like `then` can't make the module a thenable.
+      // `local` is names with a real binding in the file: an export clause binds a
+      // public name, not a local one.
+      const local = new Set(parsed.statements.filter(s => !ts.isExportDeclaration(s))
+        .flatMap(s => [...boundNames(s)]));
+      const missing = wantedNames.filter(n => local.has(n)
+        && !Object.hasOwn(reexports[file] ?? {}, n)
+        && (!exposed.has(n) || aliases.has(n)));
+      if (missing.length)
+        js += `\nexport { ${missing.map(n => `${n} as __proofci_${n}`).join(", ")} };\n`;
     }
     const path = join(out, module_(file));
     mkdirSync(dirname(path), { recursive: true });
@@ -1041,7 +1052,7 @@ export async function differential({ root, out, module, signatures, files, impor
         return null;
       });
     if (!loaded) continue;
-    const fn = loaded[signature.name];
+    const fn = loaded[`__proofci_${signature.name}`] ?? loaded[signature.name];
     // A fresh generator per case: the first cases are small (empty arrays, 0/1,
     // hypothesis literals), so hypotheses with a trivial or boundary witness are
     // actually exercised; later cases are random. Correlated generation inside a
@@ -1442,6 +1453,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   // under the other's name would hide whichever came second, so a real collision is
   // reported instead.
   const reported = new Map(Object.keys(results).map(k => [k, null]));
+  const pending = [];  // non-isolatable callers reported only when the emit can't prove the move identical
   for (const [target, signature] of Object.entries(signatures)) {
     if (results[target].state !== "new") continue;
     for (const caller of callersOf(root, repository ?? root, signature.file, signature.name, headResolve)) {
@@ -1462,16 +1474,20 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       reported.set(key, caller.abs);
       const before = baseDecl(caller.inside ? base : (baseRepository ?? base), caller.file, caller.name);
       if (!before) continue;                                // the caller itself is new
-      // Its body did not move — an unchanged caller cannot be a behaviour change
-      // however it is declared, so the isolation limits below don't apply to it.
-      if (before.text === caller.text) continue;
       if (caller.kind !== "function" || !caller.inside) {
+        // A changed callee shows through an unchanged caller, but this one cannot
+        // be isolated — report it unless the emitted modules prove the move kept
+        // behaviour; an unchanged body only escapes while that proof can run.
+        if (before.text === caller.text) { pending.push({ key, target, caller }); continue; }
         results[key] = { state: "uncomparable", for: target,
           reason: `${key} calls the new ${target}, but ` + (caller.kind !== "function"
             ? "is a class member — only top-level functions can be isolated"
             : "is outside the package — only callers inside it can be isolated") };
         continue;
       }
+      // Every isolatable caller is compared, changed or not: a callee that changed
+      // in the move shows through an unchanged caller, and that run is what proves
+      // the extraction kept behaviour.
       results[key] = { state: "same", for: target };
       compare[key] = { file: caller.file, name: caller.name,
         params: paramKinds(caller.node), async: isAsyncFn(caller.node), exported: true };
@@ -1479,7 +1495,14 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       (headNeeds[caller.file] ??= []).push(caller.name);
     }
   }
-  if (!Object.keys(wanted).length) return { equivalence: results };
+  const unisolated = () => {
+    for (const { key, target, caller } of pending)
+      results[key] = { state: "uncomparable", for: target,
+        reason: `${key} calls the new ${target}, but ` + (caller.kind !== "function"
+          ? "is a class member — only top-level functions can be isolated"
+          : "is outside the package — only callers inside it can be isolated") };
+  };
+  if (!Object.keys(wanted).length) { unisolated(); return { equivalence: results }; }
   const walk = walkModules(base, Object.keys(wanted), baseResolve);
   // The translator's import map stands where it resolved; specifiers it could not are
   // filled under the same rules, and the files they lead to join the emitted set.
@@ -1493,6 +1516,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   const headEmitted = emitted(headDir), baseEmitted = emitted(baseDir);
   if (Object.keys(headEmitted).length === Object.keys(baseEmitted).length
     && Object.entries(headEmitted).every(([f, t]) => baseEmitted[f] === t)) return { equivalence: results };
+  unisolated();
   let seed = 1;
   for (const [target, signature] of Object.entries(compare)) {
     const entry = results[target];
@@ -1507,7 +1531,10 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     ]);
     if (typeof headLoaded === "string") { results[target] = { state: "uncomparable", reason: `${target}: ${headLoaded}` }; continue; }
     if (typeof baseLoaded === "string") { results[target] = { state: "uncomparable", reason: `${target}: ${baseLoaded}` }; continue; }
-    const headFn = headLoaded[signature.name], baseFn = baseLoaded[signature.name];
+    // A name the file lacked a public export for went out under `__proofci_<name>`;
+    // prefer it so an export alias can't point the lookup at a different local.
+    const headFn = headLoaded[`__proofci_${signature.name}`] ?? headLoaded[signature.name];
+    const baseFn = baseLoaded[`__proofci_${signature.name}`] ?? baseLoaded[signature.name];
     if (typeof headFn !== "function" || typeof baseFn !== "function") {
       results[target] = { state: "uncomparable", reason: `${target} no longer exposes a callable function` };
       continue;

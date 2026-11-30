@@ -957,7 +957,7 @@ test("equivalence: an export named then does not stall the module load", async (
   assert.equal(result.equivalence["a.ts::then"].state, "same");
 });
 
-test("equivalence: an unchanged class member caller is not reported", async () => {
+test("equivalence: an unchanged member caller is reported when the emit differs", async () => {
   const base = project({
     "usage.ts": "function helper(x: number): number { return x + 1; }\n"
       + "export class C {\n  static m(x: number): number { return helper(x); }\n}\n",
@@ -971,7 +971,44 @@ test("equivalence: an unchanged class member caller is not reported", async () =
     params: [{ kind: "number" }], async: false, exported: true } };
   const result = await equivalence({ root: head, base, out: join(head, "eq"),
     signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
-  assert.ok(!("usage.ts::C#m" in result.equivalence), JSON.stringify(result.equivalence));
+  const caller = result.equivalence["usage.ts::C#m"];
+  assert.equal(caller.state, "uncomparable");
+  assert.match(caller.reason, /class member/);
+});
+
+test("equivalence: an unchanged caller still catches a changed callee", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export function f(x: number): number { return helper(x); }\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export function f(x: number): number { return helper(x); }\n",
+    "core.ts": "export function helper(x: number): number { return x + 2; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["usage.ts::f"].state, "differ");
+});
+
+test("equivalence: an export alias does not mask a private target", async () => {
+  const base = project({
+    "a.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "function other(x: number): number { return x; }\n"
+      + "export { other as helper };\n",
+  });
+  const head = project({
+    "a.ts": "function helper(x: number): number { return x + 2; }\n"
+      + "function other(x: number): number { return x; }\n"
+      + "export { other as helper };\n",
+  });
+  const signatures = { "a.ts::helper": { file: "a.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["a.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["a.ts::helper"].state, "differ");
 });
 
 test("equivalence: a recursive input type still gets compared", async () => {
