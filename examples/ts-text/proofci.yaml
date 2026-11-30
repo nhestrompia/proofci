@@ -1,0 +1,23 @@
+version: 1
+language: typescript
+package: .
+lean: proofci
+
+targets:
+  - id: roundtrip
+    function: src/text.ts::rejoin
+    guarantees:
+      - id: identity
+        theorem: rejoin_identity
+  - id: take
+    function: src/text.ts::take
+    guarantees:
+      - id: length
+        theorem: take_length
+      - id: prefix
+        theorem: take_is_prefix
+  - id: tax
+    function: src/text.ts::addTax
+    guarantees:
+      - id: pointwise
+        theorem: addTax_pointwise

@@ -836,6 +836,304 @@ theorem split_length_le (s sep : Str) : (split s sep).length ≤ s.length + 1 :=
   · rw [List.length_map]; exact Nat.le_succ _
   · exact splitGo_length_le _ _ _ _
 
+/-! Content lemmas and arithmetic helpers for agent-written proofs. -/
+
+theorem slice_length_eq {α} (xs : List α) (a b : Num) :
+    (slice xs a b).length = bound xs.length b - bound xs.length a := by
+  simp only [slice, List.length_drop, List.length_take]
+  have hb := bound_le xs.length b
+  omega
+
+theorem slice_get {α} (xs : List α) (a b : Num) (i : Nat)
+    (h : i < (slice xs a b).length) :
+    (slice xs a b)[i] = xs[bound xs.length a + i]'(by
+      rw [slice_length_eq] at h; have hb := bound_le xs.length b; omega) := by
+  simp only [slice]
+  rw [List.getElem_drop, List.getElem_take]
+
+theorem sliceFrom_length_eq {α} (xs : List α) (a : Num) :
+    (sliceFrom xs a).length = xs.length - bound xs.length a := by
+  simp only [sliceFrom, List.length_drop]
+
+theorem sliceFrom_get {α} (xs : List α) (a : Num) (i : Nat)
+    (h : i < (sliceFrom xs a).length) :
+    (sliceFrom xs a)[i] = xs[bound xs.length a + i]'(by
+      rw [sliceFrom_length_eq] at h; have hb := bound_le xs.length a; omega) := by
+  simp only [sliceFrom, List.getElem_drop]
+
+theorem includes_exists {α} [DecidableEq α] (xs : List α) (v : α) :
+    includes xs v = true ↔ ∃ i : Nat, xs[i]? = some v :=
+  (includes_iff xs v).trans List.mem_iff_getElem?
+
+theorem idxOf?_some_get {α} [DecidableEq α] {xs : List α} {v : α} {i : Nat}
+    (h : xs.idxOf? v = some i) : xs[i]? = some v := by
+  obtain ⟨hlt, heq, -⟩ := List.idxOf?_eq_some_iff.mp h
+  exact List.getElem?_eq_some_iff.mpr ⟨hlt, heq⟩
+
+theorem dropWhile_idem {α} (p : α → Bool) (l : List α) :
+    (l.dropWhile p).dropWhile p = l.dropWhile p := by
+  cases h : l.dropWhile p with
+  | nil => simp
+  | cons x r =>
+    have hx : p x = false := by
+      have hh := List.head?_dropWhile_not p l
+      rw [h] at hh
+      simp only [List.head?_cons] at hh
+      exact hh
+    rw [List.dropWhile_cons_of_neg (by simp [hx])]
+
+@[simp] theorem trimStart_idem (s : Str) : trimStart (trimStart s) = trimStart s := by
+  simp only [trimStart, dropWhile_idem]
+
+@[simp] theorem trimEnd_idem (s : Str) : trimEnd (trimEnd s) = trimEnd s := by
+  simp only [trimEnd, List.reverse_reverse, dropWhile_idem]
+
+theorem trimEnd_prefix (s : Str) : trimEnd s <+: s := by
+  obtain ⟨t, ht⟩ := List.dropWhile_suffix isSpace (l := s.reverse)
+  refine ⟨t.reverse, ?_⟩
+  calc trimEnd s ++ t.reverse
+      = (s.reverse.dropWhile isSpace).reverse ++ t.reverse := rfl
+    _ = (t ++ s.reverse.dropWhile isSpace).reverse := by rw [List.reverse_append]
+    _ = (s.reverse).reverse := by rw [ht]
+    _ = s := List.reverse_reverse s
+
+theorem trimStart_eq_self {s : Str} (h : ∀ c, s.head? = some c → isSpace c = false) :
+    trimStart s = s := by
+  cases s with
+  | nil => rfl
+  | cons x r =>
+    rw [trimStart, List.dropWhile_cons_of_neg]
+    simp [h x rfl]
+
+theorem trimEnd_eq_self {s : Str} (h : ∀ c, s.getLast? = some c → isSpace c = false) :
+    trimEnd s = s := by
+  unfold trimEnd
+  cases sr : s.reverse with
+  | nil => cases s with | nil => rfl | cons x r => simp at sr
+  | cons x r =>
+    have hg : s.getLast? = some x := by
+      rw [← List.head?_reverse, sr]; rfl
+    rw [List.dropWhile_cons_of_neg (by simp [h x hg])]
+    have hs : x :: r = s.reverse := sr.symm
+    rw [hs]
+    exact List.reverse_reverse s
+
+theorem head?_eq_of_prefix {α} {y x : List α} (hp : y <+: x) (hy : y ≠ []) :
+    y.head? = x.head? := by
+  obtain ⟨t, ht⟩ := hp
+  cases y with
+  | nil => contradiction
+  | cons c r => subst ht; simp
+
+theorem trim_noLeading (s : Str) {c : Nat} (h : (trim s).head? = some c) : isSpace c = false := by
+  have h' : (trimEnd (trimStart s)).head? = some c := h
+  have hp := trimEnd_prefix (trimStart s)
+  have hne : trimEnd (trimStart s) ≠ [] := by intro he; rw [he] at h'; simp at h'
+  have hh := head?_eq_of_prefix hp hne
+  rw [h'] at hh
+  simp only [trimStart] at hh
+  have hd := List.head?_dropWhile_not isSpace s
+  rw [← hh] at hd
+  exact hd
+
+theorem trim_noTrailing (s : Str) {c : Nat} (h : (trim s).getLast? = some c) : isSpace c = false := by
+  have h' : (trimEnd (trimStart s)).getLast? = some c := h
+  have hr : (trimEnd (trimStart s)).reverse = (trimStart s).reverse.dropWhile isSpace := by simp [trimEnd]
+  have hg : (trimEnd (trimStart s)).getLast? = ((trimStart s).reverse.dropWhile isSpace).head? := by
+    conv_lhs => rw [← List.head?_reverse]
+    rw [hr]
+  rw [hg] at h'
+  have hd := List.head?_dropWhile_not isSpace (trimStart s).reverse
+  rw [h'] at hd
+  exact hd
+
+@[simp] theorem trim_idem (s : Str) : trim (trim s) = trim s := by
+  have h1 : trimStart (trimEnd (trimStart s)) = trimEnd (trimStart s) := by
+    apply trimStart_eq_self
+    intro c hc
+    have hp := trimEnd_prefix (trimStart s)
+    have hne : trimEnd (trimStart s) ≠ [] := by intro he; rw [he] at hc; simp at hc
+    have hh := head?_eq_of_prefix hp hne
+    rw [hc] at hh
+    simp only [trimStart] at hh
+    have hd := List.head?_dropWhile_not isSpace s
+    rw [← hh] at hd
+    exact hd
+  have h2 : trimEnd (trimEnd (trimStart s)) = trimEnd (trimStart s) := trimEnd_idem _
+  calc trim (trim s) = trimEnd (trimStart (trimEnd (trimStart s))) := rfl
+    _ = trimEnd (trimEnd (trimStart s)) := by rw [h1]
+    _ = trimEnd (trimStart s) := h2
+    _ = trim s := rfl
+
+theorem prefix_append_drop {α} [BEq α] [LawfulBEq α] {sep l : List α}
+    (h : sep.isPrefixOf l = true) : sep ++ l.drop sep.length = l := by
+  obtain ⟨t, ht⟩ := (List.isPrefixOf_iff_prefix).mp h
+  subst ht
+  simp
+
+theorem splitGo_ne_nil (sep : Str) (fuel : Nat) (current rest : Str) :
+    splitGo sep fuel current rest ≠ [] := by
+  induction fuel generalizing current rest with
+  | zero => simp [splitGo]
+  | succ fuel ih =>
+    match rest with
+    | [] => simp [splitGo]
+    | c :: rest' =>
+      simp only [splitGo]
+      split
+      · simp
+      · exact ih _ _
+
+@[simp] theorem join_singleton (x sep : Str) : join [x] sep = x := by simp [join]
+
+theorem join_cons_of_ne (x sep : Str) {xs : List Str} (h : xs ≠ []) :
+    join (x :: xs) sep = x ++ sep ++ join xs sep := by
+  cases xs with
+  | nil => contradiction
+  | cons y rest => simp only [join, List.intersperse_cons_cons, List.flatten_cons, List.append_assoc]
+
+theorem join_cons_empty (x : Str) (xs : List Str) :
+    join (x :: xs) [] = x ++ join xs [] := by
+  cases xs with
+  | nil => simp [join]
+  | cons y rest => simp only [join, List.intersperse_cons_cons, List.flatten_cons]; rw [List.nil_append]
+
+theorem join_splitGo (sep : Str) (fuel : Nat) (current rest : Str) :
+    join (splitGo sep fuel current rest) sep = current ++ rest := by
+  induction fuel generalizing current rest with
+  | zero => simp [splitGo, join]
+  | succ fuel ih =>
+    match rest with
+    | [] => simp [splitGo, join]
+    | c :: rest' =>
+      simp only [splitGo]
+      split
+      · rename_i hp
+        rw [join_cons_of_ne _ _ (splitGo_ne_nil _ _ _ _), ih]
+        rw [List.nil_append, List.append_assoc, prefix_append_drop hp]
+      · rw [ih, List.append_assoc, List.singleton_append]
+
+@[simp] theorem join_split (s sep : Str) : join (split s sep) sep = s := by
+  simp only [split]
+  split
+  · rename_i he
+    have hs : sep = [] := by cases sep with | nil => rfl | cons x r => simp at he
+    subst hs
+    induction s with
+    | nil => simp [join]
+    | cons c rest ih => simp only [List.map_cons]; rw [join_cons_empty, ih]; simp
+  · exact join_splitGo sep s.length [] s ▸ by simp
+
+theorem find?_prefix_drop {s sub : Str} {i : Nat} (h : find? s sub = some i) :
+    sub.isPrefixOf (s.drop i) = true := by
+  induction s generalizing i with
+  | nil => simp only [find?] at h; split at h <;> simp_all
+  | cons c rest ih =>
+    simp only [find?] at h
+    split at h
+    · rename_i hp; simp only [Option.some.injEq] at h; subst h; rw [List.drop_zero]; exact hp
+    · cases hr : find? rest sub with
+      | none => simp [hr] at h
+      | some j => simp [hr] at h; subst h; rw [List.drop_succ_cons]; exact ih hr
+
+theorem find?_some_of_prefix {s sub : Str} {i : Nat} (h : sub.isPrefixOf (s.drop i) = true) :
+    ∃ j, find? s sub = some j := by
+  induction s generalizing i with
+  | nil => cases sub with | nil => exact ⟨0, by simp [find?]⟩ | cons x r => exfalso; cases i <;> simp at h
+  | cons c rest ih =>
+    cases i with
+    | zero => rw [List.drop_zero] at h; exact ⟨0, by simp [find?, h]⟩
+    | succ k =>
+      have hd : (c :: rest).drop (k + 1) = rest.drop k := rfl
+      rw [hd] at h
+      by_cases hp : sub.isPrefixOf (c :: rest) = true
+      · exact ⟨0, by simp [find?, hp]⟩
+      · obtain ⟨j, hj⟩ := ih h
+        exact ⟨j + 1, by simp [find?, hp, hj]⟩
+
+theorem strIncludes_iff (s sub : Str) :
+    strIncludes s sub = true ↔ ∃ i : Nat, sub.isPrefixOf (s.drop i) = true := by
+  unfold strIncludes
+  constructor
+  · intro h; cases hf : find? s sub with
+    | none => simp [hf] at h
+    | some i => exact ⟨i, find?_prefix_drop hf⟩
+  · intro ⟨i, hi⟩; obtain ⟨j, hj⟩ := find?_some_of_prefix hi; simp [hj]
+
+/-! `js_omega` normalises the wrappers and case-splits `Nat.min`/`Nat.max`. -/
+syntax "js_omega" : tactic
+macro_rules
+  | `(tactic| js_omega) => `(tactic|
+    first
+      | omega
+      | scalar_tac
+      | (simp only [Num.val_mk, min_val, max_val, Nat.min_def, Nat.max_def] at *; js_omega)
+      | (split at * <;> js_omega))
+
+/-- A specification pinned to one exact value is an equation: the premise form the
+    `*_spec_val` lemmas take is no weaker than the equational form. -/
+theorem spec_eq {α} {m : Result α} {v : α} (h : WP.spec m (fun r => r = v)) : m = ok v := by
+  refine Result.cases (motive := fun m => WP.spec m (fun r => r = v) → m = ok v) m ?_ ?_ ?_ h
+  · intro x h
+    rw [WP.spec_ok] at h
+    subst h
+    rfl
+  · intro i k h
+    rw [WP.spec_vis] at h
+    exact h.elim
+  · intro h
+    rw [WP.spec_div] at h
+    exact h.elim
+
+/-! Value-level callback specs let `step*` prove callbacks whose result is a `Js.Num`. -/
+theorem map_spec_val {α} {f : α → Result Num} {g : α → Int} {xs : List α}
+    (hf : ∀ x ∈ xs, f x ⦃ r => r.val = g x ⦄) :
+    map f xs ⦃ ys => ys.map (·.val) = xs.map g ⦄ := by
+  induction xs with
+  | nil => simp [map, WP.spec_ok]
+  | cons x rest ih =>
+    simp only [map, List.map_cons]
+    apply spec_bind' (hf x List.mem_cons_self)
+    intro y hy
+    apply spec_bind' (ih (fun z hz => hf z (List.mem_cons_of_mem _ hz)))
+    intro ys hys
+    simp [WP.spec_ok, hy, hys]
+
+theorem filter_spec_val {α} {f : α → Result Bool} {p : α → Bool} {xs : List α}
+    (hf : ∀ x ∈ xs, f x ⦃ r => r = p x ⦄) :
+    filter f xs ⦃ ys => ys = xs.filter p ⦄ := by
+  apply filter_spec
+  intro x hx
+  exact spec_eq (hf x hx)
+
+theorem some_spec_val {α} {f : α → Result Bool} {p : α → Bool} {xs : List α}
+    (hf : ∀ x ∈ xs, f x ⦃ r => r = p x ⦄) :
+    some_ f xs ⦃ r => r = xs.any p ⦄ := by
+  apply some_spec
+  intro x hx
+  exact spec_eq (hf x hx)
+
+theorem every_spec_val {α} {f : α → Result Bool} {p : α → Bool} {xs : List α}
+    (hf : ∀ x ∈ xs, f x ⦃ r => r = p x ⦄) :
+    every f xs ⦃ r => r = xs.all p ⦄ := by
+  apply every_spec
+  intro x hx
+  exact spec_eq (hf x hx)
+
+theorem find_spec_val {α} {f : α → Result Bool} {p : α → Bool} {xs : List α}
+    (hf : ∀ x ∈ xs, f x ⦃ r => r = p x ⦄) :
+    find f xs ⦃ r => r = xs.find? p ⦄ := by
+  apply find_spec
+  intro x hx
+  exact spec_eq (hf x hx)
+
+theorem reduce_spec_val {α β} {f : β → α → Result β} {g : β → α → β} {acc : β} {xs : List α}
+    (hf : ∀ a x, f a x ⦃ r => r = g a x ⦄) :
+    reduce f acc xs ⦃ r => r = xs.foldl g acc ⦄ := by
+  apply reduce_spec'
+  intro a x
+  exact spec_eq (hf a x)
+
 /-! Regular expressions: a literal whose flags are at most `i` and `g`, built from code units,
 classes, `.`, `^`, `$`, `*`, `+`, `?` and `|`. The translator refuses the rest. `+` is `a a*`. -/
 inductive Re where

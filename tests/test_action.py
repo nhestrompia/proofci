@@ -195,6 +195,7 @@ class CommentTests(unittest.TestCase):
         report["guarantees"][0].update({
             "reason": "diagnostic <!-- proofci-report-comment --> @evil",
             "statement": "x | y",
+            "statement_view": "f(x)\n\n@evil `spoof` <img> | ``` [x](y)",
             "hypotheses": ["h | i"],
         })
         report["guarantees"].append(dict(report["guarantees"][0], guarantee="g2", reason="other"))
@@ -203,6 +204,13 @@ class CommentTests(unittest.TestCase):
         self.assertNotIn("proofci-report-comment -->", text.split(summary.COMMENT_MARKER, 1)[0])
         self.assertIn("x | y", text)
         self.assertNotIn("x \\| y", text)
+        # statement_view is code context: one line inside backticks, ` stripped,
+        # and no raw markup/mention leaks outside them.
+        view = next(line for line in text.splitlines() if "the statement" in line)
+        self.assertIn("`f(x) @evil 'spoof' <img> | ''' [x](y)`", view)
+        outside = self.outside_code(text)
+        self.assertNotIn("<img>", outside)
+        self.assertNotIn("spoof`", outside)
 
     def test_comment_is_bounded(self):
         report = self.report()

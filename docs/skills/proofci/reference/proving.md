@@ -74,12 +74,27 @@ lemmas and their side conditions:
 | `Js.includes` | `includes_eq`/`includes_iff` | `simp` equations | — |
 | `Js.startsWith` | `startsWith_eq` (`@[simp]`) | `pre.isPrefixOf s` | — |
 
-For `Js.slice`/`sliceFrom`/`trim`/`split` there are *bounds* lemmas rather
-than spec lemmas — `slice_length_le`, `sliceFrom_length_le`, `trim_length_le`
-(`(trim s).length ≤ s.length`), `split_length_le` (`(split s sep).length ≤
-s.length + 1`), `slice_mem` (elements of a slice are in `xs`), and
-`find?_le_length`/`strIndexOf_spec` for `indexOf`. No spec/equational lemmas
-yet for `slice`/`trim`/`split`/`endsWith` results themselves.
+For `slice`/`sliceFrom`/`trim`/`split`/`join`/`includes`/`indexOf` there is a
+*content* lemma library — reach for these before unfolding anything:
+
+| Lemma | Statement |
+|---|---|
+| `slice_length_eq` | `(slice xs a b).length = bound xs.length b - bound xs.length a` |
+| `slice_get` | `i < (slice xs a b).length → (slice xs a b)[i] = xs[bound xs.length a + i]` |
+| `sliceFrom_length_eq`, `sliceFrom_get` | same for `sliceFrom` |
+| `trimStart_idem`, `trimEnd_idem`, `trim_idem` | `@[simp]` idempotence |
+| `trim_noLeading`, `trim_noTrailing` | first/last char of `trim s` is not whitespace |
+| `trimEnd_prefix` | `trimEnd s <+: s` |
+| `join_split` | `@[simp] join (split s sep) sep = s` — universal round trip |
+| `join_singleton` | `@[simp] join [x] sep = x` |
+| `includes_exists` | `includes xs v = true ↔ ∃ i : Nat, xs[i]? = some v` |
+| `strIncludes_iff` | `strIncludes s sub = true ↔ ∃ i : Nat, sub.isPrefixOf (s.drop i) = true` |
+| `find?_prefix_drop` | `find? s sub = some i → sub.isPrefixOf (s.drop i) = true` |
+
+Plus the *bounds* lemmas `slice_length_le`, `sliceFrom_length_le`,
+`trim_length_le` (`(trim s).length ≤ s.length`), `split_length_le` (`(split s
+sep).length ≤ s.length + 1`), `slice_mem` (elements of a slice are in `xs`),
+and `find?_le_length`/`strIndexOf_spec` for `indexOf`.
 
 Still without step lemmas: `Js.recGet`, `Js.setHas`, `Js.strIncludes`,
 `Js.endsWith`, `Js.unwrap <nonliteral>`. Workarounds that proved out:
@@ -105,6 +120,22 @@ Premise goals discharge pointwise — no `funext`:
     | skip                  -- goals a previous `first` alternative already left
 ```
 
+When the callback's body is a `do`-block with arithmetic or chained calls —
+the common case — the equational premise `f x = ok (g x)` forces a `mk_ok`/
+`dite` dance. Use the value-level specs instead: `Js.map_spec_val`,
+`Js.filter_spec_val`, `Js.some_spec_val`, `Js.every_spec_val`,
+`Js.find_spec_val`, `Js.reduce_spec_val` take the premise as a *spec*
+(`∀ x ∈ xs, f x ⦃ r => r.val = g x ⦄` resp. `r = g x`), so `step*` walks the
+callback body and `js_omega` closes the bounds:
+
+```lean
+  apply Js.spec_bind' (Pₘ := fun ys => ys.map (·.val) = xs.map g)
+  · apply Js.map_spec_val
+    intro x hx
+    have hxb := h x hx
+    step* <;> js_omega
+```
+
 For a fold's invariant post, `Js.reduce_spec_inv` is a *named* lemma (not
 `@[step]` — its `inv` is a metavariable `step*` can't instantiate); use
 `apply Js.reduce_spec_inv` as in `f4` of `PilotGaps.lean`.
@@ -123,6 +154,16 @@ loop.spec_decr_nat (fun s => s.1) (fun s => …)` does not. Inside `hBody`,
 `dsimp only` + `show WP.spec (ok (.done …)) _` / `show WP.spec (Bind.bind …) _`
 expose the branch shape; qualify `ControlFlow.done`/`.cont`. `f6` in
 `PilotGaps.lean` is the worked example.
+
+### Arithmetic: reach for `js_omega` first
+
+`js_omega` (`spike/core/ProofciJs.lean`) is the default closer for integer
+goals in proofs: it tries `omega`, then `scalar_tac` (which uses the `Js.Num`
+±2^53 bounds), then normalises `Nat.min`/`Nat.max`/`Int.toNat`/`Js.min`/
+`Js.max`/`Num.val` applications and retries, splitting `ite` atoms as needed.
+Use `step* <;> js_omega` for arithmetic side conditions. `js_omega` fails
+cleanly (no hang) when the goal is false or genuinely nonlinear — fall back
+to manual `omega` with case splits then.
 
 ### Match atoms, casts and `omega`
 
