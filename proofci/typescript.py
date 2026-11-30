@@ -237,7 +237,18 @@ def drop_foreign_packages(cwd: Path):
 
     def foreign(entry):
         url = entry.get("resolved") if isinstance(entry, dict) else None
-        return bool(url) and not entry.get("link") and not _from_registry(url)
+        if not url or entry.get("link"):
+            return False
+        if url.startswith("file:"):
+            # A `file:` tarball that resolves inside the staged copy installs without the
+            # network; one that escapes it is foreign like any other non-registry source.
+            target = (cwd / url[5:]).resolve()
+            try:
+                target.relative_to(cwd.resolve())
+            except ValueError:
+                return True
+            return not target.is_file()
+        return not _from_registry(url)
 
     dropped = sorted(key for key, entry in packages.items() if key and foreign(entry))
     if not dropped:
