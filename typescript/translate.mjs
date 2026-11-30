@@ -1872,7 +1872,10 @@ export class Scope {
   // TypeScript lib declaration — a local `class RangeError` or an imported
   // `Error` lookalike goes through the user-class check instead.
   builtinError(node) {
-    if (!ts.isIdentifier(node) || !/^(Aggregate|Range|Type|Syntax|Reference|URI|Eval)?Error$/.test(node.text)) return false;
+    const name = ts.isIdentifier(node) ? node.text
+      : ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)
+        && node.expression.text === "globalThis" ? node.name.text : undefined;
+    if (!name || !/^(Aggregate|Range|Type|Syntax|Reference|URI|Eval)?Error$/.test(name)) return false;
     const declaration = this.symbol(node)?.valueDeclaration;
     return Boolean(declaration) && this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile());
   }
@@ -1891,7 +1894,9 @@ export class Scope {
     const checking = new Set(seen).add(declaration);
     const pure = arg => !arg
       || (this.isPrimitiveType(this.typeOf(arg)) && !this.scanThrownArg(arg, checking));
-    const heritage = declaration.heritageClauses?.flatMap(clause => [...clause.types]) ?? [];
+    const heritage = declaration.heritageClauses
+      ?.filter(clause => clause.token === ts.SyntaxKind.ExtendsKeyword)
+      .flatMap(clause => [...clause.types]) ?? [];
     const parentOk = heritage.every(parent =>
       this.builtinError(unwrap(parent.expression))
       || (ts.isIdentifier(unwrap(parent.expression))
@@ -1967,7 +1972,8 @@ export class Scope {
       // and `AggregateError`'s list may also be an array-typed value.
       const aggregate = this.builtinError(unwrap(node.expression)) && unwrap(node.expression).text === "AggregateError";
       if ((node.arguments ?? []).some((arg, index) => {
-        const inner = unwrap(arg);
+        let inner = arg;
+        while (ts.isParenthesizedExpression(inner) || ts.isSatisfiesExpression(inner) || ts.isAsExpression(inner)) inner = inner.expression;
         return !this.isPrimitiveType(this.typeOf(arg))
           && !ts.isObjectLiteralExpression(inner) && !ts.isArrayLiteralExpression(inner)
           && !(index === 0 && aggregate && this.checker.isArrayType(this.typeOf(arg)));

@@ -322,6 +322,9 @@ test("only what can be modelled can be thrown", () => {
   rejects('declare function g(): void; class Error { constructor() { g(); } } export function f(a: number) { throw new Error(); }', /subclass whose constructor/);
   // `AggregateError` iterates its first argument: a list or an array, not a user iterable.
   emits('declare const es: Error[]; export function f(a: number) { throw new AggregateError(es, "bad"); }', "panic");
+  emits('interface I { tag: string } class E extends Error implements I { tag = "e"; constructor(m: string) { super(m); } } export function f(a: number) { throw new E("x"); }', "panic");
+  emits('class E extends globalThis.Error {} export function f(a: number) { throw new E(); }', "panic");
+  emits('export function f(a: number) { throw new Error("bad", { cause: a } satisfies { cause: number }); }', "panic");
   rejects('declare const it: Iterable<number>; export function f(a: number) { throw new AggregateError(it, "bad"); }', /non-primitive value inside a thrown/);
   rejects('declare class Foo { constructor(o: { x: number }); } export function f(o: { x: number }) { throw new Error(String(new Foo(o))); }', /call inside a thrown/);
 });
