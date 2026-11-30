@@ -889,6 +889,25 @@ def ts_init_scaffold(head):
         status = cli.main(["init", "--repo", str(head),
                            "--targets", "src/pricing.ts::fee", "--json"])
     assert status == 0, out.getvalue() + err.getvalue()
+
+    # The scaffold itself is checkable: the manifest loads, the contract builds,
+    # and each placeholder is reported not verified with a reason that points at
+    # Contract.lean -- a clear "fill this in", not a crash.
+    scaffold_report = head / "scaffold-report.json"
+    done = subprocess.run([sys.executable, "-m", "proofci", "check", "--base", str(head),
+                           "--head", str(head), "--policy", "head",
+                           "--report", str(scaffold_report)],
+                          cwd=ROOT, capture_output=True, text=True,
+                          env=dict(os.environ))
+    assert scaffold_report.exists(), done.stdout + done.stderr
+    scaffold = json.loads(scaffold_report.read_text())
+    scaffold_report.unlink()
+    placeholders = [g for g in scaffold["guarantees"] if g["theorem"] == "fee_spec"]
+    assert len(placeholders) == 1, scaffold["guarantees"]
+    got = placeholders[0]
+    assert got["status"] == "contract-stale", got
+    assert "Contract.lean" in got["reason"], got["reason"]
+
     (head / "proofci" / "Contract.lean").write_text(TS_INIT_CONTRACT)
     (head / "proofci" / "Proofs.lean").write_text(TS_INIT_PROOF)
 
