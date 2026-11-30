@@ -1164,18 +1164,66 @@ function sourceFiles(dir) {
 function referencing(source, matches) {
   const hits = [];
   const mentions = node => {
-    // A local binding (parameter, `const`, inner function) shadows the module-level
-    // name: occurrences in its scope name the local, not the target.
+    const bindsName = (pattern, name) => {
+      if (!pattern) return false;
+      if (ts.isIdentifier(pattern)) return pattern.text === name;
+      if (ts.isObjectBindingPattern(pattern) || ts.isArrayBindingPattern(pattern))
+        return pattern.elements.some(el => bindsName(el.name ?? el, name));
+      return false;
+    };
+    // Whether the occurrence names a binding in a scope that encloses it, rather
+    // than the module-level target: an enclosing function's parameter or `var`,
+    // a `let`/`const`/function/class declared in an enclosing block, or a
+    // for-in/of or catch binding. Names confined to sibling blocks don't reach.
     const shadowed = id => {
-      for (let p = id.parent; p && !ts.isSourceFile(p); p = p.parent)
-        if (ts.isFunctionLike(p) && localBindings(p).has(id.text)) return true;
+      for (let p = id.parent; p && !ts.isSourceFile(p); p = p.parent) {
+        if (ts.isFunctionLike(p)) {
+          if (p.parameters?.some(q => bindsName(q.name, id.text))) return true;
+          // `var` is the one declaration whose scope is the whole body;
+          // `let`/`const` and declarations are caught at their own block below.
+          if (p.body && id.pos > p.body.pos) {
+            let local = false;
+            const w = n => {
+              if (local) return;
+              if (n !== p.body && ts.isFunctionLike(n)) return;
+              if (ts.isVariableDeclaration(n) && ts.isVariableDeclarationList(n.parent)
+                  && !(n.parent.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) && bindsName(n.name, id.text))
+                local = true;
+              else n.forEachChild(w);
+            };
+            w(p.body);
+            if (local) return true;
+          }
+        } else if (ts.isBlock(p)) {
+          for (const s of p.statements) {
+            if (s.pos > id.pos) break;
+            if ((ts.isVariableStatement(s) && s.declarationList.declarations.some(d => bindsName(d.name, id.text)))
+                || ((ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) && s.name?.text === id.text))
+              return true;
+          }
+        } else if (p.kind === ts.SyntaxKind.CaseBlock) {
+          // Every clause of a switch shares the case block's one lexical scope.
+          for (const clause of p.clauses)
+            for (const s of clause.statements)
+              if ((ts.isVariableStatement(s) && s.declarationList.declarations.some(d => bindsName(d.name, id.text)))
+                  || ((ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) && s.name?.text === id.text))
+                return true;
+        } else if (ts.isForInOrOfStatement(p) && ts.isVariableDeclarationList(p.initializer)
+            && p.initializer.declarations.some(d => bindsName(d.name, id.text))) return true;
+        else if (ts.isCatchClause(p) && bindsName(p.variableDeclaration?.name, id.text)) return true;
+      }
       return false;
     };
     let hit = false;
     const visit = n => {
       if (hit) return;
-      if (ts.isIdentifier(n) && matches(n) && !shadowed(n)) hit = true;
-      else n.forEachChild(visit);
+      if (ts.isIdentifier(n) && matches(n)) {
+        // In `ns.name` the binding that matters is `ns`, not the property name.
+        const parent = n.parent;
+        const bound = ts.isPropertyAccessExpression(parent) && parent.name === n
+          ? parent.expression : n;
+        if (!ts.isIdentifier(bound) || !shadowed(bound)) hit = true;
+      } else n.forEachChild(visit);
     };
     visit(node);
     return hit;

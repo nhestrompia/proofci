@@ -1010,6 +1010,40 @@ test("equivalence: a parameter shadowing the target name is not a caller", async
   assert.ok(!("usage.ts::C#m" in result.equivalence), JSON.stringify(result.equivalence));
 });
 
+test("equivalence: a namespace call is still a caller beside a same-named parameter", async () => {
+  const base = project({
+    "usage.ts": "function fee(x: number): number { return x + 1; }\n"
+      + "export function f(fee: number): number { return fee * 2; }\n",
+  });
+  const head = project({
+    "usage.ts": `import * as ns from "./core";\n`
+      + "export function f(fee: number): number { return ns.fee(fee); }\n",
+    "core.ts": "export function fee(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::fee": { file: "core.ts", name: "fee",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["usage.ts::f"].state, "differ");
+});
+
+test("equivalence: a sibling-block local does not shadow an outer use", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export function f(x: number): number { const r = helper(x); { const helper = 3; void helper; } return r; }\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export function f(x: number): number { const r = helper(x); { const helper = 3; void helper; } return r; }\n",
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["usage.ts::f"].state, "same");
+});
+
 test("equivalence: an export alias does not mask a private target", async () => {
   const base = project({
     "a.ts": "function helper(x: number): number { return x + 1; }\n"
