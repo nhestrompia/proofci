@@ -170,6 +170,19 @@ const MATHBN_CONVERT = `if(num==null){returnnewBigNumberJS(0)}letnum_=numif(numi
 // The method body, evaluated in a grammar wide enough for wrapper code:
 // `const`/`let` bindings, `for..of` and indexed `for` folds over the rest
 // operand, `return`. Returns the final expression tree or null.
+// `recv` names the bignumber.js `BigNumber` class — directly, through
+// parentheses, or a `const M = BigNumber` alias — so a same-named static on
+// another class (`Prices.max`) is not mistaken for the extrema call.
+function bignumberRecvOf(ts, checker, node) {
+  let n = node;
+  while (ts.isParenthesizedExpression(n)) n = n.expression;
+  if (!ts.isIdentifier(n)) return false;
+  if (bignumberCtorOf(ts, checker, n)) return true;
+  const decl = checker.getSymbolAtLocation(n)?.valueDeclaration;
+  return Boolean(decl && ts.isVariableDeclaration(decl) && decl.initializer
+    && ts.isIdentifier(decl.initializer)
+    && bignumberCtorOf(ts, checker, decl.initializer));
+}
 function mathbnBody(ts, method, checker) {
   const env = new Map();
   const params = new Map();
@@ -235,7 +248,7 @@ function mathbnBody(ts, method, checker) {
     const args = node.arguments.map(evalExpr);
     if (args.includes(null)) return null;
     if ((m === "minimum" || m === "maximum" || m === "min" || m === "max")
-        && checker && bignumberCtorOf(ts, checker, recv)) return { t: "static", m, args };
+        && checker && bignumberRecvOf(ts, checker, recv)) return { t: "static", m, args };
     const r = evalExpr(recv);
     return r ? { t: "call", m, recv: r, args } : null;
   };
@@ -380,9 +393,6 @@ export function mathbnSemantics(ts, classDecl, name, checker) {
   const method = classDecl.members.find(m => ts.isMethodDeclaration(m) && ts.isIdentifier(m.name)
     && m.name.text === name && m.body && (m.modifiers ?? []).some(x => x.kind === ts.SyntaxKind.StaticKeyword));
   if (!method?.body) return false;
-  // A defaulted operand (e.g. `max(a, floor = 0)`) is not the fold its name
-  // suggests: callers omitting it get a different operation than the model.
-  if (method.parameters.some(prm => prm.initializer)) return false;
   if (name === "convert") {
     const normalized = method.body.getText().replace(/^[{]|[}]$/g, "")
       .replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, "");
