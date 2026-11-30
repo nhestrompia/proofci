@@ -4359,13 +4359,18 @@ export class Scope {
       if (symbol && env.get(symbol)?.isEffect) return this.current(symbol, env);
     }
     if (ts.isConditionalExpression(node)) {
+      const arm = (onPath, next) => {
+        const inner = [];
+        const term = this.eff(onPath ? node.whenTrue : node.whenFalse, next, inner);
+        return inner.length ? ["do", ...this.indent([...inner, `(${term})`])] : [`(${term})`];
+      };
       const narrowed = this.testNarrowing(node.condition, env);
       if (narrowed) {
-        const arms = narrowed((onPath, next) => [`${this.eff(onPath ? node.whenTrue : node.whenFalse, next, lines)}`]);
+        const arms = narrowed((onPath, next) => arm(onPath, next));
         return `(${arms.join("\n")})`;
       }
       const test = this.condition(node.condition, env, lines);
-      return `(if ${test} then ${this.eff(node.whenTrue, env, lines)} else ${this.eff(node.whenFalse, env, lines)})`;
+      return `(if ${test} then ${arm(true, env).join("\n")} else ${arm(false, env).join("\n")})`;
     }
     throw this.t.fail(node, "this expression doesn't make a supported `Effect`");
   }
