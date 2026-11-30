@@ -1,0 +1,30 @@
+version: 1
+language: typescript
+package: .
+lean: proofci
+
+# Three functions from t3code (github.com/pingdotgg/t3code) that return
+# `Effect.Effect`: `resolveInteractionMode` and `resolveRuntimeMode`'s sibling
+# from `packages/orchestrator-mcp/src/delegatedTaskModes.ts`, and
+# `resolveProjectId`/`resolveThreadId` from `packages/orchestrator-mcp/src/threadAccess.ts`.
+# Sources are copied verbatim (their `@t3tools/contracts` import is aliased to
+# `src/contracts.ts`, which keeps the declarations they use). Each fails with an
+# `OrchestratorMcpFailure` declared `Schema.TaggedError`; the comparison runs the
+# programs through `Effect.runPromiseExit` and compares `Exit.fail` on `_tag` and
+# fields.
+targets:
+  - id: resolve-interaction-mode
+    function: src/delegatedTaskModes.ts::resolveInteractionMode
+    guarantees:
+      - id: exact-outcome
+        theorem: resolveInteractionMode_result
+  - id: resolve-project-id
+    function: src/threadAccess.ts::resolveProjectId
+    guarantees:
+      - id: exact-outcome
+        theorem: resolveProjectId_result
+  - id: resolve-thread-id
+    function: src/threadAccess.ts::resolveThreadId
+    guarantees:
+      - id: exact-outcome
+        theorem: resolveThreadId_result

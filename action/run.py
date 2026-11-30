@@ -75,13 +75,16 @@ def fail(message):
 
 def bridge_limits():
     """`docker run` options that hand the TypeScript bridge's time limits to the check."""
-    names = ("PROOFCI_BRIDGE_TIMEOUT", "PROOFCI_BRIDGE_BUDGET")
+    names = ("PROOFCI_BRIDGE_TIMEOUT", "PROOFCI_BRIDGE_BUDGET", "PROOFCI_MUTATION_FULL",
+             "PROOFCI_MUTANTS", "PROOFCI_MUTATION_BUDGET", "PROOFCI_NODE_HEAP")
     return [option for name in names if os.environ.get(name) for option in ("-e", f"{name}={os.environ[name]}")]
 
 
 def run_image(base, head, policy, out):
     out.mkdir(parents=True, exist_ok=True)
     os.chmod(out, 0o777)
+    for stale in (out / "report.json", out / "summary.md"):
+        stale.unlink(missing_ok=True)
     vendor = WORK / f"vendor-{policy}"
     fetch(base, head, policy, vendor)
     command = [
@@ -158,17 +161,20 @@ def main():
     base = subdir(WORK / "base", rel)
     head = subdir(WORK / "head", rel)
     out = WORK / "out"
-    status, report = run_image(base, head, "base", out)
-    approver = None
-    if report and report["policy_changes"]:
-        approver = approved_on(os.environ["HEAD_SHA"], report.get("policy_approvers"))
-        if approver:
-            print(f"Policy change approved by {approver} on {os.environ['HEAD_SHA']}; "
-                  "checking the candidate against its own policy.")
-            status, report = run_image(base, head, "head", out)
+    policy = os.environ.get("PROOFCI_POLICY", "base")
+    status, report = run_image(base, head, policy, out)
+    approver = os.environ.get("PROOFCI_APPROVER")
+    if report is None:
+        report = {
+            "passed": False, "policy_changes": [], "policy_source": policy,
+            "guarantees": [], "notes": [
+                "ProofCI did not produce a report; inspect the job summary for the infrastructure error."
+            ], "error": True,
+        }
+        (out / "report.json").write_text(json.dumps(report))
     summary = out / "summary.md"
     text = summary.read_text() if summary.exists() else "## ProofCI\n\nNo report was produced.\n"
-    if report and report["policy_changes"] and not approver:
+    if report and report["policy_changes"] and policy != "head":
         allowed = report.get("policy_approvers")
         if allowed is not None and not allowed:
             text += ("\nThis repository's policy cannot be changed in a pull request (`policy.approvers` is "
@@ -177,7 +183,7 @@ def main():
             who = ", ".join(f"@{a}" for a in allowed) if allowed else "a maintainer other than the author"
             text += (f"\nTo accept the policy change, {who} approves this pull request on the "
                      "current commit and someone re-runs this job.\n")
-    if approver:
+    if approver and policy == "head":
         text += f"\nPolicy change approved by @{approver} on `{os.environ['HEAD_SHA'][:12]}`.\n"
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if step_summary:

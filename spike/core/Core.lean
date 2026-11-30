@@ -35,7 +35,7 @@ inductive Op where
 
 /-- Array methods that take a callback. -/
 inductive Hof where
-  | map | filter | some | every | find
+  | map | filter | some | every | find | findIndex
   deriving DecidableEq, Repr
 
 /-- Built-in methods. Each is defined once, on the runtime's own functions, so conformance
@@ -45,7 +45,8 @@ inductive Prim where
   | toLower | toUpper | slice | sliceFrom | strIndexOf | charAt | numStr
   | min | max | abs | includes | join | split | append | concat
   | replace | replaceAll | substring | indexOfStr | strLastIndexOf | charCodeAt | toText | setOf | setHas | setAdd
-  | numFinite | numNaN | toFixed | parseInt (auto : Bool)
+  | numFinite | numInteger | numSafe | numNaN | toFixed | parseInt (auto : Bool) | toNum | isArray | padStart | padEnd | strRepeat | lastIndexOfStr | atRel | flat | keys | recGet | recHas | recSet | recValues | recCopy | recPut
+  | reTest (r : Js.Re) (ic : Bool) | reReplace (r : Js.Re) (ic all : Bool) | reSplit (r : Js.Re) (ic : Bool)
   deriving DecidableEq, Repr
 
 inductive Expr where
@@ -210,16 +211,92 @@ def sameKey (a b : Val) : Bool := binary .eq a b == some (.bool true)
 def addKey (acc : List Val) (v : Val) : List Val :=
   if acc.any (sameKey · v) then acc else acc ++ [v]
 
-/-- `Number.isFinite`, `isInteger` and `isSafeInteger`: not a number is false, and a typed
-number is a safe integer. Any other number stops the model rather than guessing. -/
+/-- `Number.isFinite`: `undefined` and `null` are false, a number answers for itself.
+Any other value stops the model rather than guessing. -/
 def numFinite : Val → Option Bool
   | .undef | .null => some false
-  | v => (asNum v).map fun _ => true
+  | .num x => some x.isFin
+  | _ => none
+
+/-- `Number.isInteger`, on the same terms. -/
+def numInteger : Val → Option Bool
+  | .undef | .null => some false
+  | .num x => some x.isInt'
+  | _ => none
+
+/-- `Number.isSafeInteger`, on the same terms. -/
+def numSafe : Val → Option Bool
+  | .undef | .null => some false
+  | .num x => some x.isSafe
+  | _ => none
 
 /-- `Number.isNaN`, on the same terms. -/
 def numNaN : Val → Option Bool
   | .undef | .null => some false
-  | v => (asNum v).map fun _ => false
+  | .num x => some x.isNan
+  | _ => none
+
+/-- `Array.isArray` on an array or a nullish value. Sets are stored as arrays too, so the
+lowering only uses it on values typed as arrays. -/
+def isArrayV (h : Heap) : Val → Option Bool
+  | .undef | .null => some false
+  | .ref l => match h[l]? with
+    | some (.array _) => some true
+    | _ => none
+  | _ => none
+
+/-- `o.k = v`: a key already there keeps its place and a new one goes last, so that the
+order of keys is JavaScript's. -/
+def putField (fs : List (String × Val)) (k : String) (v : Val) : List (String × Val) :=
+  if fs.any (·.1 == k) then fs.map (fun e => if e.1 == k then (k, v) else e) else fs ++ [(k, v)]
+
+@[simp] theorem lookup_putField_same (fs : List (String × Val)) (k : String) (v : Val) :
+    (putField fs k v).lookup k = some v := by
+  unfold putField
+  split
+  · rename_i h
+    induction fs with
+    | nil => simp at h
+    | cons e rest ih =>
+      by_cases he : e.1 = k
+      · simp [List.lookup, he]
+      · have h' : rest.any (·.1 == k) = true := by simpa [he] using h
+        have hb : (k == e.1) = false := by simpa using Ne.symm he
+        have hb2 : (e.1 == k) = false := by simpa using he
+        simp only [List.map_cons, hb2, Bool.false_eq_true, ↓reduceIte, List.lookup, hb]
+        exact ih h'
+  · rename_i h
+    induction fs with
+    | nil => simp [List.lookup]
+    | cons e rest ih =>
+      have he : ¬ e.1 = k := by intro c; simp [c] at h
+      have h' : ¬ rest.any (·.1 == k) = true := by simpa [he] using h
+      have hb : (k == e.1) = false := by simpa using Ne.symm he
+      simp only [List.cons_append, List.lookup, hb]
+      exact ih h'
+
+/-- Keys a record of dynamic keys can hold (`Js.keyOk`). -/
+def keyOk (k : String) : Bool := Js.keyOk (k.toList.map Char.toNat)
+
+/-- The record key for a JavaScript string, when `keyOk` allows it. -/
+def recKey (s : List Nat) : Option String :=
+  if Js.keyOk s then some (String.ofList (s.map Char.ofNat)) else none
+
+/-- `Object.keys` of a record, in insertion order. Keys JavaScript would list first (array
+indices), keys that aren't plain ASCII, repeated keys and the class tag stop the model. -/
+def keysV (fs : List (String × Val)) : Option (List Val) :=
+  let ks : List String := fs.map Prod.fst
+  if ks.all keyOk && decide ks.Nodup
+  then some (ks.map fun k => .str (k.toList.map Char.toNat)) else none
+
+/-- One level of `flat`, on an array whose items are all arrays. Anything else stops the model:
+JavaScript keeps other items as they are, and sets are stored as arrays here. -/
+def flatV (h : Heap) : List Val → Option (List Val)
+  | [] => some []
+  | .ref m :: rest => match h[m]? with
+    | some (.array ys) => (flatV h rest).map (ys ++ ·)
+    | _ => none
+  | _ => none
 
 /-- How a value prints inside a template. Objects and functions aren't modelled here. -/
 def textOf : Val → Option (List Nat)
@@ -253,6 +330,13 @@ def primV : Prim → Heap → List Val → Option (Val × Heap)
   | .trimStart, h, [.str s] => some (.str (Js.trimStart s), h)
   | .trimEnd, h, [.str s] => some (.str (Js.trimEnd s), h)
   | .toLower, h, [.str s] => (okStr (Js.toLower s)).map (·, h)
+  | .reTest r ic, h, [.str s] => match (Js.reTest r ic s).match with
+    | .ok b => some (.bool b, h)
+    | _ => none
+  | .reReplace r ic all, h, [.str s, .str b] => (okStr (Js.reReplace r ic all s b)).map (·, h)
+  | .reSplit r ic, h, [.str s] => match (Js.reSplit r ic s).match with
+    | .ok xs => some (.ref h.length, h ++ [.array (xs.map .str)])
+    | _ => none
   | .toUpper, h, [.str s] => (okStr (Js.toUpper s)).map (·, h)
   | .slice, h, [.str s, a, b] => match asNum a, asNum b with
     | some a, some b => some (.str (Js.slice s a b), h)
@@ -279,6 +363,8 @@ def primV : Prim → Heap → List Val → Option (Val × Heap)
   | .numStr, h, [v] => (asNum v).map fun a => (.str (Js.numStr a), h)
   | .toText, h, [v] => (textOf v).map fun t => (.str t, h)
   | .numFinite, h, [v] => (numFinite v).map fun b => (.bool b, h)
+  | .numInteger, h, [v] => (numInteger v).map fun b => (.bool b, h)
+  | .numSafe, h, [v] => (numSafe v).map fun b => (.bool b, h)
   | .numNaN, h, [v] => (numNaN v).map fun b => (.bool b, h)
   | .toFixed, h, [v, d] => match asNum v, asNum d with
     | some a, some d => match (Js.toFixed a d).match with
@@ -288,6 +374,17 @@ def primV : Prim → Heap → List Val → Option (Val × Heap)
   | .parseInt auto, h, [.str s] => match (Js.parseIntStr auto s).match with
     | .ok n => some (numVal n, h)
     | _ => none
+  | .toNum, h, [.str s] => match (Js.numOfStr s).match with
+    | .ok n => some (numVal n, h)
+    | _ => none
+  | .toNum, h, [.bool b] => some (numVal (Js.boolNum b), h)
+  | .isArray, h, [v] => (isArrayV h v).map fun b => (.bool b, h)
+  | .padStart, h, [.str s, n, .str f] => match asNum n with
+    | some n => (okStr (Js.padStart s n f)).map (·, h)
+    | none => none
+  | .padEnd, h, [.str s, n, .str f] => match asNum n with
+    | some n => (okStr (Js.padEnd s n f)).map (·, h)
+    | none => none
   | .setOf, h, [.ref l] => match h[l]? with
     | some (.array xs) => some (.ref h.length, h ++ [.array (xs.foldl addKey [])])
     | _ => none
@@ -297,12 +394,8 @@ def primV : Prim → Heap → List Val → Option (Val × Heap)
   | .setHas, h, [.ref l, v] => match h[l]? with
     | some (.array xs) => some (.bool (xs.any (sameKey · v)), h)
     | _ => none
-  | .min, h, [a, b] => match asNum a, asNum b with
-    | some a, some b => some (numVal (Js.min a b), h)
-    | _, _ => none
-  | .max, h, [a, b] => match asNum a, asNum b with
-    | some a, some b => some (numVal (Js.max a b), h)
-    | _, _ => none
+  | .min, h, [.num a, .num b] => some (.num (a.fmin b), h)
+  | .max, h, [.num a, .num b] => some (.num (a.fmax b), h)
   | .abs, h, [a] => (asNum a).map fun a => (numVal (Js.abs a), h)
   | .includes, h, [.str s, .str t] => some (.bool (Js.strIncludes s t), h)
   | .includes, h, [.ref l, .str t] => match h[l]? with
@@ -326,6 +419,42 @@ def primV : Prim → Heap → List Val → Option (Val × Heap)
     | _ => none
   | .append, h, [.ref l, v] => match h[l]? with
     | some (.array xs) => some (.ref h.length, h ++ [.array (xs ++ [v])])
+    | _ => none
+  | .strRepeat, h, [.str s, n] => match asNum n with
+    | some n => (okStr (Js.strRepeat s n)).map (·, h)
+    | none => none
+  | .lastIndexOfStr, h, [.ref l, .str t] => match h[l]? with
+    | some (.array xs) => (strsOf xs).bind fun ss => match (Js.lastIndexOf ss t).match with
+      | .ok n => some (numVal n, h)
+      | _ => none
+    | _ => none
+  | .atRel, h, [.ref l, n] => match h[l]?, asNum n with
+    | some (.array xs), some n => some ((Js.atRel xs n).getD .undef, h)
+    | _, _ => none
+  | .atRel, h, [.str s, n] => (asNum n).map fun n => ((Js.strAt s n).elim .undef .str, h)
+  | .flat, h, [.ref l] => match h[l]? with
+    | some (.array xs) => (flatV h xs).map fun ys => (.ref h.length, h ++ [.array ys])
+    | _ => none
+  | .recGet, h, [.ref l, .str s] => match h[l]?, recKey s with
+    | some (.record fs), some k => some ((fs.lookup k).getD .undef, h)
+    | _, _ => none
+  | .recHas, h, [.ref l, .str s] => match h[l]?, recKey s with
+    | some (.record fs), some k => some (.bool (fs.lookup k).isSome, h)
+    | _, _ => none
+  | .recSet, h, [.ref l, .str s, v] => match h[l]?, recKey s with
+    | some (.record fs), some k => some (.undef, h.set l (.record (putField fs k v)))
+    | _, _ => none
+  | .recPut, h, [.ref l, .str s, v] => match h[l]?, recKey s with
+    | some (.record fs), some k => some (.ref h.length, h ++ [.record (putField fs k v)])
+    | _, _ => none
+  | .recValues, h, [.ref l] => match h[l]? with
+    | some (.record fs) => (keysV fs).map fun _ => (.ref h.length, h ++ [.array (fs.map Prod.snd)])
+    | _ => none
+  | .recCopy, h, [.ref l] => match h[l]? with
+    | some (.record fs) => (keysV fs).map fun _ => (.ref h.length, h ++ [.record fs])
+    | _ => none
+  | .keys, h, [.ref l] => match h[l]? with
+    | some (.record fs) => (keysV fs).map fun ks => (.ref h.length, h ++ [.array ks])
     | _ => none
   | .split, h, [.str s, .str sep] =>
     some (.ref h.length, h ++ [.array ((Js.split s sep).map .str)])
@@ -535,7 +664,7 @@ def exec : Nat → Prog → St → Stmt → Out Cmp
       | .ok (.ref l) s₁ => match eval f p s₁ e with
         | .ok v s₂ => match s₂.heap[l]? with
           | some (.record fs) =>
-            .ok .normal { s₂ with heap := s₂.heap.set l (.record ((k, v) :: fs.filter (·.1 != k))) }
+            .ok .normal { s₂ with heap := s₂.heap.set l (.record (putField fs k v)) }
           | _ => .thrown typeError s₂
         | .thrown v s₂ => .thrown v s₂
         | .stuck => .stuck
@@ -662,6 +791,7 @@ def hofRun : Nat → Prog → Hof → Fn → String → Env → Loc → Nat → 
       | .some => .ok (.bool false) ⟨env, h⟩
       | .every => .ok (.bool true) ⟨env, h⟩
       | .find => .ok .undef ⟨env, h⟩
+      | .findIndex => .ok (.num (F64.ofInt (-1))) ⟨env, h⟩
     else match h[l]? with
       | some (.array xs) => match xs[i]? with
         | some item => match execList f p ⟨env.put x item, h⟩ fn.body with
@@ -671,6 +801,7 @@ def hofRun : Nat → Prog → Hof → Fn → String → Env → Loc → Nat → 
             | .some => if truthy v then .ok (.bool true) ⟨env, s.heap⟩ else hofRun f p k fn x env l n (i + 1) out s.heap
             | .every => if truthy v then hofRun f p k fn x env l n (i + 1) out s.heap else .ok (.bool false) ⟨env, s.heap⟩
             | .find => if truthy v then .ok item ⟨env, s.heap⟩ else hofRun f p k fn x env l n (i + 1) out s.heap
+            | .findIndex => if truthy v then .ok (.num (F64.ofInt i)) ⟨env, s.heap⟩ else hofRun f p k fn x env l n (i + 1) out s.heap
           | .ok _ _ => .stuck
           | .thrown v s => .thrown v s
           | .stuck => .stuck

@@ -26,7 +26,7 @@ They want one of:
 |---|---|
 | False "verified" | The Lean model is regenerated from the PR's Rust by the pinned Charon/Aeneas; committed translations are ignored. Statements come from the protected contract. `lake comparator` checks each theorem's statement and every constant it uses against the contract, allows only `propext`, `Quot.sound` and `Classical.choice`, and replays the proofs in **both** the Lean kernel and nanoda. Proof code (`#eval`, `run_cmd`, tactics) only ever runs in disposable copies of the workspace; each comparator run starts from a workspace where only the extracted model and the contract were built. Build scripts and proc macros run with every source file read-only. |
 | Weaker policy | `proofci.yaml` and the contract are read from the **base** commit. Any difference is reported and blocks, unless someone allowed by the base policy (`policy.approvers`, or by default an owner/member/collaborator who is not the author) approved that exact commit. `approvers: []` makes the policy unchangeable in a PR. |
-| Secrets | The workflow runs under `pull_request_target`, so it comes from the base branch. Both commits are checked out as data with no persisted credentials. The job has only a read-only token, used outside the container to read reviews. No secret is passed to any container. |
+| Secrets | The workflow runs under `pull_request_target`, so it comes from the base branch. Both commits are checked out as data with no persisted credentials. The check step has no token at all, and no token is passed to any container. By default the job needs only read access; when enabled, a later runner step reads only the generated report and updates the marked PR comment with a write token. |
 | Runner control | Below. |
 
 ### Isolation layers
@@ -93,7 +93,8 @@ them backs each function:
   theorem that the Lean view the translator wrote means the same as the TypeScript
   source under a model of JavaScript (Core), and has Lean check it. A function whose
   bridge checked, using only the standard axioms, is **proved**. What this adds to the
-  trust base is the lowering from TypeScript to Core, Core and its number model, the
+  trust base is the lowering from TypeScript to Core, Core and its number and library models
+  (`Core.lean`, `F64.lean` — the IEEE-754 binary64 model used for real `number`), the
   proof tactics, and the generator. All of them are built into the toolchain image from
   this repository (`spike/core`, `toolchain/bridge`); the pull request supplies only the
   source being lowered, and files with those names in it are never read. Core is tested
@@ -107,8 +108,13 @@ guarantee holds of the Lean view, and that the view matches JavaScript rests on 
 comparison with Node alone. ProofCI cannot tell a tactic that gave up from a wrong
 view, so it never reports a failed bridge as "failed" and never as proved; a repository
 that wants such a function to block sets `require_bridge` in `proofci.yaml` (policy: a
-pull request cannot change it). `async` functions have no bridge yet, so they are always
-tested, not proved.
+pull request cannot change it).
+
+Independently of `require_bridge`, a function that was **proved** on the base branch may
+not silently drop: each function's bridge status is re-derived on the base checkout with
+the same toolchain, and a proved→anything-else change is a downgrade that blocks. A
+downgrade is accepted only through the policy (`accept_downgrades`), approved like every
+other policy change; if the base can't be re-checked, the check stays blocked.
 
 The translator rejects what it can't model exactly, and only reads and
 type-checks the code. It ignores the project's `tsconfig.json`, and it rejects

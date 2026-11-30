@@ -175,6 +175,81 @@ targets:
             b"src/permissions/link.ts::canViewLink", b"ledger::f"), "only available for TypeScript")
         self.assertRejected(self.EFFECTS.replace(b"    kind: write\n", b""), "is missing: kind")
 
+    TS_SIMPLE = b"""
+version: 1
+language: typescript
+targets:
+  - id: fees
+    function: src/fees.ts::calculateFee
+    guarantees:
+      - id: capped
+        theorem: fee_capped
+"""
+
+    def test_accept_downgrades(self):
+        self.assertEqual(manifest.parse(self.TS_SIMPLE).accept_downgrades, ())
+        m = manifest.parse(self.TS_SIMPLE + b"accept_downgrades:\n  - src/fees.ts::calculateFee\n")
+        self.assertEqual(m.accept_downgrades, ("src/fees.ts::calculateFee",))
+        self.assertRejected(self.TS_SIMPLE + b"accept_downgrades: src/fees.ts::calculateFee\n", "must be a list")
+        self.assertRejected(self.TS_SIMPLE + b"accept_downgrades:\n  - src/other.ts::f\n", "not the function of any target")
+        self.assertRejected(self.TS_SIMPLE.replace(b"language: typescript\n", b"")
+                            .replace(b"src/fees.ts::calculateFee", b"ledger::calculate_fee")
+                            + b"accept_downgrades:\n  - ledger::calculate_fee\n", "only available for TypeScript")
+
+    def test_require_strength(self):
+        self.assertEqual(manifest.parse(self.TS_SIMPLE).require_strength, False)
+        self.assertTrue(manifest.parse(self.TS_SIMPLE + b"require_strength: true\n").require_strength)
+        self.assertRejected(self.TS_SIMPLE + b'require_strength: "yes"\n', "must be true or false")
+        self.assertRejected(self.TS_SIMPLE.replace(b"language: typescript\n", b"")
+                            .replace(b"src/fees.ts::calculateFee", b"ledger::calculate_fee")
+                            + b"require_strength: true\n", "only available for TypeScript")
+
+    def test_require_general(self):
+        self.assertEqual(manifest.parse(self.TS_SIMPLE).require_general, False)
+        self.assertTrue(manifest.parse(self.TS_SIMPLE + b"require_general: true\n").require_general)
+        self.assertRejected(self.TS_SIMPLE + b'require_general: "yes"\n', "must be true or false")
+        self.assertRejected(self.TS_SIMPLE.replace(b"language: typescript\n", b"")
+                            .replace(b"src/fees.ts::calculateFee", b"ledger::calculate_fee")
+                            + b"require_general: true\n", "only available for TypeScript")
+
+    def test_accept_changes(self):
+        self.assertEqual(manifest.parse(self.TS_SIMPLE).accept_changes, ())
+        m = manifest.parse(self.TS_SIMPLE + b"accept_changes:\n  - src/fees.ts::calculateFee\n")
+        self.assertEqual(m.accept_changes, ("src/fees.ts::calculateFee",))
+        self.assertRejected(self.TS_SIMPLE + b"accept_changes: src/fees.ts::calculateFee\n", "must be a list")
+        # Callers the check reports are not targets, so entries are shape-checked only.
+        m = manifest.parse(self.TS_SIMPLE + b"accept_changes:\n  - src/other.ts::f\n")
+        self.assertEqual(m.accept_changes, ("src/other.ts::f",))
+        self.assertRejected(self.TS_SIMPLE + b"accept_changes:\n  - not-a-path\n", "not a path")
+
+    def test_accept_changes_callers(self):
+        # The report names callers, not just targets: class members and files
+        # with `.tsx`/`.mts`/`.cts` extensions are valid entries.
+        m = manifest.parse(self.TS_SIMPLE + b"accept_changes:\n  - src/usage.ts::Budget#over\n"
+                           b"  - app/page.tsx::view\n  - pkg/mod.mts::helper\n")
+        self.assertEqual(m.accept_changes,
+                         ("app/page.tsx::view", "pkg/mod.mts::helper", "src/usage.ts::Budget#over"))
+        self.assertRejected(self.TS_SIMPLE + b"accept_changes:\n  - src/a.ts::Class#\n", "not a path")
+        self.assertRejected(self.TS_SIMPLE.replace(b"language: typescript\n", b"")
+                            .replace(b"src/fees.ts::calculateFee", b"ledger::calculate_fee")
+                            + b"accept_changes:\n  - ledger::calculate_fee\n", "only available for TypeScript")
+
+    def test_require_fractional(self):
+        self.assertEqual(manifest.parse(self.TS_SIMPLE).require_fractional, False)
+        self.assertTrue(manifest.parse(self.TS_SIMPLE + b"require_fractional: true\n").require_fractional)
+        self.assertRejected(self.TS_SIMPLE + b'require_fractional: "yes"\n', "must be true or false")
+        self.assertRejected(self.TS_SIMPLE.replace(b"language: typescript\n", b"")
+                            .replace(b"src/fees.ts::calculateFee", b"ledger::calculate_fee")
+                            + b"require_fractional: true\n", "only available for TypeScript")
+
+    def test_behavior(self):
+        self.assertEqual(manifest.parse(self.TS_SIMPLE).behavior, "report")
+        self.assertEqual(manifest.parse(self.TS_SIMPLE + b"behavior: block\n").behavior, "block")
+        self.assertRejected(self.TS_SIMPLE + b"behavior: warn\n", "must be `report` or `block`")
+        self.assertRejected(self.TS_SIMPLE.replace(b"language: typescript\n", b"")
+                            .replace(b"src/fees.ts::calculateFee", b"ledger::calculate_fee")
+                            + b"behavior: block\n", "only available for TypeScript")
+
     def test_lean_function_name(self):
         self.assertEqual(lean_function("ledger::Accounts::deposit"), "ledger.Accounts.deposit")
 
@@ -248,6 +323,18 @@ targets:""")
                          ["the contract `proofci/Contract.lean` changed"])
         self.assertEqual(self.changes(None), ["proofci.yaml was removed or is invalid in the pull request"])
         self.assertIn("`policy.approvers` changed", self.changes(GOOD + b"policy:\n  approvers: [mallory]\n"))
+        base_ts = manifest.parse(ManifestTests.TS_SIMPLE)
+        (self.head / "proofci" / "Contract.lean").write_text("theorem fee_capped : True := sorry\n")
+        self.assertEqual(self.compare(base_ts, ManifestTests.TS_SIMPLE + b"require_strength: true\n"),
+                         ["`require_strength` changed from `False` to `True`"])
+        self.assertEqual(self.compare(base_ts, ManifestTests.TS_SIMPLE + b"require_general: true\n"),
+                         ["`require_general` changed from `False` to `True`"])
+        self.assertEqual(self.compare(base_ts, ManifestTests.TS_SIMPLE + b"require_fractional: true\n"),
+                         ["`require_fractional` changed from `False` to `True`"])
+        self.assertEqual(self.compare(base_ts, ManifestTests.TS_SIMPLE + b"accept_changes:\n  - src/fees.ts::calculateFee\n"),
+                         ["`accept_changes` changed (added: `src/fees.ts::calculateFee`; removed: none)"])
+        self.assertEqual(self.compare(base_ts, ManifestTests.TS_SIMPLE + b"behavior: block\n"),
+                         ["`behavior` changed from `report` to `block`"])
 
 
 if __name__ == "__main__":

@@ -3,7 +3,8 @@
 This walks through adding ProofCI to a Rust repository, from nothing to a
 required check that blocks a pull request breaking a proved guarantee. You
 need Docker locally. The example is a crate `bank` with a function
-`bank::withdraw`.
+`bank::withdraw`. For TypeScript repositories, see [Getting started with
+TypeScript](getting-started-typescript.md).
 
 ## 1. Pick a function and a guarantee
 
@@ -52,7 +53,7 @@ If the crate has crates.io dependencies, download them once (this step needs
 network; everything else runs offline):
 
 ```sh
-IMAGE=ghcr.io/nhestrompia/proofci-toolchain:v0.1.1
+IMAGE=ghcr.io/nhestrompia/proofci-toolchain:v0.2.0
 OPTS="--security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined"
 docker run --rm $OPTS -v "$PWD:/repo:ro" -v "$PWD/.proofci-vendor:/vendor" \
   $IMAGE fetch --base /repo --head /repo --out /vendor
@@ -101,6 +102,12 @@ theorem withdraw_exact (balance amount : Std.U64) (h : amount.val ≤ balance.va
 result satisfies `P`". `f x ⦃ _ => True ⦄` on its own is the guarantee
 "never panics or overflows".
 
+The `/-- ... -/` line above each theorem is the claim the report shows to the
+person reading the result — write it for them, in plain words. A policy change
+that adds a guarantee without one, or removes an existing one, is reported
+`contract-stale` even after approval. An old contract whose theorems have no
+doc comments keeps working, but the report says where the claim is missing.
+
 The contract is the part people must review: ProofCI checks that proofs match
 it exactly, not that it says the right thing. It does flag statements that
 cannot constrain the code:
@@ -108,6 +115,7 @@ cannot constrain the code:
 - the function appears only in a hypothesis
 - a hypothesis assumes the result
 - the conclusion is trivially true
+- the theorem has no `/--` doc comment, so the report cannot say what it claims
 
 ## 5. Write the proofs
 
@@ -161,7 +169,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: nhestrompia/proofci@v0.1.1
+      - uses: nhestrompia/proofci@v0.2.0
         with:
           path: .
 ```
@@ -170,9 +178,50 @@ Then, in the repository settings, add `ProofCI / proofci` as a required status
 check in branch protection (or a ruleset). Without that, a failing check is
 only advice.
 
+### Optional pull request comment
+
+The default is read-only. The action can update one marked comment on pull
+requests instead of making reviewers open the artifact. Opt in only when
+wanted, and grant write access only to this job:
+
+```yaml
+jobs:
+  proofci:
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: nhestrompia/proofci@v0.2.0
+        with:
+          comment: true
+```
+
+The comment is skipped on `merge_group` and push runs. It is generated after
+the check from the report file only; the GitHub token is not passed to the
+check container or checkout step. Report text is treated as untrusted and
+mentions, HTML, markdown control characters, and oversized content are
+neutralized.
+
 Use `pull_request_target`, not `pull_request`. Under `pull_request` a pull
 request can edit the workflow that judges it. ProofCI warns if you get this
 wrong.
+
+## First adoption
+
+The pull request that adds `proofci.yaml` runs the check too. When the base
+branch has no `proofci.yaml` at all, the run is a **first adoption**: the new
+manifest and contract are used and every target and guarantee counts as new —
+each theorem needs its `/--` doc comment and all verified guarantees are swept
+for planted defects. The verdict stays blocked until a maintainer other than the pull request's
+author approves the commit and the job is re-run; approval accepts the whole
+contract. The manifest's own `policy.approvers` list is not trusted yet — it
+takes effect once it is merged.
+
+The check stays fail-closed the same way as everywhere else: only a base with
+no manifest file at all counts as a first adoption. Deleting or renaming
+`proofci.yaml` in a repository that already has one is reported as a policy
+change, and a manifest that is a symlink or otherwise unreadable is an error,
+not an adoption.
 
 ## 7. What a pull request then sees
 
@@ -182,8 +231,28 @@ wrong.
 | Proofs need updating after a refactor | ❌ `unproven`, with Lean's error; update `Proofs.lean` in the same PR |
 | Code breaks a guarantee | ❌ `unproven`; no proof can exist |
 | Signature changed so the contract no longer type-checks | ⚠️ `contract-stale`; a maintainer updates the contract (a policy change) |
+| A hypothesis can never hold (`a ≠ a`, a closed condition that decides to false) | ⚠️ `contract-stale`; the guarantee is vacuous — it would prove for any code |
 | Code reaches something ProofCI cannot translate | ⛔ `unsupported`, with the source line |
 | Guarantee removed or contract weakened | blocked until an approver approves that exact commit |
+
+A proved guarantee can still be weak: its entry under "What each guarantee says"
+gets a **strength:** line when no input satisfying its hypotheses is found among
+the generated ones (the guarantee's conclusion was never exercised), when no defect could be planted in its function at
+all, or when it still verifies against small defects planted in the translated
+code (it doesn't constrain the function; the line names the TypeScript location and what the wrong implementation does).
+An escape is also named in the verdict, and `require_strength: true` in
+`proofci.yaml` makes it block — see [TypeScript](typescript.md). The
+hypothesis check is cheap and runs on every TypeScript verification;
+the planted-defect check runs only on guarantees whose statement is new or
+changed in the pull request (set `PROOFCI_MUTATION_FULL=1` to sweep every
+verified guarantee).
+
+A guarantee that only applies the target to literal arguments — `f (js!"x")`,
+not `f x` — is labelled **scope: example** in the report; it pins down one
+input, not the general case. `require_general: true` in `proofci.yaml` makes
+it block — see [TypeScript](typescript.md). The report also warns next to a
+function when nothing in the repository imports it (a proved copy of shipped
+code) or when the target isn't exported and Node generated no inputs.
 
 See [the demo repository](https://github.com/nhestrompia/proofci-demo/pulls)
 for live examples.

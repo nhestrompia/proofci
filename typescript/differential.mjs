@@ -5,21 +5,46 @@
 // Usage: node differential.mjs <config.json>
 //   config: { root, out, module, signatures, files, imports, cases }
 
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, join, posix, relative } from "node:path";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync, writeSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { protectedPaths } from "./paths.mjs";
+import { effectIntegrity } from "./effect.mjs";
 
 const MAX = Number.MAX_SAFE_INTEGER;
+const DBL_EDGES = [NaN, Infinity, -Infinity, -0, 0.1, 0.2, 0.5, -0.5, 2 ** 53, 2 ** 53 - 1, -(2 ** 53), 5e-324,
+  1.7976931348623157e308, Number.EPSILON, 0.49999999999999994, -0.49999999999999994, 1 / 3];
 const EDGES = [0, 1, -1, 2, -2, 3, 7, 10, -10, 100, 500, 1000, 9999, 10000, 10001, 94906265, 94906266, 2 ** 31, 2 ** 32, 2 ** 52, MAX - 1, MAX, -MAX];
 
-const TEXTS = ["", "a", "b", "abc", " x ", "A-b", "a,b,c", ",", ",,", "Hello World", "é", "😀", "a😀b", "\ud800", "ÄB", "\t\n", "12", "$&"];
+const TEXTS = ["", "a", "b", "abc", " x ", "A-b", "a,b,c", ",", ",,", "Hello World", "é", "😀", "a😀b", "\ud800", "ÄB", "\t\n", "12", "$&", " 42 ", "-7", "+3", "007", "-0", "1e3", "0x1F", "1.5", "9007199254740993"];
+
+// Code units for generated strings: ASCII, and halves of a surrogate pair that may or may not meet.
+const UNITS = ["a", "b", "x", "A", "Z", "0", "7", " ", "\t", "\n", "-", "_", ",", ";", ".", "é", "\ud83d", "\ude00", "😀"];
 
 // Every object of a class or library type the test makes gets its own number, which is also how the Lean
 // side names it (`Js.Handle.mk n`). The same number is the same object.
 let handles = 0;
 
-export function generator(seed) {
+// Whether a value of `type` can hold the type it sits in (`{ kind: "recursive" }` names that type).
+// Whether a value of `type` can hold a recursive one, through any field (types that hold each
+// other recur through a record or union described in full); and whether it must.
+const recurs = type => type.kind === "recursive" || ["array", "set", "optional"].includes(type.kind) && recurs(type.item ?? type.inner)
+  || type.kind === "map" && recurs(type.value)
+  || type.kind === "record" && type.fields.some(f => recurs(f.type))
+  || type.kind === "tagged" && type.variants.some(v => v.fields.some(f => recurs(f.type)));
+const mustRecur = type => type.kind === "recursive"
+  || type.kind === "record" && type.fields.some(f => mustRecur(f.type))
+  || type.kind === "tagged" && type.variants.every(v => v.fields.some(f => mustRecur(f.type)));
+// How deep a recursive value is generated: below this, a recursive field is empty where it can be.
+const DEPTH = 3;
+
+// `small` generates boundary-shaped values (empty arrays and strings, 0/1,
+// literal-hypothesis values): the first cases of a target are small, so a
+// hypothesis with a trivial witness (`xs = []`, two empty strings) is
+// exercised even when random generation would never hit it.
+export function generator(seed, literals = {}, small = false) {
   let state = seed >>> 0;
   const next = () => {
     state = (state + 0x6d2b79f5) >>> 0;
@@ -29,30 +54,75 @@ export function generator(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
   const pick = list => list[Math.floor(next() * list.length)];
+  // Literals the contract's hypotheses name: biased into the pools so a hypothesis
+  // like `offset = 20` or `query.tag = "a"` is actually exercised sometimes.
+  const numberLiterals = (literals.numbers ?? []).filter(Number.isSafeInteger);
+  const stringLiterals = (literals.strings ?? []).filter(s => typeof s === "string");
   const number = () => {
+    if (small) return pick([0, 1, -1, 2]);
     const shape = next();
     if (shape < 0.45) return Math.floor(next() * 2001) - 1000;
     if (shape < 0.75) return pick(EDGES);
     if (shape < 0.9) return Math.floor(next() * 200_000_001) - 100_000_000;
     return Math.floor((next() - 0.5) * 2 * MAX);
   };
+  const dbl = () => {
+    if (small) return pick([0, 1, -1, 0.5, -0]);
+    const shape = next();
+    if (shape < 0.3) return number();
+    if (shape < 0.5) return pick(DBL_EDGES);
+    if (shape < 0.7) return (next() - 0.5) * 200;
+    return next() < 0.5 ? number() / 7 : (next() - 0.5) * 1e308;
+  };
+  const defs = new Map();
+  let depth = 0;
+  const deep = type => depth >= DEPTH && recurs(type);
+  // Hypotheses often equate two parts of the input (`a.type = b.type`,
+  // `e.entity1.teamId = e.entity2.teamId`). Independent random values almost
+  // never satisfy them, so a leaf value already generated in this case is
+  // sometimes reused for the next leaf of the same kind.
+  const pool = new Map();
+  const POOLED = new Set(["number", "double", "string", "bigint", "enum"]);
+  const pooled = (type, make) => {
+    if (!POOLED.has(type.kind)) return make();
+    const key = type.kind === "enum" ? `enum:${type.lean ?? ""}` : type.kind;
+    const seen = pool.get(key) ?? [];
+    // Small cases collapse each kind to one value, so a hypothesis equating
+    // two inputs or fields (`a.type = b.type`) always has a witness there.
+    if (seen.length && next() < (small ? 1 : 0.4)) return pick(seen);
+    const made = make();
+    seen.push(made);
+    pool.set(key, seen);
+    return made;
+  };
   const value = type => {
     switch (type.kind) {
-      case "number": return number();
+      case "number": return pooled(type, () => numberLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(numberLiterals) : number());
+      case "double": return pooled(type, () => numberLiterals.length && next() < 0.15 ? pick(numberLiterals) : dbl());
       case "boolean": return next() < 0.5;
-      case "bigint": return BigInt(number()) * (next() < 0.2 ? 1000000007n : 1n);
+      case "bigint": return pooled(type, () => BigInt(number()) * (next() < 0.2 && !small ? 1000000007n : 1n));
       case "void": return undefined;
-      case "generic": return number();
-      case "string": return pick(TEXTS);
-      case "map": return new Map(Array.from({ length: Math.floor(next() * 5) }, () => [value(type.key), value(type.value)]));
-      case "set": return new Set(Array.from({ length: Math.floor(next() * 5) }, () => value(type.item)));
-      case "array": return Array.from({ length: Math.floor(next() * 7) }, () => value(type.item));
-      case "optional": return next() < 0.3 ? (type.nothing === "null" ? null : undefined) : value(type.inner);
+      case "generic": return pooled({ kind: "number" }, number);
+      case "string": return pooled(type, () => stringLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(stringLiterals)
+        : small ? pick(["", "a", "b"])
+        : next() < 0.5 ? pick(TEXTS) : Array.from({ length: Math.floor(next() * 9) }, () => pick(UNITS)).join(""));
+      case "map": return new Map(Array.from({ length: small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [value(type.key), value(type.value)]));
+      case "dict": return Object.fromEntries(Array.from({ length: small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [pick(KEYS), value(type.value)]));
+      case "set": return new Set(Array.from({ length: small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => value(type.item)));
+      case "array": return Array.from({ length: deep(type.item) || next() < (small ? 0.6 : 0.15) ? 0 : Math.floor(next() * (depth ? 4 : small ? 2 : 7)) }, () => value(type.item));
+      case "optional": return next() < 0.45 || deep(type.inner) ? (type.nothing === "null" ? null : undefined) : value(type.inner);
+      case "recursive": {
+        depth += 1;
+        try { return value(defs.get(type.lean)); } finally { depth -= 1; }
+      }
       case "enum": return pick(type.tags).tag;
       case "handle": return { __proofciHandle: handles += 1, __class: type.name };
-      case "record": return Object.fromEntries(type.fields.map(f => [f.name, value(f.type)]));
+      case "record": defs.set(type.lean, type); return Object.fromEntries(type.fields.map(f => [f.name, value(f.type)]));
       case "tagged": {
-        const variant = pick(type.variants);
+        defs.set(type.lean, type);
+        // The translator refuses a recursive type with no variant that ends.
+        const ends = type.variants.filter(v => v.fields.every(f => !mustRecur(f.type)));
+        const variant = pick(depth >= DEPTH && ends.length ? ends : type.variants);
         return { kind: variant.tag, ...Object.fromEntries(variant.fields.map(f => [f.name, value(f.type)])) };
       }
       default: throw new Error(`no generator for ${type.kind}`);
@@ -61,12 +131,26 @@ export function generator(seed) {
   return value;
 }
 
+const KEYS = ["a", "b", "id", "name", "x1", "Key", "a b", "0", "12", "toString", "__proto__", "é"];
+const PROTO = new Set(["__proto__", "__class", "constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable",
+  "toLocaleString", "toString", "valueOf", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__"]);
+// The keys `Js.keyOk` allows in a record of dynamic keys.
+export const keyOk = k => k !== "" && /^[\x00-\x7f]*$/.test(k) && !/^[0-9]+$/.test(k) && !PROTO.has(k);
+
 // The Lean spelling of a JavaScript value, or undefined if it isn't of `type`.
-export function term(type, value) {
+const onPath = new Set();
+export function term(type, value, defs = new Map()) {
+  const at = (inner, v) => term(inner, v, defs);
   switch (type.kind) {
     case "number":
       if (!Number.isSafeInteger(value)) return undefined;
       return `(Js.lit (${value === 0 ? 0 : value}))`;
+    case "double": {
+      if (typeof value !== "number") return undefined;
+      const buf = new DataView(new ArrayBuffer(8));
+      buf.setFloat64(0, value);
+      return `(Js.Dbl.lit 0x${buf.getBigUint64(0).toString(16)})`;
+    }
     case "boolean":
       return typeof value === "boolean" ? String(value) : undefined;
     case "bigint":
@@ -80,41 +164,58 @@ export function term(type, value) {
     }
     case "map": {
       if (!(value instanceof Map)) return undefined;
-      const parts = [...value].map(([k, v]) => [term(type.key, k), term(type.value, v)]);
+      const parts = [...value].map(([k, v]) => [at(type.key, k), at(type.value, v)]);
       return parts.flat().includes(undefined) ? undefined : `[${parts.map(([k, v]) => `(${k}, ${v})`).join(", ")}]`;
+    }
+    case "dict": {
+      if (typeof value !== "object" || value === null || Object.getPrototypeOf(value) !== Object.prototype) return undefined;
+      const entries = Object.entries(value);
+      if (Object.keys(value).length !== Reflect.ownKeys(value).length || entries.some(([k]) => !keyOk(k))) return undefined;
+      const parts = entries.map(([k, v]) => [term({ kind: "string" }, k), term(type.value, v)]);
+      return parts.flat().includes(undefined) ? undefined : `([${parts.map(([k, v]) => `(${k}, ${v})`).join(", ")}] : Js.Dict Js.Str _)`;
     }
     case "set": {
       if (!(value instanceof Set)) return undefined;
-      const parts = [...value].map(item => term(type.item, item));
+      const parts = [...value].map(item => at(type.item, item));
       return parts.includes(undefined) ? undefined : `[${parts.join(", ")}]`;
     }
     case "array": {
       if (!Array.isArray(value)) return undefined;
-      const parts = value.map(item => term(type.item, item));
+      const parts = value.map(item => at(type.item, item));
       return parts.includes(undefined) ? undefined : `[${parts.join(", ")}]`;
     }
     case "optional": {
       if (value === (type.nothing === "null" ? null : undefined) || (type.both && value == null)) return "none";
-      const inner = term(type.inner, value);
+      const inner = at(type.inner, value);
       return inner === undefined ? undefined : `(some ${inner})`;
     }
+    case "generic":
+      return term({ kind: "number" }, value);
     case "handle":
       return Number.isSafeInteger(value?.__proofciHandle) ? `(Js.Handle.mk ${value.__proofciHandle})` : undefined;
     case "enum": {
       const tag = type.tags.find(t => t.tag === value);
       return tag ? `_root_.${type.lean}.${tag.lean}` : undefined;
     }
+    // A cycle has no Lean value.
+    case "recursive": {
+      if (onPath.has(value)) return undefined;
+      onPath.add(value);
+      try { return at(defs.get(type.lean), value); } finally { onPath.delete(value); }
+    }
     case "record": {
+      defs.set(type.lean, type);
       if (typeof value !== "object" || value === null) return undefined;
-      const parts = type.fields.map(f => term(f.type, value[f.name]));
+      const parts = type.fields.map(f => at(f.type, value[f.name]));
       if (parts.includes(undefined)) return undefined;
       return `(_root_.${type.lean}.mk ${parts.join(" ")})`;
     }
     case "tagged": {
+      defs.set(type.lean, type);
       if (typeof value !== "object" || value === null) return undefined;
       const variant = type.variants.find(v => v.tag === value.kind);
       if (!variant) return undefined;
-      const parts = variant.fields.map(f => term(f.type, value[f.name]));
+      const parts = variant.fields.map(f => at(f.type, value[f.name]));
       if (parts.includes(undefined)) return undefined;
       return `(_root_.${type.lean}.${variant.lean} ${parts.join(" ")})`;
     }
@@ -138,7 +239,206 @@ const STAND_IN = `const stub = new Proxy(function () {}, {
 export default stub;
 `;
 
-const module_ = file => file.replace(/\.tsx?$/, ".mjs");
+// `await import()` thenable-assimilates the namespace it resolves with: a module that
+// exports a callable `then` is invoked as the promise's resolver and never settles. A
+// one-line probe re-exports the namespace under a safe name, so the promise resolves
+// with the probe's own namespace, which has no `then`.
+let probes = 0;
+const loadModule = async (out, modulePath) => {
+  const probe = join(out, `__probe${probes++}.mjs`);
+  writeFileSync(probe, `import * as ns from ${JSON.stringify(pathToFileURL(modulePath).href)};\nexport const __ns = ns;\n`);
+  return (await import(pathToFileURL(probe))).__ns;
+};
+
+// A file's emitted module path: `../other-pkg/x.ts` (a file a workspace package resolved
+// outside the package root) is normalized to a path inside `out`, or imports and stand-ins
+// would be written and referenced outside it.
+const module_ = file => file.replace(/\.(mts|cts|js|jsx|mjs|cjs)$/, "$&.mjs")
+  .replace(/\.tsx?$/, ".mjs").split("/")
+  .filter(part => part !== "." && part !== "")
+  // `..` becomes `__up` and a literal `__up*` doubles its prefix, so two different
+  // source paths can never collide and nothing escapes the output directory.
+  .map(part => part === ".." ? "__up" : part.startsWith("__up") ? `__up${part}` : part)
+  .join("/");
+
+// The names a top-level statement binds, so a run can keep only the ones its targets need.
+function boundNames(statement) {
+  const names = new Set();
+  const bind = pattern => {
+    if (ts.isIdentifier(pattern)) names.add(pattern.text);
+    else if (ts.isBindingElement(pattern)) bind(pattern.name);
+    else if (ts.isObjectBindingPattern(pattern) || ts.isArrayBindingPattern(pattern)) pattern.elements.forEach(bind);
+  };
+  if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) && statement.name) names.add(statement.name.text);
+  // `export default function f` also binds the public name `default`.
+  if (ts.getModifiers?.(statement)?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) names.add("default");
+  if (ts.isVariableStatement(statement)) statement.declarationList.declarations.forEach(d => bind(d.name));
+  if (ts.isImportDeclaration(statement) && statement.importClause) {
+    const clause = statement.importClause;
+    if (clause.name) names.add(clause.name.text);
+    if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) names.add(clause.namedBindings.name.text);
+    else clause.namedBindings?.elements.forEach(e => names.add(e.name.text));
+  }
+  if (ts.isExportAssignment(statement)) names.add("default");
+  // `export {x}`/`export {x as pub}` bind the public names; `export *` binds nothing
+  // known; `export * as ns` binds the namespace.
+  if (ts.isExportDeclaration(statement) && statement.exportClause) {
+    if (ts.isNamedExports(statement.exportClause)) for (const el of statement.exportClause.elements) names.add(el.name.text);
+    else if (ts.isNamespaceExport(statement.exportClause)) names.add(statement.exportClause.name.text);
+  }
+  return names;
+}
+
+// Whether an identifier occurrence names a value the module level provides, rather than a
+// property key, a label, a declaration's own name or a binding position.
+function isReference(node) {
+  const parent = node.parent;
+  if (!parent) return true;
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node) return false;
+  if ((ts.isPropertyAssignment(parent) || ts.isEnumMember(parent)) && parent.name === node) return false;
+  if (ts.isBindingElement(parent) || ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent)) return false;
+  if (ts.isParameter(parent)) return parent.name !== node; // a default like `n = LIMIT` still reads it
+  if ((ts.isFunctionDeclaration(parent) || ts.isClassDeclaration(parent) || ts.isVariableDeclaration(parent)
+    || ts.isFunctionExpression(parent) || ts.isClassExpression(parent)) && parent.name === node) return false;
+  if ((ts.isMethodDeclaration(parent) || ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent)
+    || ts.isPropertyDeclaration(parent) || ts.isMethodSignature?.(parent)) && parent.name === node) return false;
+  if (ts.isLabeledStatement(parent) || ts.isBreakOrContinueStatement(parent)) return false;
+  if (ts.isImportClause(parent) || ts.isNamespaceImport(parent) || ts.isImportCall?.(parent)) return false;
+  return true;
+}
+
+// The names bound inside `root` that hide a module-level one. Over-approximating is safe (it
+// only keeps a little more), missing one is not — every binding form a transpiled module holds
+// must be covered.
+function localBindings(root) {
+  const bound = new Set();
+  const bind = pattern => {
+    if (!pattern) return;
+    if (ts.isIdentifier(pattern)) bound.add(pattern.text);
+    else if (ts.isBindingElement(pattern)) bind(pattern.name);
+    else if (ts.isObjectBindingPattern(pattern) || ts.isArrayBindingPattern(pattern)) pattern.elements.forEach(el => bind(el.name ?? el));
+  };
+  if ((ts.isFunctionDeclaration(root) || ts.isFunctionExpression(root)) && root.name) bound.add(root.name.text);
+  // `var` is the one declaration whose scope is the enclosing function, however
+  // deep its block: a declaration list is `var` unless flagged `let`/`const`/`using`.
+  const isVar = declaration =>
+    ts.isVariableDeclarationList(declaration.parent)
+      && !(declaration.parent.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const | ts.NodeFlags.Using));
+  const walk = (node, sameBlock) => {
+    if (node !== root && ts.isFunctionLike(node)) {
+      // A function declared directly in this scope binds its name here; in a
+      // nested block it is confined there. Its body never hoists outward.
+      if (sameBlock && ts.isFunctionDeclaration(node) && node.name) bound.add(node.name.text);
+      return;
+    }
+    if (ts.isClassDeclaration(node) && node !== root && node.name && sameBlock) bound.add(node.name.text);
+    if (ts.isVariableDeclaration(node) && (sameBlock || isVar(node))) bind(node.name);
+    if (sameBlock && ts.isParameter(node)) bind(node.name);
+    if (sameBlock && ts.isCatchClause(node) && node.variableDeclaration) bind(node.variableDeclaration.name);
+    if (sameBlock && ts.isBindingElement(node)) bind(node.name);
+    ts.forEachChild(node, child => {
+      // A function or catch body block is that scope itself; any other scoped
+      // construct confines its `let`/`const`/class/function bindings — only its
+      // `var` declarations, collected above, reach the enclosing scope.
+      const bodyBlock = ts.isBlock(child) && (ts.isFunctionLike(node) || ts.isCatchClause(node));
+      walk(child, sameBlock && (!SCOPED(child) || bodyBlock));
+    });
+  };
+  walk(root, true);
+  return bound;
+}
+
+// The module-level names a statement needs, and the module-level names it writes.
+const SCOPED = node => ts.isBlock(node) || ts.isFunctionLike(node) || ts.isCatchClause(node)
+  || ts.isForStatement(node) || ts.isForInOrOfStatement(node);
+
+// Function and method bodies (and instance class field initializers) run lazily —
+// they only count when the whole statement's init-time effect is asked for. Static
+// field initializers, static blocks and computed member names DO run at class
+// definition, so they stay eager.
+const isStatic = node => ts.getModifiers?.(node)?.some(m => m.kind === ts.SyntaxKind.StaticKeyword);
+const lazy = node => ts.isFunctionLike(node) || ts.isMethodDeclaration(node)
+  || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)
+  || (ts.isPropertyDeclaration(node) && !isStatic(node));
+
+// A `throw` that executes at module load aborts the whole module — no target can
+// run in real JavaScript. Throws inside lazy bodies don't run, and a `try`'s
+// `catch` swallows its block's, so only the catch/finally arms count there.
+function eagerThrow(statement) {
+  let found = false;
+  const walk = node => {
+    if (found || lazy(node)) return;
+    if (ts.isThrowStatement(node)) { found = true; return; }
+    if (ts.isTryStatement(node)) {
+      if (node.catchClause) walk(node.catchClause);
+      if (node.finallyBlock) walk(node.finallyBlock);
+      return;
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(statement);
+  return found;
+}
+
+function dependencies(statement, eagerOnly = false) {
+  const needs = new Set(), writes = new Set(), calls = new Set();
+  const lhs = node => {
+    for (;;) {
+      if (ts.isParenthesizedExpression(node)) { node = node.expression; continue; }
+      return node;
+    }
+  };
+
+  // A module-level function or class only runs when invoked: callee position
+  // (`f()`, `new C()`, `f`...``, through parens), invoked through a member
+  // (`init.call(...)`), or passed into another call (`forEach(init)`), which may
+  // run it at load. A bare property read (`Handler.name`) does not.
+  const calledBy = node => {
+    let inner = node, p = node.parent;
+    while (ts.isParenthesizedExpression(p)) { inner = p; p = p.parent; }
+    if ((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === inner) return true;
+    if (ts.isTaggedTemplateExpression?.(p) && p.tag === inner) return true;
+    if ((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.arguments?.includes(inner)) return true;
+    if (ts.isPropertyAccessExpression(p) && p.expression === inner
+        && ts.isCallExpression(p.parent) && p.parent.expression === p) return true;
+    return false;
+  };
+  const walk = (node, bound) => {
+    if (eagerOnly && lazy(node)) {
+      if (node.name && ts.isComputedPropertyName(node.name)) walk(node.name, bound);
+      return;
+    }
+    // A class's own name is in scope inside its body (self-references never need an
+    // outer declaration of the same name).
+    if ((ts.isClassDeclaration(node) || ts.isClassExpression(node)) && node.name)
+      bound = new Set([...bound, node.name.text]);
+    // A computed member name is evaluated in the scope enclosing the member — the
+    // member's own parameters and bindings are not yet in scope — so walk it first.
+    let skipName = false;
+    if (SCOPED(node)) {
+      if (node.name && ts.isComputedPropertyName(node.name)) { walk(node.name, bound); skipName = true; }
+      bound = new Set([...bound, ...localBindings(node)]);
+    }
+    if (ts.isIdentifier(node) && isReference(node) && !bound.has(node.text)) {
+      const p = node.parent;
+      if (calledBy(node)) calls.add(node.text);
+      if ((ts.isBinaryExpression(p) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.PlusEqualsToken, ts.SyntaxKind.MinusEqualsToken,
+          ts.SyntaxKind.AsteriskEqualsToken, ts.SyntaxKind.SlashEqualsToken].includes(p.operatorToken.kind) && lhs(p.left) === node)
+        || ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(p.operator))) {
+        writes.add(node.text);
+      } else {
+        needs.add(node.text);
+      }
+    }
+    ts.forEachChild(node, child => { if (!(skipName && child === node.name)) walk(child, bound); });
+  };
+  walk(statement, new Set());
+  // `export {x}`/`export {x as pub}` (no module specifier) reads the local `x`: if
+  // the alias is kept but `x`'s declaration is dropped the module cannot load.
+  if (ts.isExportDeclaration(statement) && statement.exportClause && !statement.moduleSpecifier)
+    for (const el of statement.exportClause.elements) needs.add((el.propertyName ?? el.name).text);
+  return { needs, writes, calls };
+}
 
 function importedNames(statement) {
   const names = new Set();
@@ -150,10 +450,150 @@ function importedNames(statement) {
   return [...names];
 }
 
+// Statements whose names `wanted` reaches through the same module: the target function and the
+// declarations it transitively uses. Everything else (other functions, classes, one-off setup
+// statements) is left out, so a construct the target doesn't call can't crash the run.
+// Returns { keep, reason }: when the needed set writes to a name another statement also writes,
+// the run can't be isolated without changing what the target sees, and that is a hard reason.
+const GLOBALS = new Set(["undefined", "NaN", "Infinity", "globalThis", "arguments", "Math", "JSON",
+  "Object", "Array", "Number", "String", "Boolean", "BigInt", "Map", "Set", "Promise", "Error",
+  "TypeError", "RangeError", "SyntaxError", "EvalError", "URIError", "AggregateError", "RegExp",
+  "Symbol", "Date", "Reflect", "Proxy", "WeakMap", "WeakSet", "WeakRef", "Intl", "console",
+  "queueMicrotask", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "structuredClone",
+  "fetch", "atob", "btoa", "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI",
+  "parseInt", "parseFloat", "isNaN", "isFinite", "ArrayBuffer", "DataView", "Uint8Array", "Int8Array",
+  "Uint16Array", "Int16Array", "Uint32Array", "Int32Array", "Float32Array", "Float64Array",
+  "BigInt64Array", "BigUint64Array", "SharedArrayBuffer", "Atomics", "FinalizationRegistry",
+  "Buffer", "process", "require", "exports", "module", "__dirname", "__filename", "URL",
+  "URLSearchParams", "TextEncoder", "TextDecoder", "AbortController", "AbortSignal", "Event",
+  "EventTarget", "crypto", "performance", "localStorage", "global",
+  // Browser globals — real references crash in Node exactly like real JavaScript, but a
+  // `typeof window !== "undefined"` guard must still evaluate (to false) rather than
+  // undeclare the whole module.
+  "window", "document", "self", "navigator", "location", "history", "indexedDB",
+  "customElements", "HTMLElement", "Worker", "requestAnimationFrame", "cancelAnimationFrame"]);
+
+// `provided` names are supplied from outside the module's own statements (a
+// re-export the run resolves and emits itself), so they are not undeclared.
+function isolate(statements, wanted, provided = new Set()) {
+  const bound = statements.map(boundNames);
+  const deps = statements.map(s => dependencies(s));
+  const keep = statements.map(() => false);
+  const seen = new Set();
+  const kept = new Set();
+  const queue = [...wanted];
+  while (queue.length) {
+    const name = queue.pop();
+    if (!seen.has(name)) {
+      seen.add(name);
+      if (!statements.some((_, i) => bound[i].has(name))) {
+        if (!GLOBALS.has(name) && !provided.has(name))
+          return { keep, reason: `${JSON.stringify(name)} is needed but is not declared at the module level or a known global` };
+      } else {
+        for (const i of statements.keys()) {
+          if (bound[i].has(name) && !keep[i]) {
+            keep[i] = true;
+            bound[i].forEach(n => kept.add(n));
+            // A write needs the name's declaration too: strict-mode assignment to a
+            // dropped binding throws.
+            for (const need of [...deps[i].needs, ...deps[i].writes]) queue.push(need);
+          }
+        }
+      }
+    }
+    if (!queue.length) {
+      // A dropped statement that mentions a kept name — a read, a call through it, a
+      // property write — can change what the target sees (`TABLE.push(1)`,
+      // `Object.freeze(CONFIG)`, `LIMITS.max = 5`, `registry.set(k, v)`). It runs in
+      // real JavaScript, so it runs here too; if keeping it crashes the run the
+      // import error is reported, never silently dropped.
+      // A call to a module-level callable touches whatever that callable's body
+      // touches, transitively (`init()` mutating TABLE); imports and globals are
+      // not expanded, so a foreign `Schema.TaggedError(...)` still isolates.
+      const callable = new Map();
+      for (const [i, s] of statements.entries()) {
+        const fn = ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)
+          || (ts.isVariableStatement(s) && s.declarationList.declarations.some(d => d.initializer
+            && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer))));
+        if (fn) for (const n of bound[i]) callable.set(n, i);
+      }
+      // Only callee positions run a callable — a property read like `Handler.name`
+      // or passing `init` as a value does not, so expansion starts from `calls`.
+      const expand = seed => {
+        const out = new Set(seed);
+        const done = new Set(); // names already expanded through a callable
+        const pending = [...out];
+        while (pending.length) {
+          const n = pending.pop();
+          if (done.has(n)) continue;
+          done.add(n);
+          const i = callable.get(n);
+          if (i === undefined) continue;
+          for (const m of [...deps[i].needs, ...deps[i].writes, ...deps[i].calls]) {
+            out.add(m);
+            if (!done.has(m)) pending.push(m);
+          }
+        }
+        return out;
+      };
+      for (const i of statements.keys()) {
+        if (keep[i]) continue;
+        // A `throw` executed at load aborts the module — it touches every target,
+        // so it is kept; the resulting load failure reports as an infrastructure
+        // failure, the honest result for a module that never initializes.
+        if (eagerThrow(statements[i])) {
+          keep[i] = true;
+          bound[i].forEach(n => kept.add(n));
+          for (const need of [...deps[i].needs, ...deps[i].writes]) queue.push(need);
+          continue;
+        }
+        // A statement that binds names only counts if its init-time expressions touch a
+        // kept name — a never-called function body reading it does not run at load.
+        const d = bound[i].size ? dependencies(statements[i], true) : deps[i];
+        const touched = [...d.needs, ...d.writes];
+        if (![...expand(d.calls), ...touched].some(n => kept.has(n))) continue;
+        keep[i] = true;
+        bound[i].forEach(n => kept.add(n));
+        for (const need of [...deps[i].needs, ...deps[i].writes]) queue.push(need);
+      }
+    }
+  }
+  return { keep, reason: null };
+}
+
+// The statement's text up to `from`, with its named clause pruned to the names
+// `required` actually reads — or null when nothing changes. A clause the provider
+// can't satisfy fails the whole module load, and the provider emits only what is
+// needed, so an unused sibling binding must not survive in the clause.
+function pruneClause(statement, required, parsed) {
+  // [kept element texts, whether any element was dropped]
+  const named = bindings => {
+    const keptEls = bindings.elements.filter(el => required.has(el.name.text));
+    return [keptEls.map(el => el.getText(parsed)), keptEls.length !== bindings.elements.length];
+  };
+  if (ts.isImportDeclaration(statement)) {
+    const clause = statement.importClause;
+    if (!clause || (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings))) return null;
+    const [els, dropped] = clause.namedBindings ? named(clause.namedBindings) : [[], false];
+    const keepDefault = !!clause.name && required.has(clause.name.text);
+    if (!dropped && keepDefault === !!clause.name) return null; // nothing changes
+    const head = els.length ? `{ ${els.join(", ")} }` : "";
+    const parts = [keepDefault ? clause.name.text : "", head].filter(x => x);
+    if (!parts.length) return null; // never drops the whole binding
+    return `import ${parts.join(", ")} from `;
+  }
+  if (ts.isExportDeclaration(statement) && statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+    const [els, dropped] = named(statement.exportClause);
+    if (!dropped || !els.length) return null;
+    return `export { ${els.join(", ")} } from `;
+  }
+  return null;
+}
+
 // Files reached by a target run for real. Anything else they import is replaced,
 // so the comparison runs only code that was translated, and doesn't depend on
 // packages being installed.
-export function compile(root, files, imports, out, effects = []) {
+export function compile(root, files, imports, out, effects = [], needs = {}) {
   const realRoot = realpathSync(root);
   // An outside call is replaced by a stand-in that asks the test's world, wherever it is declared.
   const byName = new Map(effects.map(e => [e.call.split("::").at(-1), e]));
@@ -172,23 +612,240 @@ export function compile(root, files, imports, out, effects = []) {
     }
   }
   let stubs = 0;
-  for (const file of files) {
-    let js = ts.transpileModule(readFileSync(join(root, file), "utf8"), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React },
-    }).outputText;
-    // A project function listed as an effect is never run: its declaration is replaced.
-    for (const e of effects) {
-      const [where, fn] = e.call.split("::");
-      if (where !== file) continue;
-      const found = ts.createSourceFile("out.mjs", js, ts.ScriptTarget.ES2022, true);
-      for (const statement of [...found.statements].reverse()) {
-        const declared = ts.isFunctionDeclaration(statement) ? statement.name?.text
-          : ts.isVariableStatement(statement) ? statement.declarationList.declarations.map(d => d.name.getText())[0] : undefined;
-        if (declared !== fn) continue;
-        js = `${js.slice(0, statement.getStart(found))}${asksWorld(fn, e)}${js.slice(statement.end)}`;
+  const reasons = {};
+  const transpiled = new Map();
+  const parsedOf = file => {
+    if (!transpiled.has(file)) {
+      // The real file name decides the parse mode: without it every file is a
+      // `.ts` nameless input parsed with the `jsx` option as TSX, and a generic
+      // arrow like `<T>(xs: T[]) => ...` misreads as a React element.
+      let js = ts.transpileModule(readFileSync(join(root, file), "utf8"), {
+        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React },
+        fileName: file,
+      }).outputText;
+      // A project function listed as an effect is never run: its declaration is replaced.
+      for (const e of effects) {
+        const [where, fn] = e.call.split("::");
+        if (where !== file) continue;
+        const found = ts.createSourceFile("out.mjs", js, ts.ScriptTarget.ES2022, true);
+        for (const statement of [...found.statements].reverse()) {
+          const declared = ts.isFunctionDeclaration(statement) ? statement.name?.text
+            : ts.isVariableStatement(statement) ? statement.declarationList.declarations.map(d => d.name.getText())[0] : undefined;
+          if (declared !== fn) continue;
+          js = `${js.slice(0, statement.getStart(found))}${asksWorld(fn, e)}${js.slice(statement.end)}`;
+        }
+      }
+      transpiled.set(file, js);
+    }
+    return ts.createSourceFile("out.mjs", transpiled.get(file), ts.ScriptTarget.ES2022, true);
+  };
+  // Seed each file's set from its own targets, then grow it by what kept statements in other
+  // files import from this one: a helper imported by a target elsewhere must not be dropped.
+  const wanted = new Map(Object.entries(needs).map(([f, names]) => [f, new Set(names)]));
+  const importNeeds = (statement, required) => {
+    // The names a kept `import`/`export ... from` reads from its resolved module — only the
+    // ones actually required here, so an unused sibling binding can't pull a crashing
+    // initializer back into the exporting module.
+    const pairs = []; // [local/public name, source-module name]
+    if (ts.isImportDeclaration(statement)) {
+      const clause = statement.importClause;
+      if (!clause) return [];
+      if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) return { all: true };
+      if (clause.name) pairs.push([clause.name.text, "default"]);
+      clause.namedBindings?.elements.forEach(el => pairs.push([el.name.text, (el.propertyName ?? el.name).text]));
+    } else {
+      // `export {x} from`/`export {x as pub} from`: the public name is read here, the source
+      // name (propertyName when present) is what the other module declares.
+      if (!statement.exportClause) return { all: true }; // export *
+      // `export * as ns` reads the whole module as a namespace, like a namespace import.
+      if (ts.isNamespaceExport(statement.exportClause))
+        return required.has(statement.exportClause.name.text) ? { all: true } : { names: [], all: false };
+      statement.exportClause.elements.forEach(el => pairs.push([el.name.text, (el.propertyName ?? el.name).text]));
+    }
+    return { names: pairs.filter(([local]) => required.has(local)).map(([, remote]) => remote), all: false };
+  };
+  // The reached module a file's import/export specifier resolves to, or null.
+  const resolvedModule = (file, spec) => {
+    const resolved = imports[file]?.[spec];
+    const target = resolved && relative(realRoot, resolved);
+    return target && reached.has(target) ? target : null;
+  };
+  // `name` is bound by the file's own statements — a declaration or an import —
+  // not only passed through a re-export.
+  const locallyBound = (file, name) =>
+    [...parsedOf(file).statements].some(s =>
+      boundNames(s).has(name) && !(ts.isExportDeclaration(s) && s.moduleSpecifier)
+      // A private declaration does not satisfy the public name: `export *` still
+      // re-exports the provider's binding of the same name over it.
+      && (ts.isExportDeclaration(s) || ts.isExportAssignment(s)
+          || ts.getModifiers?.(s)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)));
+  // The [file, name] ultimately providing a name a module only re-exports
+  // (`export {x as n} from` or `export *` chains), or null when the chain leaves
+  // the reached files or can't be followed. The run then emits the re-export
+  // itself, pointed at the provider, and only what the name needs ever loads:
+  // a barrel's other re-exports (an Effect `Schema` module that crashes at
+  // load) are never in the graph.
+  const chaseReexport = (file, name, seen = new Set()) => {
+    if (seen.has(file)) return null;
+    seen.add(file);
+    if (locallyBound(file, name)) return [file, name];
+    const stars = [];
+    for (const s of parsedOf(file).statements) {
+      if (!ts.isExportDeclaration(s) || !s.moduleSpecifier) continue;
+      const target = resolvedModule(file, s.moduleSpecifier.text);
+      if (!target) continue;
+      if (!s.exportClause) { stars.push(target); continue; }
+      // `export * as ns` is opaque here: the namespace object can't be chased to
+      // one provider name. It is bound locally, so the chase never looks for it.
+      if (!ts.isNamedExports(s.exportClause)) continue;
+      for (const el of s.exportClause.elements) {
+        if (el.name.text !== name) continue;
+        const hit = chaseReexport(target, (el.propertyName ?? el.name).text, seen);
+        if (hit) return hit;
       }
     }
-    const parsed = ts.createSourceFile("out.mjs", js, ts.ScriptTarget.ES2022, true);
+    for (const target of stars) {
+      const hit = chaseReexport(target, name, seen);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  // Every public name a module exports, following `export *` chains into reached
+  // files: a namespace import can read any of them, so all of them propagate.
+  const publicExports = (file, seen = new Set()) => {
+    if (seen.has(file)) return new Set();
+    seen.add(file);
+    const out = new Set();
+    for (const s of parsedOf(file).statements) {
+      if (ts.isExportDeclaration(s)) {
+        // `export {x}`/`export {x as y}` (from here or elsewhere) names the public names;
+        // `export * as ns` names the namespace; `export *` hands on whatever the target has.
+        if (s.exportClause && ts.isNamedExports(s.exportClause)) s.exportClause.elements.forEach(el => out.add(el.name.text));
+        else if (s.exportClause && ts.isNamespaceExport(s.exportClause)) out.add(s.exportClause.name.text);
+        else if (!s.exportClause && s.moduleSpecifier) {
+          const t = resolvedModule(file, s.moduleSpecifier.text);
+          // `export *` never re-exports the provider's default.
+          if (t) for (const n of publicExports(t, seen)) if (n !== "default") out.add(n);
+        }
+      } else if (ts.isExportAssignment(s)) {
+        out.add("default");
+      } else if (ts.getModifiers?.(s)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) {
+        // `export default function f` exports `default` — its local name is not visible.
+        if (ts.getModifiers?.(s)?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) out.add("default");
+        else for (const n of boundNames(s)) out.add(n);
+      }
+    }
+    return out;
+  };
+  // file -> { public name: [provider file, provider name] } for names the file
+  // re-exports without declaring; emitted as an explicit re-export per name.
+  const reexports = {};
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [file, want] of wanted) {
+      if (reasons[file]) continue;
+      for (const name of want) {
+        // A name an import, export or exported declaration binds is already
+        // followed through the kept statements. A private declaration binds the
+        // name only inside the module — `export *` still re-exports the
+        // provider's public binding over it — so that name needs the chase.
+        const bound = [...parsedOf(file).statements].some(s => boundNames(s).has(name)
+          && (ts.isImportDeclaration(s) || ts.isExportDeclaration(s) || ts.isExportAssignment(s)
+              || ts.getModifiers?.(s)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)));
+        if (bound || Object.hasOwn(reexports[file] ?? {}, name)) continue;
+        const hit = chaseReexport(file, name);
+        if (!hit) continue; // nothing provides it — isolate below says so
+        (reexports[file] ??= {})[name] = hit;
+        if (!wanted.has(hit[0])) wanted.set(hit[0], new Set());
+        if (!wanted.get(hit[0]).has(hit[1])) { wanted.get(hit[0]).add(hit[1]); grew = true; }
+      }
+      const parsed = parsedOf(file);
+      const { keep, reason } = isolate([...parsed.statements], [...want], new Set(Object.keys(reexports[file] ?? {})));
+      if (reason) { reasons[file] = reason; continue; }
+      // Names this file requires: its wanted set plus whatever kept statements read.
+      const required = new Set(want);
+      parsed.statements.forEach((s, i) => {
+        if (keep[i]) dependencies(s).needs.forEach(n => required.add(n));
+      });
+      for (const [i, statement] of parsed.statements.entries()) {
+        if (!keep[i] || !statement.moduleSpecifier) continue;
+        const target = resolvedModule(file, statement.moduleSpecifier.text);
+        if (!target) continue;
+        if (!wanted.has(target)) wanted.set(target, new Set());
+        const { names, all } = importNeeds(statement, required);
+        const add = all ? [...publicExports(target)] : names;
+        for (const n of add) if (!wanted.get(target).has(n)) { wanted.get(target).add(n); grew = true; }
+      }
+    }
+  }
+  for (const file of files) {
+    let parsed = parsedOf(file);
+    let js = transpiled.get(file);
+    // Emit only what this file's targets reach: a construct they don't need (a class the
+    // runtime can't evaluate, one-off setup code) can't crash the run.
+    const wantedNames = [...(wanted.get(file) ?? [])];
+    let required = new Set(wantedNames);
+    // A file in the wanted map is pruned even when the set is empty: a namespace
+    // import of a barrel whose chain yields no public names must not emit the
+    // barrel — and with it every provider it star-re-exports — unpruned.
+    if (wanted.has(file)) {
+      const { keep, reason } = isolate([...parsed.statements], wantedNames, new Set(Object.keys(reexports[file] ?? {})));
+      if (reason) { reasons[file] = reason; continue; }
+      const kept = new Set();
+      parsed.statements.forEach((s, i) => { if (keep[i]) boundNames(s).forEach(n => kept.add(n)); });
+      const needed = new Set(wantedNames);
+      // An export that names a dropped binding makes the module fail to load, so only exports
+      // of kept names stay; `export *` hides its names and never stays.
+      const exportNeeded = s => {
+        if (ts.isExportAssignment(s)) return needed.has("default");
+        if (!ts.isExportDeclaration(s) || !s.exportClause) return false;
+        if (ts.isNamespaceExport(s.exportClause)) return needed.has(s.exportClause.name.text);
+        if (!ts.isNamedExports(s.exportClause)) return false;
+        return s.exportClause.elements.some(el => s.moduleSpecifier ? needed.has(el.name.text) : kept.has((el.propertyName ?? el.name).text));
+      };
+      js = [...parsed.statements].filter((s, i) => keep[i] || exportNeeded(s)).map(s => s.getText(parsed)).join("\n");
+      // The names kept code actually reads: an import/re-export clause is pruned
+      // to them, because the provider emits only what they need — a sibling name
+      // the clause still asked for would fail the module load.
+      parsed.statements.forEach((st, i) => {
+        if (keep[i]) dependencies(st).needs.forEach(n => required.add(n));
+      });
+      parsed = ts.createSourceFile("out.mjs", js, ts.ScriptTarget.ES2022, true);
+      // A wanted name the file does not export (a private helper the comparison
+      // needs) still has to be loadable: expose it.
+      const exposed = new Set(), aliases = new Set();
+      for (const s of parsed.statements) {
+        const mods = ts.getModifiers?.(s) ?? [];
+        // `export default function f` exports `default`, not `f`: its local name
+        // still needs the appended export below.
+        if (mods.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) exposed.add("default");
+        else if (mods.some(m => m.kind === ts.SyntaxKind.ExportKeyword))
+          boundNames(s).forEach(n => exposed.add(n));
+        if (ts.isExportDeclaration(s) && s.exportClause && ts.isNamedExports(s.exportClause))
+          for (const el of s.exportClause.elements) {
+            exposed.add(el.name.text);
+            // `export { other as n }` exposes the name n but binds a different local.
+            if ((el.propertyName ?? el.name).text !== el.name.text) aliases.add(el.name.text);
+          }
+        if (ts.isExportDeclaration(s) && s.exportClause && ts.isNamespaceExport(s.exportClause))
+          exposed.add(s.exportClause.name.text);
+        if (ts.isExportAssignment(s)) exposed.add("default");
+      }
+      // Only a locally bound name can be appended: one the file re-exports gets its
+      // own `export { n } from <provider>` line below, and writing `export { n }`
+      // for it too is a duplicate export. The appended export goes out under a
+      // `__proofci_` name so an export alias can never point the lookup at a
+      // different local — and a name like `then` can't make the module a thenable.
+      // `local` is names with a real binding in the file: an export clause binds a
+      // public name, not a local one.
+      const local = new Set(parsed.statements.filter(s => !ts.isExportDeclaration(s))
+        .flatMap(s => [...boundNames(s)]));
+      const missing = wantedNames.filter(n => local.has(n)
+        && !Object.hasOwn(reexports[file] ?? {}, n)
+        && (!exposed.has(n) || aliases.has(n)));
+      if (missing.length)
+        js += `\nexport { ${missing.map(n => `${n} as __proofci_${n}`).join(", ")} };\n`;
+    }
     const path = join(out, module_(file));
     mkdirSync(dirname(path), { recursive: true });
     let rewritten = js;
@@ -198,9 +855,22 @@ export function compile(root, files, imports, out, effects = []) {
       const resolved = imports[file]?.[specifier.text];
       const target = resolved && relative(realRoot, resolved);
       let replacement;
+      // The `effect` package is part of the model: its producers and combinators are the
+      // semantics under test, so its imports stay real rather than becoming stand-ins.
+      const effectSpec = specifier.text === "effect" || specifier.text.startsWith("effect/");
       if (target && reached.has(target)) {
         replacement = posix.relative(dirname(module_(file)), module_(target));
-      } else {
+      } else if (effectSpec) {
+        try {
+          replacement = pathToFileURL(createRequire(join(realRoot, "package.json")).resolve(specifier.text)).href;
+        } catch {
+          // The package isn't installed here (a failed vendored install on the
+          // base): stand in like any other unresolvable import, so package-free
+          // comparisons still run and the effect entry lands on not-compared.
+          replacement = null;
+        }
+      } else { /* fall through to the stand-in below */ }
+      if (!replacement) {
         const stub = `__stand_in_${stubs += 1}.mjs`;
         writeFileSync(join(out, stub), STAND_IN + importedNames(statement).map(n => byName.has(n)
           ? asksWorld(n, byName.get(n))
@@ -209,11 +879,26 @@ export function compile(root, files, imports, out, effects = []) {
           : `export { stub as ${n} };\n`).join(""));
         replacement = posix.relative(dirname(module_(file)), stub);
       }
-      if (!replacement.startsWith(".")) replacement = `./${replacement}`;
-      rewritten = `${rewritten.slice(0, specifier.getStart(parsed))}${JSON.stringify(replacement)}${rewritten.slice(specifier.end)}`;
+      if (!replacement.startsWith(".") && !replacement.startsWith("file:")) replacement = `./${replacement}`;
+      const quoted = JSON.stringify(replacement);
+      const pruned = pruneClause(statement, required, parsed);
+      if (pruned !== null) {
+        rewritten = `${rewritten.slice(0, statement.getStart(parsed))}${pruned}${quoted};${rewritten.slice(statement.end)}`;
+      } else {
+        rewritten = `${rewritten.slice(0, specifier.getStart(parsed))}${quoted}${rewritten.slice(specifier.end)}`;
+      }
+    }
+    // Names the file only re-exports: one explicit re-export per name, pointed
+    // at the provider, so the rest of the chain never loads.
+    for (const [name, [provider, providerName]] of Object.entries(reexports[file] ?? {})) {
+      let rel = posix.relative(dirname(module_(file)), module_(provider));
+      if (!rel.startsWith(".")) rel = `./${rel}`;
+      const clause = providerName === name ? `{ ${name} }` : `{ ${providerName} as ${name} }`;
+      rewritten += `\nexport ${clause} from ${JSON.stringify(rel)};`;
     }
     writeFileSync(path, rewritten);
   }
+  return reasons;
 }
 
 // A small deterministic generator for the world's behaviour: delays and which calls are rejected.
@@ -241,18 +926,29 @@ function emptied(type, value, random) {
     case "array": return value.map(item => emptied(type.item, item, random));
     case "optional": return value == null ? value : emptied(type.inner, value, random);
     case "record": return Object.fromEntries(type.fields.map(f => [f.name, emptied(f.type, value[f.name], random)]));
+    case "dict": return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, emptied(type.value, v, random)]));
     default: return value;
   }
 }
 
+// Keys the runtime probes on any value it meets: `await` and Promise reads `then`,
+// JSON.stringify reads `toJSON`, coercion reads `valueOf`/`toString`.
+// A stand-in must not fabricate a call for one: a `then` that never settles hangs the run, and a
+// `toJSON` that answers undefined erases a receiver's identity in the trace.
+const PROBED = new Set(["then", "toJSON", "valueOf", "toString"]);
+
 // Runs an async function in Node against stand-ins for its outside calls. Each call is answered
 // from a random script (a value of the declared type, or a rejection), after a random number of
 // turns of the event loop, so the real scheduler is exercised. Returns what happened.
-export async function runAsync(fn, inputs, effects, seed) {
+// `strict` records a call to a method no declared effect covers — the equivalence run needs
+// those in the trace, or a call the pull request stopped declaring would disappear silently.
+// `effectModule` runs the returned value as an Effect program (`runPromiseExit`).
+export async function runAsync(fn, inputs, effects, seed, strict = false, effectModule) {
   const random = chance(seed);
   // A handle is a stand-in object. A call on it, `h.method(...)`, is the outside call listed for its class
   // and that method, and it is answered like any other. Reading anything else from it gives `undefined`.
   const made = new Map();
+  const trace = [];
   const proxify = x => {
     if (Array.isArray(x)) return x.map(proxify);
     if (x instanceof Map) return new Map([...x].map(([k, v]) => [k, proxify(v)]));
@@ -264,8 +960,13 @@ export async function runAsync(fn, inputs, effects, seed) {
         made.set(x.__proofciHandle, new Proxy(target, {
           get: (_, key) => {
             if (key in target) return target[key];
-            const effect = typeof key === "string" && effects.find(e => e.call === `${target.__class}#${key}`);
-            return effect ? (...args) => globalThis.__proofciWorld(effect.id, [made.get(target.__proofciHandle), ...args]) : undefined;
+            const call = `${target.__class}#${key}`;
+            const effect = typeof key === "string" && effects.find(e => e.call === call);
+            if (effect) return (...args) => globalThis.__proofciWorld(effect.id, [made.get(target.__proofciHandle), ...args]);
+            if (strict && typeof key === "string" && !PROBED.has(key)) {
+              return (...args) => { trace.push({ id: call, args: args.map(a => text_(a)) }); };
+            }
+            return undefined;
           },
         }));
       }
@@ -274,7 +975,6 @@ export async function runAsync(fn, inputs, effects, seed) {
     return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, proxify(v)]));
   };
   const value = generator(seed + 7919);
-  const trace = [];
   globalThis.__proofciWorld = (id, args) => new Promise((resolve, reject) => {
     const effect = effects.find(e => e.id === id);
     const answer = random() < 0.2
@@ -286,13 +986,58 @@ export async function runAsync(fn, inputs, effects, seed) {
     if (turns === 0) queueMicrotask(settle); else setTimeout(settle, turns - 1);
   });
   let outcome;
-  try {
-    outcome = { value: await fn(...proxify(inputs)) };
-  } catch (error) {
-    outcome = { error };
+  if (effectModule) {
+    try {
+      const v = fn(...proxify(inputs));
+      outcome = effectModule.Effect?.isEffect?.(v)
+        ? { exit: await effectModule.Effect.runPromiseExit(v) }
+        : { value: await v };
+    } catch (error) {
+      outcome = { error };
+    }
+  } else {
+    try {
+      outcome = { value: await fn(...proxify(inputs)) };
+    } catch (error) {
+      outcome = { error };
+    }
   }
   delete globalThis.__proofciWorld;
   return { outcome, trace };
+}
+
+// The `effect` package as the project under test resolves it (`Effect.runPromiseExit`,
+// `Cause`). It is the comparison's oracle, so it must be the official 4.1.5 release:
+// a tarball that only reports the version would prove its own semantics, not Effect's.
+async function effectModule(root) {
+  const req = createRequire(join(root, "package.json"));
+  const dir = dirname(req.resolve("effect/package.json"));
+  const bad = effectIntegrity(dir);
+  if (bad) throw new Error(`the project's \`effect\` is an unrecognised \`effect\` package — \`${bad}\` does not match the official effect 4.1.5 release it must be`);
+  return await import(pathToFileURL(req.resolve("effect")).href);
+}
+
+// The `Js.Settled` term an `Exit` stands for, or `undefined` for something the model can't express
+// What Node's `Exit` means for the comparison: a `term` the model must produce, `defect`
+// (the model must leave the model too), `undeclared` (a tagged failure the signature
+// doesn't declare — always a disagreement), or `unmodelled` (an interrupt, or a value
+// `term` can't write — counted and reported, never silently agreed).
+function expectedExit(effectNs, result, exit) {
+  if (exit._tag === "Success") {
+    const t = term(result.value, exit.value);
+    return t === undefined ? "unmodelled" : `(Js.Settled.fulfilled ${t})`;
+  }
+  const found = effectNs.Cause.findErrorOption(exit.cause);
+  if (found?._tag === "Some") {
+    const error = found.value;
+    const entry = (result.errors ?? []).find(e => e.tag === error?._tag);
+    if (!entry) return "undeclared";
+    const fields = entry.fields.map(f => term(f.type, error[f.name]));
+    if (fields.includes(undefined)) return "unmodelled";
+    const record = `(⟨${text(entry.tag)}${fields.length ? `, ${fields.join(", ")}` : ""}⟩ : _root_.${entry.lean})`;
+    return `(Js.Settled.failed (Proofci.Effects.Failure.${entry.ctor} ${record}))`;
+  }
+  return effectNs.Cause.hasDies(exit.cause) ? "defect" : "unmodelled";
 }
 
 // The oracle that replays Node's answers, and the check that the model asked the same questions.
@@ -319,31 +1064,82 @@ function replay(trace, effects) {
   return { oracle, trace: trace_ };
 }
 
-export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [] }) {
+export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {} }) {
   const compiled = join(out, "js");
   // A call on an object (`Class#method`) has no declaration to replace: the object is the stand-in.
   const named = effects.filter(e => e.call.includes("::"));
   const names = named.map(e => e.call.split("::").at(-1));
   const ambiguous = new Set(names.filter((n, i) => names.indexOf(n) !== i));
-  compile(root, files, imports, compiled, named.filter(e => !ambiguous.has(e.call.split("::").at(-1))));
-  const lines = [`import ${module}`, ...(signatures && Object.values(signatures).some(s => s.async) ? ["import ProofciAsync"] : []),
-    "open Aeneas Aeneas.Std Result", ""];
+  // Per file, the names runs need: each module emits only the targets' transitive dependencies.
+  const needs = {};
+  for (const signature of Object.values(signatures)) (needs[signature.file] ??= []).push(signature.name);
+  const isolated = compile(root, files, imports, compiled, named.filter(e => !ambiguous.has(e.call.split("::").at(-1))), needs);
+  const leanOut = openSync(join(out, "Differential.lean"), "w");
+  const emit = line => writeSync(leanOut, line + "\n");
+  [`import ${module}`, ...(signatures && Object.values(signatures).some(s => s.async) ? ["import ProofciAsync"] : []),
+    "open Aeneas Aeneas.Std Result", ""].forEach(emit);
+  const witnessOut = openSync(join(out, "inputs.json"), "w");
+  const tsOut = openSync(join(out, "inputs-ts.json"), "w");
+  writeSync(witnessOut, "{");
+  writeSync(tsOut, "{");
+  let openTarget = null;
+  const witness = (target, args, inputs) => {
+    if (openTarget !== target) {
+      writeSync(witnessOut, `${openTarget === null ? "" : "],"}${JSON.stringify(target)}:[`);
+      writeSync(tsOut, `${openTarget === null ? "" : "],"}${JSON.stringify(target)}:[`);
+      openTarget = target;
+    } else writeSync(witnessOut, ","), writeSync(tsOut, ",");
+    writeSync(witnessOut, JSON.stringify(args));
+    writeSync(tsOut, JSON.stringify(show(inputs)));
+  };
   const skipped = [];
   const labels = [];
   let seed = 1;
   for (const [target, signature] of Object.entries(signatures)) {
     if (!signature.exported) { skipped.push(`${target}: not exported`); continue; }
-    if (JSON.stringify(signature).includes('"generic"')) { skipped.push(`${target}: generic`); continue; }
-    const loaded = await import(pathToFileURL(join(compiled, module_(signature.file))));
-    const fn = loaded[signature.name];
-    const value = generator(seed++);
+    if (isolated[signature.file]) { skipped.push(`${target}: ${isolated[signature.file]}`); continue; }
+    // A generic function is run at `number` for each type parameter, when its bound allows that.
+    const generics = [];
+    JSON.stringify(signature, (k, v) => { if (k === "declared") return undefined; if (v?.kind === "generic") generics.push(v); return v; });
+    if (generics.some(g => !g.numbers)) { skipped.push(`${target}: generic with a bound that \`number\` doesn't meet`); continue; }
+    const typeArgs = [...new Set(generics.map(g => g.lean))].map(g => `(${g} := Js.Num) `).join("");
+    // Only the target's dependencies were emitted; if the module still fails to load, that is
+    // this target's failure, not everyone's. The reason names the import that crashed — the
+    // deepest emitted module in the error's stack — so the reader knows what to move or split.
+    const loaded = await loadModule(out, join(compiled, module_(signature.file)))
+      .catch(error => {
+        const stack = String(error?.stack ?? "");
+        const blame = files.filter(f => stack.includes(`/${module_(f)}`)).sort((a, b) => module_(b).length - module_(a).length)[0];
+        const source = blame ?? null;
+        skipped.push(`${target}: the module could not be run${source ? ` — the import of \`${source}\` failed` : ""}: ${error?.message ?? error}`);
+        return null;
+      });
+    if (!loaded) continue;
+    const fn = loaded[`__proofci_${signature.name}`] ?? loaded[signature.name];
+    // A fresh generator per case: the first cases are small (empty arrays, 0/1,
+    // hypothesis literals), so hypotheses with a trivial or boundary witness are
+    // actually exercised; later cases are random. Correlated generation inside a
+    // case (see `pooled`) covers hypotheses that equate two inputs.
+    const targetSeed = seed++;
+    const SMALL = 4;
+    const valueFor = index => generator(targetSeed * 1000 + index, literals[target] ?? {}, index < SMALL);
     if (signature.async) {
       if ([...ambiguous].length) { skipped.push(`${target}: two effects have the same function name`); continue; }
+      // An `Effect`-returning function is run as an Effect program: `runPromiseExit` ends it in an
+      // `Exit`, and a `Failure` exit's error is compared on its `_tag` and declared fields.
+      const effectNs = signature.result?.kind === "effect"
+        ? await effectModule(root).catch(() => null) : null;
+      if (signature.result?.kind === "effect" && !effectNs) {
+        skipped.push(`${target}: the \`effect\` package could not be loaded`); continue;
+      }
+      let unmodelled = 0;
       for (let index = 0; index < cases; index += 1) {
-        const inputs = signature.params.map(value);
-        const { outcome, trace } = await runAsync(fn, structuredClone(inputs), effects, seed * 1000 + index);
+        const inputs = signature.params.map(valueFor(index));
+        const { outcome, trace } = await runAsync(fn, structuredClone(inputs), effects, seed * 1000 + index, false, effectNs);
         let expected;
-        if ("value" in outcome) {
+        if ("exit" in outcome) {
+          expected = expectedExit(effectNs, signature.result, outcome.exit);
+        } else if ("value" in outcome) {
           const t = term(signature.result, outcome.value);
           if (t !== undefined) expected = `(Js.Settled.fulfilled ${t})`;
         } else if (outcome.error instanceof Error) {
@@ -352,14 +1148,33 @@ export async function differential({ root, out, module, signatures, files, impor
         const args = signature.params.map((type, i) => term(type, inputs[i]));
         const run = replay(trace, effects);
         labels.push(`${target} ${show(inputs)}`);
-        if (args.includes(undefined) || !run) { lines.push(`#eval IO.println "PROOFCI_DIFF failed ${labels.length - 1}"`); continue; }
-        lines.push(`#eval Js.agreeAsync "${labels.length - 1}" (_root_.${signature.lean} ${args.join(" ")} ${run.oracle} ([] : Proofci.Effects.world.Hist)) `
-          + `${expected === undefined ? "none" : `(some ${expected})`} ${run.trace}`);
+        const label = labels.length - 1;
+        if (args.includes(undefined) || !run) { emit(`#eval IO.println "PROOFCI_DIFF failed ${label}"`); continue; }
+        witness(target, args, inputs);
+        const model = `(_root_.${signature.lean} ${typeArgs}${args.join(" ")} ${run.oracle} ([] : Proofci.Effects.world.Hist))`;
+        if (expected === "defect") {
+          emit(`#eval Js.agreeDefectAsync "${label}" ${model}`);
+        } else if (expected === "undeclared") {
+          // Node failed on a `_tag` the signature doesn't declare: the model can't agree.
+          emit(`#eval IO.println "PROOFCI_DIFF differ ${label}"`);
+        } else if (expected === "unmodelled") {
+          unmodelled++;
+          emit(`#eval IO.println "PROOFCI_DIFF skipped ${label}"`);
+        } else {
+          emit(`#eval Js.agreeAsync "${label}" ${model} ${expected === undefined ? "none" : `(some ${expected})`} ${run.trace}`);
+        }
+      }
+      // A target whose cases all left Node's outcome unmodelled compared nothing — that
+      // must not pass silently, so it reports as left-the-model rather than agreeing.
+      if (unmodelled === cases) {
+        skipped.push(`${target}: every case produced an unmodelled Node outcome (an interrupt or a value the model can't write)`);
+      } else if (unmodelled) {
+        skipped.push(`${target}: ${unmodelled} of ${cases} cases produced an unmodelled Node outcome`);
       }
       continue;
     }
     for (let index = 0; index < cases; index += 1) {
-      const inputs = signature.params.map(value);
+      const inputs = signature.params.map(valueFor(index));
       let expected, threw = false;
       try {
         expected = term(signature.result, fn(...structuredClone(inputs)));
@@ -368,16 +1183,1109 @@ export async function differential({ root, out, module, signatures, files, impor
       }
       const args = signature.params.map((type, i) => term(type, inputs[i]));
       labels.push(`${target} ${show(inputs)}`);
-      lines.push(`#eval Js.agree "${labels.length - 1}" (_root_.${signature.lean} ${args.join(" ")}) `
+      if (args.includes(undefined)) { emit(`#eval IO.println "PROOFCI_DIFF failed ${labels.length - 1}"`); continue; }
+      witness(target, args, inputs);
+      emit(`#eval Js.agree "${labels.length - 1}" (_root_.${signature.lean} ${typeArgs}${args.join(" ")}) `
         + (expected === undefined ? "none" : `(some ${expected})`) + ` ${threw}`);
     }
   }
-  writeFileSync(join(out, "Differential.lean"), `${lines.join("\n")}\n`);
+  writeSync(witnessOut, `${openTarget === null ? "" : "]"}}`);
+  writeSync(tsOut, `${openTarget === null ? "" : "]"}}`);
+  closeSync(leanOut); closeSync(witnessOut); closeSync(tsOut);
   writeFileSync(join(out, "cases.json"), JSON.stringify(labels));
   return { skipped };
 }
 
+// The resolution settings the checkout's own `tsconfig.json` declares — `baseUrl` and
+// `paths`. Only the canonical file counts: a test config (`tsconfig.jest.json` and the
+// like) can point imports at mocks, which are not what production resolves.
+function declaredConfig(dir) {
+  const path = join(dir, "tsconfig.json");
+  if (!existsSync(path)) return {};
+  return ts.readConfigFile(path, p => readFileSync(p, "utf8")).config?.compilerOptions ?? {};
+}
+
+// Module-resolution options for one side of the comparison. Both sides resolve under the
+// protected checkout's configuration — its workspace `paths` mapping (via `protectedPaths`,
+// like the translator) plus the `baseUrl` and `paths` aliases its tsconfig declares —
+// applied to that side's own tree, so a specifier the real build resolves never becomes a
+// stand-in on one side only. The policy mapping wins any key it also declares.
+function sideOptions(policyRepo, policyPackage, repository, packageRoot) {
+  const options = { moduleResolution: ts.ModuleResolutionKind.Bundler,
+    paths: protectedPaths(policyRepo, repository), allowImportingTsExtensions: true };
+  const pkg = declaredConfig(policyPackage);
+  const packageLevel = pkg.baseUrl !== undefined || pkg.paths !== undefined;
+  const conf = packageLevel ? pkg : declaredConfig(policyRepo);
+  const anchor = packageLevel ? packageRoot : repository;
+  const pathsBase = join(anchor, typeof conf.baseUrl === "string" ? conf.baseUrl : ".");
+  if (typeof conf.baseUrl === "string") options.baseUrl = pathsBase;
+  for (const [pattern, targets] of Object.entries(conf.paths ?? {})) {
+    if (pattern in options.paths || !Array.isArray(targets)) continue;
+    options.paths[pattern] = targets.map(t => join(pathsBase, t));
+  }
+  return options;
+}
+
+const resolveIn = options => (spec, containing) => {
+  const { resolvedModule } = ts.resolveModuleName(spec, containing, options, ts.sys);
+  if (!resolvedModule) return undefined;
+  const abs = realpathSync(resolvedModule.resolvedFileName);
+  // Package code and declaration files stay stand-ins, exactly as on the candidate side.
+  return abs.includes("/node_modules/") || abs.endsWith(".d.ts") ? undefined : abs;
+};
+
+// The .ts sources under a directory, skipping what is not shipped package code.
+function sourceFiles(dir) {
+  const out = [];
+  const walk = d => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.name === "node_modules" || e.name === "dist" || e.name === "build" || e.name.startsWith(".")) continue;
+      const path = join(d, e.name);
+      if (e.isDirectory()) walk(path);
+      else if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(e.name) && !e.name.endsWith(".d.ts")) out.push(path);
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+// Top-level constructs whose body references the matched identifiers: functions
+// (isolatable) and class members (not — a method needs its class, which the run
+// cannot rebuild).
+function referencing(source, matches) {
+  const hits = [];
+  const mentions = node => {
+    const bindsName = (pattern, name) => {
+      if (!pattern) return false;
+      if (ts.isIdentifier(pattern)) return pattern.text === name;
+      if (ts.isObjectBindingPattern(pattern) || ts.isArrayBindingPattern(pattern))
+        return pattern.elements.some(el => bindsName(el.name ?? el, name));
+      return false;
+    };
+    // Whether the occurrence names a binding in a scope that encloses it, rather
+    // than the module-level target: an enclosing function's parameter or `var`,
+    // a `let`/`const`/function/class declared in an enclosing block, or a
+    // for-in/of or catch binding. Names confined to sibling blocks don't reach.
+    const shadowed = id => {
+      for (let p = id.parent; p && !ts.isSourceFile(p); p = p.parent) {
+        // A class static block scopes its `var`s like a function does.
+        if (ts.isFunctionLike(p) || ts.isClassStaticBlockDeclaration(p)) {
+          // A named function/class expression binds its own name inside itself — a
+          // recursive `helper(n-1)` names it, not the module-level `helper`.
+          if ((ts.isFunctionExpression(p) || ts.isClassExpression(p)) && p.name?.text === id.text)
+            return true;
+          // Parameters bind in the defaults and the body, but never in a computed
+          // member name, which is evaluated before they exist.
+          if ((!p.name || id.pos > p.name.end)
+              && p.parameters?.some(q => bindsName(q.name, id.text))) return true;
+          // `var` is the one declaration whose scope is the whole body;
+          // `let`/`const` and declarations are caught at their own block below.
+          if (p.body && id.pos > p.body.pos) {
+            let local = false;
+            const w = n => {
+              if (local) return;
+              // A class static block is its own scope: its `var`s stay inside.
+              if (n !== p.body && (ts.isFunctionLike(n) || ts.isClassStaticBlockDeclaration(n))) return;
+              if (ts.isVariableDeclaration(n) && ts.isVariableDeclarationList(n.parent)
+                  && !(n.parent.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const | ts.NodeFlags.Using))
+                  && bindsName(n.name, id.text))
+                local = true;
+              else n.forEachChild(w);
+            };
+            w(p.body);
+            if (local) return true;
+          }
+        } else if (ts.isBlock(p)) {
+          // A `let`/`const`/declaration binds its whole block — a closure that runs
+          // after the declaration resolves to it even though the text comes first.
+          for (const s of p.statements)
+            if ((ts.isVariableStatement(s) && s.declarationList.declarations.some(d => bindsName(d.name, id.text)))
+                || ((ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) && s.name?.text === id.text))
+              return true;
+        } else if (p.kind === ts.SyntaxKind.CaseBlock) {
+          // Every clause of a switch shares the case block's one lexical scope.
+          for (const clause of p.clauses)
+            for (const s of clause.statements)
+              if ((ts.isVariableStatement(s) && s.declarationList.declarations.some(d => bindsName(d.name, id.text)))
+                  || ((ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) && s.name?.text === id.text))
+                return true;
+        } else if (ts.isForInOrOfStatement(p) && ts.isVariableDeclarationList(p.initializer)
+            && p.initializer.declarations.some(d => bindsName(d.name, id.text))) return true;
+        else if (ts.isCatchClause(p) && bindsName(p.variableDeclaration?.name, id.text)) return true;
+      }
+      return false;
+    };
+    let hit = false;
+    const visit = n => {
+      if (hit) return;
+      if (ts.isIdentifier(n) && matches(n)) {
+        // In `ns.name` the binding that matters is `ns`, not the property name.
+        const parent = n.parent;
+        const bound = ts.isPropertyAccessExpression(parent) && parent.name === n
+          ? parent.expression : n;
+        if (!ts.isIdentifier(bound) || !shadowed(bound)) hit = true;
+      } else n.forEachChild(visit);
+    };
+    visit(node);
+    return hit;
+  };
+  const memberName = m => m.name?.getText(source);
+  for (const s of source.statements) {
+    if (ts.isFunctionDeclaration(s) && s.name && s.body && mentions(s.body))
+      hits.push({ name: s.name.text, kind: "function", node: s, text: s.getText(source) });
+    else if (ts.isVariableStatement(s)) {
+      for (const d of s.declarationList.declarations)
+        if (ts.isIdentifier(d.name) && d.initializer
+            && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer))
+            && mentions(d.initializer))
+          hits.push({ name: d.name.text, kind: "function", node: d.initializer, text: s.getText(source) });
+    } else if (ts.isClassDeclaration(s)) {
+      for (const m of s.members)
+        if ((ts.isMethodDeclaration(m) || ts.isPropertyDeclaration(m)) && mentions(m))
+          hits.push({ name: `${s.name?.text ?? "?"}#${memberName(m)}`, kind: "member", node: m, text: m.getText(source) });
+    }
+  }
+  return hits;
+}
+
+// The local names under which a file's imports reach `file::name`: named imports
+// (aliases included), namespace imports, and either resolved through a barrel —
+// a file re-exporting the target.
+function localNames(source, abs, target, name, resolve) {
+  const names = new Set(), namespaces = new Map();
+  for (const s of source.statements) {
+    if (!ts.isImportDeclaration(s) || !s.moduleSpecifier) continue;
+    const spec = resolve(s.moduleSpecifier.text, abs);
+    if (!spec) continue;
+    // `null` for a direct import of the target; otherwise the barrel's map of
+    // exported name -> the name it was declared under in the target file.
+    let reExported = spec === target ? null : new Map();
+    const moduleAliases = new Set();   // outer names `export * as ns` binds to the module
+    if (reExported) {
+      let barrel;
+      try { barrel = ts.createSourceFile(spec, readFileSync(spec, "utf8"), ts.ScriptTarget.ES2022, true); }
+      catch { continue; }
+      for (const d of barrel.statements) {
+        if (!ts.isExportDeclaration(d) || !d.moduleSpecifier || resolve(d.moduleSpecifier.text, spec) !== target) continue;
+        if (!d.exportClause) { reExported = "*"; break; }        // `export *` passes names through
+        if (ts.isNamespaceExport(d.exportClause)) {              // `export * as ns` names the module
+          reExported.set(d.exportClause.name.text, name);
+          moduleAliases.add(d.exportClause.name.text);
+          continue;
+        }
+        for (const el of d.exportClause.elements) reExported.set(el.name.text, (el.propertyName ?? el.name).text);
+      }
+      if (reExported !== "*" && !reExported.size) continue;
+    }
+    const clause = s.importClause;
+    if (!clause?.namedBindings) continue;
+    if (ts.isNamedImports(clause.namedBindings))
+      for (const el of clause.namedBindings.elements) {
+        const imported = (el.propertyName ?? el.name).text;
+        // Importing a module alias is not importing the target: only `ns.<name>`
+        // property uses reach it, so it goes to the namespace matcher.
+        if (moduleAliases.has(imported)) { namespaces.set(el.name.text, new Set([name])); continue; }
+        const reached = reExported === null || reExported === "*" ? imported === name
+          : reExported.get(imported) === name;
+        if (reached) names.add(el.name.text);
+      }
+    if (ts.isNamespaceImport(clause.namedBindings)) {
+      const props = reExported === null || reExported === "*" ? [name]
+        : [...reExported].filter(([, inner]) => inner === name).map(([outer]) => outer);
+      namespaces.set(clause.namedBindings.name.text, new Set(props));
+    }
+  }
+  return { names, namespaces };
+}
+
+// The files in the repository that call `file::name` — same-file users, direct and
+// aliased imports, namespace calls and barrels. `inside` marks callers in the
+// target's own package; a caller outside it can be named but not isolated.
+export function callersOf(packageRoot, repository, file, name, resolve) {
+  const realRoot = realpathSync(packageRoot), realRepo = realpathSync(repository);
+  const target = realpathSync(join(realRoot, file));
+  const found = [];
+  for (const abs of sourceFiles(realRepo)) {
+    const inside = abs === target || abs.startsWith(realRoot + "/");
+    const rel = inside ? relative(realRoot, abs) : relative(realRepo, abs);
+    const source = ts.createSourceFile(rel, readFileSync(abs, "utf8"), ts.ScriptTarget.ES2022, true,
+      rel.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    const { names, namespaces } = abs === target
+      ? { names: new Set([name]), namespaces: new Map() }
+      : localNames(source, abs, target, name, resolve);
+    if (!names.size && !namespaces.size) continue;
+    const matches = id => {
+      if (names.has(id.text)) return isReference(id);
+      const parent = id.parent;
+      return ts.isPropertyAccessExpression(parent) && parent.name === id
+        && ts.isIdentifier(parent.expression)
+        && (namespaces.get(parent.expression.text)?.has(id.text) ?? false);
+    };
+    for (const hit of referencing(source, matches)) found.push({ file: rel, abs, inside, ...hit });
+  }
+  return found;
+}
+
+// The top-level declaration `name` has in `file` inside `root`, with its text —
+// the "did this exist, and did its body change" key for the base side.
+function baseDecl(root, file, name) {
+  const path = join(root, file);
+  if (!existsSync(path)) return undefined;
+  const source = ts.createSourceFile(file, readFileSync(path, "utf8"), ts.ScriptTarget.ES2022, true);
+  for (const s of source.statements) {
+    if (ts.isFunctionDeclaration(s) && s.name?.text === name) return { node: s, text: s.getText(source) };
+    if (ts.isVariableStatement(s))
+      for (const d of s.declarationList.declarations)
+        if (ts.isIdentifier(d.name) && d.name.text === name && d.initializer
+            && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer)))
+          return { node: s, text: s.getText(source) };
+    if (ts.isClassDeclaration(s))
+      for (const m of s.members)
+        if ((ts.isMethodDeclaration(m) || ts.isPropertyDeclaration(m))
+            && `${s.name?.text ?? "?"}#${m.name?.getText(source)}` === name)
+          return { node: m, text: m.getText(source) };
+  }
+  return undefined;
+}
+
+// A caller's signature is synthesized from its annotations: scalars map to the
+// input kinds the translator's signatures use, arrays and `T | null`-style unions
+// keep their shape, and anything else falls back to the generic numbers.
+function paramKinds(fn) {
+  const describe = t => {
+    if (!t) return { kind: "generic" };
+    if (t.kind === ts.SyntaxKind.NumberKeyword) return { kind: "number" };
+    if (t.kind === ts.SyntaxKind.BooleanKeyword) return { kind: "boolean" };
+    if (t.kind === ts.SyntaxKind.BigintKeyword) return { kind: "bigint" };
+    if (t.kind === ts.SyntaxKind.StringKeyword) return { kind: "string" };
+    if (ts.isArrayTypeNode(t)) return { kind: "array", item: describe(t.elementType) };
+    if (ts.isTypeOperatorNode(t) && ts.isArrayTypeNode(t.type))
+      return { kind: "array", item: describe(t.type.elementType) };        // readonly T[]
+    if (ts.isTypeReferenceNode(t) && ["Array", "ReadonlyArray"].includes(t.typeName.getText()))
+      return { kind: "array", item: describe(t.typeArguments?.[0]) };
+    if (ts.isUnionTypeNode(t)) {
+      const nothing = x => (ts.isLiteralTypeNode(x) && x.literal.kind === ts.SyntaxKind.NullKeyword)
+        || x.kind === ts.SyntaxKind.UndefinedKeyword
+        || (ts.isTypeReferenceNode(x) && x.typeName.getText() === "undefined");
+      const rest = t.types.filter(x => !nothing(x)), nullish = t.types.filter(nothing);
+      if (rest.length === 1 && nullish.length)
+        return { kind: "optional", nothing: nullish.some(ts.isLiteralTypeNode) ? "null" : "undefined",
+          inner: describe(rest[0]) };
+    }
+    return { kind: "generic" };
+  };
+  return fn.parameters.map(p => {
+    const described = describe(p.type);
+    return p.initializer && described.kind !== "optional"
+      ? { kind: "optional", nothing: "undefined", inner: described }
+      : described;
+  });
+}
+
+const isAsyncFn = node => (node.modifiers ?? []).some(m => m.kind === ts.SyntaxKind.AsyncKeyword)
+  || /^\s*Promise\s*</.test(node.type?.getText() ?? "");
+
+// A few boundary values per input kind — the first case every comparison runs.
+// A change like `limit &&` → `limit !== null` only differs at an edge (0, empty),
+// and the generated cases may not draw one.
+function edgeValues(type, generate) {
+  switch (type?.kind) {
+    case "number": return [0, 1, -1];
+    case "double": return [0, 0.5, -1];
+    case "bigint": return [0n, 1n, -1n];
+    case "boolean": return [false, true];
+    case "string": return ["", "a"];
+    case "optional":
+      return [type.nothing === "undefined" ? undefined : null, ...edgeValues(type.inner, generate).slice(0, 2)];
+    case "array": return [[], edgeValues(type.item, generate).slice(0, 1)];
+    case "record": {
+      // Generating once registers the record (and the types it nests) so a
+      // recursive field below resolves instead of throwing in the generator.
+      generate(type);
+      return [Object.fromEntries(type.fields.map(f => [f.name, edgeValues(f.type, generate)[0]]))];
+    }
+    case "dict": return [{}];
+    // A kind this table cannot type: take a generated value rather than guess —
+    // an input outside the declared type could differ on both sides without
+    // meaning the refactor changed a valid call.
+    default: return [generate(type)];
+  }
+}
+
+function* edgeInputs(params, generate) {
+  const rows = params.map(t => edgeValues(t, generate));
+  let total = rows.reduce((n, r) => n * r.length, 1);
+  if (total > 32) total = 32;
+  for (let index = 0; index < total; index += 1) {
+    let rest = index;
+    yield rows.map(r => { const v = r[rest % r.length]; rest = Math.floor(rest / r.length); return v; });
+  }
+}
+
+// The files a target's file reaches through its imports, and each file's specifier map.
+// `imports` may carry the translator's resolutions for the candidate side; specifiers it
+// could not resolve are filled here under the same rules. Base checkouts don't go through
+// the translator at all, so their map is built whole.
+function walkModules(root, entries, resolve, imports = {}) {
+  const realRoot = realpathSync(root);
+  const files = [], seen = new Set(), queue = [...entries];
+  while (queue.length) {
+    const file = queue.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    files.push(file);
+    const source = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"), ts.ScriptTarget.ES2022, true);
+    const specifiers = imports[file] ??= {};
+    for (const statement of source.statements) {
+      const spec = statement.moduleSpecifier?.text;
+      if (!spec || specifiers[spec] !== undefined) continue;
+      const abs = resolve(spec, join(root, file));
+      if (!abs) continue;
+      specifiers[spec] = abs;
+      queue.push(relative(realRoot, abs));
+    }
+  }
+  return { files, imports };
+}
+
+// Every .mjs a compile emitted, relative path -> text.
+function emitted(dir) {
+  const all = {};
+  if (!existsSync(dir)) return all;
+  const walk = sub => {
+    for (const entry of readdirSync(join(dir, sub), { withFileTypes: true })) {
+      const path = join(sub, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.name.endsWith(".mjs")) all[path] = readFileSync(join(dir, path), "utf8");
+    }
+  };
+  walk(".");
+  return all;
+}
+
+// A call result (or effect-world outcome) as text: the difference report shows TypeScript values.
+const text_ = v => {
+  try { return show(v); } catch { return "<unserializable>"; }
+};
+const syncOutcome = (fn, inputs) => {
+  try { return `returned ${text_(fn(...structuredClone(inputs)))}`; }
+  catch (error) { return `threw ${error?.name ?? "Error"}: ${error?.message ?? error}`; }
+};
+const asyncOutcome = ({ outcome, trace }) => JSON.stringify({
+  calls: trace.map(c => [c.id, c.args]),
+  result: "value" in outcome ? `fulfilled ${text_(outcome.value)}` : `rejected ${outcome.error?.name ?? "Error"}: ${outcome.error?.message ?? outcome.error}`,
+});
+
+// Test and generated files are not shipped package code; they never count as changed
+// modules and their exports are not compared.
+const TEST_FILE = /[._-](test|spec|stories|e2e)\.[cm]?[jt]sx?$/;
+
+// The package's .ts modules that differ between the base checkout and the pull
+// request's — added or modified files. A PR that touches no TypeScript module
+// returns an empty set and the broad check does no work at all.
+// A dependency bump changes behavior too: a changed, added or deleted
+// package.json or lockfile — the package's own or an ancestor's up to the
+// repository root — affects every module that imports a package (a
+// non-relative specifier).
+const PACKAGE_FILES = ["package.json", "package-lock.json", "npm-shrinkwrap.json",
+  "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
+function changedModules(base, root) {
+  const realRoot = realpathSync(root);
+  // A base without the package at all (a first adoption that adds one) counts
+  // every module as changed — but none of its exports have a base version.
+  const realBase = existsSync(base) ? realpathSync(base) : null;
+  const changed = new Set();
+  for (const abs of sourceFiles(root)) {
+    const rel = relative(realRoot, abs);
+    if (TEST_FILE.test(rel)) continue;
+    const other = realBase && join(realBase, rel);
+    if (!other || !existsSync(other) || readFileSync(other, "utf8") !== readFileSync(abs, "utf8")) changed.add(rel);
+  }
+  const packageChanged = PACKAGE_FILES.some(name => {
+    // The first ancestor that has the file on either side decides.
+    for (let headDir = realRoot, baseDir = realBase; ; headDir = dirname(headDir), baseDir = baseDir && dirname(baseDir)) {
+      const headFile = join(headDir, name), baseFile = baseDir && join(baseDir, name);
+      const headHas = existsSync(headFile), baseHas = !!(baseFile && existsSync(baseFile));
+      if (headHas || baseHas) return headHas !== baseHas || readFileSync(baseFile, "utf8") !== readFileSync(headFile, "utf8");
+      if (headDir === dirname(headDir) || (baseDir && baseDir === dirname(baseDir))) return false;
+    }
+  });
+  if (packageChanged) {
+    const bare = s => (ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) && s.moduleSpecifier
+      && ts.isStringLiteral(s.moduleSpecifier) && !s.moduleSpecifier.text.startsWith(".");
+    for (const abs of sourceFiles(root)) {
+      const rel = relative(realRoot, abs);
+      if (TEST_FILE.test(rel) || changed.has(rel)) continue;
+      const source = ts.createSourceFile(rel, readFileSync(abs, "utf8"), ts.ScriptTarget.ES2022, true);
+      if (source.statements.some(bare)) changed.add(rel);
+    }
+  }
+  return { changed, packageChanged };
+}
+
+// The changed modules plus every module that reaches one through the pull
+// request's own import graph: an unchanged file's exports can behave
+// differently only because a module it imports changed.
+function affectedModules(root, changed, files, resolve) {
+  const realRoot = realpathSync(root);
+  const affected = new Set(changed);
+  const queue = [...changed];
+  const importers = new Map();
+  const known = new Set(files);
+  for (const file of files) {
+    const source = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"), ts.ScriptTarget.ES2022, true,
+      file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    for (const s of source.statements) {
+      const spec = s.moduleSpecifier?.text;
+      if (!spec) continue;
+      const abs = resolve(spec, join(root, file));
+      if (!abs) continue;
+      const rel = relative(realRoot, abs);
+      if (!known.has(rel)) continue;
+      (importers.get(rel) ?? importers.set(rel, []).get(rel)).push(file);
+    }
+  }
+  while (queue.length) {
+    const file = queue.pop();
+    for (const importer of importers.get(file) ?? []) {
+      if (affected.has(importer)) continue;
+      affected.add(importer);
+      queue.push(importer);
+    }
+  }
+  return affected;
+}
+
+// The exported functions a module declares locally: `{ public name, local name, node }`.
+// `export {x as y}` reports under `y` but is emitted and looked up as `x`; re-exports
+// of another module's functions are not listed (that module lists them itself).
+function exportedFunctions(source) {
+  const locals = new Map(), found = new Map();
+  const isFn = init => init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init));
+  for (const s of source.statements) {
+    const exported = (ts.getModifiers?.(s) ?? []).some(m => m.kind === ts.SyntaxKind.ExportKeyword);
+    if (ts.isFunctionDeclaration(s) && s.name && s.body) {
+      locals.set(s.name.text, s);
+      if (exported) found.set(s.name.text, s.name.text);
+    } else if (ts.isVariableStatement(s)) {
+      for (const d of s.declarationList.declarations)
+        if (ts.isIdentifier(d.name) && isFn(d.initializer)) {
+          locals.set(d.name.text, d.initializer);
+          if (exported) found.set(d.name.text, d.name.text);
+        }
+    } else if (ts.isExportDeclaration(s) && !s.moduleSpecifier && s.exportClause
+               && ts.isNamedExports(s.exportClause)) {
+      for (const el of s.exportClause.elements) {
+        const local = (el.propertyName ?? el.name).text;
+        if (locals.has(local)) found.set(el.name.text, local);
+      }
+    }
+  }
+  return [...found].map(([name, local]) => ({ name, local, node: locals.get(local) }));
+}
+
+// The local name a base file exports a public `name` under, and the file that
+// declares it — `{local, file}`. `x` for `export {x as name}`, `name` for
+// `export function name`; a named re-export (`export {a as name} from "./m"`)
+// is followed to the declaring module. Compared sides use each side's own
+// local name: an `export {x as y}` repointed at a different helper compares
+// the two public behaviours, not the same helper twice.
+function baseExportLocal(source, name, baseDir, file, depth = 0) {
+  const decls = new Map(), aliases = new Map(), reexports = new Map();
+  for (const s of source.statements) {
+    const exported = (ts.getModifiers?.(s) ?? []).some(m => m.kind === ts.SyntaxKind.ExportKeyword);
+    if (ts.isFunctionDeclaration(s) && s.name) decls.set(s.name.text, exported);
+    else if (ts.isVariableStatement(s)) {
+      for (const d of s.declarationList.declarations)
+        if (ts.isIdentifier(d.name)) decls.set(d.name.text, exported);
+    } else if (ts.isExportDeclaration(s) && s.exportClause && ts.isNamedExports(s.exportClause)) {
+      // Type-only exports (export type {T}, export {type T}) name no callable
+      // value — treating one as the export's base would compare against an
+      // unrelated runtime sibling of the same name.
+      for (const el of s.exportClause.elements) {
+        if (s.isTypeOnly || el.isTypeOnly) continue;
+        if (s.moduleSpecifier) reexports.set(el.name.text,
+          [(el.propertyName ?? el.name).text, s.moduleSpecifier.text]);
+        else aliases.set(el.name.text, (el.propertyName ?? el.name).text);
+      }
+    }
+  }
+  if (aliases.has(name)) return { local: aliases.get(name), file };
+  if (decls.get(name)) return { local: name, file };
+  if (depth < 3 && reexports.has(name)) {
+    const [inner, spec] = reexports.get(name);
+    const dir = dirname(join(baseDir, file));
+    for (const candidate of [spec + ".ts", spec + ".tsx", spec + "/index.ts", spec + "/index.tsx"]) {
+      const declFile = relative(join(baseDir), resolve(dir, candidate));
+      const path = join(baseDir, declFile);
+      if (!existsSync(path)) continue;
+      try {
+        const inner_ = ts.createSourceFile(declFile, readFileSync(path, "utf8"), ts.ScriptTarget.ES2022, true);
+        const hit = baseExportLocal(inner_, inner, baseDir, declFile, depth + 1);
+        if (hit) return hit;
+      } catch { /* an unreadable base module is treated like an absent export */ }
+      break;
+    }
+  }
+  return null;
+}
+
+// A strict version of `paramKinds`: every parameter maps to a generator input
+// kind, or `problem` says which parameter can't be generated and why. Unlike the
+// caller signature (which guesses generic numbers), the broad check reports the
+// function as not compared rather than feed it inputs outside its declared type.
+function exportParams(fn) {
+  const describe = t => {
+    if (!t) return { unsupported: "has no type annotation" };
+    if (t.kind === ts.SyntaxKind.NumberKeyword) return { kind: "number" };
+    if (t.kind === ts.SyntaxKind.BooleanKeyword) return { kind: "boolean" };
+    if (t.kind === ts.SyntaxKind.BigintKeyword) return { kind: "bigint" };
+    if (t.kind === ts.SyntaxKind.StringKeyword) return { kind: "string" };
+    if (ts.isArrayTypeNode(t)) {
+      const item = describe(t.elementType);
+      return item.unsupported ? item : { kind: "array", item };
+    }
+    if (ts.isTypeOperatorNode(t) && ts.isArrayTypeNode(t.type)) {
+      const item = describe(t.type.elementType);
+      return item.unsupported ? item : { kind: "array", item };
+    }
+    if (ts.isTypeReferenceNode(t) && ["Array", "ReadonlyArray"].includes(t.typeName.getText())
+        && t.typeArguments?.length === 1) {
+      const item = describe(t.typeArguments[0]);
+      return item.unsupported ? item : { kind: "array", item };
+    }
+    if (ts.isUnionTypeNode(t)) {
+      const nothing = x => (ts.isLiteralTypeNode(x) && x.literal.kind === ts.SyntaxKind.NullKeyword)
+        || x.kind === ts.SyntaxKind.UndefinedKeyword
+        || (ts.isTypeReferenceNode(x) && x.typeName.getText() === "undefined");
+      const rest = t.types.filter(x => !nothing(x)), nullish = t.types.filter(nothing);
+      if (rest.length === 1 && nullish.length) {
+        const inner = describe(rest[0]);
+        return inner.unsupported ? inner
+          : { kind: "optional", nothing: nullish.some(ts.isLiteralTypeNode) ? "null" : "undefined", inner };
+      }
+    }
+    return { unsupported: `has the type \`${t.getText()}\`, which has no input generator` };
+  };
+  const params = [], problems = [];
+  fn.parameters.forEach((p, index) => {
+    const label = p.name?.getText() ?? `parameter ${index + 1}`;
+    if (p.dotDotDotToken) { problems.push(`parameter \`${label}\` is a rest parameter`); return; }
+    const described = describe(p.type);
+    if (described.unsupported) { problems.push(`parameter \`${label}\` ${described.unsupported}`); return; }
+    params.push(p.initializer && described.kind !== "optional"
+      ? { kind: "optional", nothing: "undefined", inner: described } : described);
+  });
+  return { params: problems.length ? null : params, problems };
+}
+
+// Whether a value can be compared base-against-PR: JSON-comparable scalars,
+// arrays and plain objects (Map/Set through their entries); a function, a class
+// instance, a symbol or a cyclic structure has no comparison text. A value
+// whose getters throw can't be compared either — and must not abort the run.
+function comparableValue(v, seen = new Set()) {
+  try {
+    if (v === null || v === undefined) return true;
+    if (["string", "number", "boolean", "bigint"].includes(typeof v)) return true;
+    if (typeof v !== "object" || seen.has(v)) return false;
+    seen.add(v);
+    if (Array.isArray(v)) return v.every(x => comparableValue(x, seen));
+    if (v instanceof Map) return [...v].every(([k, x]) => comparableValue(k, seen) && comparableValue(x, seen));
+    if (v instanceof Set) return [...v].every(x => comparableValue(x, seen));
+    if (Object.getPrototypeOf(v) !== Object.prototype) return false;
+    return Object.values(v).every(x => comparableValue(x, seen));
+  } catch { return false; }
+}
+
+// Sentinel for a Promise/Effect race that timed out — a legit `null` resolution
+// must not read as a hang.
+const neverSettled = Symbol("neverSettled");
+// An Effect run's settled outcome for the equivalence comparison: the `Exit` the
+// program ended in, printed the way `expectedExit` reads it.
+const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
+  calls: trace.map(c => [c.id, c.args]),
+  result: outcome.error !== undefined ? `rejected ${outcome.error?.name ?? "Error"}: ${outcome.error?.message ?? outcome.error}`
+    : outcome.exit?._tag === "Success" ? `fulfilled ${text_(outcome.exit.value)}`
+    : (() => {
+        // A base on another `effect` version may lack these Cause helpers: print a
+        // generic exit rather than throwing and losing the whole comparison.
+        const found = effectNs.Cause?.findErrorOption?.(outcome.exit?.cause);
+        if (found?._tag === "Some") return `failed ${found.value?._tag} ${text_(found.value)}`;
+        const defect = effectNs.Cause?.findDefect?.(outcome.exit?.cause);
+        if (defect?.success !== undefined) return `defect ${text_(defect.success)}`;
+        return effectNs.Cause?.hasDies?.(outcome.exit?.cause) ? "defect" : `exit ${outcome.exit?._tag}`;
+      })(),
+});
+// The refactor-equivalence check: for every PR target that the protected base already had,
+// run the base version and the PR version on the same generated inputs. Each differing input
+// is reported; a target the base cannot supply or run counts as uncompared (fail closed).
+// With `broad`, every exported function of a module the pull request changed — directly
+// or through a transitive import — that already existed on the base is compared the same
+// way, including exports the translator refuses (input generation reads the TypeScript
+// parameter types, never the Lean translation). A difference on those is reported as
+// tested-on-generated-inputs, not proved; `budget` (seconds) bounds the whole run and
+// `maxExports` the number of non-target exports compared.
+export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false }) {
+  const named = effects.filter(e => e.call.includes("::"));
+  const names = named.map(e => e.call.split("::").at(-1));
+  const ambiguous = new Set(names.filter((n, i) => names.indexOf(n) !== i));
+  const usable = named.filter(e => !ambiguous.has(e.call.split("::").at(-1)));
+  // Base side: which PR targets existed there — on the base source, not the base
+  // manifest, so a first adoption compares too — and which file declares each.
+  const results = {}, wanted = {}, headNeeds = {}, compare = {};
+  const policyRepo = baseRepository ?? base;
+  if (!existsSync(policyRepo)) {
+    // The base has neither the package nor the repository around it: every
+    // target is new code and there is nothing to compare against.
+    for (const target of Object.keys(signatures)) results[target] = { state: "new" };
+    return { equivalence: results, broad: { exports: 0, compared: 0, skipped: 0 } };
+  }
+  const headResolve = resolveIn(sideOptions(policyRepo, base, repository ?? root, root));
+  const baseResolve = resolveIn(sideOptions(policyRepo, base, baseRepository ?? base, base));
+  for (const [target, signature] of Object.entries(signatures)) {
+    (headNeeds[signature.file] ??= []).push(signature.name);
+    const path = join(base, signature.file);
+    const declared = existsSync(path)
+      && ts.createSourceFile(signature.file, readFileSync(path, "utf8"), ts.ScriptTarget.ES2022, true)
+        .statements.some(s => boundNames(s).has(signature.name));
+    if (!declared) { results[target] = { state: "new" }; continue; }
+    (wanted[signature.file] ??= []).push(signature.name);
+    results[target] = { state: "same" };
+    compare[target] = signature;
+  }
+  // A target the base never declared is new code — but an extraction may have moved an
+  // existing function's logic into it. Each base-declared function that now calls it and
+  // whose body changed is compared base-against-PR; one that cannot be isolated (a class
+  // member, say) is reported instead of silently skipped.
+  // Two functions can print to the same `file::name` key — a caller outside the package
+  // carries its repository-relative path, which can match a key inside it. Reporting one
+  // under the other's name would hide whichever came second, so a real collision is
+  // reported instead.
+  const reported = new Map(Object.keys(results).map(k => [k, null]));
+  const pending = [];  // non-isolatable callers reported only when the emit can't prove the move identical
+  for (const [target, signature] of Object.entries(signatures)) {
+    if (results[target].state !== "new") continue;
+    for (const caller of callersOf(root, repository ?? root, signature.file, signature.name, headResolve)) {
+      const key = `${caller.file}::${caller.name}`;
+      if (key in results) {
+        if (reported.get(key) === caller.abs) continue;      // one caller, several targets
+        // A clean-looking entry under a different file's name gets marked: its caller
+        // could not be compared, and printing it under the same key would hide that.
+        // An entry already flagged (differ, uncomparable, a target) stays — it is
+        // already in front of the reader.
+        if (reported.get(key) !== null && results[key].state === "same") {
+          results[key] = { state: "uncomparable", for: target,
+            reason: `${key} calls the new ${target}, but another function is already reported under that name` };
+          reported.set(key, caller.abs);
+        }
+        continue;
+      }
+      reported.set(key, caller.abs);
+      const before = baseDecl(caller.inside ? base : (baseRepository ?? base), caller.file, caller.name);
+      if (!before) continue;                                // the caller itself is new
+      if (caller.kind !== "function" || !caller.inside) {
+        // A changed callee shows through an unchanged caller, but this one cannot
+        // be isolated — report it unless the emitted modules prove the move kept
+        // behaviour; an unchanged body only escapes while that proof can run.
+        if (before.text === caller.text) { pending.push({ key, target, caller }); continue; }
+        results[key] = { state: "uncomparable", for: target,
+          reason: `${key} calls the new ${target}, but ` + (caller.kind !== "function"
+            ? "is a class member — only top-level functions can be isolated"
+            : "is outside the package — only callers inside it can be isolated") };
+        continue;
+      }
+      // Every isolatable caller is compared, changed or not: a callee that changed
+      // in the move shows through an unchanged caller, and that run is what proves
+      // the extraction kept behaviour.
+      results[key] = { state: "same", for: target };
+      compare[key] = { file: caller.file, name: caller.name,
+        params: paramKinds(caller.node), async: isAsyncFn(caller.node), exported: true };
+      (wanted[caller.file] ??= []).push(caller.name);
+      (headNeeds[caller.file] ??= []).push(caller.name);
+    }
+  }
+  // The broad layer: every exported function of a module the pull request
+  // changed — itself, or through a transitive import — that already existed on
+  // the base. This is the report that catches an agent silently changing
+  // behaviour while refactoring, before any proof is written: inputs are
+  // generated from the TypeScript parameter types, so an export the translator
+  // refuses is covered too. Broad entries never collide with the targets above:
+  // a key already reported stays the target's or caller's.
+  const coverage = { exports: 0, compared: 0, skipped: 0 };
+  // Broad exports emit into their own modules (js-broad/js-broad-base): pulling
+  // their needs into a target's module could make it unloadable in Node and
+  // block a required comparison on an advisory export's dependencies.
+  const broadBase = {}, broadHead = {};
+  let packageChanged = false;
+  if (broad) {
+    let changed;
+    ({ changed, packageChanged } = changedModules(base, root));
+    if (changed.size) {
+      const realRoot = realpathSync(root);
+      const moduleFiles = sourceFiles(root).map(f => relative(realRoot, f))
+        .filter(f => !TEST_FILE.test(f));
+      const affected = affectedModules(root, changed, moduleFiles, headResolve);
+      let capped = 0;
+      for (const file of [...affected].sort()) {
+        const headText = readFileSync(join(root, file), "utf8");
+        let source;
+        try {
+          source = ts.createSourceFile(file, headText,
+            ts.ScriptTarget.ES2022, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+        } catch { continue; }
+        const exported = exportedFunctions(source);
+        const baseText = existsSync(join(base, file)) ? readFileSync(join(base, file), "utf8") : null;
+        // An assignment whose target is exports.foo / exports["foo"] /
+        // module.exports[.x] = — AST-based so a manifest.exports["."] property
+        // on another object isn't mistaken for CommonJS.
+        const cjs = text => {
+          let found = false;
+          const visit = n => {
+            if (found) return;
+            if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken
+                && /^(exports\.|exports\[|module\.exports\b)/.test(n.left.getText())) found = true;
+            ts.forEachChild(n, visit);
+          };
+          try { visit(ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true)); } catch { /* not CJS */ }
+          return found;
+        };
+        // A CommonJS export is no ESM export — list it as not compared so a
+        // changed .cjs helper can't slip under behavior: block. A new module
+        // has no baseline to compare against, like a new ESM export.
+        if (!exported.length && cjs(headText) && baseText !== null && cjs(baseText)) {
+          coverage.exports += 1; coverage.skipped += 1;
+          const key = `${file}::module.exports`;
+          reported.set(key, join(realRoot, file));
+          results[key] = { state: "skipped", broad: true, code: "behavior-uncomparable",
+            reason: "a CommonJS export is outside the broad comparison for now" };
+        }
+        let baseSource;
+        const basePath = join(base, file);
+        try {
+          baseSource = existsSync(basePath) && ts.createSourceFile(file, readFileSync(basePath, "utf8"),
+            ts.ScriptTarget.ES2022, true);
+        } catch { baseSource = null; }
+        for (const { name, local, node } of exported) {
+          const key = `${file}::${name}`;
+          if (reported.has(key)) continue;
+          const resolved = baseSource && baseExportLocal(baseSource, name, base, file);
+          if (!resolved) continue; // a new export has nothing to compare with
+          coverage.exports += 1;
+          reported.set(key, join(realRoot, file));
+          if (coverage.exports - coverage.skipped > maxExports) {
+            coverage.skipped += 1; capped += 1;
+            results[key] = { state: "skipped", broad: true, code: "behavior-cap",
+              reason: `over the export cap of ${maxExports} functions` };
+            continue;
+          }
+          if (isAsyncFn(node)) {
+            coverage.skipped += 1;
+            results[key] = { state: "skipped", broad: true, code: "behavior-uncomparable",
+              reason: "an `async` function is outside the broad comparison for now" };
+            continue;
+          }
+          const { params, problems } = exportParams(node);
+          if (problems.length) {
+            coverage.skipped += 1;
+            results[key] = { state: "skipped", broad: true, code: "behavior-generator",
+              reason: `inputs can't be generated: ${problems[0]}` };
+            continue;
+          }
+          results[key] = { state: "same", broad: true };
+          // Each side looks up its own local name: `export {x as y}` emits `x`
+          // as `__proofci_x`; a repointed alias — or a base that reached the
+          // name through a re-export — compares the two public behaviours, not
+          // the pull request's helper twice.
+          compare[key] = { file, name: local, baseName: resolved.local,
+            baseFile: resolved.file, local,
+            params, async: false, exported: true, broad: true };
+          (broadBase[resolved.file] ??= []).push(resolved.local);
+          (broadHead[file] ??= []).push(local);
+        }
+      }
+      // The list the caller reports if this process dies mid-run.
+      mkdirSync(out, { recursive: true });
+      writeFileSync(join(out, "broad.json"), JSON.stringify({ keys: Object.keys(results).filter(k => results[k].broad) }));
+    }
+  }
+  const deadline = Date.now() + budget * 1000;
+  const done = () => {
+    // A broad export that compared clean has nothing to report.
+    for (const [k, v] of Object.entries(results)) if (v.broad && v.state === "same") delete results[k];
+    return { equivalence: results, broad: coverage };
+  };
+  const unisolated = () => {
+    for (const { key, target, caller } of pending)
+      results[key] = { state: "uncomparable", for: target,
+        reason: `${key} calls the new ${target}, but ` + (caller.kind !== "function"
+          ? "is a class member — only top-level functions can be isolated"
+          : "is outside the package — only callers inside it can be isolated") };
+  };
+  if (!Object.keys(wanted).length && !Object.keys(broadHead).length) { unisolated(); return done(); }
+  // The translator's import map stands where it resolved; specifiers it could not are
+  // filled under the same rules, and the files they lead to join the emitted set.
+  const headImports = {};
+  for (const [file, map] of Object.entries(imports)) headImports[file] = { ...map };
+  const headDir = join(out, "js"), baseDir = join(out, "js-base");
+  let headReasons = {}, baseReasons = {}, headWalk = { files: [] }, walk = { files: [] };
+  if (Object.keys(wanted).length) {
+    walk = walkModules(base, Object.keys(wanted), baseResolve);
+    headWalk = walkModules(root, Object.keys(headNeeds), headResolve, headImports);
+    headReasons = compile(root, [...new Set([...files, ...headWalk.files])], headImports, headDir, usable, headNeeds);
+    baseReasons = compile(base, walk.files, walk.imports, baseDir, usable, wanted);
+  }
+  // Broad exports emit separately, so a dependency only a broad export needs can
+  // never stop a required target's module from loading. `imports` entries are
+  // walk caches: the broad walk skips files the required walk already resolved,
+  // so those join the emit set with the union of both walks' needed names —
+  // otherwise a broad module could compare a stand-in stub against real base
+  // code and report a false difference.
+  const broadHeadDir = join(out, "js-broad"), broadBaseDir = join(out, "js-broad-base");
+  let broadHeadReasons = {}, broadBaseReasons = {};
+  if (Object.keys(broadHead).length) {
+    const mergeNeeds = (a, b) => {
+      const merged = {};
+      for (const m of [a, b]) for (const [f, ns] of Object.entries(m)) merged[f] = [...new Set([...(merged[f] ?? []), ...ns])];
+      return merged;
+    };
+    const broadHeadWalk = walkModules(root, Object.keys(broadHead), headResolve, headImports);
+    broadHeadReasons = compile(root, [...new Set([...files, ...headWalk.files, ...broadHeadWalk.files])], headImports, broadHeadDir, usable, mergeNeeds(headNeeds, broadHead));
+    const broadWalk = walkModules(base, Object.keys(broadBase), baseResolve);
+    broadBaseReasons = compile(base, [...new Set([...walk.files, ...broadWalk.files])], broadWalk.imports, broadBaseDir, usable, mergeNeeds(wanted, broadBase));
+  }
+  // Identical emitted modules prove the refactor kept behaviour; nothing else to run.
+  const headEmitted = emitted(headDir), baseEmitted = emitted(baseDir);
+  const broadHeadEmitted = emitted(broadHeadDir), broadBaseEmitted = emitted(broadBaseDir);
+  const sameEmit = (a, b) => Object.keys(a).length === Object.keys(b).length
+    && Object.entries(a).every(([f, t]) => b[f] === t);
+  if (Object.keys(headEmitted).length > 0 && sameEmit(headEmitted, baseEmitted)
+    && sameEmit(broadHeadEmitted, broadBaseEmitted)) {
+    // Identical emitted modules prove the refactor kept behaviour: every broad
+    // export still standing counted as compared.
+    coverage.compared += Object.values(results).filter(v => v.broad && v.state === "same").length;
+    return done();
+  }
+  unisolated();
+  let seed = 1, lastBase, lastHead;
+  let sharedEffectNs, baseEffectNs;
+  for (const [target, signature] of Object.entries(compare)) {
+    const entry = results[target];
+    if (!entry || entry.state === "new") continue;
+    if (Date.now() > deadline) {
+      // The budget ran out: a target stays fail-closed, a broad export is only
+      // reported as not compared.
+      if (entry.broad) coverage.skipped += 1;
+      results[target] = entry.broad
+        ? { state: "skipped", broad: true, code: "behavior-budget", reason: "ran out of the comparison time budget" }
+        : { state: "uncomparable", for: entry.for, reason: `${target} ran out of the comparison time budget` };
+      continue;
+    }
+    // A comparison the run can't perform still fails closed for a target; a
+    // broad export is listed as not compared instead.
+    const uncompared = reason => {
+      if (entry.broad) coverage.skipped += 1;
+      return entry.broad
+        ? { state: "skipped", broad: true, code: "behavior-uncomparable", reason }
+        : { state: "uncomparable", reason };
+    };
+    const baseFile = signature.baseFile ?? signature.file;
+    const headReason = (entry.broad ? broadHeadReasons : headReasons)[signature.file];
+    const baseReason = (entry.broad ? broadBaseReasons : baseReasons)[baseFile];
+    if (headReason) { results[target] = uncompared(`${target}: ${headReason}`); continue; }
+    if (baseReason) { results[target] = uncompared(`${target} on the base: ${baseReason}`); continue; }
+    // The pull request changed dependencies, or a side could not install them:
+    // an export whose module got a stand-in for a package import compares
+    // stub-against-real or stub-against-stub — neither proves behaviour kept or
+    // changed, so the run says it could not compare.
+    if (entry.broad && (packageChanged || basePackagesMissing)
+      && ((broadHeadEmitted[module_(signature.file)] ?? "").includes("__stand_in_")
+        || (broadBaseEmitted[module_(baseFile)] ?? "").includes("__stand_in_"))) {
+      coverage.skipped += 1;
+      results[target] = { state: "skipped", broad: true, code: "behavior-uncomparable",
+        reason: "the pull request changed dependencies, and the installed version isn't available to compare" };
+      continue;
+    }
+    const [headLoaded, baseLoaded] = await Promise.all([
+      loadModule(out, join(entry.broad ? broadHeadDir : headDir, module_(signature.file)))
+        .catch(error => `the pull request's module could not be run: ${error?.message ?? error}`),
+      loadModule(out, join(entry.broad ? broadBaseDir : baseDir, module_(baseFile)))
+        .catch(error => `the base module could not be run: ${error?.message ?? error}`),
+    ]);
+    if (typeof headLoaded === "string") { results[target] = uncompared(`${target}: ${headLoaded}`); continue; }
+    if (typeof baseLoaded === "string") { results[target] = uncompared(`${target}: ${baseLoaded}`); continue; }
+    // A name the file lacked a public export for went out under `__proofci_<name>`;
+    // prefer it so an export alias can't point the lookup at a different local.
+    // Each side uses its own local name (`baseName` for the base's): a repointed
+    // `export {x as y}` compares the two public behaviours.
+    const headFn = headLoaded[`__proofci_${signature.name}`] ?? headLoaded[signature.name];
+    const baseFn = baseLoaded[`__proofci_${signature.baseName ?? signature.name}`]
+      ?? baseLoaded[signature.baseName ?? signature.name];
+    if (typeof headFn !== "function" || typeof baseFn !== "function") {
+      results[target] = uncompared(`${target} no longer exposes a callable function`);
+      continue;
+    }
+    if (signature.async && ambiguous.size) { results[target] = { state: "uncomparable", reason: `${target}: two effects have the same function name` }; continue; }
+    // A base whose own packages failed to install cannot be trusted under the head's:
+    // an upgrade the pull request also made would compare the same version twice.
+    // Package-free targets still compare under the head's mounts.
+    if (basePackagesMissing) {
+      const specMaps = walkModules(base, [signature.file], baseResolve).imports;
+      const packaged = Object.values(specMaps).some(map => map && Object.keys(map)
+        .some(spec => !spec.startsWith(".") && !spec.startsWith("/") && !spec.startsWith("node:")));
+      if (packaged) {
+        results[target] = { state: "uncomparable", reason: `${target}: the base's dependencies could not be installed` };
+        continue;
+      }
+    }
+    // An `Effect`-returning function is compared on its `Exit`, like the Lean comparison —
+    // the unrun `Effect` object two versions return would compare equal whatever it does.
+    // Callers of a new target carry no result kind, so `sharedEffectNs` is resolved for
+    // every async run and `isEffect` decides per returned value.
+    sharedEffectNs ??= await effectModule(root).catch(() => null);
+    // The base's `effect` may be a different version: its `isEffect` recognises the
+    // objects the base builds — the head's module would take them for unrun values.
+    baseEffectNs ??= await effectModule(base).catch(() => null);
+    const effectNs = sharedEffectNs;
+    if (signature.result?.kind === "effect" && (!effectNs || !baseEffectNs)) {
+      results[target] = { state: "uncomparable", reason: `${target}: the \`effect\` package could not be loaded` };
+      continue;
+    }
+    const value = generator(seed++, literals[target] ?? {});
+    const differences = [];
+    let count = 0;
+    let uncomparableSeen = false;
+    let timeoutStreak = 0;
+    // Boundary inputs first: a change that only differs at an edge (a `0` where the
+    // old guard was falsy) must not depend on the generator drawing it.
+    const inputs_ = [...edgeInputs(signature.params, value)];
+    for (let index = 0; index < cases + inputs_.length; index += 1) {
+      // A broad function gets the time that is left; a target always runs.
+      if (entry.broad && Date.now() > deadline) {
+        // A difference already found keeps its evidence; only a clean run so
+        // far is reported as skipped.
+        if (!count) {
+          coverage.skipped += 1;
+          results[target] = { state: "skipped", broad: true, code: "behavior-budget",
+            reason: "ran out of the comparison time budget" };
+        }
+        break;
+      }
+      const inputs = index < inputs_.length ? inputs_[index] : signature.params.map(value);
+      let headText, baseText;
+      let uncomparablePair = false;
+      if (signature.async) {
+        const caseSeed = seed * 1000 + index;
+        // The effect world is a process-global stand-in; the two runs must not overlap.
+        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true, baseEffectNs);
+        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true, effectNs);
+        baseText = b.outcome.exit !== undefined ? exitOutcome(b, baseEffectNs) : asyncOutcome(b);
+        headText = h.outcome.exit !== undefined ? exitOutcome(h, effectNs) : asyncOutcome(h);
+      } else {
+        // A caller can return a promise without `async` on its signature: settle it,
+        // or the two handles compare equal whatever they resolve to.
+        lastBase = lastHead = undefined;
+        let effectTimedOut = false;
+        const outcome = async (fn, set, ns) => {
+          try {
+            const v = fn(...structuredClone(inputs));
+            // An Effect is compared on its Exit, like an effect target — the unrun
+            // object two versions return compares equal whatever the program does.
+            if (ns?.Effect?.isEffect?.(v)) {
+              // An Effect that never settles must not hang the run: the raw
+              // object goes to the comparability check, which lists the export
+              // as not compared.
+              const exit = await Promise.race([
+                ns.Effect.runPromiseExit(v),
+                new Promise(done => setTimeout(() => done(null), 5000)),
+              ]);
+              if (exit === null) { effectTimedOut = true; set(v); return "uncomparable"; }
+              // A Success value is what a caller's consumers receive — compare
+              // it structurally like any other return so an uncomparable payload
+              // (a callback, a class instance) can't print `undefined` twice and
+              // pass as equal.
+              if (exit._tag === "Success") set(exit.value);
+              return exitOutcome({ outcome: { exit }, trace: [] }, ns);
+            }
+            // A promise reports `resolved` — wrapping a value changes what the caller's
+            // consumers receive even when it settles to the same result. One that never
+            // settles must not hang the run: the promise itself goes to the
+            // comparability check, which can't compare it.
+            if (v?.then) {
+              const settled = await Promise.race([
+                v,
+                new Promise(done => setTimeout(() => done(neverSettled), 5000)),
+              ]);
+              if (settled === neverSettled) { effectTimedOut = true; set(v); return "uncomparable"; }
+              set(settled);
+              return `resolved ${text_(settled)}`;
+            }
+            set(v);
+            return `returned ${text_(v)}`;
+          }
+          catch (error) { return `threw ${error?.name ?? "Error"}: ${error?.message ?? error}`; }
+        };
+        baseText = await outcome(baseFn, v => { lastBase = v; }, baseEffectNs);
+        headText = await outcome(headFn, v => { lastHead = v; }, effectNs);
+        // An Effect that never settled can't be compared: identical "uncomparable"
+        // texts must not pass a required target as equal.
+        if (effectTimedOut) {
+          // A broad export drops the timed-out input and keeps testing — a
+          // later input can still prove a change. Inputs that keep timing out
+          // (a zero-argument export always pending) end the export's run early
+          // so they can't starve the exports still waiting: the export is
+          // listed as not compared. A required target that never settles is
+          // fail-closed: its run cannot be trusted.
+          if (entry.broad) {
+            timeoutStreak += 1;
+            uncomparableSeen = true;
+            // An export with no parameters gets the same input every time, so a
+            // third timeout proves the rest and ends the run early — an
+            // always-pending zero-arg export can't starve the ones still
+            // waiting. Parametrized exports keep testing: a different input can
+            // still settle and prove a change, and the deadline bounds the rest.
+            if (timeoutStreak >= 3 && !signature.params.length) break;
+            continue;
+          }
+          if (!count) results[target] = uncompared(`${target}: the returned Effect did not settle`);
+          break;
+        } else if (entry.broad) timeoutStreak = 0;
+      }
+      // A broad export whose return can't be compared (a function, a class
+      // instance) can't be told apart — whether the texts match or not — when
+      // the outcomes are the same kind (both `returned`, both `fulfilled`).
+      // That input is dropped from the comparison; a different kind (a success
+      // next to a failure) or a later comparable pair still proves a change.
+      if (entry.broad && !signature.async
+        && (!comparableValue(lastHead) || !comparableValue(lastBase))
+        && baseText.split(" ")[0] === headText.split(" ")[0]) {
+        uncomparablePair = true;
+      }
+      if (uncomparablePair) { uncomparableSeen = true; continue; }
+      if (baseText === headText) continue;
+      count += 1;
+      if (differences.length < 5) differences.push(`${target}(${inputs.map(text_).join(", ")}) — base ${baseText}, pull request ${headText}`);
+    }
+    // Every input pair was a same-kind outcome with a return the run can't
+    // compare: the export is listed as not compared rather than trusted on
+    // text alone.
+    if (results[target] === entry && !count && uncomparableSeen) {
+      coverage.skipped += 1;
+      results[target] = { state: "skipped", broad: true, code: "behavior-uncomparable",
+        reason: "the return value can't be compared (a function or a class instance)" };
+    }
+    if (results[target] === entry) {
+      if (count) {
+        if (entry.broad) coverage.compared += 1;
+        results[target] = { state: "differ", count, differences, for: entry.for,
+          broad: entry.broad || undefined, tested: cases + inputs_.length };
+      } else if (entry.broad) coverage.compared += 1;
+    }
+  }
+  return done();
+}
+
 if (process.argv[1]?.endsWith("differential.mjs")) {
   const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
-  console.log(JSON.stringify(await differential(config)));
+  const run = config.base === undefined ? differential : equivalence;
+  console.log(JSON.stringify(await run(config)));
 }

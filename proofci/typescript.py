@@ -9,8 +9,11 @@ import json
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 from urllib.parse import urlparse
+
+import yaml
 
 from . import sandbox
 from .extract import Extraction, FetchError, Unsupported, lean_module_name
@@ -22,15 +25,19 @@ MAX_CASES = 4000
 
 def support_dir():
     """Where the translator's companions (the comparison with Node) sit, whatever `PROOFCI_TRANSLATOR` says."""
-    installed = Path("/opt/proofci/typescript")
-    return installed if installed.exists() else Path(__file__).resolve().parent.parent / "typescript"
+    for candidate in (Path("/opt/proofci/typescript"),
+                      Path(__file__).resolve().parent.parent / "typescript",
+                      Path(sys.prefix) / "proofci-runtime" / "typescript"):
+        if candidate.exists():
+            return candidate
+    return Path(sys.prefix) / "proofci-runtime" / "typescript"
 
 
 def translator():
     """The translator sits beside its installed compiler. Tests that mount a
     checkout over the code still use the compiler from the image."""
     installed = Path("/opt/proofci/typescript/translate.mjs")
-    default = installed if installed.exists() else Path(__file__).resolve().parent.parent / "typescript" / "translate.mjs"
+    default = installed if installed.exists() else support_dir() / "translate.mjs"
     return Path(os.environ.get("PROOFCI_TRANSLATOR", default))
 
 
@@ -105,19 +112,68 @@ def declares_dependencies(checkout: Path, package_rel: str):
     return any(data.get(key) for key in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"))
 
 
-def stage(checkout: Path, dest: Path):
+def stage(checkout: Path, dest: Path, exclude=None):
     """A private copy of the checkout without Git data, installed packages or
     package manager settings. Package managers and the translator may write
-    here; the checkout stays untouched."""
+    here; the checkout stays untouched. `exclude` is a directory (the vendor
+    output) that must not be copied along: vendored packages sit inside the
+    repo on some setups, and copying them back in would copy the repo into
+    itself."""
+    excluded = Path(exclude).resolve() if exclude else None
+
+    def is_excluded(path):
+        if excluded is None:
+            return False
+        resolved = path.resolve()
+        if excluded in (resolved, *resolved.parents):
+            return True
+        try:
+            # A bind mount makes the same directory appear under another path
+            # (the vendor dir is mounted inside the checkout in Docker).
+            return path.samefile(excluded)
+        except OSError:
+            return False
 
     def skip(directory, names):
-        return {name for name in names if name in SKIPPED or name in CONFIG_FILES or name in CONFIG_DIRS}
+        found = {name for name in names if name in SKIPPED or name in CONFIG_FILES or name in CONFIG_DIRS}
+        if excluded is not None:
+            found |= {name for name in names if is_excluded(Path(directory, name))}
+        return found
 
     shutil.copytree(checkout, dest, symlinks=True, ignore=skip)
     return dest
 
 
-def check_lockfile(path: Path, manager: str):
+def _pnpm_links_outside(lockfile: Path, checkout: Path):
+    """`link:` workspace dependencies that resolve outside the staged checkout.
+
+    pnpm resolves `link:` entries in each importer relative to the importer's
+    directory; a link that stays inside the checkout installs fine from the
+    staged copy (formbricks, t3code and other pnpm workspaces all use them).
+    """
+    try:
+        # pnpm writes `---`-separated documents in one lockfile.
+        docs = [d for d in yaml.safe_load_all(lockfile.read_text(errors="replace")) if isinstance(d, dict)]
+    except yaml.YAMLError:
+        return ["<unparseable lockfile>"]
+    data = {}
+    for doc in docs:
+        if "importers" in doc:
+            data.setdefault("importers", {}).update(doc["importers"] or {})
+    root = checkout.resolve()
+    escaped = []
+    for importer, spec in (data.get("importers") or {}).items():
+        base = (lockfile.parent / importer).resolve()
+        for section in ("dependencies", "devDependencies", "optionalDependencies"):
+            for name, entry in ((spec or {}).get(section) or {}).items():
+                version = entry.get("version") if isinstance(entry, dict) else entry
+                if isinstance(version, str) and version.startswith("link:"):
+                    if not (base / version[len("link:"):]).resolve().is_relative_to(root):
+                        escaped.append(f"{name} ({version})")
+    return escaped
+
+
+def check_lockfile(path: Path, manager: str, checkout: Path | None = None):
     """Reject a lockfile that would make the installer contact anything but the
     public registry (a git repository, another host, a local path). The lock's
     integrity hashes then decide what the packages are."""
@@ -141,10 +197,20 @@ def check_lockfile(path: Path, manager: str):
         urls += re.findall(r"tarball:\s*['\"]?([^\s,}'\"]+)", text)
         if re.search(r"type:\s*git|repo:\s|directory:\s", text):
             problems.append("a git or local dependency")
+        escaped = _pnpm_links_outside(path, checkout or path.parent)
+        if escaped:
+            raise Unsupported("pnpm-lock.yaml has `link:` dependencies that resolve outside the "
+                              f"checkout ({', '.join(escaped[:3])}); the staged install cannot see "
+                              "them — vendor the packages and pass --vendor")
     else:
         if "__metadata:" in text:
+            extra = (" Its `link:`/`workspace:` dependencies resolve inside the repo but the lockfile "
+                     "itself requires the project's own Yarn to install."
+                     if re.search(r"@link:|@workspace:", text) else "")
             raise Unsupported("this is a Yarn Berry lockfile (yarn 2 or later), which can run project code while "
-                              "installing; ProofCI installs with npm, pnpm or Yarn 1 only")
+                              f"installing; ProofCI installs with npm, pnpm or Yarn 1 only.{extra} "
+                              "Vendor the dependencies (`proofci fetch` from a package-lock.json, pnpm-lock.yaml "
+                              "or Yarn 1 lockfile) and pass --vendor")
         urls += re.findall(r'^\s*resolved\s+"?([^"\s]+)', text, re.M)
     for url in urls:
         host = urlparse(url).hostname
@@ -155,7 +221,7 @@ def check_lockfile(path: Path, manager: str):
                           "only registry.npmjs.org and registry.yarnpkg.com are installed")
 
 
-def drop_foreign_packages(cwd: Path):
+def drop_foreign_packages(cwd: Path, root: Path | None = None):
     """Remove from the private copy's npm lockfile the packages that would be
     fetched from anywhere but the public registry (git repositories, other
     hosts, paths), along with the root's dependencies on them. The rest is
@@ -171,7 +237,19 @@ def drop_foreign_packages(cwd: Path):
 
     def foreign(entry):
         url = entry.get("resolved") if isinstance(entry, dict) else None
-        return bool(url) and not entry.get("link") and not _from_registry(url)
+        if not url or entry.get("link"):
+            return False
+        if url.startswith("file:"):
+            # A `file:` tarball that resolves inside the staged checkout installs without
+            # the network; one that escapes it is foreign like any other non-registry source.
+            boundary = (root or cwd).resolve()
+            target = (cwd / url[5:]).resolve()
+            try:
+                target.relative_to(boundary)
+            except ValueError:
+                return True
+            return not target.is_file()
+        return not _from_registry(url)
 
     dropped = sorted(key for key, entry in packages.items() if key and foreign(entry))
     if not dropped:
@@ -250,14 +328,14 @@ def install(checkout: Path, package_rel: str, vendor_dir: Path, work: Path):
         return None
     directory, name, manager = lock
     try:
-        check_lockfile(directory / name, manager)
+        check_lockfile(directory / name, manager, checkout=checkout)
     except Unsupported as problem:
         # `check` still runs and says why packages are missing.
         (vendor_dir / INDEX).write_text(json.dumps({"lockfile": name, "manager": manager, "modules": [], "error": str(problem)}))
         raise
-    staged = stage(checkout, work / "install")
+    staged = stage(checkout, work / "install", exclude=vendor_dir)
     cwd = staged / directory.relative_to(checkout.resolve())
-    skipped = drop_foreign_packages(cwd) if manager == "npm" else []
+    skipped = drop_foreign_packages(cwd, staged) if manager == "npm" else []
     cache = work / "install-cache"
     cache.mkdir()
     env = {"CI": "1", "npm_config_update_notifier": "false", "COREPACK_ENABLE_STRICT": "0",
@@ -289,15 +367,32 @@ def prepare(checkout: Path, work: Path, vendor_dir=None):
     index = Path(vendor_dir) / INDEX if vendor_dir else None
     if index is None or not index.is_file():
         return checkout, []
-    staged = stage(checkout, work / "code")
+    staged = stage(checkout, work / "code", exclude=vendor_dir)
     binds = []
-    for relative in json.loads(index.read_text())["modules"]:
+    # An install that failed records {"error": ...} and no modules — there is
+    # nothing to mount, but the comparison still runs package-free targets.
+    for relative in json.loads(index.read_text()).get("modules", []):
         source = Path(vendor_dir) / MODULES / relative / "node_modules"
         place = staged / relative
         if source.is_dir() and place.is_dir() and not (place / "node_modules").exists():
             (place / "node_modules").mkdir()
             binds.append((source, place / "node_modules"))
     return staged, binds
+
+
+HINT = "\nHow to fix: "
+
+
+def with_note(reason, note):
+    """Adds `note` to a translator reason, before its hint."""
+    head, mark, hint = reason.partition(HINT)
+    return head + "\n" + note + mark + hint
+
+
+def split_hint(reason):
+    """A translator reason and its "How to fix" hint, or None."""
+    head, _, hint = reason.partition(HINT)
+    return head, hint or None
 
 
 def missing_packages_hint(checkout: Path, package_rel: str, vendor_dir=None):
@@ -342,7 +437,7 @@ def extract(checkout: Path, package_rel: str, work: Path, functions, policy_chec
     hint = missing_packages_hint(original, package_rel, vendor_dir)
     unknown = re.compile(r"not supported yet|TypeScript error|Cannot find|no source")
     if outcome.get("fatal"):
-        raise Unsupported(outcome["fatal"] + ("\n" + hint if hint and unknown.search(outcome["fatal"]) else ""))
+        raise Unsupported(with_note(outcome["fatal"], hint) if hint and unknown.search(outcome["fatal"]) else outcome["fatal"])
     lean_file = out / f"{module}.lean"
     extraction = Extraction(module, lean_file, crate_name, result.output, [], outcome["names"], outcome["failures"])
     extraction.signatures = outcome["signatures"]
@@ -357,7 +452,7 @@ def extract(checkout: Path, package_rel: str, work: Path, functions, policy_chec
     extraction.imports = outcome["imports"]
     for function, reason in list(extraction.failures.items()):
         if hint and unknown.search(reason):
-            extraction.failures[function] = reason + "\n" + hint
+            extraction.failures[function] = with_note(reason, hint)
     extraction.checkout = checkout
     extraction.binds = binds
     # What the bridge generator needs to read the code the same way the translator did.
@@ -367,12 +462,503 @@ def extract(checkout: Path, package_rel: str, work: Path, functions, policy_chec
     return extraction
 
 
-def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, cases=None, timeout=300, detail=None):
+def probe(checkout: Path, package_rel: str, work: Path, assumes=(), effects=(), vendor_dir=None):
+    """Which exported functions of the package translate, and why the rest don't.
+
+    The agent-facing scan behind `proofci scan`: same translator and sandbox as
+    `extract`, over every exported function rather than only the manifest's
+    targets. Returns {"module": name, "functions": [{"function", "translated",
+    "reason", "hint"}]}; a refused function's reason is split into its fix-it
+    hint the way `check` reports it."""
+    checkout, binds = prepare(checkout, work, vendor_dir)
+    root = checkout / package_rel
+    out = work / "probe"
+    out.mkdir(parents=True, exist_ok=True)
+    config = out / "config.json"
+    progress = out / "progress.json"
+    config.write_text(json.dumps({
+        "root": str(root), "module": lean_module_name(module_name(root)), "repository": str(checkout),
+        "assumes": [{"call": call, "signature": signature} for call, signature in assumes],
+        "effects": [e.entry() for e in effects], "progress": str(progress)}))
+    program = support_dir() / "probe.mjs"
+    result = sandbox.run(["node", str(program), str(config)], readable=[checkout, program.parent],
+                         binds=binds, writable=[out], cwd=out, timeout=300)
+    outcome = None
+    if result.status == 0 and result.output.strip():
+        try:
+            outcome = json.loads(result.output.splitlines()[-1])
+        except ValueError:
+            outcome = None
+    if outcome is None and progress.is_file():
+        # Node died (crash, OOM, timeout): the probe checkpoints after every
+        # batch, so answer with the partial scan — files it never reached are
+        # marked skipped.
+        try:
+            outcome = json.loads(progress.read_text())
+        except ValueError:
+            outcome = None
+    if outcome is None:
+        raise Unsupported("the scan failed:\n" + result.output[-2000:])
+    if outcome.get("fatal"):
+        # A partial inventory would read as the answer; refuse instead.
+        raise Unsupported("the scan failed: " + outcome["fatal"])
+    for entry in outcome.get("functions", []):
+        if entry.get("reason"):
+            entry["reason"], entry["hint"] = split_hint(entry["reason"])
+    return outcome
+
+
+def _node_failure(result):
+    """Why the Node comparison never ran, with the process's last output: an
+    infrastructure failure (crash, OOM, timeout), never a disagreement."""
+    tail = " ".join(result.output.strip().split())[-400:]
+    if result.timed_out:
+        head = "the Node process that runs the comparison did not finish in time"
+    elif result.status in (134, 137, -6, -9) or "out of memory" in result.output.lower() or "heap" in result.output.lower():
+        head = "the Node process that runs the comparison ran out of memory"
+    else:
+        head = f"the Node process that runs the comparison exited with status {result.status}"
+    return head + (f"; its last output was: {tail}" if tail else " and printed nothing")
+
+
+def uncalled(checkout: Path, package_rel: str, functions):
+    """Target functions nothing else in the repository imports or calls.
+
+    A proof about a copy no shipped file references covers dead code. Returns
+    the subset of `functions` (`file.ts::name`, package-relative) with no
+    importer: static, and conservative — relative specifiers are resolved over
+    the whole checkout, bare specifiers only through each package's published
+    name, re-exports are followed, a reference in the target's own file counts,
+    published entry points are shipped code, and any doubt means no warning."""
+    root = checkout.resolve()
+    package_root = package_rel.strip("/")
+    sources = {}   # normalized repo-relative extensionless path -> Path
+    refs = {}      # source key -> (text, [(resolved key, reexport, names, ns_alias)])
+    packages = {}  # published package name -> repo-relative dir (monorepo neighbours)
+    entries = set()  # module keys a package.json names as a published entry
+    manifests = []  # (relative dir, parsed package.json) for every real manifest
+    for path in sorted(root.rglob("package.json")):
+        rel = path.relative_to(root)
+        if any(p in _SKIP_DIRS or p.startswith(".") for p in rel.parts):
+            continue
+        manifests.append((rel.parent, _package_json(path)))
+    # `dist`/`build` directly under a package root hold generated output — skip
+    # them, but never a source dir that merely shares the name (`src/build`).
+    build_dirs = {str(d / name) for d, _ in manifests for name in ("dist", "build")}
+    # npm's default entry is <pkg>/index — only when the manifest names no
+    # entry of its own.
+    entryless_dirs = {str(d) for d, m in manifests
+                      if not (m.get("main") or m.get("exports"))}
+    def skipped(rel):
+        return (any(p in _SKIP_DIRS or p.startswith(".") for p in rel.parts)
+                or any(str(d) in build_dirs for d in rel.parents))
+    for path in sorted(p for ext in ("*.ts", "*.tsx", "*.mts", "*.cts") for p in root.rglob(ext)):
+        if not path.is_file() or path.is_symlink():
+            continue
+        rel = path.relative_to(root)
+        if rel.name.endswith(".d.ts") or _TEST_FILE.search(rel.name):
+            continue
+        if skipped(rel):
+            continue
+        key = str(rel.with_suffix(""))
+        sources[key] = path
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            continue
+        refs[key] = (text, _references(text))
+    for path in sorted(root.rglob("package.json")):
+        rel = path.relative_to(root)
+        if skipped(rel):
+            continue
+        manifest = next((m for d, m in manifests if d == rel.parent), None)
+        if manifest is None:
+            continue
+        name = manifest.get("name")
+        if isinstance(name, str) and name:
+            packages[name] = "" if str(rel.parent) == "." else str(rel.parent)
+        pkg_dir = rel.parent
+        for entry in _entry_points(manifest):
+            point = os.path.normpath(str(pkg_dir / entry))
+            for ext in _EXTS:
+                if point.endswith(ext):
+                    point = point[: -len(ext)]
+            if point in sources:
+                entries.add(point)
+    resolved = {
+        key: (text, [
+            (frozenset(_resolve(spec, Path(key).parent, root, packages)), reexport, names, ns)
+            for spec, reexport, names, ns in items])
+        for key, (text, items) in refs.items()}
+    referenced_by = {}  # module key -> [files that import or re-export it]
+    for key, (text, items) in resolved.items():
+        for mods, reexport, names, ns in items:
+            for mod in mods:
+                referenced_by.setdefault(mod, []).append(key)
+    uncalled = []
+    for function in functions:
+        file_part, _, name = function.rpartition("::")
+        target_key = str(Path(package_root) / file_part)
+        for ext in _EXTS:
+            if target_key.endswith(ext):
+                target_key = target_key[: -len(ext)]
+        if target_key not in sources:
+            continue
+        # The package's published entry (or its conventional `index`/`src/index`
+        # barrel) is shipped code even when nothing in the repo imports it,
+        # and a reference to `name` in its own file — the original delegating
+        # to an extracted core — is a use too.
+        if (target_key in entries or target_key == "src/index"
+                or target_key.endswith("/src/index")
+                or (target_key.rsplit("/", 1)[-1] == "index"
+                    and (target_key.rsplit("/", 1)[0] if "/" in target_key else ".")
+                    in entryless_dirs)
+                or _uses_in_own_file(refs[target_key][0], name)):
+            continue
+        providers = {target_key}
+        users = set()
+        queue = [target_key]
+        while queue:   # re-exports make another file provide the same name
+            mod_key = queue.pop()
+            for key in {k for mod in (mod_key, mod_key + "/index") for k in referenced_by.get(mod, [])}:
+                if key in users or key == target_key:
+                    continue
+                text, items = resolved[key]
+                for mods, reexport, names, ns in items:
+                    if not any(mod in providers or mod + "/index" in providers for mod in mods):
+                        continue
+                    if names is not None and name not in names:
+                        if ns is None or not re.search(rf"\b{re.escape(ns)}\s*\.\s*{re.escape(name)}\b", text):
+                            continue
+                    users.add(key)
+                    if reexport and key not in providers:
+                        providers.add(key)
+                        queue.append(key)
+                    break
+        if not users:
+            uncalled.append(function)
+    return uncalled
+
+
+_SKIP_DIRS = {"node_modules", ".git", "proofci", "__tests__", "__mocks__", "test", "tests", "spec", "e2e"}
+_ENTRY_FIELDS = ("main", "module", "source")
+
+
+def _entry_points(manifest):
+    """Repo-relative published entry paths a package.json names."""
+    found = [manifest.get(field) for field in _ENTRY_FIELDS]
+    exports = manifest.get("exports")
+    todo = [exports] if isinstance(exports, (dict, list)) else [exports]
+    while todo:
+        item = todo.pop()
+        if isinstance(item, dict):
+            todo.extend(item.values())
+        elif isinstance(item, list):
+            todo.extend(item)
+        elif isinstance(item, str) and item.startswith("."):
+            found.append(item)
+    return [entry for entry in found if isinstance(entry, str)
+            and not entry.endswith(".d.ts")
+            and (entry.startswith(".") or "/" in entry
+                 or re.search(r"\.[cm]?[jt]sx?$", entry))]
+
+
+def _sanitize(text):
+    """Comments, string and regex literals and the text of templates blanked
+    to spaces — lengths and newlines kept — so only code shapes remain. A
+    `${...}` interpolation's code stays visible."""
+    out = list(text)
+    n = len(text)
+
+    def blank(a, b):
+        for k in range(a, min(b, n)):
+            if out[k] != "\n":
+                out[k] = " "
+
+    comment_flag = bytearray(n)   # 1 where `out` is blanked by a comment
+    interp_opens = set()          # index of each `${` opening interpolation
+    interp_closes = set()         # index of each `}` closing one
+
+    def literal_end(i, quote):
+        j, in_class = i + 1, False   # a regex's [...] class may hold a `/`
+        while j < n:
+            c = text[j]
+            if c == "\\":
+                j += 2
+                continue
+            if quote == "/" and c == "[":
+                in_class = True
+            elif quote == "/" and c == "]":
+                in_class = False
+            elif (c == quote and not in_class) or (quote == "/" and c == "\n"):
+                break
+            j += 1
+        j = min(j + 1, n)
+        blank(i, j)
+        return j
+
+    def word_before(j):
+        """The word ending at `j` in the sanitized text, and the char before
+        it — a property name after `.` is no keyword."""
+        k = j
+        while k >= 0 and (out[k].isalnum() or out[k] in "_$"):
+            k -= 1
+        word = "".join(out[k + 1:j + 1])
+        return "" if k >= 0 and out[k] == "." else word
+
+    def value_expected(i, for_regex=False):
+        # A literal can only open where a value may start; after a value,
+        # `/` is division and a quote is JSX text or a stray apostrophe.
+        # Reads `out` so blanked comments and literals don't fool the scan.
+        j = i - 1
+        while j >= 0 and out[j] in " \t\r\n":
+            j -= 1
+        if j < 0:
+            return True
+        # A blanked span sat between them: comments vanish, an open
+        # `${` re-enters code, and anything else means the operand ended.
+        clean_end = i - 1
+        while (clean_end > j and (text[clean_end].isspace()
+                                  or comment_flag[clean_end])):
+            clean_end -= 1
+        if clean_end > j:
+            if text[clean_end] == "{" and clean_end - 1 in interp_opens:
+                return True
+            for k in range(j + 1, clean_end + 1):
+                if (text[k].isspace() or comment_flag[k]
+                        or k in interp_opens or k - 1 in interp_opens
+                        or k in interp_closes):
+                    continue
+                return False
+        if out[j] in "=(:,[!&|?{};+-*%<>^~":
+            if out[j] in "+-" and out[j - 1:j] == out[j]:
+                return False   # postfix ++/--
+            if out[j] == "!":
+                # TypeScript's non-null `!` follows a value; a unary `!`
+                # follows an operator or a keyword like `return`.
+                k = j - 1
+                while k >= 0 and out[k] in " \t\r\n":
+                    k -= 1
+                if k < 0:
+                    return True
+                if out[k] in ")]}\"'`":
+                    return False
+                if out[k] in "=(:,[!&|?{};+-*%<>^~":
+                    return True
+                return word_before(k) in ("return", "if", "while", "for",
+                                          "case", "typeof", "in", "of", "new",
+                                          "delete", "void", "throw", "yield",
+                                          "await", "do", "else")
+            return True
+        if out[j] in ")]}\"'`":
+            return False
+        words = ("return", "typeof", "instanceof", "in", "of", "new",
+                 "delete", "void", "throw", "yield", "await", "case",
+                 "do", "else")
+        # `from` precedes a string in an import, but is often a variable
+        # name — never evidence for a regex.
+        return word_before(j) in (words + (() if for_regex else ("from",)))
+
+    in_template, interp, i = False, [], 0
+    while i < n:
+        c = text[i]
+        if in_template:
+            if c == "\\":
+                blank(i, i + 2)
+                i += 2
+            elif c == "`":
+                blank(i, i + 1)
+                in_template = False
+                i += 1
+            elif c == "$" and text[i + 1:i + 2] == "{":
+                blank(i, i + 2)
+                interp_opens.add(i)
+                interp.append(0)
+                in_template = False
+                i += 2
+            else:
+                blank(i, i + 1)
+                i += 1
+        elif c == "/" and text[i + 1:i + 2] == "/":
+            j = text.find("\n", i)
+            e = n if j == -1 else j
+            comment_flag[i:e] = b"\x01" * (e - i)
+            blank(i, e)
+            i = e
+        elif c == "/" and text[i + 1:i + 2] == "*":
+            j = text.find("*/", i + 2)
+            e = n if j == -1 else j + 2
+            comment_flag[i:e] = b"\x01" * (e - i)
+            blank(i, e)
+            i = e
+        elif c in "'\"" and value_expected(i):
+            i = literal_end(i, c)
+        elif c == "`":
+            blank(i, i + 1)
+            in_template = True
+            i += 1
+        elif c == "/" and value_expected(i, for_regex=True):
+            i = literal_end(i, "/")
+        elif c == "{":
+            if interp:
+                interp[-1] += 1
+            i += 1
+        elif c == "}":
+            if interp:
+                if interp[-1] == 0:
+                    interp.pop()
+                    interp_closes.add(i)
+                    in_template = True
+                    blank(i, i + 1)   # the interpolation's closing brace
+                else:
+                    interp[-1] -= 1
+            i += 1
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _uses_in_own_file(text, name):
+    """`name` is referenced in its own file outside its own body — the
+    original delegating to an extracted core counts as a use; a recursive
+    call inside `name` itself, or the name inside a comment or string, does
+    not."""
+    text = re.sub(r"\bexport\s*\{[^}]*\}", "", _sanitize(text))
+    pattern = re.compile(rf"(?:async\s+)?(?:function\*?|const|let|var|class)\s+{re.escape(name)}\b")
+    while True:
+        decl = pattern.search(text)
+        if decl is None:
+            return bool(re.search(rf"\b{re.escape(name)}\b", text))
+        text = text[: decl.start()] + text[_decl_end(text, decl):]
+
+
+def _decl_end(text, decl):
+    """The index just past the declaration starting at `decl`: the body's
+    closing brace for a function or class (the text is sanitized, so braces
+    in strings and comments are already blank), or the keyword itself — an
+    arrow body may call `name` again, so a `const`/`let`/`var` body's
+    self-reference stays conservative."""
+    if not re.match(r"(?:async\s+)?(?:function\*?|class)\b", decl.group(0)):
+        return decl.end()
+    body = text.find("{", decl.end())
+    if body == -1:
+        return decl.end()
+    depth = 0
+    for i in range(body, len(text)):
+        depth += text[i] == "{"
+        depth -= text[i] == "}"
+        if depth == 0:
+            return i + 1
+    return decl.end()
+_TEST_FILE = re.compile(r"[._-](test|spec|stories|e2e)\.[cm]?[jt]sx?$")
+# The file universe the broad behaviour check watches — mirrors changedModules
+# in differential.mjs: package modules plus dependency manifests, whose changes
+# affect every module importing a package.
+MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts",
+                   ".js", ".jsx", ".mjs", ".cjs")
+PACKAGE_FILES = {"package.json", "package-lock.json", "npm-shrinkwrap.json",
+                 "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"}
+
+
+def _package_json(path: Path):
+    try:
+        parsed = json.loads(path.read_text(errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+_REFERENCE = re.compile(r"""(?x)
+    \bimport\s+(?:type\s+)?(?P<iclause>[^'";]*?)\s+from\s*['"](?P<ispec>[^'"]+)['"]
+    |\bexport\s+(?:type\s+)?(?P<eclause>\{[^}]*\}|\*)\s+from\s*['"](?P<espec>[^'"]+)['"]
+    |\bimport\s*['"](?P<sspec>[^'"]+)['"]
+    |\b(?:require|import)\s*\(\s*['"](?P<dspec>[^'"]+)['"]\s*\)""")
+_EXTS = (".d.ts", ".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx")
+
+
+def _strip_ext(key):
+    for ext in _EXTS:
+        if key.endswith(ext):
+            return key[: -len(ext)]
+    return key
+
+
+def _resolve(spec, base: Path, root: Path, packages):
+    """An import specifier to its candidate module keys: relative specifiers
+    resolve against the importer's directory; a bare specifier resolves only
+    when it names a known package — its entry file or the subpath it names.
+    Unresolvable specifiers produce no key (no evidence either way)."""
+    if spec.startswith("."):
+        return {_strip_ext(os.path.normpath(str(base / spec)))}
+    segments = spec.split("/")
+    if spec.startswith("@"):
+        if len(segments) < 2:
+            return set()
+        name, sub = "/".join(segments[:2]), "/".join(segments[2:])
+    else:
+        name, sub = segments[0], "/".join(segments[1:])
+    directory = packages.get(name)
+    if directory is None:
+        return set()
+    if sub:
+        return {_strip_ext(os.path.normpath(f"{directory}/{sub}"))}
+    candidates = set()
+    manifest = _package_json(root / directory / "package.json")
+    for entry in ("main", "module", "source"):
+        value = manifest.get(entry)
+        if isinstance(value, str) and value:
+            candidates.add(_strip_ext(os.path.normpath(
+                f"{directory}/{value}" if directory else value)))
+    candidates |= {f"{directory}/index" if directory else "index",
+                   f"{directory}/src/index" if directory else "src/index"}
+    return candidates
+
+
+def _names(clause):
+    """Imported/exported source names, or None for 'anything in this module'."""
+    clause = clause.strip()
+    if clause == "*":
+        return None, None   # export * — re-exports everything
+    named = re.search(r"\{([^}]*)\}", clause)
+    if named:
+        names = set()
+        for part in named.group(1).split(","):
+            part = part.strip()
+            if part:
+                names.add(part.split(" as ")[0].strip())
+        return names, None
+    ns = re.match(r"\*\s+as\s+(\w+)", clause)
+    if ns:
+        return set(), ns.group(1)
+    return None, None   # a default import may name any export — can't tell, so don't warn
+
+
+def _references(text):
+    """(specifier, reexport?, names, ns alias) per import/export/require in `text`."""
+    found = []
+    for m in _REFERENCE.finditer(text):
+        if m.group("ispec") is not None:
+            reexport, spec = False, m.group("ispec")
+            names, ns = _names(m.group("iclause"))
+        elif m.group("espec") is not None:
+            reexport, spec = True, m.group("espec")
+            names, ns = _names(m.group("eclause"))
+        else:
+            reexport, spec, names, ns = False, m.group("sspec") or m.group("dspec"), None, None
+        found.append((spec, reexport, names, ns))
+    return found
+
+
+def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, cases=None, timeout=300, detail=None,
+                 literals=None):
     """Compare the translated functions with Node on generated inputs.
 
-    Returns (disagreements, notes). Only code that passed the translator's
-    checks runs here, and only in the sandbox: it is the candidate's code, so
-    this finds translator bugs and defends against nothing else.
+    Returns (disagreements, notes, infra): notes are informational, infra is a
+    reason the comparison itself could not run (Node crash, OOM, timeout, or
+    missing replay results) — an infrastructure failure, never a disagreement.
+    Only code that passed the translator's checks runs here, and only in the
+    sandbox: it is the candidate's code, so this finds translator bugs and
+    defends against nothing else.
 
     With a dict as `detail`, it also says which functions were involved:
     `detail["differ"]` lists the functions with a disagreement and
@@ -391,31 +977,42 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
         if extraction.assumed.get(t):
             detail["skipped"][t] = "it relies on an assumed outside call"
     if not signatures:
-        return [], skipped
+        return [], skipped, None
     if cases is None:  # each case takes about 8 ms to replay
         cases = max(25, min(200, MAX_CASES // max(len(signatures), 1)))
     config = out / "config.json"
     config.write_text(json.dumps({
         "root": str(checkout / package_rel), "out": str(out), "module": extraction.module, "cases": cases,
         "signatures": signatures, "files": extraction.files,
-        "imports": extraction.imports, "effects": extraction.effect_list or []}))
+        "imports": extraction.imports, "effects": extraction.effect_list or [],
+        "literals": literals or {}}))
     program = support_dir() / "differential.mjs"
-    node = sandbox.run(["node", str(program), str(config)], readable=[checkout, program.parent],
+    # PROOFCI_NODE_HEAP (megabytes) is the only Node flag the comparison may take; anything
+    # else NODE_OPTIONS could carry never reaches the sandbox.
+    heap = os.environ.get("PROOFCI_NODE_HEAP") or ""
+    node_args = [f"--max-old-space-size={int(heap)}"] if heap.isdigit() and 0 < int(heap) <= 16384 else []
+    node = sandbox.run(["node", *node_args, str(program), str(config)], readable=[checkout, program.parent],
                        binds=getattr(extraction, "binds", ()), writable=[out], cwd=out, timeout=60)
-    if node.status != 0:
+    if node.status != 0 or node.timed_out:
         detail["differ"] = sorted(signatures)
-        return ["the comparison with Node did not run: " + node.output[-600:]], []
+        return [], skipped, _node_failure(node)
     left_out = json.loads(node.output.splitlines()[-1])["skipped"]
     for item in left_out:
         function, _, why = item.partition(": ")
         detail["skipped"][function] = why
+    crashed = [item for item in left_out if ": the module could not be run" in item]
+    if crashed and len(crashed) == len(left_out) and all(t in detail["skipped"] for t in signatures):
+        # Every needed module failed to load — the comparison itself never ran.
+        # That is an infrastructure failure, not a disagreement. Declared skips
+        # (not exported, generic bounds) stay notes so the bridge still verifies.
+        return [], skipped, "no module the comparison needed could be loaded: " + "; ".join(crashed[:3])
     notes = skipped + [f"not compared with Node: {item}" for item in left_out]
     replay = sandbox.run(["lake", "env", "lean", str(out / "Differential.lean")], readable=[ws.root, out],
                          writable=[ws.root / ".lake"], cwd=ws.root, timeout=timeout)
     if replay.timed_out:
         detail["differ"] = sorted(signatures)
-        return [f"the comparison with Node didn't finish in {timeout} seconds"], notes
-    counts = {"agree": 0, "differ": 0, "failed": 0}
+        return [], notes, f"replaying the comparison did not finish in {timeout} seconds"
+    counts = {"agree": 0, "differ": 0, "failed": 0, "skipped": 0}
     disagreements = []
     for line in replay.output.splitlines():
         if line.startswith(MARKER):
@@ -430,7 +1027,168 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
     if sum(counts.values()) != expected:
         # Every case must report. One that doesn't compile compares nothing.
         detail["differ"] = sorted(signatures)
-        return [f"only {sum(counts.values())} of {expected} comparisons ran: " + _lean_errors(replay.output)], notes
+        return [], notes, (f"only {sum(counts.values())} of {expected} comparisons ran: "
+                           + _lean_errors(replay.output))
     notes.append(f"compared with Node: {counts['agree']} results agree, "
-                 f"{counts['failed']} inputs left the safe-integer model")
-    return disagreements, notes
+                 f"{counts['failed']} inputs left the safe-integer model"
+                 + (f", {counts['skipped']} unmodelled Node outcomes" if counts["skipped"] else ""))
+    return disagreements, notes, None
+
+
+def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, work: Path, extraction,
+                functions, cases=None, literals=None, block=False, vendor_dir=None):
+    """Run each of `functions` (PR targets the protected base already had) in Node,
+    base version against PR version, on the same generated inputs.
+
+    Returns (entries, notes). Each entry is `{function, compared, reason?, differences?, count?}`:
+    `compared` false means the comparison could not run for that function and `reason`
+    says why — that fails closed, like a refused check. A new function (no base
+    version) produces no entry: there is nothing to compare it with."""
+    out = work / "equivalence"
+    out.mkdir()
+    entries = []
+    candidates = [t for t in functions if not extraction.assumed.get(t)]
+    signatures = {t: extraction.signatures[t] for t in candidates if t in extraction.signatures}
+    for t in functions:
+        if extraction.assumed.get(t):
+            entries.append({"function": t, "compared": False, "skipped": True,
+                            "reason": "it relies on an assumed outside call — there is no modelled body to compare"})
+        elif t not in extraction.signatures:
+            entries.append({"function": t, "compared": False, "skipped": True,
+                            "reason": "it has no signature to generate inputs for"})
+    # The broad layer needs no signatures: it compares every pre-existing export
+    # of a module the pull request affected, from the TypeScript parameter types.
+    # Skip the Node run only when nothing could compare — no target signatures
+    # and no changed module. The watched-file universe matches the one Node's
+    # changedModules uses (module extensions plus package.json and lockfiles),
+    # so the two sides cannot disagree on whether there is work. A PR that
+    # touches no TypeScript module does no extra work.
+    if not signatures:
+        head_pkg, base_pkg = extraction.checkout / package_rel, base_checkout / base_package_rel
+        def watched(f):
+            return (f.is_file()
+                    and not any(p in _SKIP_DIRS or p.startswith(".") for p in f.relative_to(head_pkg).parts)
+                    and (f.suffix in MODULE_SUFFIXES or f.parent == head_pkg and f.name in PACKAGE_FILES)
+                    and not _TEST_FILE.search(f.name))
+        changed = any(
+            not (base_pkg / f.relative_to(head_pkg)).is_file()
+            or (base_pkg / f.relative_to(head_pkg)).read_bytes() != f.read_bytes()
+            for f in head_pkg.rglob("*") if watched(f))
+        if not changed:
+            # Dependency manifests: for each name, the first ancestor on
+            # either side that has it decides — a member's package.json does
+            # not shadow the workspace lockfile above it. Mirrors
+            # changedModules in differential.mjs.
+            for name in PACKAGE_FILES:
+                pkg_dir, base_dir = head_pkg, base_pkg
+                while True:
+                    head_f, base_f = pkg_dir / name, base_dir / name
+                    if head_f.is_file() or base_f.is_file():
+                        if head_f.is_file() != base_f.is_file() or (
+                                head_f.is_file() and head_f.read_bytes() != base_f.read_bytes()):
+                            changed = True
+                        break
+                    if pkg_dir == extraction.checkout or not pkg_dir.is_relative_to(extraction.checkout):
+                        break
+                    pkg_dir, base_dir = pkg_dir.parent, base_dir.parent
+                if changed:
+                    break
+    else:
+        changed = True
+    if not changed:
+        return entries, _skipped_notes(entries)
+    if cases is None:
+        cases = max(25, min(200, MAX_CASES // max(len(signatures), 1)))
+    checkout = extraction.checkout  # the copy with packages mounted
+    # The base's emitted modules resolve package imports from its own vendored
+    # packages when `fetch` installed them; otherwise the head's.
+    base_index = vendor_dir / "base" / INDEX if vendor_dir else None
+    # The base's dependencies could not be installed: the comparison runs it under
+    # the head's mounts so package-free targets still compare, while targets whose
+    # base code imports a package are reported uncomparable — running them under
+    # the pull request's own packages could mask the change an upgrade made.
+    base_missing = bool(base_index is not None and base_index.is_file()
+                        and "error" in json.loads(base_index.read_text()))
+    base_vendor = vendor_dir / "base" if base_index is not None and base_index.is_file() else vendor_dir
+    base_staged, base_binds = prepare(base_checkout, work / "code-base",
+                                      base_vendor) if vendor_dir else (base_checkout, [])
+    config = out / "config.json"
+    config.write_text(json.dumps({
+        "root": str(checkout / package_rel), "base": str(base_staged / base_package_rel),
+        "repository": str(checkout), "baseRepository": str(base_staged),
+        "basePackagesMissing": base_missing,
+        "out": str(out), "cases": cases, "signatures": signatures, "files": extraction.files,
+        "imports": extraction.imports, "effects": extraction.effect_list or [],
+        "literals": literals or {},
+        "budget": int(os.environ.get("PROOFCI_BEHAVIOR_BUDGET") or 90)}))
+    program = support_dir() / "differential.mjs"
+    heap = os.environ.get("PROOFCI_NODE_HEAP") or ""
+    node_args = [f"--max-old-space-size={int(heap)}"] if heap.isdigit() and 0 < int(heap) <= 16384 else []
+    node = sandbox.run(["node", *node_args, str(program), str(config)],
+                       readable=[checkout, base_staged, program.parent],
+                       binds=[*getattr(extraction, "binds", ()), *base_binds], writable=[out], cwd=out, timeout=120)
+    if node.status != 0 or node.timed_out:
+        # Fail closed: none of the functions could be compared. Broad exports the
+        # run enumerated before dying (broad.json) are only reported — a crash is
+        # not their failure.
+        reason = f"the behaviour comparison could not run: {_node_failure(node)}"
+        entries += [{"function": t, "compared": False, "reason": reason} for t in signatures]
+        broad = out / "broad.json"
+        if broad.is_file():
+            for t in json.loads(broad.read_text()).get("keys", []):
+                entries.append({"function": t, "compared": False, "skipped": True, "broad": True,
+                                "reason": "could not compare: " + reason})
+        return entries, []
+    result = json.loads(node.output.splitlines()[-1])
+    states = result["equivalence"]
+    notes = []
+    compared = differ = broad_compared = broad_differ = 0
+    # `states` also holds the callers of new targets (extraction through which a
+    # change moved) and every pre-existing export of an affected module: the
+    # keys to report, not `signatures`. A broad (non-target) export's difference
+    # is labelled, reported and, under `behavior: block`, blocking — and is
+    # accepted through the same `accept_changes` mechanism.
+    for t, state in states.items():
+        if state["state"] == "new":
+            continue
+        entry = {"function": t}
+        if state.get("for"):
+            entry["for"] = state["for"]
+        if state.get("broad"):
+            entry["broad"] = True
+            entry["blocking"] = bool(block)
+        if state["state"] == "same":
+            compared += 1
+            broad_compared += bool(state.get("broad"))
+            continue
+        if state["state"] == "differ":
+            compared += 1
+            differ += 1
+            broad_compared += bool(state.get("broad"))
+            broad_differ += bool(state.get("broad"))
+            entry.update(compared=True, count=state["count"], differences=state["differences"])
+            if state.get("tested"):
+                entry["tested"] = state["tested"]
+            entries.append(entry)
+            continue
+        # "skipped" is a broad-only state: listed as not compared, never
+        # blocking. A target coming back "skipped" for any reason stays
+        # uncompared, which blocks.
+        uncompared = entry | {"compared": False, "reason": state["reason"]}
+        if state["state"] == "skipped" and state.get("broad"):
+            uncompared["skipped"] = True
+        entries.append(uncompared)
+    notes.append(f"behaviour compared with the base: {compared} functions, {differ} differ")
+    coverage = result.get("broad") or {}
+    if coverage.get("exports"):
+        # The compared count comes from Node's coverage: done() strips clean
+        # broad results, so counting states here would only see the differing
+        # exports and "compared X of Y" would be wrong whenever one matched.
+        notes.append(f"compared {coverage.get('compared', broad_compared)} of {coverage['exports']} exports "
+                     f"of the modules the pull request affected, {broad_differ} differ")
+    return entries, notes + _skipped_notes(entries)
+
+
+def _skipped_notes(entries):
+    return [f"not compared with the base: {e['function']} — {e['reason']}"
+            for e in entries if e.get("skipped")]

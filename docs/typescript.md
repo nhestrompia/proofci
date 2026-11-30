@@ -2,8 +2,8 @@
 
 ## Status: experimental
 
-TypeScript support is experimental and isn't in a release yet. Use it to try the idea
-on a function you care about, not to rely on it.
+TypeScript support ships in `v0.2.0` and is still experimental: the translator covers
+a fail-closed subset, so start with the few functions where a bug costs the most.
 
 **What works.** The pull request flow: a manifest names the functions, a pull request
 that breaks a proved one is blocked, and one that weakens the policy waits for a
@@ -37,12 +37,16 @@ with one of three statuses:
 The report lists every function with its status and the reason, and a summary count
 (`2 proved, 1 tested but not proved, 0 failed`). The same data is in `report.json` as
 `functions` and `bridge_summary`, and each guarantee carries its function's `bridge` status.
+The full report schema and the local commands that produce it (`scan`, `dev --json`,
+`local`) are in [agents](agents.md), along with a block to paste into a repository's
+own `AGENTS.md`.
 
-Reasons for "tested, not proved" you will see: `no bridge for async code yet`; the function
+Reasons for "tested, not proved" you will see: `a loop in async code has no bridge yet` (or
+`finally`, or an `await` of a recursive `async` function or one in another file); the function
 relies on an assumed outside call (there is no code to bridge); the generator doesn't cover a
-form the function uses (a handle, a recursive type, a form of loop the tactics don't handle
-yet); `the bridge proof did not finish in 120 seconds`; or `the bridge theorem did not check`
-with Lean's first error.
+form the function uses (a handle, a form of loop the tactics don't handle
+yet); `the bridge proof did not finish in 120 seconds`; or
+`the bridge theorem did not check` with Lean's first error.
 
 **A bridge that doesn't check is never called "failed".** The tactics stop with the same message
 (`STUCK`) when a function uses a form they don't cover yet and when the view is wrong, for
@@ -65,6 +69,81 @@ report says why. It is policy, like `assumes` and `effects`: the pull request's 
 ignored, and any change to it is reported as a policy change that waits for approval. The default
 is `false`.
 
+**Weak guarantees.** The planted-defect check proves a guarantee actually
+constrains the function: small defects are planted in the translated code, and
+a guarantee that still verifies with one of them is flagged with a
+**strength:** line and named in the verdict, because it would also verify the
+wrong code. To make such an escape block the pull request, set in
+`proofci.yaml`:
+
+```yaml
+require_strength: true
+```
+
+It is policy, like `require_bridge`: the pull request's own value is ignored,
+and any change to it is reported as a policy change that waits for approval.
+The default is `false`. A guarantee whose function got no generated inputs, or
+into which no defect could be planted, is flagged too — the report says which
+happened, per guarantee.
+
+**Example-only guarantees.** A guarantee whose statement applies the target
+only to literal arguments (no bound variable reaches the target's arguments)
+is labelled `scope: example` in the report — "checks one fixed input only".
+It is a warning, not a failure: it verifies only the listed input. To make
+such guarantees block the pull request, set in `proofci.yaml`:
+
+```yaml
+require_general: true
+```
+
+It is policy, like `require_bridge`: the pull request's own value is ignored,
+and any change to it is reported as a policy change that waits for approval.
+The default is `false`. A function whose guarantees are all examples is
+called out under its name in the report.
+
+**Behaviour against the base.** Every pull request runs the base version and
+the PR version of each target — and of every export of a module the pull
+request affected, changed itself or through a transitive import — in Node on
+the same generated inputs. The broad layer needs no proofs written: inputs are
+generated from the TypeScript parameter types, so an export the translator
+refuses is covered too, and it is what catches a refactor that silently
+changed behaviour (a `limit = 0` where `0` used to mean "no limit"). A
+difference on a target — or on a pre-existing caller of a new target —
+blocks; a difference on any other export is reported as `tested on N generated
+inputs, not proved` and warns without blocking, and an export whose inputs
+can't be generated or whose return can't be compared is listed as `not
+compared` with the reason. To make those differences block too, set in
+`proofci.yaml`:
+
+```yaml
+behavior: block
+```
+
+With it, a broad export's difference blocks like a target's and is accepted
+the same way: name the function under `accept_changes`, a policy change that
+waits for maintainer approval. It is policy, like `require_bridge`: the pull
+request's own value is ignored, and any change to it is reported as a policy
+change that waits for approval. The default is `report`.
+
+**Proved on the base stays proved.** Independently of `require_bridge`, the check re-derives each
+function's bridge status on the base branch with the same toolchain: a function that was `proved`
+there and is anything less in the pull request (`tested`, `failed`, `unsupported`, or gone) is a
+**downgrade**, and it blocks. So a change can't quietly rewrite a proved function into a form the
+bridge doesn't cover, whatever `require_bridge` says. The report's "Proved on the base branch"
+section lists each downgrade with its old and new status and the reason. A downgrade is accepted
+only through the policy: name the function under `accept_downgrades` in `proofci.yaml`, which is a
+policy change and waits for maintainer approval like the rest — the pull request's own entry does
+nothing on its own. The base side is a verdict only when the check there actually finished: a base
+re-check that times out or runs out of budget is "unknown", not "not proved", and so is any
+non-`proved` result when the pull request touched the dependency files (package.json or a lockfile),
+because those could be why the base didn't check. An "unknown" base blocks like a downgrade
+(fail closed), again liftable only through `accept_downgrades`. When the file the bridge would
+check on the base is byte-identical to the one it already checked in the pull request, the result
+is reused and no second bridge run is spent.
+
+For Rust there is no equivalent: a required guarantee that was verified and no longer is already
+fails the check.
+
 **Limits.** One function's bridge may take 120 seconds (the `bridge-timeout` input, or
 `--bridge-timeout`), all of them together 900 seconds (`bridge-budget`, `--bridge-budget`), and
 at most four Lean processes run at once. A function that runs out of either is "tested, not
@@ -84,15 +163,57 @@ relies on the package manager's settings and the lockfile's hashes.
 
 **What is trusted for `async` code.** The Lean library `ProofciAsync.lean` (the oracle, the
 history, `Eff`), the hazard rule (`typescript/hazard.mjs`), which the translator and the
-lowering both use, and the policy's `effects`. There is no bridge theorem for `async` code yet,
-so an `async` function is always "tested, not proved" (`no bridge for async code yet`): the view is
-compared with Node on scripted outside calls (in the action, and on the fixtures), and the lowering
-to `CoreAsync.lean` is compared with Node the same way. See
-[`spike/core/ASYNC.md`](../spike/core/ASYNC.md). The same holds for functions with handles,
-recursive types or empty records, which have no synchronous bridge.
+lowering both use, and the policy's `effects`. An `async` function is bridged to `CoreAsync.lean`
+(`spike/core/abridge.mjs`, tactics in `Spike/ASim.lean`): its Core run on any oracle that answers like
+the view's ends in the same value or the same rejection, with the same history of calls. The bridge
+covers `await` of listed calls and of `async` functions of the same file (each gets its own theorem,
+which the caller's uses), `if`, `try`/`catch` around awaits, `return` and `throw`. Loops and `finally`
+in `async` code are "tested, not proved": the view is compared with Node on scripted outside calls,
+and the lowering to `CoreAsync.lean` is compared with Node the same way. See
+[`spike/core/ASYNC.md`](../spike/core/ASYNC.md). The same holds for functions with handles
+or empty records, which have no synchronous bridge.
 
-**What it can't do yet.** Regular expressions, `Date`, concurrency (`Promise.all`, races,
-timers), classes and methods, recursive types, and `any` or `unknown`. `number` is a safe integer, so fractions are
+**Library models.** Built-ins are modelled in `ProofciJs.lean` and `Core.lean`, bridged like
+the rest of Core, and compared with Node on generated inputs (`tests/test_js_numbers.py`):
+string methods (`trim`, `toLowerCase`, `startsWith`, `includes`, `slice`, `padStart`, `padEnd`
+and others, also after `?.`), `Number.isFinite` and the other `Number` tests, `Number(x)` of a
+number, a boolean or a string, and `Array.isArray` of a value typed as an array, possibly
+`null` or `undefined`. `Number(s)` covers blank text and decimal integers with an optional
+sign; other text (fractions, exponents, `0x`, `Infinity`, `-0`) makes the view stop.
+`number` also has a second, IEEE-754 binary64 mode — see *What `number` means* below.
+`padStart` and `padEnd` stop past 2^20 units. Arrays also have `at` (a negative index counts
+from the end), `lastIndexOf`, `findIndex`, `flat()` of an array of arrays and `flatMap` with a
+callback that returns an array; strings have `at` and `repeat`, which stops past 2^20 units.
+
+`Object.keys` is modelled in Core: a record keeps its keys in insertion order (a write to a key
+already there keeps its place), and keys JavaScript lists first (array indices), non-ASCII keys
+and repeated keys make Core stop. `spike/core/keyscheck.mjs` compares it with Node.
+
+`Record<string, V>`, and an object type whose only member is `[k: string]: V`, is a record of
+dynamic keys: the view holds it as `Js.Dict Js.Str V`, its entries in Core's insertion order.
+`r[k]` and `r.name` read `V | undefined`, `k in r` tests a key, `r[k] = v` writes to an owned copy
+(`{}` or `{ ...r }`; the in-place rules below apply), and `Object.keys` and `Object.values` list
+it. The bridge checks the record holds exactly those keys. A key that is empty, all digits
+(JavaScript lists those first), non-ASCII, or a name `Object.prototype` answers for (`__proto__`,
+`toString`, ...) makes the view stop. Records keyed by numbers, records whose values may be `null` or
+`undefined` (`r[k]` couldn't tell a stored `undefined` from a missing key), records that hold
+themselves, `Object.entries` (tuples) and an interface's `Object.keys` (it can have keys its type doesn't list) are refused. A write to
+an owned record updates it in Core as JavaScript does (a key already there keeps its place, a new
+key goes last), so such a function can be proved. `JSON.stringify` has no model yet.
+
+Regular expressions are modelled for a subset: a literal, or a `const` set to one, with the flags
+`i` and `g` at most, built from code units, classes (`[a-z]`, `[^,]`, `\d`, `\w`, `\s`), `.`,
+`^`, `$`, `*`, `+`, `?`, `|` and groups. `re.test(s)`, `s.replace(re, t)`, `s.replaceAll(re, t)`,
+`s.split(re)` and `s.match(re)` compared with `null` translate; `Js.Re` in ProofciJs.lean matches
+code units with JavaScript's backtracking order, and Core runs the same functions, so the model is
+trusted and compared with Node on generated strings (ASCII and surrogate halves). With `i`, text
+that isn't ASCII makes the view stop, as does `$` in a replacement. Backreferences, lookaround,
+`\b`, counted (`{n,m}`) and lazy repeats, other flags, `exec`, a replacement function, a `split`
+limit or capturing groups in `split`, and `test` on a named regular expression with `g` (it
+depends on `lastIndex`) are refused.
+
+**What it can't do yet.** Most regular expressions, `Date`, concurrency (`Promise.all`, races,
+timers), classes and methods, and `any` or `unknown`. `number` is a safe integer, so fractions are
 out. Reading a member only an index signature allows, and a variable that might be read
 before it is assigned, are also `unsupported`. The check's proofs about your guarantees can
 use `%` (`Js.rem` has a step lemma). `%` and `Math.floor/ceil/trunc(a / b)` also bridge to
@@ -136,18 +257,44 @@ and the report says so.
 | Control flow | `if`, `switch`, `for`, `while`, `for...of`, `break`, `continue`, `throw`, `try`/`catch` |
 | Local changes | Reassignment, `+=`, `++`, `let x;` assigned on every path before it is read, and in-place changes to a value only one name can see |
 | Arrays | `length`, `[i]`, `push`, `map`, `filter`, `reduce`, `find`, `some`, `every`, `slice`, `includes`, `join` and more |
-| Strings | `length`, `[i]`, `slice`, `startsWith`, `includes`, `split`, `trim`, `replace` with a string, templates, ASCII case changes |
+| Strings | `length`, `[i]`, `slice`, `startsWith`, `includes`, `split`, `trim`, `replace` with a string, the regular expressions above, templates, ASCII case changes |
 | Numbers | `+ - * / %` (`/` only where the quotient is whole), comparisons, `Math.floor/ceil/trunc(a / b)`, `Math.abs/min/max` |
 
 `??` and `?.` work on values that may be `null` or `undefined`. `||` and `&&` work on any operand, such as `daysInMonth[month] || 28`. An interface with an
-index signature (`[key: string]: T`) keeps its named fields; the members the signature
-allows are left out, so reading one by name, indexing the value with a key or spreading
-it is `unsupported`.
+index signature (`[key: string]: T`) next to named fields keeps its named fields; the members the
+signature allows are left out, so reading one by name, indexing the value with a key or
+spreading it is `unsupported`. With no named fields it is a record of dynamic keys, as
+`Record<string, T>` is (see above).
 
 Everything else is `unsupported`, with the source line. That includes fractions,
-regular expressions, classes, `Promise.all` and other concurrency, and calls into packages
+regular expressions outside the subset above, classes, `Promise.all` and other concurrency, and calls into packages
 that aren't listed under `assumes` or `effects`. `async` functions work in a narrow form,
 described under [`async` code](#async-code).
+
+Each `unsupported` reason ends with a "How to fix" line: the smallest rewrite the
+translator accepts, or that there is none yet. The hints are a table of reason patterns
+in `typescript/hints.mjs`. The report shows the hint under the reason, and `report.json`
+has it as `hint`.
+
+### Generic types
+
+A generic function keeps its type parameters (`def f {T : Type} [DecidableEq T] ...`), and a
+generic `interface` or type alias is one structure with parameters (`structure Page (T : Type)`)
+that every use shares, so `Page<T>` and `Page<number>` are the same Lean type. A call to a
+generic function names the type arguments it reads off the call (`g (T := Js.Num) x`). A
+parameter with a bound (`T extends { id: string }`) is read at its bound, as before.
+
+`T | undefined` and `T | null` need `T extends {}`: an unconstrained `T` could itself be
+`undefined`, and `Option T` would then give it two values. For the same reason a declaration that lets a parameter be
+missing (`v?: T`, `v: T | null`) takes a nullable argument (`Slot<number | undefined>`) as its own copy,
+whose field has the flat type, and refuses one over a type parameter without `extends {}`. A type
+argument keeps its own encoding in the bridge, so `Box<number | null>` tells `null` from `undefined`. Inline object types over a type
+parameter, generic unions with parameters and generic types whose own parameters have a bound
+are refused with the reason; a generic type that can't be written over a free parameter (its
+`T` sits next to `null`) is copied per use instead.
+
+The differential test runs a generic function at `number` for each type parameter, and skips
+one whose bound `number` doesn't meet.
 
 ### In-place changes
 
@@ -165,10 +312,31 @@ so "this input throws" is stated as `f x = fail .panic`.
 
 ### What `number` means
 
-`number` is a safe integer. If any step would produce a fraction, `NaN`, `Infinity`
-or a value past `Number.MAX_SAFE_INTEGER`, the model fails. So a proof that a function
-returns a value also proves it never lost precision. Code that needs fractions stays
-unproven, and is never judged wrongly.
+`number` is translated per function in one of two modes. The default is the safe
+integer: if any step would produce a fraction, `NaN`, `Infinity` or a value past
+`Number.MAX_SAFE_INTEGER`, the model fails, so a proof that a function returns a
+value also proves it never lost precision. A function that needs real `number`
+behaviour — a fractional literal, a `-0` literal, `NaN` or `Infinity` (or the
+`Number.*` constants), `x / y` outside `Math.floor`/`Math.ceil`/`Math.trunc`,
+`Math.round`/`Math.sign`, `Number.isFinite`/`isNaN`/`isInteger`/`isSafeInteger`
+or the bare `isNaN`/`isFinite` — is
+translated on IEEE-754 binary64 instead (`Js.Dbl` over `Core.F64`), with
+JavaScript's exact semantics: round-to-nearest-even, NaN never equal, `+0 === -0`,
+and `%` taking the dividend's sign. The two views never mix: an integer helper or
+constant read by double code is lifted through `Js.Dbl.ofNumNe`, which refuses `0`
+(where JS may have `-0`), and a callee shared across modes is refused with a hint.
+
+Double contracts write exact decimals as `dbl!"12.99"` (or `Js.Dbl.ofDecimal 1299 2`),
+which elaborates to the nearest binary64 bits and proves by `decide`. Reasoning
+about values without bit patterns uses `x.f.toRatD` (the exact rational a finite
+double holds, `-0` as `0`), with lemmas in `spike/core/F64.lean` for bounds and
+monotonicity (`lt_iff`, `le_iff`, `eq_iff`, the `*_toRat_nonneg` family,
+`jsround_err_half` for `Math.round`'s ½-ulp error). `decide` and `simp` on doubles
+need `set_option exponentiation.threshold 4096` (and `maxRecDepth 100000`) in the
+proof file, because denominators run to `2^1074`.
+
+`toFixed` is refused with a hint — decimal text isn't modelled exactly. Anything
+else unmodelled fails closed as before.
 
 Each check also runs the translated functions in Node on generated inputs. See the
 [security model](../SECURITY.md#typescript).
@@ -182,6 +350,12 @@ Set `path` to the directory that holds `proofci.yaml` (the repository root, even
 edits the contract, is blocked until a maintainer approves that exact commit. Code
 that breaks a proved function fails as `unproven`, and a proof file edited to make
 that pass is checked against the protected statement, not its own.
+
+Write a `/-- ... -/` doc comment above each contract theorem: it is the claim the
+report shows, next to the status and everything the guarantee rests on. A new
+guarantee must have one, and an approved contract change may not drop one — either
+is reported `contract-stale`. When the contract changes, the report shows the old
+and the new claim side by side.
 
 ## Packages
 
@@ -250,8 +424,9 @@ assumes:
     signature: "(title: string): string"
 ```
 
-The call must be a named import, and it must have exactly this signature. Generic
-functions, rest parameters and functions without arguments can't be listed. If the
+The call must be a named import, and it must have exactly this signature. A generic
+function is listed with its type parameters (`"<T>(items: T[]): T"`); one with a bound,
+rest parameters and functions without arguments can't be listed. If the
 package isn't installed, the signature in the manifest declares it. If it is
 installed, its published types must match, so an upgrade that changes the type stops
 the check.
@@ -378,13 +553,44 @@ is the declaration anyway); a function of an installed package keeps its publish
 
 ### Recursive types
 
-A type that contains itself (`interface Entry { name: string; parent: Entry | null; children: Entry[] }`)
-is cut where it recurs: in `async` code, the inner value is an opaque handle (`parent : Option Js.Handle`,
-`children : List Js.Handle`). A function that reads the first level is translated exactly, and a function
+A type that contains itself (a list `interface Item { value: number; next: Item | null }`, a tree
+`interface Tree { label: string; children: Tree[] }`, a JSON-like union whose variants hold `Json` or
+`Json[]`) is an inductive type in the view: `next : Option Item`, `children : List Tree`,
+`| pair (left : Json) (right : Json)`. Lean can't derive equality through `List` or `Option` of the type
+itself, so the view writes it out (`Tree.decEq_0`). A function that walks it is a recursive function, as
+any other (`partial_fixpoint`), including when it calls itself inside `map`, `filter`, `some`, `every`,
+`find` or `reduce`. The differential test builds values a few levels deep. See
+[`examples/ts-tree`](../examples/ts-tree).
+
+The view is finite, so a JavaScript value with a cycle has none; writes that could make one are already
+refused (`changed in place`). Refused with the reason: a type with no finite value
+(`interface R { next: R }`), one that recurs through an anonymous object (`kids: { node: T }[]`), and
+one that holds itself inside a `Map`, `Set` or tuple. Declared types that hold each other (`A` holds
+`B[]`, `B` holds `A | null`) are one `mutual` block of inductive types, with their equality written out
+together. A record that holds itself through `T | null`, `T?` or `T[]` has a bridge: its encoding in the heap is
+defined by structural recursion, and a function that calls itself (with one to six parameters) is
+bridged by induction over its `partial_fixpoint`, so each call it makes to itself is covered by the
+induction hypothesis. Functions that call each other in a cycle are one `mutual` block of
+`partial_fixpoint`s, bridged by the block's joint induction: every member's step is proved, and a call
+to any member is covered by that member's hypothesis. The parameters every call passes on unchanged
+are fixed in that induction, as Lean fixes them, so a generic cycle is bridged too. Types that hold each
+other are encoded in one `mutual` block, a field that holds a member by that member's encoding. A union tagged by `kind` is encoded the same way, one case per variant: an object
+whose `kind` is the variant's tag, with that variant's fields. A variant may also hold the union
+directly (`left: Json`), since another variant ends it. `switch (x.kind)` reads the tag and compares it
+with each case, and the view's `match` picks the same variant, including a nullable field the case then
+tests for `null`. A generic union (`Result<T>`) is one inductive with parameters and one encoding for
+every use, as a generic record is; one whose parameter has a bound is still refused.
+
+In `async` code a recursive type, or a group of declared types that hold each other, is the same
+inductive type as elsewhere, so its shape doesn't depend on which function declares it first. One that
+recurs through an anonymous object is cut there: the inner value is an opaque handle (`e : Js.Handle`),
+and the same type outside `async` code is refused. A recursive `async` function, or a cycle of them, is
+a `partial_fixpoint` too: `Eff` is ordered pointwise as functions into `Result`, and its `bind` is
+monotone. `async` code has no bridge, so such a function ends at `tested, not proved`. A function that reads the first level is translated exactly, and a function
 that looks deeper is refused where it looks: the inner value can only be tested for presence
 (`e.parent !== null`, `!e.parent`, `if (e.parent)`) or have its length read (`e.children.length`). It can't be
 read into, mapped over, assigned to a variable or built (a literal can write `null`, `undefined` or `[]`
-there). A recursive type in a synchronous function stays unsupported.
+there).
 
 ### What is supported
 
@@ -400,7 +606,8 @@ their errors), or throws `e` again; `return await`;
 
 Everything else fails closed with the reason: `Promise.all`, `allSettled`, `race`, `.then`
 and `.catch`, timers and `new Promise`, generators and `for await`, an `async` function
-called without `await`, and a recursive `async` function.
+called without `await`, and a recursive call inside a loop or `try` (Lean can't show it monotone,
+in `async` code as elsewhere).
 
 ### Four things to know before relying on a proof
 
@@ -494,6 +701,8 @@ accepts 82 of 1,457, about 6%. Acceptance only means the translator produced Lea
 36 accepted functions that were also compiled, 35 built. The failures are now a long tail, and most of it is
 about mapping TypeScript's types onto Lean's: recursive types, generic types,
 untagged unions, `any` and `unknown`.
+`try.mjs` also prints the commonest hint for each reason, which is how the hints for
+the frequent reasons are checked.
 
 ### Limits of these numbers
 
@@ -522,13 +731,21 @@ pure logic can usually be proved, and everything else becomes a listed assumptio
 The current design maps each TypeScript type to a Lean type, which is why each new
 type shape is a new feature. The plan is to add a second path that doesn't need that:
 
-1. **Finish the cheap wins.** Add recursive and generic types, and make `unsupported`
-   say how to fix the code. Packages are already installed for their types.
+1. **Finish the cheap wins.** Records and tagged unions, generic or recursive, already have a bridge. Packages are already installed for their types, and `unsupported`
+   says how to fix the code.
 2. **Try a dynamic path.** Translate to a single Lean type of JavaScript values plus an
    explicit heap, so TypeScript types become preconditions. That one change covers
    unions, `unknown`, aliasing, classes and closures. The typed path stays as the fast
-   path. This depends on a spike showing proofs stay practical.
+   path. The [spike](../spike/dynamic/README.md) says go: real functions the typed path
+   rejects translate, match Node and can be proved, and one tactic steps through generated
+   code, so straight-line proofs are as short as typed ones. Loops need invariants, as on
+   the typed path.
 3. **Fill in the runtime.** Library models, promises as an event queue, and binary64
    numbers with safe integers as lemmas on top.
 4. **Prove the translation.** Generate a proof, per function, that the typed output
-   matches the dynamic semantics, so the translator leaves the trusted base.
+   matches the dynamic semantics, so the translator leaves the trusted base. The [spike](../spike/dynamic/README.md#step-4-the-typed-view-equals-the-dynamic-one)
+   generates such proofs, stepping both sides together with one lemma per typed operation,
+   and they reject wrong typed views. It proves 71 of 75 generated bridges (127 functions
+   tried), including `/`, the array callbacks, optional fields, nullable tests and all
+   loop forms. The rest is product work: running it in the action and comparing `dyn.mjs`
+   with Node on every function it proves.

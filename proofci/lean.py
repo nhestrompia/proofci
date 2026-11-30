@@ -20,6 +20,8 @@ import json
 import os
 import re
 import shutil
+import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -31,6 +33,9 @@ MAX_LEAN_BYTES = 2 * 1024 * 1024
 MAX_LEAN_FILES = 200
 JS_RUNTIME = Path(__file__).parent / "lean" / "ProofciJs.lean"
 ASYNC_RUNTIME = Path(__file__).parent / "lean" / "ProofciAsync.lean"
+F64_MODEL = Path(__file__).parent.parent / "spike" / "core" / "F64.lean"
+if not F64_MODEL.is_file():  # an installed wheel keeps it under sys.prefix
+    F64_MODEL = Path(sys.prefix) / "proofci-runtime" / "spike" / "core" / "F64.lean"
 
 
 class ContractError(Exception):
@@ -137,25 +142,31 @@ class Workspace:
 
 
 def assemble(root: Path, extracted_file: Path, crate_module: str, contract_dir: Path, proofs_dir: Path):
-    root.mkdir(parents=True)
+    # Only an empty root is safe to fill: leftovers of an earlier run would be
+    # compiled alongside the new sources. `dev` resets its work dirs itself.
+    if root.exists() and any(root.iterdir()):
+        raise FileExistsError(f"workspace is not empty: {root}")
+    root.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(extracted_file, root / f"{crate_module}.lean")
     _copy_lean_tree(contract_dir, "Contract", root)
     _copy_lean_tree(proofs_dir, "Proofs", root, required=False)
     (root / "ProofciSpecs.lean").write_text(specs_module())
     shutil.copyfile(JS_RUNTIME, root / "ProofciJs.lean")
     shutil.copyfile(ASYNC_RUNTIME, root / "ProofciAsync.lean")
+    shutil.copyfile(F64_MODEL, root / "F64.lean")
     (root / "lakefile.lean").write_text(
         "import Lake\nopen Lake DSL\n"
         "package proofci_check\n"
         f'require aeneas from "{aeneas_lean_dir()}"\n'
         f"lean_lib {crate_module}\n"
         "lean_lib ProofciSpecs\n"
+        "lean_lib F64\n"
         "lean_lib ProofciJs\n"
         "lean_lib ProofciAsync\n"
         + _lib("Contract", root) + _lib("Proofs", root)
     )
     (root / "lake-manifest.json").write_text(json.dumps(_lake_manifest("proofci_check"), indent=1))
-    (root / ".lake").mkdir()
+    (root / ".lake").mkdir(exist_ok=True)
     return Workspace(root, crate_module)
 
 
@@ -225,6 +236,16 @@ partial def proofciReach (env : Environment) (root : Name) : NameSet := Id.run d
     | _ => pure ()
   return seen
 
+/-- Every application of `fn` inside `e` (nested applications included). -/
+partial def proofciApps (e : Expr) (fn : Name) (acc : Array Expr := #[]) : Array Expr :=
+  let acc := if e.isAppOf fn then acc.push e else acc
+  match e with
+  | .app f a => proofciApps a fn (proofciApps f fn acc)
+  | .lam _ t b _ | .forallE _ t b _ => proofciApps b fn (proofciApps t fn acc)
+  | .letE _ t v b _ => proofciApps b fn (proofciApps v fn (proofciApps t fn acc))
+  | .mdata _ e | .proj _ _ e => proofciApps e fn acc
+  | _ => acc
+
 /-- Does the postcondition of a `WP.spec` triple ignore the result while
     still claiming something? (`f x ⦃ _ => True ⦄`, "never panics or
     overflows", is a meaningful guarantee and is not flagged.) -/
@@ -235,6 +256,32 @@ def proofciPostIgnoresResult (e : Expr) : Bool :=
     | _ => false
   else false
 
+/-- Reduces `decide p` to `true`/`false`, or none when `p` has no `Decidable`
+    instance or still depends on variables. Used only to judge contract
+    hypotheses, never proofs. -/
+def proofciDecide (p : Expr) : MetaM (Option Bool) := do
+  try
+    let d ← mkAppOptM ``decide #[some p, none]
+    let r ← withTransparency .all (whnf d)
+    if r.isConstOf ``Bool.true then return some true
+    if r.isConstOf ``Bool.false then return some false
+    return none
+  catch _ => return none
+
+/-- A hypothesis that can never hold: `False`, `a ≠ a`, `¬ (a = a)`, or a
+    closed proposition that `decide` refutes. A theorem with one proves every
+    implementation, so it tells the reader nothing. -/
+def proofciUnsatisfiable (p : Expr) : MetaM (Option String) := do
+  if p.isConstOf ``False then return some "False"
+  if p.isAppOfArity ``Ne 3 && p.appArg! == p.appFn!.appArg! then return some "a ≠ a"
+  if p.isAppOfArity ``Not 1 then
+    let inner := p.appArg!
+    if inner.isAppOfArity ``Eq 3 && inner.appArg! == inner.appFn!.appArg! then return some "¬ (a = a)"
+  if !p.hasLooseBVars && !p.hasFVar then
+    if let some false ← proofciDecide p then
+      return some (toString (← ppExpr p) ++ " (which decides to false)")
+  return none
+
 def proofciAudit (thm fn : Name) (models : List Name) : MetaM Unit := do
   let env ← getEnv
   let fnFound := env.contains fn
@@ -243,18 +290,41 @@ def proofciAudit (thm fn : Name) (models : List Name) : MetaM Unit := do
   let mut hypothesis := false
   let mut trivial := false
   let mut ignores := false
+  let mut vacuous := Json.null
+  let mut exampleOnly := false
   match env.find? thm with
   | some (.thmInfo info) =>
     kind := "theorem"
     let r ← forallTelescope info.type fun xs body => do
       let mut hyp := false
+      let mut bad := Json.null
       for x in xs do
         let ty ← inferType x
-        if (← isProp ty) && ty.getUsedConstants.contains fn then hyp := true
+        if (← isProp ty) then
+          if ty.getUsedConstants.contains fn then hyp := true
+          if bad.isNull then
+            if let some why ← proofciUnsatisfiable ty then
+              bad := Json.str s!"{← ppExpr ty} — {why}"
       let refl := body.isAppOfArity ``Eq 3 && body.appFn!.appArg! == body.appArg!
+      -- A call whose arguments name none of the binders is one fixed input:
+      -- `f 3 ⦃ … ⦄` checks that call alone, not `f` in general. Only calls
+      -- that actually apply `fn` to something count (a bare `f` is no call).
+      -- Variables bound inside the statement (an inner `∀`/`∃`) show as loose
+      -- bound variables — they quantify too. Parameters of `fn` typed
+      -- `World.Oracle`/`World.Hist` are async plumbing, not inputs: a bound
+      -- oracle or history argument does not make a fixed input general.
+      let worldParam : Array Bool := ← match env.find? fn with
+        | some info => forallTelescope info.type fun ps _ => ps.mapM fun p => do
+          let head := (← inferType p).getAppFn.constName?.map Name.toString |>.getD ""
+          pure (head.endsWith "World.Oracle" || head.endsWith "World.Hist")
+        | none => pure #[]
+      let calls := proofciApps body fn |>.filter fun e => !e.getAppArgs.isEmpty
+      let fixed ← calls.allM fun e => do
+        (e.getAppArgs.mapIdx fun i a => (i, a)).allM fun (i, a) =>
+          pure (worldParam[i]? == some true || (!a.hasFVar && !a.hasLooseBVars))
       pure (body.getUsedConstants.contains fn, hyp, body.isConstOf ``True || refl,
-            proofciPostIgnoresResult body)
-    (conclusion, hypothesis, trivial, ignores) := r
+            proofciPostIgnoresResult body, bad, !calls.isEmpty && fixed)
+    (conclusion, hypothesis, trivial, ignores, vacuous, exampleOnly) := r
   | some _ => kind := "other"
   | none => pure ()
   let axioms ← if fnFound then collectAxioms fn else pure #[]
@@ -266,9 +336,200 @@ def proofciAudit (thm fn : Name) (models : List Name) : MetaM Unit := do
     ("conclusion_mentions_function", Json.bool conclusion),
     ("hypothesis_mentions_function", Json.bool hypothesis),
     ("trivial_conclusion", Json.bool trivial), ("post_ignores_result", Json.bool ignores),
+    ("unsatisfiable_hypothesis", vacuous), ("example_only", Json.bool exampleOnly),
     ("models", Json.arr (used.map (fun n => Json.str n.toString)).toArray),
     ("function_axioms", Json.arr (axioms.map (fun a => Json.str a.toString)))]).compress)
 """
+
+
+VACUITY_MARKER = "PROOFCI_VACUITY "
+VACUITY_LEAN = r"""
+import Contract
+open Lean Meta Elab
+
+/-- Reduces `decide p` to `true`/`false`, or none when `p` has no `Decidable`
+    instance or still depends on variables. `whnf` reduces arithmetic by unary
+    recursion, so a comparison against the safe-integer bound (2^53-1) hits
+    maxRecDepth and bit-level operations on doubles don't reduce at all; the
+    compiler evaluates both natively. Used only to judge contract hypotheses,
+    never proofs. -/
+unsafe def proofciEvalBool (d : Expr) : MetaM (Option Bool) := do
+  try
+    return some (← evalExpr Bool (mkConst ``Bool) d)
+  catch _ => return none
+
+unsafe def proofciDecide (p : Expr) : MetaM (Option Bool) := do
+  try
+    let d ← mkAppOptM ``decide #[some p, none]
+    match ← proofciEvalBool d with
+    | some v => return some v
+    | none =>
+      let r ← withTransparency .all (whnf d)
+      if r.isConstOf ``Bool.true then return some true
+      if r.isConstOf ``Bool.false then return some false
+      return none
+  catch _ => return none
+
+/-- Do the hypotheses of `thm` hold of the concrete `args` (one term per
+    non-proposition binder, in order)? A theorem whose hypotheses no input
+    satisfies is vacuous: it proves for every implementation.
+    No early `return` inside `for`: that compiles through spec functions that
+    carry `sorry`, and evaluating them is refused. -/
+unsafe def proofciVacuity (thm : Name) (args : Array (TSyntax `term)) : MetaM Json := do
+  let env ← getEnv
+  match env.find? thm with
+  | some (.thmInfo info) =>
+    forallTelescope info.type fun xs _ => do
+      let init : Array Expr × Array Expr × Array (Expr × Expr) × Json := (#[], #[], #[], Json.null)
+      let s0 ← xs.foldlM (init := init) fun s x => do
+        let (binders, values, hyps, bad) := s
+        if !bad.isNull then return s
+        let raw ← inferType x
+        let ty := raw.replaceFVars binders values
+        -- The raw hypothesis is kept beside the substituted one: the report
+        -- shows the reader the contract's own statement, never an input value
+        -- with its machine-inferred proof fields.
+        if (← isProp ty) then return (binders, values, hyps.push (ty, raw), bad)
+        -- Binders beyond the generated inputs (e.g. an async oracle and
+        -- history) stay free: hypotheses not mentioning them still decide,
+        -- ones that do come back `unknown` rather than checking nothing.
+        if values.size ≥ args.size then return (binders, values, hyps, bad)
+        try
+          let e ← Lean.Elab.Term.TermElabM.run' do
+            let e ← Term.elabTerm args[values.size]! (some ty)
+            Term.synthesizeSyntheticMVars
+            instantiateMVars e
+          if (e.find? (·.isConstOf ``sorryAx)).isSome then
+            return (binders, values, hyps, Json.mkObj [("result", "unchecked"),
+              ("reason", "a generated input doesn't match the statement")])
+          return (binders.push x, values.push e, hyps, bad)
+        catch _ =>
+          return (binders, values, hyps, Json.mkObj [("result", "unchecked"),
+            ("reason", "a generated input doesn't match the statement")])
+      let (_, values, hyps, bad) := s0
+      if !bad.isNull then return bad
+      if values.size != args.size then
+        return Json.mkObj [("result", "unchecked"),
+          ("reason", "the statement takes fewer arguments than generated")]
+      let init2 : Option String × Nat := (none, 0)
+      let (failed, unknown) ← hyps.foldlM (init := init2) fun s pq => do
+        match s with
+        | (some _, _) => return s
+        | (none, u) =>
+          let (p, raw) := pq
+          match ← proofciDecide p with
+          | some false => return (some (toString (← ppExpr raw)), u)
+          | some true => return s
+          | none => return (none, u + 1)
+      match failed with
+      | some h =>
+        return Json.mkObj [("result", "unsatisfied"), ("hypothesis", Json.str h)]
+      | none =>
+        return Json.mkObj [("result", Json.str (if unknown > 0 then "unknown" else "satisfied"))]
+  | _ => return Json.mkObj [("result", "unchecked"), ("reason", "no such theorem")]
+"""
+
+
+def _vacuity_run(ws, cases, name="Vacuity", timeout=300):
+    """One Vacuity file for `cases` — a list of `(theorem, vector)` where a
+    vector is one argument list — run under `lake env lean`.
+    Returns ({case index: payload}, the sandbox result)."""
+    lines = [VACUITY_LEAN.strip(), ""]
+    for i, (theorem, vector) in enumerate(cases):
+        binds = "\n".join(f"  let a{j} : TSyntax `term ← `({term})"
+                          for j, term in enumerate(vector))
+        args = "#[" + ", ".join(f"a{j}" for j in range(len(vector))) + "]"
+        lines.append(f"#eval! do\n{binds}\n"
+                     f"  IO.println (\"{VACUITY_MARKER}{i} \" ++ "
+                     f"(← proofciVacuity `{theorem} {args}).compress)")
+    path = ws.root / f"{name}.lean"
+    path.write_text("\n".join(lines) + "\n")
+    result = _lake(ws, ["env", "lean", path.name], timeout=timeout)
+    found = {}
+    for line in result.output.splitlines():
+        if line.startswith(VACUITY_MARKER):
+            case, _, payload = line[len(VACUITY_MARKER):].partition(" ")
+            try:
+                found[int(case)] = json.loads(payload)
+            except json.JSONDecodeError:
+                pass  # a kill can cut the last line mid-payload; the case is missing
+    return found, result
+
+
+def _vacuity_error(output):
+    """A Lean failure trimmed to what the report can carry. Generated-file
+    positions (`VacuitySingle.lean:65:0:`) are dropped: a reader needs the
+    reason, not where in generated code it was raised."""
+    lines = [line for line in output.splitlines()
+             if line.strip() and not line.startswith(VACUITY_MARKER)]
+    text = " ".join(" ".join(lines).split())
+    text = re.sub(r"\S+\.lean:\d+:\d+:\s*(?:error|warning|info):\s*", "", text)
+    return text[:400] or "no output"
+
+
+VACUITY_RETRY_BUDGET = 300   # total seconds the per-theorem retries may add
+VACUITY_PER_THEOREM = int(os.environ.get("PROOFCI_VACUITY_PER_THEOREM", "120"))  # hard wall-clock limit per theorem
+
+# A hypothesis can be expensive to decide — a bounded quantifier unfolded over a
+# large domain runs as long as it likes in compiled code, and heartbeats don't
+# stop it. When the wall-clock limit cuts a run short, the inputs it never
+# reached are `unchecked` with the reason, not an error: the guarantee is
+# neither weaker nor stronger for them, and CI never hangs on one.
+VACUITY_TIMEOUT_PAYLOAD = {"result": "unchecked",
+                           "reason": "checking the hypotheses exceeded the time limit"}
+
+
+
+def vacuity(ws, checks):
+    """Whether each theorem's hypotheses hold of generated inputs.
+
+    `checks` is a list of `(theorem, vectors)`; a vector is a list of Lean
+    terms, one per argument of the statement. Runs over trusted inputs only:
+    the contract and terms generated from the code's own types.
+
+    One batched run judges everything it can; only theorems it did not finish
+    — a hypothesis expensive enough to decide that it ate the batch's time —
+    are retried alone, each with a hard wall-clock limit, so one expensive
+    theorem takes down none of the others and can never hang CI.
+
+    Returns `(verdicts, errors)`: {theorem: [payload]} for the cases the check
+    judged, and {theorem: trimmed Lean output} for the ones that failed to
+    elaborate at all."""
+    cases = [(t, v) for t, vs in checks for v in vs]
+    found, _ = _vacuity_run(ws, cases)
+    missing = [i for i in range(len(cases)) if i not in found]
+    verdicts = {}
+    errors = {}
+    deadline = time.monotonic() + VACUITY_RETRY_BUDGET
+    for theorem in sorted({cases[i][0] for i in missing}):
+        indices = [i for i in missing if cases[i][0] == theorem]
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            for i in indices:
+                found[i] = dict(VACUITY_TIMEOUT_PAYLOAD)
+            continue
+        refound, rerun = _vacuity_run(ws, [cases[i] for i in indices], name="VacuitySingle",
+                                      timeout=min(VACUITY_PER_THEOREM, int(remaining)))
+        for j, i in enumerate(indices):
+            if j in refound:
+                found[i] = refound[j]
+            elif rerun.timed_out:
+                found[i] = dict(VACUITY_TIMEOUT_PAYLOAD)
+            elif refound:
+                # The run died after judging earlier inputs — a hard crash in
+                # compiled evaluation. What it never reached is unchecked.
+                found[i] = {"result": "unchecked",
+                            "reason": "the check stopped before reaching this input"}
+            else:
+                errors[theorem] = _vacuity_error(rerun.output)
+                # Inputs the retry never judged must not vanish: dropping them
+                # would leave only the batch's decidably-failing inputs, and a
+                # vacuity warning no full run would have given.
+                found[i] = {"result": "unchecked",
+                            "reason": "the hypothesis-witness check could not elaborate"}
+    for i in sorted(found):
+        verdicts.setdefault(cases[i][0], []).append(found[i])
+    return verdicts, errors
 
 
 def audit(ws, checks, models=()):
@@ -301,6 +562,29 @@ TOP_LEVEL = re.compile(r"^\S")
 DECL_NAME = re.compile(r"\b(?:theorem|lemma|def|abbrev|instance|opaque|axiom)\s+([^\s(:{\[]+)")
 # Lake prints `error: Proofs.lean:L:C: msg`; plain lean prints `Proofs.lean:L:C: error: msg`.
 ERROR_LINE = re.compile(r"^(?:error: Proofs\.lean:(\d+):\d+:|Proofs\.lean:(\d+):\d+: error)", re.M)
+# The same two shapes, for any file name (used to report errors to agents).
+LEAN_ERROR = re.compile(r"^(?:error:\s*)?(\S+\.lean):(\d+):(\d+):\s*(?:error:\s*)?(.*)$", re.M)
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def structured_errors(text):
+    """Lean errors in `text` as {file, line, column, message} entries. A
+    message keeps its continuation lines (Lean indents the goal and the
+    details under the error line), the way `dev --show` prints them."""
+    out, current = [], None
+    for line in ANSI.sub("", text).splitlines():
+        match = LEAN_ERROR.match(line)
+        if match:
+            f, l, c, m = match.groups()
+            current = {"file": f, "line": int(l), "column": int(c), "message": m}
+            out.append(current)
+        elif current is not None and (line.startswith((" ", "\t")) or not line.strip()):
+            current["message"] += "\n" + line
+        else:
+            current = None
+    for entry in out:
+        entry["message"] = entry["message"].rstrip()
+    return out
 
 
 def _blocks(lines):

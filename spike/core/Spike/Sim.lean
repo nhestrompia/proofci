@@ -20,6 +20,26 @@ theorem le_isInt {x y : F64} {a b : Int} (hx : Core.F64.IsInt x a) (hy : Core.F6
     have h2 : ¬ a = b := by omega
     simp [h1, h2, hab]
 
+theorem isFin_of_isInt {x : F64} {a : Int} (h : Core.F64.IsInt x a) : x.isFin = true := by
+  unfold Core.F64.IsInt at h
+  rcases h with rfl | ⟨_, rfl⟩ <;> rfl
+theorem not_nan_of_isInt {x : F64} {a : Int} (h : Core.F64.IsInt x a) : x.isNan = false := by
+  unfold Core.F64.IsInt at h
+  rcases h with rfl | ⟨_, rfl⟩ <;> rfl
+theorem isInt'_of_isInt {x : F64} {a : Int} (h : Core.F64.IsInt x a) : x.isInt' = true := by
+  unfold Core.F64.IsInt at h
+  rcases h with rfl | ⟨_, rfl⟩
+  · simp only [F64.ofInt, F64.isInt', Nat.mul_mod_left]; rfl
+  · simp only [F64.isInt', Nat.zero_mod]; rfl
+theorem isSafe_of_isInt {x : F64} {a : Js.Num} (h : Core.F64.IsInt x a.val) : x.isSafe = true := by
+  unfold Core.F64.IsInt at h
+  rcases h with rfl | ⟨_, rfl⟩
+  · have hb : a.val.natAbs ≤ 9007199254740991 := by
+      have h1 := a.lo; have h2 := a.hi; omega
+    have hu : 0 < F64.unit := by rw [F64.unit]; exact Nat.pow_pos (by decide)
+    simp only [F64.ofInt, F64.isSafe, Nat.mul_mod_left, Nat.mul_div_left _ hu, hb]; rfl
+  · simp only [F64.isSafe, Nat.zero_mod, Nat.zero_div]; rfl
+
 theorem isInt_zero (s : Bool) : Core.F64.IsInt (fin s 0) 0 := by
   cases s
   · exact Or.inl (by simp [ofInt])
@@ -1147,6 +1167,39 @@ theorem args3 {p s x y z α β γ} {_ : TyRep α} {_ : TyRep β} {_ : TyRep γ} 
   obtain ⟨w, s₃, e', h₃, rw⟩ := hy s₂ (h₁.trans h₂)
   obtain ⟨u, s₄, e'', h₄, ru⟩ := hz s₃ ((h₁.trans h₂).trans h₃)
   exact ⟨[v, w, u], s₄, EvalsL.cons e (EvalsL.cons e' (EvalsL.cons e'' (EvalsL.nil _ _))), (h₂.trans h₃).trans h₄, v, w, u, rfl, mono (h₃.2.trans h₄.2) rv, mono h₄.2 rw, ru⟩
+def Args4 {α β γ δ} [TyRep α] [TyRep β] [TyRep γ] [TyRep δ] (a : α) (b : β) (c : γ) (d : δ) (h : Heap) (vs : List Val) : Prop :=
+  ∃ v w u x, vs = [v, w, u, x] ∧ rep h a v ∧ rep h b w ∧ rep h c u ∧ rep h d x
+theorem args4 {p s e0 e1 e2 e3 α β γ δ} {_ : TyRep α} {_ : TyRep β} {_ : TyRep γ} {_ : TyRep δ} {a : α} {b : β} {c : γ} {d : δ} (h0 : SimE p s e0 a) (h1 : SimE p s e1 b) (h2 : SimE p s e2 c) (h3 : SimE p s e3 d) :
+    ∀ s₁, Ext s s₁ → ∃ vs s₂, EvalsL p s₁ [e0, e1, e2, e3] vs s₂ ∧ Ext s₁ s₂ ∧ Args4 a b c d s₂.heap vs := by
+  intro s₁ h₁
+  obtain ⟨v, s2, ev0, k0, r0⟩ := h0 s₁ h₁
+  obtain ⟨w, s3, ev1, k1, r1⟩ := h1 s2 (h₁.trans k0)
+  obtain ⟨u, s4, ev2, k2, r2⟩ := h2 s3 ((h₁.trans k0).trans k1)
+  obtain ⟨x, s5, ev3, k3, r3⟩ := h3 s4 (((h₁.trans k0).trans k1).trans k2)
+  exact ⟨[v, w, u, x], s5, EvalsL.cons ev0 (EvalsL.cons ev1 (EvalsL.cons ev2 (EvalsL.cons ev3 (EvalsL.nil _ _)))), (((k0).trans k1).trans k2).trans k3, v, w, u, x, rfl, mono (((k1.2).trans k2.2).trans k3.2) r0, mono ((k2.2).trans k3.2) r1, mono (k3.2) r2, r3⟩
+def Args5 {α β γ δ ε} [TyRep α] [TyRep β] [TyRep γ] [TyRep δ] [TyRep ε] (a : α) (b : β) (c : γ) (d : δ) (e : ε) (h : Heap) (vs : List Val) : Prop :=
+  ∃ v w u x y, vs = [v, w, u, x, y] ∧ rep h a v ∧ rep h b w ∧ rep h c u ∧ rep h d x ∧ rep h e y
+theorem args5 {p s e0 e1 e2 e3 e4 α β γ δ ε} {_ : TyRep α} {_ : TyRep β} {_ : TyRep γ} {_ : TyRep δ} {_ : TyRep ε} {a : α} {b : β} {c : γ} {d : δ} {e : ε} (h0 : SimE p s e0 a) (h1 : SimE p s e1 b) (h2 : SimE p s e2 c) (h3 : SimE p s e3 d) (h4 : SimE p s e4 e) :
+    ∀ s₁, Ext s s₁ → ∃ vs s₂, EvalsL p s₁ [e0, e1, e2, e3, e4] vs s₂ ∧ Ext s₁ s₂ ∧ Args5 a b c d e s₂.heap vs := by
+  intro s₁ h₁
+  obtain ⟨v, s2, ev0, k0, r0⟩ := h0 s₁ h₁
+  obtain ⟨w, s3, ev1, k1, r1⟩ := h1 s2 (h₁.trans k0)
+  obtain ⟨u, s4, ev2, k2, r2⟩ := h2 s3 ((h₁.trans k0).trans k1)
+  obtain ⟨x, s5, ev3, k3, r3⟩ := h3 s4 (((h₁.trans k0).trans k1).trans k2)
+  obtain ⟨y, s6, ev4, k4, r4⟩ := h4 s5 ((((h₁.trans k0).trans k1).trans k2).trans k3)
+  exact ⟨[v, w, u, x, y], s6, EvalsL.cons ev0 (EvalsL.cons ev1 (EvalsL.cons ev2 (EvalsL.cons ev3 (EvalsL.cons ev4 (EvalsL.nil _ _))))), ((((k0).trans k1).trans k2).trans k3).trans k4, v, w, u, x, y, rfl, mono ((((k1.2).trans k2.2).trans k3.2).trans k4.2) r0, mono (((k2.2).trans k3.2).trans k4.2) r1, mono ((k3.2).trans k4.2) r2, mono (k4.2) r3, r4⟩
+def Args6 {α β γ δ ε ζ} [TyRep α] [TyRep β] [TyRep γ] [TyRep δ] [TyRep ε] [TyRep ζ] (a : α) (b : β) (c : γ) (d : δ) (e : ε) (f : ζ) (h : Heap) (vs : List Val) : Prop :=
+  ∃ v w u x y z, vs = [v, w, u, x, y, z] ∧ rep h a v ∧ rep h b w ∧ rep h c u ∧ rep h d x ∧ rep h e y ∧ rep h f z
+theorem args6 {p s e0 e1 e2 e3 e4 e5 α β γ δ ε ζ} {_ : TyRep α} {_ : TyRep β} {_ : TyRep γ} {_ : TyRep δ} {_ : TyRep ε} {_ : TyRep ζ} {a : α} {b : β} {c : γ} {d : δ} {e : ε} {f : ζ} (h0 : SimE p s e0 a) (h1 : SimE p s e1 b) (h2 : SimE p s e2 c) (h3 : SimE p s e3 d) (h4 : SimE p s e4 e) (h5 : SimE p s e5 f) :
+    ∀ s₁, Ext s s₁ → ∃ vs s₂, EvalsL p s₁ [e0, e1, e2, e3, e4, e5] vs s₂ ∧ Ext s₁ s₂ ∧ Args6 a b c d e f s₂.heap vs := by
+  intro s₁ h₁
+  obtain ⟨v, s2, ev0, k0, r0⟩ := h0 s₁ h₁
+  obtain ⟨w, s3, ev1, k1, r1⟩ := h1 s2 (h₁.trans k0)
+  obtain ⟨u, s4, ev2, k2, r2⟩ := h2 s3 ((h₁.trans k0).trans k1)
+  obtain ⟨x, s5, ev3, k3, r3⟩ := h3 s4 (((h₁.trans k0).trans k1).trans k2)
+  obtain ⟨y, s6, ev4, k4, r4⟩ := h4 s5 ((((h₁.trans k0).trans k1).trans k2).trans k3)
+  obtain ⟨z, s7, ev5, k5, r5⟩ := h5 s6 (((((h₁.trans k0).trans k1).trans k2).trans k3).trans k4)
+  exact ⟨[v, w, u, x, y, z], s7, EvalsL.cons ev0 (EvalsL.cons ev1 (EvalsL.cons ev2 (EvalsL.cons ev3 (EvalsL.cons ev4 (EvalsL.cons ev5 (EvalsL.nil _ _)))))), (((((k0).trans k1).trans k2).trans k3).trans k4).trans k5, v, w, u, x, y, z, rfl, mono (((((k1.2).trans k2.2).trans k3.2).trans k4.2).trans k5.2) r0, mono ((((k2.2).trans k3.2).trans k4.2).trans k5.2) r1, mono (((k3.2).trans k4.2).trans k5.2) r2, mono ((k4.2).trans k5.2) r3, mono (k5.2) r4, r5⟩
 
 section prims
 variable {p : Prog} {s : St} {x y z : Expr} {a b : List Nat}
@@ -1170,6 +1223,13 @@ theorem SimE.toLower {r} (hx : SimE p s x a) (h : Js.toLower a = ok r) : SimE p 
   by refine sim_prim (args1 hx) ?_; rintro _ _ ⟨_, rfl, rfl⟩; exact ⟨_, _, by simp [primV, okStr_ok h], List.prefix_refl _, rfl⟩
 theorem SimE.toUpper {r} (hx : SimE p s x a) (h : Js.toUpper a = ok r) : SimE p s (.prim .toUpper [x]) r :=
   by refine sim_prim (args1 hx) ?_; rintro _ _ ⟨_, rfl, rfl⟩; exact ⟨_, _, by simp [primV, okStr_ok h], List.prefix_refl _, rfl⟩
+theorem SimE.reTest {r ic} {b : Bool} (hx : SimE p s x a) (h : Js.reTest r ic a = ok b) : SimE p s (.prim (.reTest r ic) [x]) b :=
+  by refine sim_prim (args1 hx) ?_; rintro _ _ ⟨_, rfl, rfl⟩; exact ⟨_, _, by simp [primV, h, Result.match.ok], List.prefix_refl _, rfl⟩
+theorem SimE.reReplace {r ic all} {c t : List Nat} (hx : SimE p s x a) (hy : SimE p s y c) (h : Js.reReplace r ic all a c = ok t) :
+    SimE p s (.prim (.reReplace r ic all) [x, y]) t := by
+  refine sim_prim (args2 hx hy) ?_
+  rintro _ _ ⟨_, _, rfl, rfl, rfl⟩
+  exact ⟨_, _, by simp [primV, okStr_ok h], List.prefix_refl _, rfl⟩
 end prims
 
 section moreprims
@@ -1252,15 +1312,23 @@ theorem SimB.present_num {p s e} {a : Js.Num} (h : SimE p s e a) : SimB p s e (J
 theorem SimE.numFinite {a : Js.Num} (hx : SimE p s x a) : SimE p s (.prim .numFinite [x]) (Js.isFinite a) := by
   refine sim_prim (args1 hx) ?_
   rintro h _ ⟨v, rfl, ri⟩
-  have e := num_arg ri
-  obtain ⟨y, rfl, _⟩ := ri
-  exact ⟨.bool true, h, by simp [primV, Core.numFinite, e], List.prefix_refl _, rfl⟩
+  obtain ⟨y, rfl, hi⟩ := ri
+  exact ⟨.bool true, h, by simp [primV, Core.numFinite, F64.isFin_of_isInt hi], List.prefix_refl _, rfl⟩
 theorem SimE.numNaN {a : Js.Num} (hx : SimE p s x a) : SimE p s (.prim .numNaN [x]) (Js.isNaN a) := by
   refine sim_prim (args1 hx) ?_
   rintro h _ ⟨v, rfl, ri⟩
-  have e := num_arg ri
-  obtain ⟨y, rfl, _⟩ := ri
-  exact ⟨.bool false, h, by simp [primV, Core.numNaN, e], List.prefix_refl _, rfl⟩
+  obtain ⟨y, rfl, hi⟩ := ri
+  exact ⟨.bool false, h, by simp [primV, Core.numNaN, F64.not_nan_of_isInt hi], List.prefix_refl _, rfl⟩
+theorem SimE.numInteger {a : Js.Num} (hx : SimE p s x a) : SimE p s (.prim .numInteger [x]) (Js.isInteger a) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨v, rfl, ri⟩
+  obtain ⟨y, rfl, hi⟩ := ri
+  exact ⟨.bool true, h, by simp [primV, Core.numInteger, F64.isInt'_of_isInt hi], List.prefix_refl _, rfl⟩
+theorem SimE.numSafe {a : Js.Num} (hx : SimE p s x a) : SimE p s (.prim .numSafe [x]) (Js.isSafeInteger a) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨v, rfl, ri⟩
+  obtain ⟨y, rfl, hi⟩ := ri
+  exact ⟨.bool true, h, by simp [primV, Core.numSafe, F64.isSafe_of_isInt hi], List.prefix_refl _, rfl⟩
 theorem SimE.numFinite_opt {k} {a : Opt k Js.Num} (hx : SimE p s x a) : SimE p s (.prim .numFinite [x]) (Option.isSome a) := by
   refine sim_prim (args1 hx) ?_
   rintro h _ ⟨v, rfl, ri⟩
@@ -1273,9 +1341,36 @@ theorem SimE.numFinite_opt {k} {a : Opt k Js.Num} (hx : SimE p s x a) : SimE p s
     · rcases hn with rfl | rfl <;> exact ⟨.bool false, h, by simp [primV, Core.numFinite], List.prefix_refl _, rfl⟩
   | some n =>
     have ri' : rep h n v := ri
-    have e := num_arg ri'
-    obtain ⟨y, rfl, _⟩ := ri'
-    exact ⟨.bool true, h, by simp [primV, Core.numFinite, e], List.prefix_refl _, rfl⟩
+    obtain ⟨y, rfl, hi⟩ := ri'
+    exact ⟨.bool true, h, by simp [primV, Core.numFinite, F64.isFin_of_isInt hi], List.prefix_refl _, rfl⟩
+theorem SimE.numInteger_opt {k} {a : Opt k Js.Num} (hx : SimE p s x a) : SimE p s (.prim .numInteger [x]) (Option.isSome a) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨v, rfl, ri⟩
+  cases a with
+  | none =>
+    have hn : nothingOk k v := ri
+    cases k <;> simp only [nothingOk] at hn
+    · cases hn; exact ⟨.bool false, h, by simp [primV, Core.numInteger], List.prefix_refl _, rfl⟩
+    · cases hn; exact ⟨.bool false, h, by simp [primV, Core.numInteger], List.prefix_refl _, rfl⟩
+    · rcases hn with rfl | rfl <;> exact ⟨.bool false, h, by simp [primV, Core.numInteger], List.prefix_refl _, rfl⟩
+  | some n =>
+    have ri' : rep h n v := ri
+    obtain ⟨y, rfl, hi⟩ := ri'
+    exact ⟨.bool true, h, by simp [primV, Core.numInteger, F64.isInt'_of_isInt hi], List.prefix_refl _, rfl⟩
+theorem SimE.numSafe_opt {k} {a : Opt k Js.Num} (hx : SimE p s x a) : SimE p s (.prim .numSafe [x]) (Option.isSome a) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨v, rfl, ri⟩
+  cases a with
+  | none =>
+    have hn : nothingOk k v := ri
+    cases k <;> simp only [nothingOk] at hn
+    · cases hn; exact ⟨.bool false, h, by simp [primV, Core.numSafe], List.prefix_refl _, rfl⟩
+    · cases hn; exact ⟨.bool false, h, by simp [primV, Core.numSafe], List.prefix_refl _, rfl⟩
+    · rcases hn with rfl | rfl <;> exact ⟨.bool false, h, by simp [primV, Core.numSafe], List.prefix_refl _, rfl⟩
+  | some n =>
+    have ri' : rep h n v := ri
+    obtain ⟨y, rfl, hi⟩ := ri'
+    exact ⟨.bool true, h, by simp [primV, Core.numSafe, F64.isSafe_of_isInt hi], List.prefix_refl _, rfl⟩
 theorem SimE.toFixed {a d : Js.Num} {r : List Nat} (hx : SimE p s x a) (hy : SimE p s y d) (h : Js.toFixed a d = ok r) :
     SimE p s (.prim .toFixed [x, y]) r := by
   refine sim_prim (args2 hx hy) ?_
@@ -1286,6 +1381,43 @@ theorem SimE.parseIntStr {auto} {a : List Nat} {r : Js.Num} (hx : SimE p s x a) 
   refine sim_prim (args1 hx) ?_
   rintro _ _ ⟨_, rfl, rfl⟩
   exact ⟨numVal r, _, by simp [primV, h, Result.match.ok], List.prefix_refl _, _, rfl, Or.inl rfl⟩
+theorem SimE.numOfStr {a : List Nat} {r : Js.Num} (hx : SimE p s x a) (h : Js.numOfStr a = ok r) :
+    SimE p s (.prim .toNum [x]) r := by
+  refine sim_prim (args1 hx) ?_
+  rintro _ _ ⟨_, rfl, rfl⟩
+  exact ⟨numVal r, _, by simp [primV, h, Result.match.ok], List.prefix_refl _, _, rfl, Or.inl rfl⟩
+theorem SimE.boolNum {a : Bool} (hx : SimE p s x a) : SimE p s (.prim .toNum [x]) (Js.boolNum a) := by
+  refine sim_prim (args1 hx) ?_
+  rintro _ _ ⟨_, rfl, rfl⟩
+  exact ⟨numVal (Js.boolNum a), _, by simp [primV], List.prefix_refl _, _, rfl, Or.inl rfl⟩
+theorem SimE.isArray {α} {_ : TyRep α} {a : List α} (hx : SimE p s x a) : SimE p s (.prim .isArray [x]) (Js.isArray a) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨_, rfl, l, vs, rfl, hl, _⟩
+  exact ⟨.bool true, h, by simp [primV, Core.isArrayV, hl], List.prefix_refl _, rfl⟩
+theorem SimE.isArray_opt {k α} {_ : TyRep α} {a : Opt k (List α)} (hx : SimE p s x a) :
+    SimE p s (.prim .isArray [x]) (Option.isSome a) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨v, rfl, ri⟩
+  cases a with
+  | none =>
+    have hn : nothingOk k v := ri
+    cases k <;> simp only [nothingOk] at hn
+    · cases hn; exact ⟨.bool false, h, by simp [primV, Core.isArrayV], List.prefix_refl _, rfl⟩
+    · cases hn; exact ⟨.bool false, h, by simp [primV, Core.isArrayV], List.prefix_refl _, rfl⟩
+    · rcases hn with rfl | rfl <;> exact ⟨.bool false, h, by simp [primV, Core.isArrayV], List.prefix_refl _, rfl⟩
+  | some xs =>
+    obtain ⟨l, vs, rfl, hl, _⟩ : rep h xs v := ri
+    exact ⟨.bool true, h, by simp [primV, Core.isArrayV, hl], List.prefix_refl _, rfl⟩
+theorem SimE.padStart {a f r : List Nat} {n : Js.Num} (hx : SimE p s x a) (hy : SimE p s y n) (hz : SimE p s z f)
+    (h : Js.padStart a n f = ok r) : SimE p s (.prim .padStart [x, y, z]) r := by
+  refine sim_prim (args3 hx hy hz) ?_
+  rintro _ _ ⟨_, v, _, rfl, rfl, ri, rfl⟩
+  exact ⟨_, _, by simp [primV, num_arg ri, okStr_ok h], List.prefix_refl _, rfl⟩
+theorem SimE.padEnd {a f r : List Nat} {n : Js.Num} (hx : SimE p s x a) (hy : SimE p s y n) (hz : SimE p s z f)
+    (h : Js.padEnd a n f = ok r) : SimE p s (.prim .padEnd [x, y, z]) r := by
+  refine sim_prim (args3 hx hy hz) ?_
+  rintro _ _ ⟨_, v, _, rfl, rfl, ri, rfl⟩
+  exact ⟨_, _, by simp [primV, num_arg ri, okStr_ok h], List.prefix_refl _, rfl⟩
 /-- Types whose values print the same in the typed view and in Core. -/
 class Shown (α : Type) [TyRep α] where
   text : α → List Nat
@@ -1321,12 +1453,16 @@ theorem SimE.show_null {α} {_ : TyRep α} [Shown α] {f : α → List Nat} {a :
   | some y => simpa [Js.showNull, hf] using Shown.shows (α := α) (a := y) r
 theorem SimE.min {a b : Js.Num} (hx : SimE p s x a) (hy : SimE p s y b) : SimE p s (.prim .min [x, y]) (Js.min a b) := by
   refine sim_prim (args2 hx hy) ?_
-  rintro _ _ ⟨v, w, rfl, ri, rj⟩
-  exact ⟨numVal (Js.min a b), _, by simp [primV, num_arg ri, num_arg rj], List.prefix_refl _, _, rfl, Or.inl rfl⟩
+  rintro _ _ ⟨v, w, rfl, ⟨x, rfl, hx⟩, ⟨y, rfl, hy⟩⟩
+  refine ⟨_, _, by simp [primV]; rfl, List.prefix_refl _, _, rfl, ?_⟩
+  have := F64.min_isInt hx hy
+  unfold Js.min; split <;> simp_all
 theorem SimE.max {a b : Js.Num} (hx : SimE p s x a) (hy : SimE p s y b) : SimE p s (.prim .max [x, y]) (Js.max a b) := by
   refine sim_prim (args2 hx hy) ?_
-  rintro _ _ ⟨v, w, rfl, ri, rj⟩
-  exact ⟨numVal (Js.max a b), _, by simp [primV, num_arg ri, num_arg rj], List.prefix_refl _, _, rfl, Or.inl rfl⟩
+  rintro _ _ ⟨v, w, rfl, ⟨x, rfl, hx⟩, ⟨y, rfl, hy⟩⟩
+  refine ⟨_, _, by simp [primV]; rfl, List.prefix_refl _, _, rfl, ?_⟩
+  have := F64.max_isInt hx hy
+  unfold Js.max; split <;> simp_all
 theorem SimE.abs {a : Js.Num} (hx : SimE p s x a) : SimE p s (.prim .abs [x]) (Js.abs a) := by
   refine sim_prim (args1 hx) ?_
   rintro _ _ ⟨v, rfl, ri⟩
@@ -1428,6 +1564,11 @@ theorem SimE.split {a b : List Nat} (hx : SimE p s x a) (hy : SimE p s y b) :
   refine sim_prim (args2 hx hy) ?_
   rintro h _ ⟨_, _, rfl, rfl, rfl⟩
   exact ⟨.ref h.length, h ++ [.array ((Js.split a b).map .str)], by simp [primV], List.prefix_append _ _, h.length, (Js.split a b).map .str, rfl, by simp, forall_strs _⟩
+theorem SimE.reSplit {r ic} {a : List Nat} {xs : List (List Nat)} (hx : SimE p s x a) (h : Js.reSplit r ic a = ok xs) :
+    SimE p s (.prim (.reSplit r ic) [x]) xs := by
+  refine sim_prim (args1 hx) ?_
+  rintro h₀ _ ⟨_, rfl, rfl⟩
+  exact ⟨.ref h₀.length, h₀ ++ [.array (xs.map .str)], by simp [primV, h, Result.match.ok], List.prefix_append _ _, h₀.length, xs.map .str, rfl, by simp, forall_strs _⟩
 end moreprims
 
 /-! Statements -/
@@ -1742,6 +1883,46 @@ theorem hof_find {f : α → Result Bool} (henv : s.env = env) (hcb : Cb p s fn 
       refine ⟨v', t', ⟨F + G + 1, fun f hf' => ?_⟩, hpt.trans hpt', rv'⟩
       obtain ⟨g, rfl, hg⟩ := succ_of_le hf'
       simp [hofRun, hlt, hl, hi, hF g (by omega), truthy, hG g (by omega)]
+theorem mk_ok_val {v : Int} {r : Js.Num} (h : Js.mk v = ok r) : r.val = v := by
+  unfold Js.mk at h
+  split at h
+  · simp only [ok.injEq] at h; subst h; rfl
+  · simp at h
+theorem hof_findIndex {f : α → Result Bool} (henv : s.env = env) (hcb : Cb p s fn x f) :
+    ∀ (xs : List α) i h (out : List Val) (r : Js.Num), s.heap <+: h → h[l]? = some (.array vs) →
+      List.Forall₂ (rep h) xs (vs.drop i) → Js.findIndexFrom f xs i = ok r →
+      ∃ v t, Hr p .findIndex fn x env l vs.length i out h v t ∧ h <+: t.heap ∧ rep t.heap r v := by
+  intro xs
+  induction xs with
+  | nil =>
+    intro i h out r hpre hl hf hm
+    have hn := drop_nil (List.forall₂_nil_left_iff.mp hf)
+    have hr : r.val = -1 := mk_ok_val (v := -1) hm
+    refine ⟨.num (F64.ofInt (-1)), ⟨env, h⟩, ⟨1, fun f hf' => ?_⟩, List.prefix_refl _, _, rfl, by rw [hr]; exact Or.inl rfl⟩
+    obtain ⟨g, rfl, -⟩ := succ_of_le hf'
+    simp [hofRun, hn]
+  | cons q rest ih =>
+    intro i h out r hpre hl hf hm
+    obtain ⟨w, tail, hq, ht, hdrop⟩ := List.forall₂_cons_left_iff.mp hf
+    obtain ⟨hi, hd'⟩ := drop_cons hdrop
+    have hlt : ¬ vs.length ≤ i := fun hle => by simp [List.getElem?_eq_none hle] at hi
+    obtain ⟨hit, hy, hm'⟩ := bind_eq (show Aeneas.Std.bind (f q) _ = ok r from hm)
+    obtain ⟨v, t, he, hpt, rv⟩ := turn henv hpre hcb hq hy
+    have hv : v = .bool hit := rv
+    subst hv
+    obtain ⟨F, hF⟩ := he
+    cases hit with
+    | true =>
+      have hr : r.val = i := mk_ok_val (by simpa using hm')
+      refine ⟨.num (F64.ofInt i), ⟨env, t.heap⟩, ⟨F + 1, fun f hf' => ?_⟩, hpt, _, rfl, by rw [hr]; exact Or.inl rfl⟩
+      obtain ⟨g, rfl, hg⟩ := succ_of_le hf'
+      simp [hofRun, hlt, hl, hi, hF g hg, truthy]
+    | false =>
+      obtain ⟨v', t', ⟨G, hG⟩, hpt', rv'⟩ := ih (i + 1) t.heap out r (hpre.trans hpt) (lookup_mono hpt hl)
+        (hd' ▸ ht.imp fun _ _ r => mono hpt r) (by simpa using hm')
+      refine ⟨v', t', ⟨F + G + 1, fun f hf' => ?_⟩, hpt.trans hpt', rv'⟩
+      obtain ⟨g, rfl, hg⟩ := succ_of_le hf'
+      simp [hofRun, hlt, hl, hi, hF g (by omega), truthy, hG g (by omega)]
 end hofs
 
 /-- Enters a callback method: reads the array, then runs the turns. -/
@@ -1782,6 +1963,11 @@ theorem SimE.find {xs : List α} {f : α → Result Bool} {r} (hx : SimE p s a x
   sim_hof hx hg hp fun s₂ _ _ hx' hl hf => by
     have hc : Cb p ⟨s₂.env, s₂.heap⟩ fn x f := fun s' e => hcb s' (Ext.trans hx' e)
     exact hof_find (env := s₂.env) rfl hc xs 0 s₂.heap [] r (List.prefix_refl _) hl (by simpa using hf) h
+theorem SimE.findIndex {xs : List α} {f : α → Result Bool} {r : Js.Num} (hx : SimE p s a xs) (h : Js.findIndex f xs = ok r) (hg : p g = Option.some fn) (hp : fn.params = [x])
+    (hcb : Cb p s fn x f) : SimE p s (.hof .findIndex a g) r :=
+  sim_hof hx hg hp fun s₂ _ _ hx' hl hf => by
+    have hc : Cb p ⟨s₂.env, s₂.heap⟩ fn x f := fun s' e => hcb s' (Ext.trans hx' e)
+    exact hof_findIndex (env := s₂.env) rfl hc xs 0 s₂.heap [] r (List.prefix_refl _) hl (by simpa using hf) h
 theorem SimE.append {b : Expr} {xs : List α} {y : α} (hx : SimE p s a xs) (hy : SimE p s b y) :
     SimE p s (.prim .append [a, b]) (xs ++ [y]) := by
   refine sim_prim (args2 hx hy) ?_
@@ -2253,7 +2439,301 @@ theorem SimE.concat_arr {α} {_ : TyRep α} {a b : List α} (hx : SimE p s x a) 
   rintro h _ ⟨_, _, rfl, ⟨l, vs, rfl, hl, hf⟩, ⟨m, ws, rfl, hm, hg⟩⟩
   refine ⟨.ref h.length, h ++ [.array (vs ++ ws)], by simp [primV, hl, hm], List.prefix_append _ _, h.length, vs ++ ws, rfl, by simp, ?_⟩
   exact List.rel_append (hf.imp fun _ _ r => mono (List.prefix_append _ _) r) (hg.imp fun _ _ r => mono (List.prefix_append _ _) r)
+theorem SimE.lastIndexOfStr {a : List (List Nat)} {b : List Nat} {r : Js.Num} (hx : SimE p s x a) (hy : SimE p s y b) (h : Js.lastIndexOf a b = ok r) :
+    SimE p s (.prim .lastIndexOfStr [x, y]) r := by
+  refine sim_prim (args2 hx hy) ?_
+  rintro _ _ ⟨_, _, rfl, ⟨l, vs, rfl, hl, hf⟩, rfl⟩
+  exact ⟨numVal r, _, by simp [primV, hl, strs_of hf, h, Result.match.ok], List.prefix_refl _, _, rfl, Or.inl rfl⟩
+theorem SimE.strRepeat {a r : List Nat} {n : Js.Num} (hx : SimE p s x a) (hy : SimE p s y n) (h : Js.strRepeat a n = ok r) :
+    SimE p s (.prim .strRepeat [x, y]) r := by
+  refine sim_prim (args2 hx hy) ?_
+  rintro _ _ ⟨_, v, rfl, rfl, ri⟩
+  exact ⟨_, _, by simp [primV, num_arg ri, okStr_ok h], List.prefix_refl _, rfl⟩
+theorem atRel_rel {α} {R : α → Val → Prop} {a : List α} {b : List Val} (hf : List.Forall₂ R a b) (n : Js.Num) :
+    (Js.atRel a n = none ∧ Js.atRel b n = none) ∨ ∃ c w, Js.atRel a n = some c ∧ Js.atRel b n = some w ∧ R c w := by
+  have hlen := hf.length_eq
+  unfold Js.atRel
+  rw [hlen]
+  generalize Js.relIndex b.length n.val = j
+  by_cases hj : j < 0
+  · simp [hj]
+  · simp only [if_neg hj]
+    by_cases hlt : j.toNat < a.length
+    · obtain ⟨c, w, h1, h2, h3⟩ := Forall₂_get hf _ hlt
+      exact Or.inr ⟨c, w, h1, h2, h3⟩
+    · exact Or.inl ⟨by simp; omega, by simp; omega⟩
+theorem SimE.atRel {α} {_ : TyRep α} {a : List α} {n : Js.Num} (hx : SimE p s x a) (hy : SimE p s y n) :
+    SimE (α := Opt .undef α) p s (.prim .atRel [x, y]) (Js.atRel a n) := by
+  refine sim_prim (args2 hx hy) ?_
+  rintro h _ ⟨_, v, rfl, ⟨l, vs, rfl, hl, hf⟩, ri⟩
+  refine ⟨(Js.atRel vs n).getD .undef, h, by simp [primV, hl, num_arg ri], List.prefix_refl _, ?_⟩
+  rcases atRel_rel hf n with ⟨h1, h2⟩ | ⟨c, w, h1, h2, h3⟩
+  · rw [h1, h2]; exact rfl
+  · rw [h1, h2]; exact h3
+theorem SimE.atRel_str {a : List Nat} {n : Js.Num} (hx : SimE p s x a) (hy : SimE p s y n) :
+    SimE (α := Opt .undef (List Nat)) p s (.prim .atRel [x, y]) (Js.strAt a n) := by
+  refine sim_prim (args2 hx hy) ?_
+  rintro h _ ⟨_, v, rfl, rfl, ri⟩
+  refine ⟨(Js.strAt a n).elim .undef .str, h, by simp [primV, num_arg ri], List.prefix_refl _, ?_⟩
+  cases Js.strAt a n <;> rfl
+theorem flatV_rel {α} {_ : TyRep α} {h : Heap} {xss : List (List α)} {vs : List Val}
+    (hf : List.Forall₂ (rep h) xss vs) : ∃ ws, Core.flatV h vs = some ws ∧ List.Forall₂ (rep h) xss.flatten ws := by
+  induction hf with
+  | nil => exact ⟨[], rfl, .nil⟩
+  | cons hx _ ih =>
+    obtain ⟨m, ys, rfl, hm, hy⟩ := hx
+    obtain ⟨ws, hw, hr⟩ := ih
+    exact ⟨ys ++ ws, by simp [Core.flatV, hm, hw], by rw [List.flatten_cons]; exact List.rel_append hy hr⟩
+theorem SimE.flat {α} {_ : TyRep α} {a : List (List α)} (hx : SimE p s x a) :
+    SimE p s (.prim .flat [x]) (Js.flat a) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨_, rfl, l, vs, rfl, hl, hf⟩
+  obtain ⟨ws, hw, hr⟩ := flatV_rel hf
+  refine ⟨.ref h.length, h ++ [.array ws], by simp [primV, hl, hw], List.prefix_append _ _, h.length, ws, rfl, by simp, ?_⟩
+  exact hr.imp fun _ _ r => mono (List.prefix_append _ _) r
 end moreprims2
+
+/-! Records of dynamic keys (`Record<string, V>`): exactly these keys, in this order. -/
+
+theorem toNat_ofNat_small {n : Nat} (h : n < 128) : (Char.ofNat n).toNat = n := by
+  have hv : n.isValidChar := Or.inl (by omega)
+  simp [Char.ofNat, hv, Char.ofNatAux]
+theorem recKey_toNat {a : List Nat} {s : String} (h : recKey a = Option.some s) : s.toList.map Char.toNat = a ∧ Js.keyOk a = true := by
+  unfold recKey at h
+  split at h
+  · rename_i hk
+    cases h
+    refine ⟨?_, hk⟩
+    have hall : a.all (· < 128) = true := by
+      simp only [Js.keyOk, Bool.and_eq_true] at hk; exact hk.1.1.2
+    simp only [String.toList_ofList, List.map_map]
+    conv => rhs; rw [← List.map_id a]
+    apply List.map_congr_left
+    intro n hn
+    have : n < 128 := by simpa using (List.all_eq_true.mp hall) n hn
+    simp [toNat_ofNat_small this]
+  · cases h
+
+def dictRep {α} [TyRep α] (h : Heap) : List (List Nat × α) → List (String × Val) → Prop
+  | [], [] => True
+  | (k, x) :: d, (s, w) :: fs => recKey k = Option.some s ∧ TyRep.rep h x w ∧ dictRep h d fs
+  | _, _ => False
+theorem dictRep_mono {α} {_ : TyRep α} {h h' : Heap} (hp : h <+: h') :
+    ∀ {d : List (List Nat × α)} {fs}, dictRep h d fs → dictRep h' d fs
+  | [], [], _ => trivial
+  | (_, _) :: _, (_, _) :: _, ⟨hk, hr, hd⟩ => ⟨hk, TyRep.mono hp hr, dictRep_mono hp hd⟩
+theorem dictRep_lookup {α} {_ : TyRep α} {h : Heap} {k : List Nat} {s : String} (hk : recKey k = Option.some s) :
+    ∀ {d : List (List Nat × α)} {fs}, dictRep h d fs →
+      (Js.dictGet d k = none ∧ fs.lookup s = none) ∨ ∃ x w, Js.dictGet d k = Option.some x ∧ fs.lookup s = Option.some w ∧ TyRep.rep h x w
+  | [], [], _ => Or.inl ⟨rfl, rfl⟩
+  | (k', x) :: d, (s', w) :: fs, ⟨hk', hr, hd⟩ => by
+    have e1 := recKey_toNat hk
+    have e2 := recKey_toNat hk'
+    by_cases he : k = k'
+    · subst he
+      have : s = s' := by rw [hk] at hk'; exact Option.some.inj hk'
+      subst this
+      exact Or.inr ⟨x, w, by simp [Js.dictGet, List.lookup], by simp [List.lookup], hr⟩
+    · have hs : s ≠ s' := fun c => he (by rw [← e1.1, ← e2.1, c])
+      have ih := dictRep_lookup hk hd
+      have b1 : (k == k') = false := by simpa using he
+      have b2 : (s == s') = false := by simpa using hs
+      have b3 : Js.dictGet ((k', x) :: d) k = Js.dictGet d k := by
+        unfold Js.dictGet; simp only [List.lookup]; split <;> simp_all
+      rw [b3]; simp only [List.lookup, b2]
+      exact ih
+
+theorem dictRep_keys {α} {_ : TyRep α} {h : Heap} : ∀ {d : List (List Nat × α)} {fs}, dictRep h d fs →
+    (fs.map Prod.fst).all keyOk = true ∧ (fs.map Prod.fst).map (fun k => Val.str (k.toList.map Char.toNat)) = d.map (fun e => Val.str e.1)
+  | [], [], _ => ⟨rfl, rfl⟩
+  | (k, _) :: _, (s, _) :: _, ⟨hk, _, hd⟩ => by
+    obtain ⟨e1, e2⟩ := recKey_toNat hk
+    obtain ⟨a1, a2⟩ := dictRep_keys hd
+    refine ⟨?_, ?_⟩
+    · simp only [List.map_cons, List.all_cons, Bool.and_eq_true]
+      exact ⟨by simp [keyOk, e1, e2], a1⟩
+    · simp only [List.map_cons, e1, a2]
+theorem dictRep_values {α} {_ : TyRep α} {h : Heap} : ∀ {d : List (List Nat × α)} {fs}, dictRep h d fs →
+    List.Forall₂ (TyRep.rep h) (d.map Prod.snd) (fs.map Prod.snd)
+  | [], [], _ => .nil
+  | (_, _) :: _, (_, _) :: _, ⟨_, hr, hd⟩ => .cons hr (dictRep_values hd)
+instance (priority := high) dictTyRep {α} [TyRep α] : TyRep (List (List Nat × α)) where
+  rep h d v := ∃ l fs, v = .ref l ∧ h[l]? = Option.some (.record fs) ∧ dictRep h d fs ∧ (fs.map Prod.fst).Nodup
+  mono hp := by
+    rintro ⟨l, fs, rfl, hl, hd, hn⟩
+    exact ⟨l, fs, rfl, lookup_mono hp hl, dictRep_mono hp hd, hn⟩
+instance (priority := high) {α} [TyRep α] : IsObj (List (List Nat × α)) := ⟨fun ⟨l, _, h, _⟩ => ⟨l, h⟩⟩
+
+theorem recKey_iff {k k' : List Nat} {s s' : String} (hk : recKey k = Option.some s) (hk' : recKey k' = Option.some s') :
+    k' = k ↔ s' = s := by
+  have e1 := recKey_toNat hk
+  have e2 := recKey_toNat hk'
+  constructor
+  · intro c; subst c; rw [hk] at hk'; exact (Option.some.inj hk').symm
+  · intro c; rw [← e1.1, ← e2.1, c]
+
+theorem dictRep_map {α} {_ : TyRep α} {h : Heap} {k : List Nat} {s : String} {x : α} {w : Val}
+    (hk : recKey k = Option.some s) (hr : TyRep.rep h x w) :
+    ∀ {d : List (List Nat × α)} {fs : List (String × Val)}, dictRep h d fs →
+      dictRep h (d.map fun e => if e.1 = k then (k, x) else e) (fs.map fun e => if e.1 == s then (s, w) else e)
+  | [], [], _ => trivial
+  | (k', x') :: d, (s', w') :: fs, ⟨hk', hr', hd⟩ => by
+    by_cases he : k' = k
+    · have hs : s' = s := (recKey_iff hk hk').1 he
+      simp only [List.map_cons, he, hs, ite_true, beq_self_eq_true]
+      exact ⟨hk, hr, dictRep_map hk hr hd⟩
+    · have hs : s' ≠ s := fun c => he ((recKey_iff hk hk').2 c)
+      have hb : (s' == s) = false := by simpa using hs
+      simp only [List.map_cons, he, ite_false, hb]
+      exact ⟨hk', hr', dictRep_map hk hr hd⟩
+
+theorem dictRep_append {α} {_ : TyRep α} {h : Heap} {k : List Nat} {s : String} {x : α} {w : Val}
+    (hk : recKey k = Option.some s) (hr : TyRep.rep h x w) :
+    ∀ {d : List (List Nat × α)} {fs : List (String × Val)}, dictRep h d fs → dictRep h (d ++ [(k, x)]) (fs ++ [(s, w)])
+  | [], [], _ => ⟨hk, hr, trivial⟩
+  | (_, _) :: _, (_, _) :: _, ⟨a, b, c⟩ => ⟨a, b, dictRep_append hk hr c⟩
+
+theorem dictRep_has {α} {_ : TyRep α} {h : Heap} {k : List Nat} {s : String} (hk : recKey k = Option.some s) :
+    ∀ {d : List (List Nat × α)} {fs : List (String × Val)}, dictRep h d fs → Js.dictHas d k = fs.any (·.1 == s)
+  | [], [], _ => rfl
+  | (k', x') :: d, (s', w') :: fs, ⟨hk', _, hd⟩ => by
+    have ih := dictRep_has hk hd
+    by_cases he : k' = k
+    · have hs : s' = s := (recKey_iff hk hk').1 he
+      subst he; subst hs
+      have l1 : Js.dictHas ((k', x') :: d) k' = true := by
+        simp only [Js.dictHas, List.lookup]; split <;> simp_all
+      rw [l1]; exact (List.any_eq_true.mpr ⟨(s', w'), List.mem_cons_self .., beq_self_eq_true s'⟩).symm
+    · have hs : s' ≠ s := fun c => he ((recKey_iff hk hk').2 c)
+      have hb : (s' == s) = false := by simpa using hs
+      have b3 : Js.dictHas ((k', x') :: d) k = Js.dictHas d k := by
+        simp only [Js.dictHas, List.lookup]; split <;> simp_all
+      rw [b3, ih]; simp [hb]
+
+theorem putField_keys (fs : List (String × Val)) (s : String) (w : Val) (hn : (fs.map Prod.fst).Nodup) :
+    ((putField fs s w).map Prod.fst).Nodup := by
+  unfold putField
+  split
+  · have : (fs.map fun e => if e.1 == s then (s, w) else e).map Prod.fst = fs.map Prod.fst := by
+      simp only [List.map_map]; apply List.map_congr_left; intro e _
+      by_cases h : e.1 = s <;> simp [h]
+    rw [this]; exact hn
+  · rename_i hany
+    simp only [List.map_append, List.map_cons, List.map_nil]
+    apply List.nodup_append.mpr
+    refine ⟨hn, List.nodup_singleton _, ?_⟩
+    intro a ha b hb
+    simp only [List.mem_singleton] at hb; subst hb
+    intro c; subst c
+    apply hany
+    obtain ⟨e, he, rfl⟩ := List.mem_map.mp ha
+    exact List.any_eq_true.mpr ⟨e, he, by simp⟩
+
+theorem dictRep_put {α} {_ : TyRep α} {h : Heap} {k : List Nat} {s : String} {x : α} {w : Val}
+    (hk : recKey k = Option.some s) (hr : TyRep.rep h x w) {d : List (List Nat × α)} {fs : List (String × Val)}
+    (hd : dictRep h d fs) : dictRep h (Js.dictSet d k x) (putField fs s w) := by
+  have hh := dictRep_has hk hd
+  unfold Js.dictSet putField
+  rw [hh]
+  split
+  · exact dictRep_map hk hr hd
+  · exact dictRep_append hk hr hd
+
+section recs
+variable {p : Prog} {s : St} {x y z : Expr}
+theorem SimE.recGet {α} {_ : TyRep α} {d : List (List Nat × α)} {k : List Nat} {r : Option α}
+    (hx : SimE p s x d) (hy : SimE p s y k) (h : Js.recGet d k = ok r) :
+    SimE (α := Opt .undef α) p s (.prim .recGet [x, y]) r := by
+  unfold Js.recGet at h
+  split at h
+  · rename_i hok
+    simp only [ok.injEq] at h
+    subst h
+    have hk : recKey k = Option.some (String.ofList (k.map Char.ofNat)) := by simp [recKey, hok]
+    refine sim_prim (args2 hx hy) ?_
+    rintro h _ ⟨_, _, rfl, ⟨l, fs, rfl, hl, hd, -⟩, rfl⟩
+    rcases dictRep_lookup hk hd with ⟨h1, h2⟩ | ⟨c, w, h1, h2, h3⟩
+    · exact ⟨.undef, h, by simp [primV, hl, hk, h2], List.prefix_refl _, by rw [h1]; rfl⟩
+    · exact ⟨w, h, by simp [primV, hl, hk, h2], List.prefix_refl _, by rw [h1]; exact h3⟩
+  · simp at h
+theorem SimE.recGet_some {α} {_ : TyRep α} {d : List (List Nat × α)} {k : List Nat} {v : α}
+    (hx : SimE p s x d) (hy : SimE p s y k) (h : Js.recGet d k = ok (Option.some v)) :
+    SimE p s (.prim .recGet [x, y]) v := by
+  unfold Js.recGet at h
+  split at h
+  · rename_i hok
+    simp only [ok.injEq] at h
+    have hk : recKey k = Option.some (String.ofList (k.map Char.ofNat)) := by simp [recKey, hok]
+    refine sim_prim (args2 hx hy) ?_
+    rintro h' _ ⟨_, _, rfl, ⟨l, fs, rfl, hl, hd, -⟩, rfl⟩
+    rcases dictRep_lookup hk hd with ⟨h1, h2⟩ | ⟨c, w, h1, h2, h3⟩
+    · rw [h1] at h; cases h
+    · rw [h1] at h; cases h
+      exact ⟨w, h', by simp [primV, hl, hk, h2], List.prefix_refl _, h3⟩
+  · simp at h
+theorem SimE.recHas {α} {_ : TyRep α} {d : List (List Nat × α)} {k : List Nat} {r : Bool}
+    (hx : SimE p s x d) (hy : SimE p s y k) (h : Js.recHas d k = ok r) :
+    SimE p s (.prim .recHas [x, y]) r := by
+  unfold Js.recHas at h
+  split at h
+  · rename_i hok
+    simp only [ok.injEq] at h
+    subst h
+    have hk : recKey k = Option.some (String.ofList (k.map Char.ofNat)) := by simp [recKey, hok]
+    refine sim_prim (args2 hx hy) ?_
+    rintro h _ ⟨_, _, rfl, ⟨l, fs, rfl, hl, hd, -⟩, rfl⟩
+    have hg : Js.dictHas d k = (Js.dictGet d k).isSome := rfl
+    rcases dictRep_lookup hk hd with ⟨h1, h2⟩ | ⟨c, w, h1, h2, h3⟩
+    · exact ⟨.bool false, h, by simp [primV, hl, hk, h2], List.prefix_refl _, by rw [hg, h1]; rfl⟩
+    · exact ⟨.bool true, h, by simp [primV, hl, hk, h2], List.prefix_refl _, by rw [hg, h1]; rfl⟩
+  · simp at h
+theorem forall2_strs {h : Heap} : ∀ (ks : List (List Nat)), List.Forall₂ (TyRep.rep h) ks (ks.map Val.str)
+  | [] => .nil
+  | _ :: ks => .cons rfl (forall2_strs ks)
+theorem SimE.recKeys {α} {_ : TyRep α} {d : List (List Nat × α)} (hx : SimE p s x d) :
+    SimE p s (.prim .keys [x]) (d.map Prod.fst) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨_, rfl, l, fs, rfl, hl, hd, hn⟩
+  obtain ⟨a1, a2⟩ := dictRep_keys hd
+  have hk : keysV fs = Option.some (d.map fun e => Val.str e.1) := by simp [keysV, a1, hn, a2]
+  refine ⟨.ref h.length, h ++ [.array (d.map fun e => Val.str e.1)], by simp [primV, hl, hk], List.prefix_append _ _, h.length, d.map fun e => Val.str e.1, rfl, by simp, ?_⟩
+  have := forall2_strs (h := h ++ [.array (d.map fun e => Val.str e.1)]) (d.map Prod.fst)
+  simpa [List.map_map] using this
+theorem SimE.recValues {α} {_ : TyRep α} {d : List (List Nat × α)} (hx : SimE p s x d) :
+    SimE p s (.prim .recValues [x]) (d.map Prod.snd) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨_, rfl, l, fs, rfl, hl, hd, hn⟩
+  obtain ⟨a1, a2⟩ := dictRep_keys hd
+  have hk : keysV fs = Option.some (d.map fun e => Val.str e.1) := by simp [keysV, a1, hn, a2]
+  refine ⟨.ref h.length, h ++ [.array (fs.map Prod.snd)], by simp [primV, hl, hk], List.prefix_append _ _, h.length, fs.map Prod.snd, rfl, by simp, ?_⟩
+  exact (dictRep_values hd).imp fun _ _ r => TyRep.mono (List.prefix_append _ _) r
+theorem SimE.recCopy {α} {_ : TyRep α} {d : List (List Nat × α)} (hx : SimE p s x d) :
+    SimE p s (.prim .recCopy [x]) d := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨_, rfl, l, fs, rfl, hl, hd, hn⟩
+  obtain ⟨a1, a2⟩ := dictRep_keys hd
+  have hk : keysV fs = Option.some (d.map fun e => Val.str e.1) := by simp [keysV, a1, hn, a2]
+  exact ⟨.ref h.length, h ++ [.record fs], by simp [primV, hl, hk], List.prefix_append _ _, h.length, fs, rfl, by simp,
+    dictRep_mono (List.prefix_append _ _) hd, hn⟩
+theorem SimE.recPut {α} {_ : TyRep α} {d d' : List (List Nat × α)} {k : List Nat} {a : α}
+    (hx : SimE p s x d) (hy : SimE p s y k) (hz : SimE p s z a) (h : Js.recSet d k a = ok d') :
+    SimE p s (.prim .recPut [x, y, z]) d' := by
+  unfold Js.recSet at h
+  split at h
+  · rename_i hok
+    simp only [ok.injEq] at h
+    subst h
+    have hk : recKey k = Option.some (String.ofList (k.map Char.ofNat)) := by simp [recKey, hok]
+    refine sim_prim (args3 hx hy hz) ?_
+    rintro h _ ⟨_, _, w, rfl, ⟨l, fs, rfl, hl, hd, hn⟩, rfl, rw⟩
+    refine ⟨.ref h.length, h ++ [.record (putField fs (String.ofList (k.map Char.ofNat)) w)], by simp [primV, hl, hk], List.prefix_append _ _,
+      h.length, putField fs (String.ofList (k.map Char.ofNat)) w, rfl, by simp, ?_, putField_keys fs _ w hn⟩
+    exact dictRep_mono (List.prefix_append _ _) (dictRep_put hk rw hd)
+  · simp at h
+theorem SimE.recEmpty {α} [TyRep α] {d : List (List Nat × α)} (hd : d = []) : SimE p s (.record []) d := by
+  subst hd
+  exact sim_record simf_nil (by rintro h _ rfl; exact ⟨h.length, [], rfl, by simp, trivial, List.nodup_nil⟩)
+end recs
 
 /-! Functions that return nothing. -/
 instance : TyRep Unit := ⟨fun _ _ v => v = .undef, fun _ h => h⟩
@@ -2359,6 +2839,286 @@ theorem ok_inj' {α : Type} {a b : α} (h : (ok a : Result α) = ok b) : a = b :
 theorem fail_intro {α : Type} {G : Prop} {e} {r : α} : (Result.fail e : Result α) = ok r → G := by
   intro h; simp at h
 
+/-! ## Doubles: `Js.Dbl`
+
+A `Js.Dbl` keeps every bit: its `rep` is exact (`v = .num a.f`), so `NaN`,
+infinities, `-0` and every rounding step are visible to a proof. -/
+
+instance : TyRep Js.Dbl := ⟨fun _ a v => v = .num a.f, fun _ h => h⟩
+instance : NotNull Js.Dbl := ⟨by rintro _ _ _ rfl; rfl⟩
+
+theorem SimE.dlit {p s} (b : Nat) : SimE p s (.lit (.num (F64.ofBits b))) (Js.Dbl.lit b) :=
+  fun _ _ => ⟨_, _, Evals.lit _ _ _, Ext.refl _, rfl⟩
+
+/-- A `Js.Num` literal the heap holds as `ofInt` can be read as a double exactly. -/
+theorem SimE.dnumLit {p s} (a : Js.Num) : SimE p s (.lit (.num (F64.ofInt a.val))) (⟨F64.ofInt a.val⟩ : Js.Dbl) :=
+  fun _ _ => ⟨_, _, Evals.lit _ _ _, Ext.refl _, rfl⟩
+
+/-- Any `F64` literal evaluates to its double, whatever encoding emitted it. -/
+theorem SimE.dnum {p s} (x : F64) : SimE p s (.lit (.num x)) (⟨x⟩ : Js.Dbl) :=
+  fun _ _ => ⟨_, _, Evals.lit _ _ _, Ext.refl _, rfl⟩
+theorem SimE.dadd {p s x y} {a b r : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y b)
+    (h : Js.Dbl.add a b = ok r) : SimE p s (.bin .add x y) r := by
+  refine sim_bin hx hy ?_
+  rintro _ _ _ rfl rfl
+  have : r = ⟨a.f.add b.f⟩ := by simpa [Js.Dbl.add] using h.symm
+  subst this; exact ⟨_, rfl, rfl⟩
+theorem SimE.dsub {p s x y} {a b r : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y b)
+    (h : Js.Dbl.sub a b = ok r) : SimE p s (.bin .sub x y) r := by
+  refine sim_bin hx hy ?_
+  rintro _ _ _ rfl rfl
+  have : r = ⟨a.f.sub b.f⟩ := by simpa [Js.Dbl.sub] using h.symm
+  subst this; exact ⟨_, rfl, rfl⟩
+theorem SimE.dmul {p s x y} {a b r : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y b)
+    (h : Js.Dbl.mul a b = ok r) : SimE p s (.bin .mul x y) r := by
+  refine sim_bin hx hy ?_
+  rintro _ _ _ rfl rfl
+  have : r = ⟨a.f.mul b.f⟩ := by simpa [Js.Dbl.mul] using h.symm
+  subst this; exact ⟨_, rfl, rfl⟩
+theorem SimE.ddiv {p s x y} {a b r : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y b)
+    (h : Js.Dbl.div a b = ok r) : SimE p s (.bin .div x y) r := by
+  refine sim_bin hx hy ?_
+  rintro _ _ _ rfl rfl
+  have : r = ⟨a.f.div b.f⟩ := by simpa [Js.Dbl.div] using h.symm
+  subst this; exact ⟨_, rfl, rfl⟩
+theorem SimE.drem {p s x y} {a b r : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y b)
+    (h : Js.Dbl.rem a b = ok r) : SimE p s (.bin .rem x y) r := by
+  refine sim_bin hx hy ?_
+  rintro _ _ _ rfl rfl
+  have : r = ⟨a.f.rem b.f⟩ := by simpa [Js.Dbl.rem] using h.symm
+  subst this; exact ⟨_, rfl, rfl⟩
+
+theorem SimE.dneg {p s e} {a r : Js.Dbl} (hx : SimE p s e a) (h : Js.Dbl.neg a = ok r) :
+    SimE p s (.neg e) r := by
+  intro s₁ h₁
+  obtain ⟨v, s₂, ev, h₂, rfl⟩ := hx s₁ h₁
+  have : r = ⟨a.f.neg⟩ := by simpa [Js.Dbl.neg] using h.symm
+  subst this; exact ⟨_, s₂, Evals.neg ev, h₂, rfl⟩
+
+theorem SimE.dmath {p s e} (f : F64 → F64) {a r : Js.Dbl} (hx : SimE p s e a)
+    (h : Js.Dbl.math f a = ok r) : SimE p s (.math f e) r := by
+  intro s₁ h₁
+  obtain ⟨v, s₂, ev, h₂, rfl⟩ := hx s₁ h₁
+  have : r = ⟨f a.f⟩ := by simpa [Js.Dbl.math] using h.symm
+  subst this; exact ⟨_, s₂, Evals.math ev, h₂, rfl⟩
+
+theorem SimE.dmin {a b : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y b) :
+    SimE p s (.prim .min [x, y]) (Js.Dbl.min a b) := by
+  refine sim_prim (args2 hx hy) ?_
+  rintro _ _ ⟨v, w, rfl, rfl, rfl⟩
+  exact ⟨_, _, by simp [primV, Js.Dbl.min], List.prefix_refl _, rfl⟩
+theorem SimE.dmax {a b : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y b) :
+    SimE p s (.prim .max [x, y]) (Js.Dbl.max a b) := by
+  refine sim_prim (args2 hx hy) ?_
+  rintro _ _ ⟨v, w, rfl, rfl, rfl⟩
+  exact ⟨_, _, by simp [primV, Js.Dbl.max], List.prefix_refl _, rfl⟩
+
+theorem SimE.dnumFinite {a : Js.Dbl} (hx : SimE p s x a) : SimE p s (.prim .numFinite [x]) (Js.Dbl.isFinite a) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨v, rfl, rfl⟩
+  exact ⟨.bool a.f.isFin, h, by simp [primV, Core.numFinite, Js.Dbl.isFinite], List.prefix_refl _, rfl⟩
+theorem SimE.dnumInteger {a : Js.Dbl} (hx : SimE p s x a) : SimE p s (.prim .numInteger [x]) (Js.Dbl.isInteger a) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨v, rfl, rfl⟩
+  exact ⟨.bool a.f.isInt', h, by simp [primV, Core.numInteger, Js.Dbl.isInteger], List.prefix_refl _, rfl⟩
+theorem SimE.dnumSafe {a : Js.Dbl} (hx : SimE p s x a) : SimE p s (.prim .numSafe [x]) (Js.Dbl.isSafe a) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨v, rfl, rfl⟩
+  exact ⟨.bool a.f.isSafe, h, by simp [primV, Core.numSafe, Js.Dbl.isSafe], List.prefix_refl _, rfl⟩
+theorem SimE.dnumNaN {a : Js.Dbl} (hx : SimE p s x a) : SimE p s (.prim .numNaN [x]) (Js.Dbl.isNaN a) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨v, rfl, rfl⟩
+  exact ⟨.bool a.f.isNan, h, by simp [primV, Core.numNaN, Js.Dbl.isNaN], List.prefix_refl _, rfl⟩
+
+/-- `Js.Dbl.numOf` retypes an exact double as a safe integer when it holds one. -/
+theorem dnumOf_isInt {x : F64} {r : Js.Num} (h : Js.Dbl.numOf ⟨x⟩ = ok r) : Core.F64.IsInt x r.val := by
+  cases x with
+  | nan => simp only [Js.Dbl.numOf] at h; exact (fail_not_ok h).elim
+  | inf s => simp only [Js.Dbl.numOf] at h; exact (fail_not_ok h).elim
+  | fin s n =>
+    simp only [Js.Dbl.numOf] at h
+    split at h
+    · rename_i hn
+      simp only [Js.mk] at h
+      split at h
+      · rename_i _
+        simp only [ok.injEq] at h
+        subst h
+        have hu : 0 < F64.unit := by rw [F64.unit]; exact Nat.pow_pos (by decide)
+        have hd : n / F64.unit * F64.unit = n := Nat.div_mul_cancel (Nat.dvd_of_mod_eq_zero hn)
+        by_cases hn0 : n = 0
+        · subst hn0
+          cases s with
+          | false => exact Or.inl (by simp [F64.ofInt, F64.signed])
+          | true => exact Or.inr ⟨by simp [F64.signed], rfl⟩
+        · have hdv : F64.unit ∣ n := Nat.dvd_of_mod_eq_zero hn
+          have hk : 0 < n / F64.unit := Nat.div_pos (Nat.le_of_dvd (Nat.pos_of_ne_zero hn0) hdv) hu
+          cases s with
+          | false =>
+            left
+            simp only [F64.ofInt, F64.signed, Bool.false_eq_true, if_false]
+            have hneg : ¬ (↑(n / F64.unit) : Int) < 0 := by omega
+            rw [decide_eq_false hneg, Int.natAbs_natCast, hd]
+          | true =>
+            left
+            simp only [F64.ofInt, F64.signed, if_true]
+            have hneg : (-(↑(n / F64.unit) : Int)) < 0 := by omega
+            rw [decide_eq_true hneg, Int.natAbs_neg, Int.natAbs_natCast, hd]
+      · exact (fail_not_ok h).elim
+    · exact (fail_not_ok h).elim
+
+theorem SimE.dnumFinite_opt {k} {a : Opt k Js.Dbl} (hx : SimE p s x a) :
+    SimE p s (.prim .numFinite [x]) (Option.getD (a.map Js.Dbl.isFinite) false) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨v, rfl, ri⟩
+  cases a with
+  | none =>
+    have hn : nothingOk k v := ri
+    cases k <;> simp only [nothingOk] at hn
+    · cases hn; exact ⟨.bool false, h, by simp [primV, Core.numFinite], List.prefix_refl _, rfl⟩
+    · cases hn; exact ⟨.bool false, h, by simp [primV, Core.numFinite], List.prefix_refl _, rfl⟩
+    · rcases hn with rfl | rfl <;> exact ⟨.bool false, h, by simp [primV, Core.numFinite], List.prefix_refl _, rfl⟩
+  | some d =>
+    obtain rfl : v = .num d.f := ri
+    exact ⟨.bool (Js.Dbl.isFinite d), h, by simp [primV, Core.numFinite, Js.Dbl.isFinite], List.prefix_refl _, rfl⟩
+theorem SimE.dnumInteger_opt {k} {a : Opt k Js.Dbl} (hx : SimE p s x a) :
+    SimE p s (.prim .numInteger [x]) (Option.getD (a.map Js.Dbl.isInteger) false) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨v, rfl, ri⟩
+  cases a with
+  | none =>
+    have hn : nothingOk k v := ri
+    cases k <;> simp only [nothingOk] at hn
+    · cases hn; exact ⟨.bool false, h, by simp [primV, Core.numInteger], List.prefix_refl _, rfl⟩
+    · cases hn; exact ⟨.bool false, h, by simp [primV, Core.numInteger], List.prefix_refl _, rfl⟩
+    · rcases hn with rfl | rfl <;> exact ⟨.bool false, h, by simp [primV, Core.numInteger], List.prefix_refl _, rfl⟩
+  | some d =>
+    obtain rfl : v = .num d.f := ri
+    exact ⟨.bool (Js.Dbl.isInteger d), h, by simp [primV, Core.numInteger, Js.Dbl.isInteger], List.prefix_refl _, rfl⟩
+theorem SimE.dnumSafe_opt {k} {a : Opt k Js.Dbl} (hx : SimE p s x a) :
+    SimE p s (.prim .numSafe [x]) (Option.getD (a.map Js.Dbl.isSafe) false) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨v, rfl, ri⟩
+  cases a with
+  | none =>
+    have hn : nothingOk k v := ri
+    cases k <;> simp only [nothingOk] at hn
+    · cases hn; exact ⟨.bool false, h, by simp [primV, Core.numSafe], List.prefix_refl _, rfl⟩
+    · cases hn; exact ⟨.bool false, h, by simp [primV, Core.numSafe], List.prefix_refl _, rfl⟩
+    · rcases hn with rfl | rfl <;> exact ⟨.bool false, h, by simp [primV, Core.numSafe], List.prefix_refl _, rfl⟩
+  | some d =>
+    obtain rfl : v = .num d.f := ri
+    exact ⟨.bool (Js.Dbl.isSafe d), h, by simp [primV, Core.numSafe, Js.Dbl.isSafe], List.prefix_refl _, rfl⟩
+theorem SimE.dnumNaN_opt {k} {a : Opt k Js.Dbl} (hx : SimE p s x a) :
+    SimE p s (.prim .numNaN [x]) (Option.getD (a.map Js.Dbl.isNaN) false) := by
+  refine sim_prim (args1 hx) ?_
+  rintro h _ ⟨v, rfl, ri⟩
+  cases a with
+  | none =>
+    have hn : nothingOk k v := ri
+    cases k <;> simp only [nothingOk] at hn
+    · cases hn; exact ⟨.bool false, h, by simp [primV, Core.numNaN], List.prefix_refl _, rfl⟩
+    · cases hn; exact ⟨.bool false, h, by simp [primV, Core.numNaN], List.prefix_refl _, rfl⟩
+    · rcases hn with rfl | rfl <;> exact ⟨.bool false, h, by simp [primV, Core.numNaN], List.prefix_refl _, rfl⟩
+  | some d =>
+    obtain rfl : v = .num d.f := ri
+    exact ⟨.bool (Js.Dbl.isNaN d), h, by simp [primV, Core.numNaN, Js.Dbl.isNaN], List.prefix_refl _, rfl⟩
+theorem SimE.dnumOf {p s e} {a : Js.Dbl} {r : Js.Num} (hx : SimE p s e a) (h : Js.Dbl.numOf a = ok r) :
+    SimE p s e r := by
+  intro s₁ h₁
+  obtain ⟨v, s₂, ev, h₂, rfl⟩ := hx s₁ h₁
+  exact ⟨_, s₂, ev, h₂, _, rfl, dnumOf_isInt h⟩
+
+theorem SimE.dlen_str {p s e} {a : List Nat} {r : Js.Dbl} (hx : SimE p s e a) (h : Js.Dbl.len a = ok r) :
+    SimE p s (.length e) r := by
+  intro s₁ h₁
+  obtain ⟨v, s₂, ev, h₂, rfl⟩ := hx s₁ h₁
+  obtain ⟨F, hF⟩ := ev
+  have : r = ⟨F64.ofInt a.length⟩ := by simpa [Js.Dbl.len] using h.symm
+  subst this
+  refine ⟨.num (F64.ofInt a.length), s₂, ⟨F + 1, fun f hf => ?_⟩, h₂, rfl⟩
+  obtain ⟨g, rfl, hg⟩ := succ_of_le hf
+  simp [eval, hF g hg]
+theorem SimE.dlen_arr {p s e α} {_ : TyRep α} {a : List α} {r : Js.Dbl} (hx : SimE p s e a) (h : Js.Dbl.len a = ok r) :
+    SimE p s (.length e) r := by
+  intro s₁ h₁
+  obtain ⟨v, s₂, ev, h₂, l, vs, rfl, hl, hf⟩ := hx s₁ h₁
+  have hlen := hf.length_eq
+  have : r = ⟨F64.ofInt a.length⟩ := by simpa [Js.Dbl.len] using h.symm
+  subst this
+  refine ⟨_, s₂, Evals.length ev hl, h₂, ?_⟩
+  rw [hlen]
+  rfl
+
+theorem SimE.dstrIndexOf {a b : List Nat} {r : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y b)
+    (h : Js.Dbl.strIndexOf a b = ok r) : SimE p s (.prim .strIndexOf [x, y]) r := by
+  obtain ⟨n, hn, rfl⟩ : ∃ n, Js.strIndexOf a b = ok n ∧ r = ⟨F64.ofInt n.val⟩ := by
+    simp only [Js.Dbl.strIndexOf] at h
+    cases hjs : Js.strIndexOf a b with
+    | ret n => rw [hjs] at h; simp at h; exact ⟨n, rfl, h.symm⟩
+    | div => rw [hjs] at h; simp at h
+    | vis e k => rw [hjs] at h; simp at h
+  refine sim_prim (args2 hx hy) ?_
+  rintro h' _ ⟨v, w, rfl, rfl, rfl⟩
+  exact ⟨numVal n, _, by simp [primV, hn, Result.match.ok], List.prefix_refl _, rfl⟩
+theorem SimE.dstrLastIndexOf {a b : List Nat} {r : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y b)
+    (h : Js.Dbl.strLastIndexOf a b = ok r) : SimE p s (.prim .strLastIndexOf [x, y]) r := by
+  obtain ⟨n, hn, rfl⟩ : ∃ n, Js.strLastIndexOf a b = ok n ∧ r = ⟨F64.ofInt n.val⟩ := by
+    simp only [Js.Dbl.strLastIndexOf] at h
+    cases hjs : Js.strLastIndexOf a b with
+    | ret n => rw [hjs] at h; simp at h; exact ⟨n, rfl, h.symm⟩
+    | div => rw [hjs] at h; simp at h
+    | vis e k => rw [hjs] at h; simp at h
+  refine sim_prim (args2 hx hy) ?_
+  rintro h' _ ⟨v, w, rfl, rfl, rfl⟩
+  exact ⟨numVal n, _, by simp [primV, hn, Result.match.ok], List.prefix_refl _, rfl⟩
+theorem SimE.dcharCodeAt {a : List Nat} {i : Js.Num} {r : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y i)
+    (h : Js.Dbl.charCodeAt a i = ok r) : SimE p s (.prim .charCodeAt [x, y]) r := by
+  obtain ⟨n, hn, rfl⟩ : ∃ n, Js.charCodeAt a i = ok n ∧ r = ⟨F64.ofInt n.val⟩ := by
+    simp only [Js.Dbl.charCodeAt] at h
+    cases hjs : Js.charCodeAt a i with
+    | ret n => rw [hjs] at h; simp at h; exact ⟨n, rfl, h.symm⟩
+    | div => rw [hjs] at h; simp at h
+    | vis e k => rw [hjs] at h; simp at h
+  refine sim_prim (args2 hx hy) ?_
+  rintro h' _ ⟨v, w, rfl, rfl, ri⟩
+  exact ⟨numVal n, _, by simp [primV, num_arg ri, hn, Result.match.ok], List.prefix_refl _, rfl⟩
+
+theorem SimC.dlt {p s x y} {a b : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y b) :
+    SimC p s (.bin .lt x y) (a.f.lt b.f = true) :=
+  sim_cmp hx hy (by rintro _ _ _ rfl rfl; simp [binary])
+theorem SimC.dgt {p s x y} {a b : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y b) :
+    SimC p s (.bin .gt x y) (b.f.lt a.f = true) :=
+  sim_cmp hx hy (by rintro _ _ _ rfl rfl; simp [binary])
+theorem SimC.dle {p s x y} {a b : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y b) :
+    SimC p s (.bin .le x y) (a.f.le b.f = true) :=
+  sim_cmp hx hy (by rintro _ _ _ rfl rfl; simp [binary])
+theorem SimC.dge {p s x y} {a b : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y b) :
+    SimC p s (.bin .ge x y) (b.f.le a.f = true) :=
+  sim_cmp hx hy (by rintro _ _ _ rfl rfl; simp [binary])
+theorem SimC.deq {p s x y} {a b : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y b) :
+    SimC p s (.bin .eq x y) (a.f.eq b.f = true) :=
+  sim_cmp hx hy (by rintro _ _ _ rfl rfl; simp [binary])
+theorem SimC.dne {p s x y} {a b : Js.Dbl} (hx : SimE p s x a) (hy : SimE p s y b) :
+    SimC p s (.bin .ne x y) (¬(a.f.eq b.f = true)) :=
+  SimC.ne_of_eq (SimC.deq hx hy)
+
+/-- `if (d)` on a double: falsy exactly at `0`, `-0` and `NaN`. -/
+theorem SimB.dbl {p s e} {a : Js.Dbl} (h : SimE p s e a) : SimB p s e (Js.Dbl.truthy (some a) = true) := by
+  intro s₁ h₁
+  obtain ⟨v, s₂, he, hk, rfl⟩ := h s₁ h₁
+  refine ⟨_, s₂, he, hk, ?_⟩
+  obtain ⟨f⟩ := a
+  match f with
+  | .nan => exact Iff.rfl
+  | .inf _ => exact Iff.rfl
+  | .fin _ n => match n with | 0 => exact Iff.rfl | _ + 1 => exact Iff.rfl
+
+theorem SimB.dbl_opt {p s e k} {a : Opt k Js.Dbl} (h : SimE p s e a) : SimB p s e (Js.Dbl.truthy a = true) :=
+  opt_cases (Q := fun o => SimB p s e (Js.Dbl.truthy o = true)) a h
+    (fun h => (SimB.none h rfl).iff (by simp [Js.Dbl.truthy]))
+    (fun _ h => (SimB.dbl (SimE.some_inv h)).iff (by simp [Js.Dbl.truthy]))
+
 end Core
 
 /-- The heap half of a step's fact. -/
@@ -2441,3 +3201,4 @@ elab "carry " k:term : tactic => withMainContext do
       let pf ← mkExpectedTypeHint pre t
       let (_, g') ← (← g.assert d.userName t pf).intro1P
       replaceMainGoal [← g'.tryClear d.fvarId]
+

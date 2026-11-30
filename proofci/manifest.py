@@ -19,6 +19,10 @@ MAX_MANIFEST_BYTES = 64 * 1024
 ID = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 RUST_PATH = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)+$")
 TS_PATH = re.compile(r"^(?!/)(?!.*\.\.)[A-Za-z0-9_./-]+\.ts::[A-Za-z_$][A-Za-z0-9_$]*$")
+# The behaviour report can also name a caller — a class member (`Class#method`), or a
+# function in a `.tsx`/`.mts`/`.cts` file — so `accept_changes` admits those shapes too.
+TS_CALLER = re.compile(r"^(?!/)(?!.*\.\.)[A-Za-z0-9_./-]+\.(?:ts|tsx|mts|cts)::"
+                       r"[A-Za-z_$][A-Za-z0-9_$]*(?:#[A-Za-z_$][A-Za-z0-9_$]*)?$")
 LANGUAGES = ("rust", "typescript")
 ASSUMED_CALL = re.compile(r"^(@[\w.-]+/)?[\w.-]+(/[\w.-]+)*::[A-Za-z_][A-Za-z0-9_]*$")
 LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
@@ -90,6 +94,33 @@ class Manifest:
     # still passes. True blocks that for every function, a tuple of function paths for those only.
     # It is policy: a pull request can't relax it for itself.
     require_bridge: object = False
+    # TypeScript only. Functions whose drop from `proved` on the base branch to anything less is
+    # accepted. Listing one here is a policy change, so a pull request can only make use of it
+    # after the change itself is approved (see check.py).
+    accept_downgrades: tuple = ()
+    # TypeScript only. A verified guarantee that lets a planted defect through is normally a
+    # warning; true makes it block the pull request. It is policy: a pull request can't relax
+    # it for itself.
+    require_strength: bool = False
+    # TypeScript only. A guarantee that applies its function to fixed arguments only
+    # ("example" scope) is normally a warning; true makes it block the pull request.
+    # It is policy: a pull request can't relax it for itself.
+    require_general: bool = False
+    # TypeScript only. Functions whose change of behaviour against the protected base is
+    # intended. An entry marks the one change it was added for: it counts only when the
+    # pull request itself adds it and that policy change is approved — an entry carried
+    # over from the base is stale and never applies (see check.py). Callers reported by
+    # the equivalence check can be named too, not only targets.
+    accept_changes: tuple = ()
+    # TypeScript only. A guarantee modelled on integer inputs only (the `Js.Num` number
+    # model) is normally labelled; true makes it block the pull request. It is policy:
+    # a pull request can't relax it for itself.
+    require_fractional: bool = False
+    # TypeScript only. "report" (default): a behaviour difference on an exported
+    # function that is not a guarantee target is shown but never blocks. "block":
+    # such a difference blocks like a target's, accepted the same way through
+    # `accept_changes`. It is policy: a pull request can't relax it for itself.
+    behavior: str = "report"
 
     def bridge_required(self, function):
         return self.require_bridge is True or (isinstance(self.require_bridge, tuple) and function in self.require_bridge)
@@ -121,6 +152,12 @@ class Manifest:
             "assumes": dict(self.assumes),
             "effects": {e.id: e.entry() for e in self.effects},
             "require_bridge": list(self.require_bridge) if isinstance(self.require_bridge, tuple) else self.require_bridge,
+            "accept_downgrades": list(self.accept_downgrades),
+            "require_strength": self.require_strength,
+            "require_general": self.require_general,
+            "accept_changes": list(self.accept_changes),
+            "require_fractional": self.require_fractional,
+            "behavior": self.behavior,
         }
 
 
@@ -236,6 +273,65 @@ def _require_bridge(value, language, functions):
     return tuple(sorted(set(value)))
 
 
+def _require_strength(value, language):
+    if not isinstance(value, bool):
+        raise ManifestError("require_strength must be true or false")
+    if value and language != "typescript":
+        raise ManifestError("require_strength is only available for TypeScript")
+    return value
+
+
+def _require_general(value, language):
+    if not isinstance(value, bool):
+        raise ManifestError("require_general must be true or false")
+    if value and language != "typescript":
+        raise ManifestError("require_general is only available for TypeScript")
+    return value
+
+
+def _require_fractional(value, language):
+    if not isinstance(value, bool):
+        raise ManifestError("require_fractional must be true or false")
+    if value and language != "typescript":
+        raise ManifestError("require_fractional is only available for TypeScript")
+    return value
+
+
+def _accept_downgrades(value, language, functions):
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise ManifestError("accept_downgrades must be a list of target functions")
+    if value and language != "typescript":
+        raise ManifestError("accept_downgrades is only available for TypeScript")
+    unknown = sorted(set(value) - set(functions))
+    if unknown:
+        raise ManifestError(f"accept_downgrades names {unknown[0]!r}, which is not the function of any target")
+    return tuple(sorted(set(value)))
+
+
+def _accept_changes(value, language, functions):
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise ManifestError("accept_changes must be a list of function paths")
+    if value and language != "typescript":
+        raise ManifestError("accept_changes is only available for TypeScript")
+    # The behaviour report can name a caller that is not a target — a class member
+    # or a function in a `.tsx`/`.mts`/`.cts` file — so entries get the caller
+    # shape; the policy diff shows them for review.
+    bad = [x for x in value if not TS_CALLER.match(x)]
+    if bad:
+        raise ManifestError(f"accept_changes names {bad[0]!r}, which is not a path like src/file.ts::name")
+    return tuple(sorted(set(value)))
+
+
+def _behavior(value, language):
+    if value in (None, "report"):
+        return "report"
+    if value != "block":
+        raise ManifestError("behavior must be `report` or `block`")
+    if language != "typescript":
+        raise ManifestError("behavior is only available for TypeScript")
+    return "block"
+
+
 def parse(data: bytes) -> Manifest:
     if len(data) > MAX_MANIFEST_BYTES:
         raise ManifestError("manifest is larger than 64 KiB")
@@ -243,7 +339,10 @@ def parse(data: bytes) -> Manifest:
         raw = yaml.load(data.decode("utf-8"), Loader=_UniqueKeyLoader)
     except (UnicodeDecodeError, yaml.YAMLError) as error:
         raise ManifestError(f"manifest is not valid YAML: {error}") from None
-    _keys(raw, ("version", "language", "crate", "package", "lean", "targets", "policy", "assumes", "effects", "require_bridge"), ("version", "targets"), "manifest")
+    _keys(raw, ("version", "language", "crate", "package", "lean", "targets", "policy", "assumes", "effects",
+                "require_bridge", "accept_downgrades", "require_strength", "require_general", "accept_changes",
+                "require_fractional", "behavior"),
+                ("version", "targets"), "manifest")
     if raw["version"] != 1:
         raise ManifestError("only manifest version 1 is supported")
     language = raw.get("language", "rust")
@@ -302,6 +401,13 @@ def parse(data: bytes) -> Manifest:
         if not isinstance(logins, list) or not all(isinstance(x, str) and LOGIN.match(x) for x in logins):
             raise ManifestError("policy.approvers must be a list of GitHub logins (may be empty)")
         approvers = tuple(sorted({x.lower() for x in logins}))
+    functions = {t.function for t in targets}
     return Manifest(crate, lean, tuple(targets), approvers, language, _assumes(raw.get("assumes", []), language),
                     _effects(raw.get("effects", []), language),
-                    _require_bridge(raw.get("require_bridge", False), language, {t.function for t in targets}))
+                    _require_bridge(raw.get("require_bridge", False), language, functions),
+                    _accept_downgrades(raw.get("accept_downgrades", []), language, functions),
+                    _require_strength(raw.get("require_strength", False), language),
+                    _require_general(raw.get("require_general", False), language),
+                    _accept_changes(raw.get("accept_changes", []), language, functions),
+                    _require_fractional(raw.get("require_fractional", False), language),
+                    _behavior(raw.get("behavior"), language))

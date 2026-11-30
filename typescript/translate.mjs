@@ -16,6 +16,9 @@ import ts from "typescript";
 import { protectedPaths } from "./paths.mjs";
 import { createHazards } from "./hazard.mjs";
 import { narrowedSources, narrowingProblem, withSources } from "./narrow.mjs";
+import { withHint } from "./hints.mjs";
+import { parseRegex } from "./regex.mjs";
+import { REFUSED as EFFECT_REFUSED, COMBINATORS as EFFECT_COMBINATORS, refuseEffect, effectMember, effectFnOf, effectTypeOf, taggedErrorOf, SCHEMA_FIELDS, effectPackageMember, refusePackageMember, effectIntegrity } from "./effect.mjs";
 
 export class Unsupported extends Error {}
 
@@ -95,6 +98,10 @@ const name = text => {
   return LEAN_KEYWORDS.has(text) ? `«${text}»` : text;
 };
 
+// A string literal used as a Lean constructor — an enum tag (`"approval-required"`)
+// or a `kind` discriminant — spells as `_`-joined; `toJsStr` keeps the real text.
+const ctor = text => name(text.replace(/[^A-Za-z0-9_]/g, "_").replace(/^(\d)/, "_$1"));
+
 // A local with one of these names would change what the generated code means.
 const RESERVED_LOCALS = new Set(["none", "some", "Js", "Result", "Aeneas", "Std", "Option", "Bool", "decide", "_root_"]);
 
@@ -109,6 +116,50 @@ const unwrap = node => {
   while (ts.isParenthesizedExpression(node)) node = node.expression;
   return node;
 };
+
+// Matches a Lean type that mentions `params` against a concrete one, filling in `found`.
+// A generic record inside a description keeps its declared fields, not its instantiated ones,
+// so a nested use doesn't repeat itself at every level.
+function skeleton(t) {
+  if (Array.isArray(t)) return t.map(skeleton);
+  if (!t || typeof t !== "object") return t;
+  const out = {};
+  for (const [k, v] of Object.entries(t)) if (!(k === "fields" && t.declared)) out[k] = k === "declared" ? v : skeleton(v);
+  return out;
+}
+
+function substitute(t, by) {
+  if (Array.isArray(t)) return t.map(x => substitute(x, by));
+  if (!t || typeof t !== "object") return t;
+  if (t.kind === "generic") return by.get(t.lean) ?? t;
+  const out = {};
+  for (const [k, v] of Object.entries(t)) out[k] = k === "declared" ? v : k === "args" ? skeleton(substitute(v, by)) : substitute(v, by);
+  return out;
+}
+
+function unify(pattern, target, params, found) {
+  const tokens = text => text.match(/[()]|[^\s()]+/g) ?? [];
+  const p = tokens(pattern), t = tokens(target);
+  let j = 0;
+  const term = () => {
+    if (t[j] !== "(") return t[j++];
+    const start = j;
+    let depth = 0;
+    do depth += t[j] === "(" ? 1 : t[j] === ")" ? -1 : 0; while (++j < t.length && depth > 0);
+    return depth ? undefined : t.slice(start, j).join(" ").replace(/\( /g, "(").replace(/ \)/g, ")");
+  };
+  for (const token of p) {
+    if (j >= t.length) return false;
+    if (!params.has(token)) {
+      if (token !== t[j++]) return false;
+      continue;
+    }
+    const value = term();
+    if (value === undefined || value === ")" || (found.has(token) && found.get(token) !== value)) return false;
+    found.set(token, value);
+  }
+  return j === t.length;
+}
 
 export class Translator {
   constructor(root, targets, paths = {}, repository = root, assumes = [], effects = []) {
@@ -130,11 +181,16 @@ export class Translator {
     this.lenient = build({ ...OPTIONS, ...LENIENT, paths });
     this.anonymous = new Map(); // key -> shape of an inline object type
     this.types = new Map();      // declaration, or instantiation key -> { lean, text }
+    this.dblTypes = new Map();   // same, for shapes whose numbers are `Js.Dbl`
+    this.doubles = false;        // set per target: that function's numbers are doubles
     this.shaped = [];            // every type given a Lean shape, with where it was met
     this.typeOwners = new Map(); // Lean name -> the declaration that took it
+    this.modeSpecificTypes = new Set(); // Lean names that exist per numeric mode
+    this.leanNames = new Set();        // every Lean definition name taken, any kind
     this.packages = new Map();   // package.json path -> { name, version }, for declared types
     this.functions = new Map();  // declaration -> { lean, text } (null while in progress)
     this.constants = new Map();
+    this.dblConstants = new Map(); // declaration -> its `Result Js.Dbl` twin's name
     this.fileChecks = new Map();
     this.order = [];
     this.assumes = new Map(assumes.map(a => [a.call, a.signature])); // `module::name` -> its listed signature
@@ -146,22 +202,44 @@ export class Translator {
     this.otherEffects = effects.filter(e => !e.call && !e.method); // `param` entries
     this.usesHandles = false;    // a class or library type was met and is an opaque handle
     this.cutHit = false;         // a recursive type was just cut to a handle
+    this.paramHit = false;       // a type parameter was just written into a type
     this.cutFields = new Set();  // the field declarations that hold such a handle in place of their type
+    this.declaring = [];         // the types being declared, innermost last: { key, lean, recursive }
     this.effectOps = new Map();  // `module::name` -> { id, lean, args, result }
     this.effectsBy = new Map();  // declaration -> the effect ids it can call, through its calls
     this.argsBy = new Map();     // declaration -> the reads after an `await` that rest on stable arguments
     this.constsBy = new Map();   // declaration -> exported module-level tables it reads after an `await`, which nothing in the program changes
     this.typeTexts = new Set();  // the entries of `order` that declare types
     this.usesWorld = false;      // some async function was translated
+    this.taggedErrors = new Map(); // `TaggedError` class declaration -> { lean, tag, ctor, fields }
+    this.failures = new Map();     // `_tag` -> the `TaggedError` entry
     this.hazardsOf = null;
   }
 
   fail(node, message) {
     const file = node.getSourceFile();
     const { line } = file.getLineAndCharacterOfPosition(node.getStart(file));
-    const error = new Unsupported(`${relative(this.root, file.fileName)}:${line + 1}: ${message}`);
+    const error = new Unsupported(withHint(`${relative(this.root, file.fileName)}:${line + 1}: ${message}`, { node, checker: this.checker, program: this.program }));
     if (process.env.TRANSLATE_TRACE) console.error(error.stack);
     return error;
+  }
+
+  // `-- src:<file>:<line>` — a Lean comment pinning the emitted lines to the
+  // TypeScript they came from. The strength report maps a planted defect's
+  // generated-line number back through these markers to name the real code
+  // a weak guarantee would also accept. Package files map too: a weak
+  // guarantee on a package function points at where it is used from.
+  sourceMark(node) {
+    // Synthetic nodes (e.g. a `forEach` callback wrapped in a statement) carry
+    // no text range; walk up to one that does.
+    while (node.pos < 0 && node.parent) node = node.parent;
+    if (node.pos < 0) return "";
+    const file = node.getSourceFile();
+    const { line } = file.getLineAndCharacterOfPosition(node.getStart(file));
+    // A path goes into a Lean line comment — a line break in it would end the
+    // comment and let a filename inject code into the module.
+    const name = relative(this.root, file.fileName).replace(/[\r\n\u2028\u2029]/g, " ");
+    return `-- src:${name}:${line + 1}`;
   }
 
   // ---------------------------------------------------------------- files
@@ -268,7 +346,7 @@ export class Translator {
   // Returns a Lean type, as text.
   type(type, node) {
     const { TypeFlags } = ts;
-    if (type.flags & TypeFlags.NumberLike) return "Js.Num";
+    if (type.flags & TypeFlags.NumberLike) return this.doubles ? "Js.Dbl" : "Js.Num";
     if (type.flags & TypeFlags.BooleanLike) return "Bool";
     if (type.flags & TypeFlags.BigIntLike) return "Int";
     if (type.flags & TypeFlags.Void) return "Unit";
@@ -281,10 +359,28 @@ export class Translator {
       if (!keyed) throw this.fail(node, "only numbers, strings, booleans and string-literal unions can be keys for now");
       return collection.kind === "Map" ? `(Js.Dict ${key} ${value})` : `(List ${key})`;
     }
-    if (type.isUnion() && type.types.every(t => t.flags & TypeFlags.NumberLike)) return "Js.Num";
+    const dict = this.dictRecord(type);
+    if (dict) return `(Js.Dict Js.Str ${this.dictValue(type, dict, node, () => this.type(dict, node))})`;
+    if ((type.flags & TypeFlags.Object) && !this.checker.isTupleType(type) && !this.checker.getPropertiesOfType(type).length
+      && !type.getCallSignatures().length && this.checker.getIndexInfosOfType(type).length) {
+      throw this.fail(node, "records with number or symbol keys are not supported");
+    }
+    if (type.isUnion() && type.types.every(t => t.flags & TypeFlags.NumberLike)) return this.doubles ? "Js.Dbl" : "Js.Num";
     if (type.isUnion() && type.types.every(t => t.flags & TypeFlags.BigIntLike)) return "Int";
     if (this.bound(type)) return this.type(this.bound(type), node);
-    if (type.flags & TypeFlags.TypeParameter) return name(type.symbol.name);
+    if (type.flags & TypeFlags.TypeParameter) {
+      this.paramHit = true;
+      return name(type.symbol.name);
+    }
+    // `NonNullable<T>` is `T & {}`. A `T` that can't hold `null` or `undefined` never gets here.
+    if (type.flags & TypeFlags.Intersection && type.types.some(t => t.flags & TypeFlags.TypeParameter)) {
+      throw this.fail(node, this.nullableParameter(type.types.find(t => t.flags & TypeFlags.TypeParameter)));
+    }
+    {
+      const sym = type.aliasSymbol ?? type.symbol;
+      const decl = sym?.declarations?.find(d => taggedErrorOf(ts, d));
+      if (decl) return `_root_.${this.declareTaggedError(decl, type, node)}`;
+    }
     if (type.flags & TypeFlags.Object && this.handlesAllowed() && this.handleOf(type)) {
       this.usesHandles = true;
       return "Js.Handle";
@@ -292,6 +388,8 @@ export class Translator {
     if (type.isUnion()) {
       const parts = type.types.filter(t => !(t.flags & (TypeFlags.Null | TypeFlags.Undefined)));
       if (parts.length < type.types.length) {
+        const loose = parts.find(t => t.flags & TypeFlags.TypeParameter && !this.bound(t) && !this.nonNullish(t));
+        if (loose) throw this.fail(node, this.nullableParameter(loose));
         const rest = parts.length === 1 ? parts[0] : this.checker.getNonNullableType(type);
         return `(Option ${this.type(rest, node)})`;
       }
@@ -302,18 +400,31 @@ export class Translator {
     const library = declaration && this.program.isSourceFileDefaultLibrary(declaration.getSourceFile());
     if (declaration && !library && (ts.isInterfaceDeclaration(declaration) || ts.isTypeAliasDeclaration(declaration))) {
       const lean = this.declareType(declaration, type, node);
-      return lean === "Js.Handle" ? lean : `_root_.${lean}`;
+      if (lean === "Js.Handle") return lean;
+      const { args } = this.instantiation(declaration, type, node);
+      return args ? `(_root_.${lean} ${args.join(" ")})` : `_root_.${lean}`;
     }
     if (type.flags & TypeFlags.Object && (symbol?.name === "__type" || symbol?.name === "__object")) {
       return `_root_.${this.declareAnonymous(type, node).lean}`;
     }
+    if (type.isUnion?.()) { const u = this.effectUnionOf(type, node); if (u) return this.type(u.a, node); }
     throw this.fail(node, `the type \`${this.checker.typeToString(type)}\` is not supported yet`);
   }
 
   // An inline object type becomes a structure named after its shape, so that the
   // same shape written twice is one Lean type.
   declareAnonymous(type, node) {
-    const fields = this.fields(type, node).map(f => ({ ...f, lean: this.fieldType(f) }));
+    const outer = this.paramHit;
+    this.paramHit = false;
+    this.declaring.push({ key: null });
+    let fields;
+    try {
+      fields = this.fields(type, node).map(f => ({ ...f, lean: this.fieldType(f) }));
+    } finally {
+      this.declaring.pop();
+    }
+    if (this.paramHit) throw this.fail(node, "an inline object type over a type parameter is not supported yet; declare it as a generic `interface`");
+    this.paramHit = outer;
     // A record with no named fields carries no information, so its Lean type has one value. That is only
     // sound where nothing can read a member it hides (`property` refuses those), and in async code.
     if (!fields.length && !this.handlesAllowed()) throw this.fail(node, "empty records are not supported");
@@ -333,7 +444,7 @@ export class Translator {
 
   fieldType(field) {
     const lean = this.type(field.type, field.node);
-    return field.node.questionToken && !lean.startsWith("(Option ") ? `(Option ${lean})` : lean;
+    return (field.optional ?? field.node.questionToken) && !lean.startsWith("(Option ") ? `(Option ${lean})` : lean;
   }
 
   // The package a declaration file ships in, by the nearest manifest with a name.
@@ -379,39 +490,172 @@ export class Translator {
     return bound;
   }
 
+  // A `T` written next to `null` or `undefined` is only the same in Lean when `T` can't hold them
+  // itself: `Option T` at `T = number | undefined` has two values for one `undefined`.
+  mayBeObject(type) {
+    if (type.isUnion()) return type.types.some(t => this.mayBeObject(t));
+    if (!(type.flags & ts.TypeFlags.TypeParameter)) return Boolean(type.flags & ts.TypeFlags.Object);
+    const bound = this.checker.getBaseConstraintOfType(type);
+    const primitive = ts.TypeFlags.NumberLike | ts.TypeFlags.StringLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike;
+    return !bound || bound === type || !(bound.isUnion() ? bound.types : [bound]).every(t => t.flags & primitive);
+  }
+
+  nonNullish(type) {
+    return this.checker.getNonNullableType(type) === type;
+  }
+
+  nullableParameter(type) {
+    const text = type.symbol.name;
+    return `\`${text}\` could itself be \`null\` or \`undefined\`, which a union with them would hide; write \`${text} extends {}\` to rule that out`;
+  }
+
+  // The Lean type of `type`, and whether it mentions a type parameter.
+  typeWithParams(type, node) {
+    const outer = this.paramHit;
+    this.paramHit = false;
+    try {
+      const lean = this.type(type, node);
+      return { lean, params: this.paramHit };
+    } finally {
+      this.paramHit ||= outer;
+    }
+  }
+
   generics(fn) {
     return (fn.typeParameters ?? [])
       .filter(t => !this.bound(this.checker.getTypeAtLocation(t)))
       .map(t => `{${name(t.name.text)} : Type} [DecidableEq ${name(t.name.text)}]`);
   }
 
-  // Each use of a generic type is its own Lean type, so `Page<string>` and
-  // `Page<number>` are separate structures. Nothing else needs an argument.
+  // Each use of a generic type with known arguments is its own Lean type, so `Page<string>` and
+  // `Page<number>` are separate structures. A use over a type parameter (`Page<T>`) is one structure
+  // with Lean parameters, written from the declaration and applied to the arguments.
+  typeArguments(type) {
+    const declaration = (type.aliasSymbol ?? type.symbol).declarations[0];
+    const argumentTypes = type.aliasTypeArguments ?? (type.objectFlags & ts.ObjectFlags.Reference ? this.checker.getTypeArguments(type) : []);
+    return argumentTypes.slice(0, declaration.typeParameters.length);
+  }
+
   instantiation(declaration, type, node) {
     if (!declaration.typeParameters?.length) return { key: declaration, suffix: "" };
-    const argumentTypes = type.aliasTypeArguments ?? (type.objectFlags & ts.ObjectFlags.Reference ? this.checker.getTypeArguments(type) : []);
-    const given = argumentTypes.slice(0, declaration.typeParameters.length);
+    const given = this.typeArguments(type);
     if (given.length !== declaration.typeParameters.length) throw this.fail(node, "this use of a generic type has no arguments to read");
-    if (given.some(arg => arg.flags & ts.TypeFlags.TypeParameter)) throw this.fail(node, "a generic type over a type parameter is not supported yet");
-    const text = given.map(arg => this.type(arg, node)).join(",");
+    if (given.some(arg => arg.flags & ts.TypeFlags.TypeParameter && this.bound(arg))) throw this.fail(node, "a generic type over a type parameter with a bound is not supported yet");
+    const args = given.map(arg => this.typeWithParams(arg, node));
+    const wrapped = this.wrappedParams(declaration);
+    // The declaration's own parameters, met inside it, are not an argument.
+    const own = declaration.typeParameters.map(t => this.checker.getTypeAtLocation(t));
+    const nested = given.some((arg, i) => wrapped.has(i) && arg !== own[i] && !this.nonNullish(arg));
+    const generic = { key: `${this.leanTypeName(declaration)}<>`, suffix: "", args: args.map(arg => arg.lean), params: declaration.typeParameters.map(t => name(t.name.text)) };
+    if (args.some(arg => arg.params)) {
+      if (own.some(t => this.bound(t))) throw this.fail(node, "a generic type over a type parameter is not supported yet when its own parameters have a bound");
+      if (nested) throw this.fail(node, "a type argument that may be `null` or `undefined` would be wrapped twice here, as the generic type already lets that parameter be missing");
+      return generic;
+    }
+    // A shared structure would wrap such an argument twice; a copy for this use has the flat type.
+    if (!nested && this.parameterized(declaration)) return generic;
+    const text = args.map(arg => arg.lean).join(",");
     const hash = createHash("sha256").update(text).digest("hex").slice(0, 10);
     return { key: `${this.leanTypeName(declaration)}<${text}>`, suffix: `_${hash}` };
   }
 
+  // The parameters a generic declaration puts in a union with `null` or `undefined` (an optional
+  // field is one), by index.
+  wrappedParams(declaration) {
+    this.wrapped ??= new Map();
+    if (this.wrapped.has(declaration)) return this.wrapped.get(declaration);
+    const params = declaration.typeParameters.map(t => this.checker.getTypeAtLocation(t));
+    const found = new Set();
+    this.wrapped.set(declaration, found);
+    const seen = [new Set(), new Set()];
+    const walk = (type, missing) => {
+      if (seen[+missing].has(type)) return;
+      seen[+missing].add(type);
+      const i = params.indexOf(type);
+      if (i >= 0) { if (missing) found.add(i); return; }
+      if (type.isUnion()) {
+        const m = missing || type.types.some(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined));
+        type.types.forEach(t => walk(t, m));
+        return;
+      }
+      const args = type.aliasTypeArguments ?? (type.objectFlags & ts.ObjectFlags.Reference ? this.checker.getTypeArguments(type) : []);
+      args.forEach(t => walk(t, false));
+    };
+    const self = this.checker.getDeclaredTypeOfSymbol(this.checker.getSymbolAtLocation(declaration.name));
+    for (const member of self.isUnion() ? self.types : [self]) {
+      for (const p of this.checker.getPropertiesOfType(member)) walk(this.checker.getTypeOfSymbol(p), !!(p.flags & ts.SymbolFlags.Optional));
+    }
+    return found;
+  }
+
+  // Whether a generic declaration is one Lean structure with parameters, which every use shares.
+  // One whose fields can't be written over a free parameter is copied per use instead.
+  parameterized(declaration) {
+    this.generic ??= new Map();
+    if (this.generic.has(declaration)) return this.generic.get(declaration);
+    const own = declaration.typeParameters.map(t => this.checker.getTypeAtLocation(t));
+    if (own.some(t => this.bound(t))) return false;
+    this.generic.set(declaration, true);
+    const self = this.checker.getDeclaredTypeOfSymbol(this.checker.getSymbolAtLocation(declaration.name));
+    // The declaration's own parameters are not a use of a type parameter where it is used.
+    const outer = this.paramHit;
+    try {
+      this.declareType(declaration, self, declaration);
+    } catch (error) {
+      if (!(error instanceof Unsupported)) throw error;
+      this.generic.set(declaration, false);
+      this.typeTable().delete(`${this.leanTypeName(declaration)}<>`);
+      this.typeOwners.delete(this.leanTypeName(declaration));
+    } finally {
+      this.paramHit = outer;
+    }
+    return this.generic.get(declaration);
+  }
+
+  // Declared shapes are kept apart by whether their `number` fields are doubles,
+  // so a record can be used by integer-only and fractional code alike.
+  typeTable() { return this.doubles ? this.dblTypes : this.types; }
+
   declareType(declaration, type, node = declaration) {
-    const { key, suffix } = this.instantiation(declaration, type, node);
-    if (this.types.has(key)) {
-      const known = this.types.get(key);
+    const { key, suffix, params } = this.instantiation(declaration, type, node);
+    // A type that never mentions `number` translates identically in both
+    // modes — mirror the other table's declaration instead of duplicating it.
+    if (!this.typeTable().has(key)) {
+      const cross = this.doubles ? this.types : this.dblTypes;
+      if (cross.has(key) && !this.mentionsNumber(type, declaration)) this.typeTable().set(key, cross.get(key));
+    }
+    if (this.typeTable().has(key)) {
+      const known = this.typeTable().get(key);
       if (!known) {
         // A type that contains itself is cut where it recurs: the inner value is an opaque handle, which a
         // function can pass around and compare with `null` but not look into. A function that reads only
         // as deep as the first level therefore means the same in the model as in JavaScript.
+        // One that holds itself directly is an inductive type in async code too, so its shape doesn't
+        // depend on which function declared it first.
+        const inner = this.declaring.at(-1);
+        if (inner?.key === key) {
+          inner.recursive = true;
+          return inner.lean;
+        }
+        // Declared types that hold each other are one `mutual` block of inductive types.
+        const at = this.declaring.findIndex(d => d.key === key);
+        if (at >= 0 && this.declaring.slice(at).every(d => d.key !== null)) return this.closeTypeCycle(at);
         if (this.handlesAllowed()) {
           this.usesHandles = true;
           this.cutHit = true;
           return "Js.Handle";
         }
-        throw this.fail(declaration, "recursive types are not supported yet");
+        throw this.fail(declaration, "a type that recurs through an inline object type is not supported yet");
+      }
+      // A finished member of a block still open is part of a cycle through the stack too.
+      if (known.group && this.declaring.includes(known.group.root)) {
+        const at = this.declaring.indexOf(known.group.root);
+        if (this.declaring.slice(at).every(d => d.key !== null)) this.closeTypeCycle(at);
+        else if (this.handlesAllowed()) {
+          this.usesHandles = true;
+          this.cutHit = true;
+          return "Js.Handle";
+        } else throw this.fail(declaration, "a type that recurs through an inline object type is not supported yet");
       }
       return known.lean;
     }
@@ -421,26 +665,81 @@ export class Translator {
       this.checkFile(file);
       this.checkDeclaration(declaration);
     }
-    const lean = `${this.leanTypeName(declaration)}${suffix}`;
+    let lean = `${this.leanTypeName(declaration)}${suffix}`;
+    // The other numeric mode can already own the plain name for this
+    // declaration — but only a type mentioning `number` differs between modes,
+    // so a bigint- or string-only record is declared once and shared.
+    if (this.typeOwners.get(lean) === declaration && this.mentionsNumber(type, declaration)) {
+      this.modeSpecificTypes.add(lean);
+      lean += this.doubles ? "Dbl" : "Num";
+      this.modeSpecificTypes.add(lean);
+    }
     // Two installed versions of a package can both declare a type at this name.
     if ((this.typeOwners.get(lean) ?? declaration) !== declaration) {
       throw this.fail(declaration, `two declarations of \`${declaration.name.text}\` would share a Lean name`);
     }
     this.typeOwners.set(lean, declaration);
-    this.types.set(key, null);
+    this.leanNames.add(lean);
+    this.typeTable().set(key, null);
+    this.nesting ??= new Map();
+    const depth = this.nesting.get(declaration) ?? 0;
+    if (depth > 8) throw this.fail(declaration, "a generic type that contains itself at a growing type argument is not supported");
+    this.nesting.set(declaration, depth + 1);
     let shape;
     const outerCut = this.cutHit;
     this.cutHit = false;
-    if (type.isUnion()) {
-      shape = this.declareUnion(declaration, type, lean);
-      if (this.cutHit) throw this.fail(declaration, "recursive types are not supported yet in a union");
-    } else shape = this.declareRecord(declaration, type, lean);
+    const own = params ? this.checker.getDeclaredTypeOfSymbol(this.checker.getSymbolAtLocation(declaration.name)) : type;
+    const entry = { key, lean, recursive: false };
+    this.declaring.push(entry);
+    try {
+      if (own.isUnion()) {
+        shape = this.declareUnion(declaration, own, lean);
+        if (this.cutHit) throw this.fail(declaration, "recursive types are not supported yet in a union");
+      } else shape = this.declareRecord(declaration, own, lean);
+    } finally {
+      this.declaring.pop();
+      this.nesting.set(declaration, depth);
+    }
+    // A generic type that holds itself is copied per use instead (see `parameterized`).
+    if (entry.recursive && params) throw this.fail(declaration, "a generic type that holds itself is not supported yet over a type parameter");
+    if (entry.group) {
+      const group = entry.group;
+      group.done.push({ lean, shape });
+      this.cutHit = outerCut;
+      if (group.root !== entry) {
+        this.typeTable().set(key, { lean, ...shape, recursive: true, group });
+        this.shaped.push({ type, node });
+        return lean;
+      }
+      shape = { ...shape, recursive: true, text: recursiveEquality(group.done, (_, message) => this.fail(declaration, message)) };
+      for (const [k, v] of this.typeTable()) if (v?.group === group) this.typeTable().set(k, { ...v, group: undefined });
+    } else if (entry.recursive) shape = { ...shape, recursive: true, text: recursiveEquality([{ lean, shape }], (_, message) => this.fail(declaration, message)) };
     this.cutHit = outerCut;
-    this.types.set(key, { lean, ...shape });
+    if (params) {
+      if (shape.kind === "enum") throw this.fail(declaration, "this generic type is not supported yet");
+      const header = shape.text.indexOf(" where");
+      shape = { ...shape, params, own, text: `${shape.text.slice(0, header)} ${params.map(p => `(${p} : Type)`).join(" ")}${shape.text.slice(header)}` };
+    }
+    this.typeTable().set(key, { lean, ...shape });
     this.shaped.push({ type, node });
     this.typeTexts.add(shape.text);
     this.order.push(shape.text);
     return lean;
+  }
+
+  // The declared types on the stack from `at` up hold each other: they become one group, emitted
+  // as a `mutual` block when its first member is done.
+  closeTypeCycle(at) {
+    const members = this.declaring.slice(at);
+    const groups = new Set(members.map(d => d.group).filter(Boolean));
+    const group = { root: members[0], done: [] };
+    for (const g of groups) {
+      group.done.push(...g.done);
+      if (this.declaring.indexOf(g.root) < this.declaring.indexOf(group.root)) group.root = g.root;
+    }
+    for (const d of this.declaring) if (members.includes(d) || groups.has(d.group)) Object.assign(d, { group, recursive: true });
+    for (const [k, v] of this.typeTable()) if (v && groups.has(v.group)) this.typeTable().set(k, { ...v, group });
+    return members[0].lean;
   }
 
   fields(type, declaration) {
@@ -449,7 +748,16 @@ export class Translator {
     // spread, which would copy them. A function that reads only the named fields can't tell.
     return this.checker.getPropertiesOfType(type).map(property => {
       const node = property.valueDeclaration;
-      if (!node || !(ts.isPropertySignature(node) || ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node))) {
+      if (!node) {
+        // Mapped/conditional records (like `Effect.all`'s `{ k: A }` result) have
+        // members with no declaration; methods and accessors still do.
+        if (property.flags & (ts.SymbolFlags.Method | ts.SymbolFlags.GetAccessor | ts.SymbolFlags.SetAccessor)) {
+          throw this.fail(declaration, `\`${property.name}\` is not a plain field`);
+        }
+        return { name: property.name, type: this.checker.getTypeOfSymbolAtLocation(property, declaration), node: declaration,
+          optional: Boolean(property.flags & ts.SymbolFlags.Optional) };
+      }
+      if (!(ts.isPropertySignature(node) || ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node))) {
         throw this.fail(declaration, `\`${property.name}\` is not a plain field`);
       }
       return { name: property.name, type: this.checker.getTypeOfSymbolAtLocation(property, node), node };
@@ -470,6 +778,7 @@ export class Translator {
       return `  ${name(f.name)} : ${lean}`;
     });
     return { kind: "record", fields: fields.map(f => f.name), cuts,
+      ctors: [{ name: "mk", types: lines.map(l => l.slice(l.indexOf(" : ") + 3)) }],
       text: [`structure ${lean} where`, ...lines, "deriving DecidableEq, Repr"].join("\n") };
   }
 
@@ -479,8 +788,8 @@ export class Translator {
     if (type.types.every(t => t.isStringLiteral())) {
       const tags = type.types.map(t => t.value);
       return { kind: "enum", tags,
-        text: [`inductive ${lean} where`, ...tags.map(t => `  | ${name(t)}`), "deriving DecidableEq, Repr", "",
-          `def ${lean}.toJsStr : ${lean} → Js.Str`, ...tags.map(t => `  | .${name(t)} => ${leanString(t)}`)].join("\n") };
+        text: [`inductive ${lean} where`, ...tags.map(t => `  | ${ctor(t)}`), "deriving DecidableEq, Repr", "",
+          `def ${lean}.toJsStr : ${lean} → Js.Str`, ...tags.map(t => `  | .${ctor(t)} => ${leanString(t)}`)].join("\n") };
     }
     const variants = type.types.map(member => {
       if (!(member.flags & ts.TypeFlags.Object)) throw this.fail(declaration, "unions must be tagged records");
@@ -489,8 +798,9 @@ export class Translator {
       if (!tag || !tag.type.isStringLiteral()) throw this.fail(declaration, "union members need a string `kind` field");
       return { tag: tag.type.value, fields: fields.filter(f => f.name !== "kind") };
     });
-    const lines = variants.map(v => `  | ${name(v.tag)} ${v.fields.map(f => `(${name(f.name)} : ${this.type(f.type, f.node)})`).join(" ")}`);
-    return { kind: "tagged", variants: variants.map(v => ({ tag: v.tag, fields: v.fields.map(f => f.name) })),
+    const ctors = variants.map(v => ({ name: ctor(v.tag), types: v.fields.map(f => this.fieldType(f)) }));
+    const lines = variants.map((v, i) => `  | ${name(v.tag)} ${v.fields.map((f, j) => `(${name(f.name)} : ${ctors[i].types[j]})`).join(" ")}`);
+    return { kind: "tagged", variants: variants.map(v => ({ tag: v.tag, fields: v.fields.map(f => f.name) })), ctors,
       text: [`inductive ${lean} where`, ...lines, "deriving DecidableEq, Repr"].join("\n") };
   }
 
@@ -503,10 +813,26 @@ export class Translator {
     return { kind: name_.replace("Readonly", ""), args: this.checker.getTypeArguments(type) };
   }
 
+  // `Record<string, V>` or `{ [k: string]: V }` with no other members: the value type `V`.
+  dictRecord(type) {
+    if (!type || !(type.flags & ts.TypeFlags.Object) || this.checker.isArrayType(type) || this.checker.isTupleType(type) || this.collection(type)) return undefined;
+    if (this.checker.getPropertiesOfType(type).length || type.getCallSignatures().length || type.getConstructSignatures().length) return undefined;
+    return this.checker.getIndexInfoOfType(type, ts.IndexKind.String)?.type;
+  }
+
+  // `r[k]` reads `undefined` for a missing key, so a value that may be nullish couldn't be told apart.
+  dictValue(type, value, node, inner) {
+    if ((value.isUnion() && this.nullish(value)) || value.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) throw this.fail(node, "a record of dynamic keys whose values may be `null` or `undefined` is not supported");
+    this.dictsOpen ??= new Set();
+    if (this.dictsOpen.has(type)) throw this.fail(node, "a record of dynamic keys that holds itself is not supported");
+    this.dictsOpen.add(type);
+    try { return inner(); } finally { this.dictsOpen.delete(type); }
+  }
+
   // A description of a type, for generating and reading values of it.
   // Handles belong to async code, which has no bridge to Core to carry them through.
   handlesAllowed() {
-    return !this.current.length || this.current.some(d => this.isAsync(this.bodyOf(d)));
+    return !this.current.length || this.current.some(d => this.isAsync(this.bodyOf(d)) || this.functions.get(d)?.effect);
   }
 
   // A value of a class, or of a type with methods (a service or a library object), is an opaque handle:
@@ -515,9 +841,11 @@ export class Translator {
   handleOf(type) {
     const symbol = type.symbol;
     if (symbol?.name === "__type" || symbol?.name === "__object") return undefined; // written inline: a record
-    if (!symbol || !(type.flags & ts.TypeFlags.Object) || this.checker.isArrayType(type) || this.checker.isTupleType(type) || this.collection(type)) return undefined;
+    if (!symbol || !(type.flags & ts.TypeFlags.Object) || this.checker.isArrayType(type) || this.checker.isTupleType(type) || this.collection(type) || this.dictRecord(type)) return undefined;
     if (type.getCallSignatures().length || type.getConstructSignatures().length) return undefined; // a function, not an object
     if (["Promise", "PromiseLike", "ReadonlyArray", "ArrayLike", "Iterable", "IterableIterator", "Generator", "AsyncGenerator", "Function", "Symbol"].includes(symbol.name)) return undefined;
+    // A `TaggedError` class is a declared record, not an opaque handle.
+    if (symbol?.declarations?.some(d => taggedErrorOf(ts, d))) return undefined;
     const isClass = Boolean(symbol.flags & ts.SymbolFlags.Class);
     const hasMethods = this.checker.getPropertiesOfType(type).some(property => {
       const declaration = property.valueDeclaration ?? property.declarations?.[0];
@@ -530,13 +858,18 @@ export class Translator {
     const lean = this.type(type, node);
     if (lean === "Js.Handle") return { kind: "handle", name: this.handleOf(type) ?? type.symbol?.name ?? "object" };
     if (lean === "Js.Num") return { kind: "number" };
+    if (lean === "Js.Dbl") return { kind: "double" };
     if (lean === "Bool") return { kind: "boolean" };
     if (lean === "Int") return { kind: "bigint" };
     if (lean === "Unit") return { kind: "void" };
     if (lean === "Js.Str") return { kind: "string" };
     if (this.checker.isArrayType(type)) return { kind: "array", item: this.describe(this.checker.getTypeArguments(type)[0], node) };
     if (this.bound(type)) return this.describe(this.bound(type), node);
-    if (type.flags & ts.TypeFlags.TypeParameter) return { kind: "generic", name: type.symbol.name };
+    if (type.flags & ts.TypeFlags.TypeParameter) {
+      const bound = this.checker.getBaseConstraintOfType(type);
+      return { kind: "generic", name: type.symbol.name, lean: name(type.symbol.name), nonNull: this.nonNullish(type),
+        numbers: !bound || this.checker.isTypeAssignableTo(this.checker.getNumberType(), bound) };
+    }
     if (type.isUnion() && this.nullish(type)) {
       const nothing = type.types.some(t => t.flags & ts.TypeFlags.Null) ? "null" : "undefined";
       return { kind: "optional", nothing, both: type.types.filter(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)).length > 1, inner: this.describe(this.checker.getNonNullableType(type), node) };
@@ -544,20 +877,33 @@ export class Translator {
     const collection = this.collection(type);
     if (collection?.kind === "Map") return { kind: "map", key: this.describe(collection.args[0], node), value: this.describe(collection.args[1], node) };
     if (collection) return { kind: "set", item: this.describe(collection.args[0], node) };
+    const dict = this.dictRecord(type);
+    if (dict) return { kind: "dict", value: this.dictValue(type, dict, node, () => this.describe(dict, node)) };
     const shape = this.shape(type);
     const fields = owner => this.fields(owner, node).map(f => {
       const described = this.describe(f.type, f.node);
-      const optional = f.node.questionToken && described.kind !== "optional";
+      const optional = (f.optional ?? f.node.questionToken) && described.kind !== "optional";
       return { name: f.name, lean: name(f.name), type: optional ? { kind: "optional", nothing: "undefined", inner: described } : described };
     });
-    if (shape.kind === "enum") return { kind: "enum", lean: shape.lean, tags: shape.tags.map(t => ({ tag: t, lean: name(t) })) };
-    // A type met again inside itself was cut to a handle there (see `declareType`), and is described as one.
+    if (shape.kind === "enum") return { kind: "enum", lean: shape.lean, tags: shape.tags.map(t => ({ tag: t, lean: ctor(t) })) };
+    // A type met again inside itself is a reference to the enclosing description, or was cut to a handle
+    // there in async code (see `declareType`) and is described as one.
     this.describing ??= new Set();
-    if (this.describing.has(shape.lean)) return { kind: "handle", name: type.symbol?.name ?? "object" };
+    const args = shape.params && this.typeArguments(type).map(t => this.describe(t, node));
+    if (this.describing.has(shape.lean)) return shape.recursive ? { kind: "recursive", lean: shape.lean } : { kind: "handle", name: type.symbol?.name ?? "object" };
     this.describing.add(shape.lean);
     try {
-      if (shape.kind === "record") return { kind: "record", lean: shape.lean, fields: fields(type) };
-      return this.describeTagged(type, shape, fields, node);
+      if (!shape.params) return shape.kind === "record" ? { kind: "record", lean: shape.lean, fields: fields(type) } : this.describeTagged(type, shape, fields, node);
+      const by = new Map(shape.params.map((p, i) => [p, args[i]]));
+      if (shape.kind === "tagged") {
+        if (!shape.own?.isUnion()) throw this.fail(node, "a generic union over a type parameter has no description yet");
+        const declared = this.describeTagged(shape.own, shape, fields, node).variants;
+        return { kind: "tagged", lean: shape.lean, variants: declared.map(v => ({ ...v, fields: substitute(v.fields, by) })), params: shape.params, args: args.map(skeleton), declared };
+      }
+      if (shape.kind !== "record") throw this.fail(node, "a generic union over a type parameter has no description yet");
+      // A use is its declaration with the arguments put in, so it is cut where the declaration is.
+      const declared = fields(shape.own);
+      return { kind: "record", lean: shape.lean, fields: substitute(declared, by), params: shape.params, args: args.map(skeleton), declared };
     } finally {
       this.describing.delete(shape.lean);
     }
@@ -572,6 +918,245 @@ export class Translator {
     }) };
   }
 
+  // ---------------------------------------------------------- Effect (phase 1)
+
+  // `Effect.<member>` of a call's callee, or `undefined`.
+  effectMember(callee) { return effectMember(ts, this.checker, callee); }
+
+  // The `effect` package's `Effect<A, E, never>`, or `undefined`. `R ≠ never` (services) refuses.
+  effectOf(type, node) {
+    if (effectTypeOf(type)) {
+      this.effectVersion(node);
+      const [a, e, r] = this.checker.getTypeArguments(type);
+      if (r && !(r.flags & ts.TypeFlags.Never)) throw this.fail(node, "services (`R ≠ never`) are not supported yet — only `Effect<A, E, never>`");
+      return { a, e };
+    }
+    // `function*`'s return type is `Generator<Yielded, Returned, Next>`: the
+    // `Effect` the generator makes is the `Returned` argument, its failures the
+    // union of the yielded effects'.
+    const symbol = type?.symbol ?? type?.aliasSymbol;
+    if (!["Generator", "IterableIterator", "IteratorObject"].includes(symbol?.name)) {
+      return this.effectUnionOf(type, node);
+    }
+    const args = this.checker.getTypeArguments(type);
+    const yielded = args[0] && this.effectOf(args[0], node);
+    if (!yielded) return undefined;
+    return { a: args[1] ?? yielded.a, e: yielded.e };
+  }
+
+  // The model is written against `effect` 4.1.x: a project resolving a different
+  // major.minor would check one version's semantics against another's, so it refuses.
+  effectVersion(node) {
+    if (this.effectChecked) return;
+    // Only the project's own `node_modules/effect` counts: a dependency may vendor its
+    // own nested copy the target never resolves. The shallowest match is that copy.
+    const dirs = [];
+    for (const f of this.program.getSourceFiles()) {
+      const dir = f.fileName.match(/^(.*node_modules[\/]effect)[\/]/)?.[1];
+      if (dir) dirs.push(dir);
+    }
+    const shallow = Math.min(...dirs.map(d => (d.match(/node_modules/g) ?? []).length));
+    for (const dir of dirs.filter(d => (d.match(/node_modules/g) ?? []).length === shallow)) {
+      const manifest = join(dir, "package.json");
+      if (!existsSync(manifest)) continue;
+      const { name: pkg, version } = JSON.parse(readFileSync(manifest, "utf8"));
+      if (pkg === "effect" && version) {
+        const [major, minor] = version.split(".");
+        if (`${major}.${minor}` !== "4.1") {
+          throw this.fail(node, `the project resolves \`effect\` ${version}, but the model is pinned to effect 4.1.x`);
+        }
+        // The installed package is the comparison's oracle: a tarball that only
+        // reports version 4.1.5 would prove the fake's semantics, not Effect's.
+        const bad = effectIntegrity(dir);
+        if (bad) {
+          throw this.fail(node, `the project's \`effect\` is an unrecognised \`effect\` package — \`${bad}\` does not match the official effect 4.1.5 release it must be`);
+        }
+      }
+    }
+    // Set after the loop: a thrown refusal must not mark the check done, or later
+    // exports in the same batch would skip it.
+    this.effectChecked = true;
+  }
+
+  // `cond ? Effect.succeed(x) : Effect.fail(e)` types as a union of `Effect`s;
+  // `never` members contribute nothing, so exactly one non-never answer
+  // per position unifies (more is a union the subset can't express).
+  effectUnionOf(type, node) {
+    if (!type?.isUnion?.()) return undefined;
+    const parts = { a: [], e: [] };
+    for (const member of type.types) {
+      const eff = this.effectOf(member, node);
+      if (!eff) return undefined;
+      for (const key of ["a", "e"]) {
+        if (!(eff[key].flags & ts.TypeFlags.Never)) parts[key].push(eff[key]);
+      }
+    }
+    const unique = (list) => list.filter((t, i) => list.findIndex(u => u === t) === i);
+    const a = unique(parts.a), e = unique(parts.e);
+    if (a.length > 1 || e.length > 1) {
+      throw this.fail(node, "a union of different `Effect` results or failures is not supported yet");
+    }
+    if (!a.length || !e.length) return undefined;
+    return { a: a[0], e: e[0] };
+  }
+
+  // `const f = Effect.fn("n")(function* () {…}, …combinators)` / `Effect.fnUntraced` — the
+  // generator and the combinators applied to its result, or `undefined`.
+  effectFnOf(declaration) {
+    if (!ts.isVariableDeclaration(declaration) || !declaration.initializer) return undefined;
+    const found = effectFnOf(ts, this.checker, declaration.initializer);
+    if (!found) return undefined;
+    let [first, ...rest] = found.lists;
+    let args = [...first];
+    if (args[0] && ts.isStringLiteral(unwrap(args[0]))) args = args.slice(1);
+    if (rest.length) {
+      if (args.length) throw this.fail(declaration, `\`Effect.${found.member}\` takes a name and then the generator`);
+      args = [...rest[0]];
+      if (rest.length > 1) throw this.fail(declaration, `\`Effect.${found.member}\` can't be chained further`);
+    }
+    const gen = args[0] && unwrap(args[0]);
+    if (!gen || !(ts.isFunctionExpression(gen) || ts.isArrowFunction(gen))) {
+      throw this.fail(declaration, `\`Effect.${found.member}\` needs a generator function`);
+    }
+    return { gen, combinators: args.slice(1) };
+  }
+
+  taggedErrorOf(declaration) { return taggedErrorOf(ts, declaration); }
+
+  // The declaration and tag of a `TaggedError` class type, or `undefined`.
+  taggedErrorOfType(type) {
+    const decl = type.symbol?.declarations?.find(d => taggedErrorOf(ts, d));
+    return decl ? { decl, info: taggedErrorOf(ts, decl) } : undefined;
+  }
+
+  // The structure a `TaggedError` class becomes: `«_tag»` plus its declared fields. Also
+  // registers the `Failure` constructor that wraps it.
+  declareTaggedError(declaration, type, node) {
+    const known = this.taggedErrors.get(declaration);
+    if (known) return known.lean;
+    const info = taggedErrorOf(ts, declaration);
+    const lean = this.leanTypeName(declaration);
+    const fields = this.taggedFields(info, declaration, node);
+    const text = [`structure ${lean} where`, `  «_tag» : Js.Str`,
+      ...fields.map(f => `  ${name(f.name)} : ${f.optional ? `(Option ${f.lean})` : f.lean}`),
+      "deriving DecidableEq, Repr"].join("\n");
+    this.typeTexts.add(text);
+    this.order.push(text);
+    this.leanNames.add(lean);
+    this.typeOwners.set(lean, declaration);
+    this.shaped.push({ type, node });
+    const entry = { lean, tag: info.tag, ctor: name(declaration.name.text), fields, declaration };
+    this.taggedErrors.set(declaration, entry);
+    this.failures.set(info.tag, entry);
+    return lean;
+  }
+
+  taggedFields(info, declaration, node) {
+    if (info.schema) {
+      return info.schema.properties.map(p => {
+        if (!ts.isPropertyAssignment(p) || !ts.isIdentifier(p.name)) {
+          throw this.fail(p, "`TaggedError` fields must be plain `name: Schema.X` entries");
+        }
+        return { name: p.name.text, node: p, ...this.schemaField(p.initializer, p) };
+      });
+    }
+    if (info.literal) {
+      return info.literal.members.map(m => {
+        if (!ts.isPropertySignature(m) || !ts.isIdentifier(m.name) || !m.type) {
+          throw this.fail(m, "`TaggedError` fields must be plain `name: T` entries");
+        }
+        const type = this.checker.getTypeAtLocation(m);
+        return { name: m.name.text, node: m, lean: this.type(type, m), optional: Boolean(m.questionToken), desc: this.describe(type, m) };
+      });
+    }
+    return [];
+  }
+
+  schemaField(expr, node) {
+    expr = unwrap(expr);
+    const callOf = name => ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression)
+      && ts.isIdentifier(expr.expression.expression) && expr.expression.expression.text === "Schema" && expr.expression.name.text === name;
+    if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression) && expr.expression.text === "Schema") {
+      const lean = SCHEMA_FIELDS[expr.name.text];
+      if (!lean) throw this.fail(expr, `\`Schema.${expr.name.text}\` is not supported as a \`TaggedError\` field yet`);
+      const desc = { "Js.Str": { kind: "string" }, "Js.Num": { kind: "number" }, "Bool": { kind: "boolean" } }[lean];
+      return { lean, optional: false, desc };
+    }
+    if (callOf("optional") && expr.arguments.length >= 1) {
+      return { ...this.schemaField(expr.arguments[0], node), optional: true };
+    }
+    if (callOf("optionalWith") && expr.arguments.length >= 1) return this.schemaField(expr.arguments[0], node);
+    if (callOf("Array") && expr.arguments.length === 1) {
+      const inner = this.schemaField(expr.arguments[0], node);
+      if (inner.optional) throw this.fail(expr, "`Schema.Array` of an optional field is not supported yet");
+      return { lean: `(List ${inner.lean})`, optional: false, desc: { kind: "array", item: inner.desc } };
+    }
+    if (callOf("Literal") && expr.arguments.length === 1 && ts.isStringLiteral(unwrap(expr.arguments[0]))) {
+      return { lean: "Js.Str", optional: false, desc: { kind: "string" } };
+    }
+    if (callOf("Literals") && expr.arguments.length === 1) {
+      const arg = unwrap(expr.arguments[0]);
+      const elements = ts.isArrayLiteralExpression(arg) ? arg.elements.map(unwrap) : [arg];
+      const kinds = new Set(elements.map(e => ts.isStringLiteral(e) ? "string" : ts.isNumericLiteral(e) ? "number" : null));
+      if (kinds.has(null) || kinds.size !== 1) throw this.fail(expr, "`Schema.Literals` must hold string or number literals only");
+      return kinds.has("string") ? { lean: "Js.Str", optional: false, desc: { kind: "string" } } : { lean: "Js.Num", optional: false, desc: { kind: "number" } };
+    }
+    if (callOf("fromKey") && expr.arguments.length >= 2) return this.schemaField(expr.arguments[1], node);
+    const member = ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression) ? expr.expression.name.text : expr.getText();
+    throw this.fail(expr, `\`Schema.${member}\` is not supported as a \`TaggedError\` field yet`);
+  }
+
+  // The `Failure` constructors of an error type (a `TaggedError` class or a union of them).
+  failureEntries(type, node) {
+    if (!type || type.flags & ts.TypeFlags.Never) return [];
+    const members = type.isUnion() ? type.types : [type];
+    return members.map(member => {
+      const found = this.taggedErrorOfType(member);
+      if (!found) throw this.fail(node, `the error type \`${this.checker.typeToString(member)}\` is not a \`Schema.TaggedError\` or \`Data.TaggedError\` class`);
+      this.declareTaggedError(found.decl, member, node);
+      return this.taggedErrors.get(found.decl);
+    });
+  }
+
+  // The field terms of `new E({…})`, in the structure's field order (`«_tag»` is not one).
+  errorParts(node, entry, scope, env, lines) {
+    const arg = node.arguments?.[0] && unwrap(node.arguments[0]);
+    return entry.fields.map(f => {
+      if (arg && ts.isObjectLiteralExpression(arg)) {
+        const prop = arg.properties.find(p => (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && ts.isIdentifier(p.name) && p.name.text === f.name);
+        if (prop) return ts.isShorthandPropertyAssignment(prop) ? scope.expression(prop.name, env, lines) : scope.convert(prop.initializer, scope.typeOf(prop.initializer), env, lines);
+      } else if (arg) {
+        return `${scope.expression(arg, env, lines)}.${name(f.name)}`;
+      }
+      if (f.optional) return "none";
+      throw this.fail(node, `\`new ${entry.declaration.name.text}\` needs a value for \`${f.name}\``);
+    });
+  }
+
+  // A `Failure` term for a `TaggedError` expression: `new E({…})` or an error value.
+  failureTerm(node, scope, env, lines) {
+    node = unwrap(node);
+    const type = scope.typeOf(node);
+    const found = this.taggedErrorOfType(type);
+    if (!found) throw this.fail(node, "a typed failure must be a `Schema.TaggedError` or `Data.TaggedError` instance");
+    this.declareTaggedError(found.decl, type, node);
+    const entry = this.taggedErrors.get(found.decl);
+    if (ts.isNewExpression(node)) {
+      const parts = this.errorParts(node, entry, scope, env, lines);
+      return `(Proofci.Effects.Failure.${entry.ctor} ⟨${leanString(entry.tag)}${parts.length ? `, ${parts.join(", ")}` : ""}⟩)`;
+    }
+    return `(Proofci.Effects.Failure.${entry.ctor} ${scope.convert(node, type, env, lines)})`;
+  }
+
+  // The `errors` list of a signature's `effect` result: one entry per `TaggedError` class met.
+  failureDescribes() {
+    return [...this.taggedErrors.values()].map(entry => ({
+      tag: entry.tag, ctor: entry.ctor, lean: entry.lean,
+      fields: entry.fields.map(f => ({ name: f.name, lean: name(f.name), optional: Boolean(f.optional),
+        type: f.optional && f.desc?.kind !== "optional" ? { kind: "optional", inner: f.desc } : f.desc })),
+    }));
+  }
+
   nullish(type) {
     return type.types.some(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined));
   }
@@ -579,6 +1164,10 @@ export class Translator {
   signature(declaration) {
     const fn = this.bodyOf(declaration);
     const signature = this.checker.getSignatureFromDeclaration(fn);
+    const effFn = this.effectFnOf(declaration);
+    const declSignature = effFn && this.checker.getTypeAtLocation(declaration.name).getCallSignatures()[0];
+    const written = effFn ? declSignature.getReturnType() : signature.getReturnType();
+    const effT = this.effectOf(written, declaration);
     return {
       file: relative(this.root, realpathSync(declaration.getSourceFile().fileName)),
       exported: Boolean(ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Export),
@@ -588,10 +1177,19 @@ export class Translator {
         const described = this.describe(this.checker.getTypeAtLocation(p), p);
         return p.initializer && described.kind !== "optional" ? { kind: "optional", nothing: "undefined", inner: described } : described;
       }),
-      result: this.describe(this.isAsync(fn) ? this.promised(this.checker.getReturnTypeOfSignature(signature), fn)
-        : this.checker.getReturnTypeOfSignature(signature), fn),
-      ...(this.isAsync(fn) ? { async: true } : {}),
+      result: effT ? { kind: "effect", value: this.describe(effT.a, fn), errors: this.failureDescribes() }
+        : this.describe(this.isAsync(fn) ? this.promised(written, fn) : written, fn),
+      ...(this.isAsync(fn) || effT ? { async: true } : {}),
     };
+  }
+
+  // The string literals of a literal-union type (the enum it translates to), or
+  // `undefined` when it isn't one. A single string literal is a one-member union.
+  literalTags(type) {
+    const bare = this.checker.getNonNullableType?.(type) ?? type;
+    if (bare.isStringLiteral?.()) return [bare.value];
+    if (bare.isUnion?.() && bare.types.every(t => t.isStringLiteral?.())) return bare.types.map(t => t.value);
+    return undefined;
   }
 
   shape(type) {
@@ -599,7 +1197,7 @@ export class Translator {
     if (symbol?.name === "__type" || symbol?.name === "__object") return this.declareAnonymous(type, symbol.declarations?.[0]);
     const declaration = symbol?.declarations?.[0];
     if (!declaration) return undefined;
-    return this.types.get(declaration.typeParameters?.length ? this.instantiation(declaration, type, declaration).key : declaration);
+    return this.typeTable().get(declaration.typeParameters?.length ? this.instantiation(declaration, type, declaration).key : declaration);
   }
 
   // ------------------------------------------------------------ constants
@@ -615,8 +1213,39 @@ export class Translator {
   }
 
   number(value, node) {
-    if (!Number.isSafeInteger(value)) throw this.fail(node, `the number ${value} is not a safe integer`);
-    return `(Js.Num.mk (${value}) (of_decide_eq_true rfl) (of_decide_eq_true rfl))`;
+    if (Number.isSafeInteger(value) && !this.doubles) {
+      return `(Js.lit (${value}))`;
+    }
+    if (!this.doubles) throw this.fail(node, `the number ${value} is not a safe integer`);
+    return `(Js.Dbl.lit ${bitsOf(value)})`;
+  }
+
+  // Whether the type's translation differs between safe-integer and double
+  // mode: anything containing `number` (at any depth) does.
+  mentionsNumber(type, node, seen = new Set(), depth = 0) {
+    if (depth > 24) return true; // gave up recursing: treat as mode-specific rather than share wrongly
+    if (seen.has(type)) return false;
+    seen.add(type);
+    if (type.flags & ts.TypeFlags.NumberLike) return true;
+    if (type.isUnionOrIntersection()) return type.types.some(t => this.mentionsNumber(t, node, seen, depth + 1));
+    if (this.checker.isArrayType(type)) return this.mentionsNumber(this.checker.getTypeArguments(type)[0], node, seen, depth + 1);
+    if (!(type.flags & ts.TypeFlags.Object)) return false;
+    for (const p of this.checker.getPropertiesOfType(type)) {
+      // `fields` drops anything but plain fields (index signatures, methods),
+      // so their `number`s don't differ between modes either.
+      const decl = p.valueDeclaration;
+      if (!decl || !(ts.isPropertySignature(decl) || ts.isPropertyAssignment(decl) || ts.isShorthandPropertyAssignment(decl))) continue;
+      if (this.mentionsNumber(this.checker.getTypeOfSymbol(p), node, seen, depth + 1)) return true;
+    }
+    if (type.objectFlags & ts.ObjectFlags.Reference) {
+      for (const arg of this.checker.getTypeArguments(type) ?? []) {
+        if (this.mentionsNumber(arg, node, seen, depth + 1)) return true;
+      }
+    }
+    // Only a pure `{[k: string]: v}` translates as a `Js.Dict`, so only its
+    // index signature can differ between modes; named records drop it.
+    const dict = this.dictRecord(type);
+    return dict !== undefined && this.mentionsNumber(dict, node, seen, depth + 1);
   }
 
   // ------------------------------------------------------------ functions
@@ -655,7 +1284,7 @@ export class Translator {
   // Callbacks written in place take their types from the call, so aren't checked.
   untyped(declaration) {
     const fn = this.bodyOf(declaration);
-    if (!fn || declaration.type) return [];
+    if (!fn || declaration.type || this.effectFnOf(declaration)) return [];
     const missing = fn.parameters.filter(p => !p.type)
       .map(p => `\`${p.name.getText()}: ${this.checker.typeToString(this.checker.getTypeAtLocation(p))}\``);
     if (fn.type) return missing;
@@ -667,17 +1296,37 @@ export class Translator {
     if (ts.isFunctionDeclaration(declaration)) return declaration;
     const init = declaration.initializer && unwrap(declaration.initializer);
     if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) return init;
+    const effFn = init && ts.isCallExpression(init) && this.effectFnOf(declaration);
+    if (effFn) return effFn.gen;
     return undefined;
+  }
+
+  // A call back into a function still being declared closes a cycle: every function on the stack from it
+  // up is one `mutual` block, emitted when its first member is done.
+  closeCycle(declaration) {
+    const members = this.current.slice(this.current.indexOf(declaration));
+    const groups = new Set(members.map(d => this.functions.get(d).group).filter(Boolean));
+    const group = { root: declaration, lines: [] };
+    for (const g of groups) {
+      group.lines.push(...g.lines);
+      if (this.current.indexOf(g.root) < this.current.indexOf(group.root)) group.root = g.root;
+    }
+    for (const [d, entry] of this.functions) if (members.includes(d) || groups.has(entry.group)) Object.assign(entry, { group, recursive: true });
   }
 
   // Declares a function and everything it reaches, callees first.
   declareFunction(declaration) {
     const known = this.functions.get(declaration);
+    if (known && known.dbl !== undefined && Boolean(known.dbl) !== Boolean(this.doubles)) {
+      throw this.fail(declaration, `\`${declaration.name.text}\` is used from both safe-integer and double code — give each mode its own copy`);
+    }
     if (known?.pending) {
-      if (this.current.at(-1) !== declaration) throw this.fail(declaration, "mutual recursion is not supported yet");
       known.recursive = true;
+      if (this.current.indexOf(declaration) < this.current.length - 1) this.closeCycle(declaration);
       return known.lean;
     }
+    // A done member of a `mutual` block still open is part of a cycle through the stack too.
+    if (known?.group && this.functions.get(known.group.root).pending) this.closeCycle(known.group.root);
     if (known) return known.lean;
     this.checkFile(declaration.getSourceFile());
     this.checkDeclaration(declaration);
@@ -685,32 +1334,65 @@ export class Translator {
     if (!fn || !fn.body) throw this.fail(declaration, "this function has no body to translate");
     const missing = this.requireTypes ? this.untyped(declaration) : [];
     if (missing.length) throw this.fail(declaration, `add ${missing.join(" and ")}: functions a guarantee reaches must write out their types`);
-    if (fn.asteriskToken) throw this.fail(fn, "generators are not supported");
+    const effFn = this.effectFnOf(declaration);
+    if (fn.asteriskToken && !effFn) throw this.fail(fn, "generators are not supported");
     const isAsync = this.isAsync(fn);
+    const signature = effFn ? this.checker.getTypeAtLocation(declaration.name).getCallSignatures()[0] : this.checker.getSignatureFromDeclaration(fn);
+    const written = effFn ? signature.getReturnType() : this.checker.getReturnTypeOfSignature(signature);
+    const effT = effFn ? this.effectOf(written, declaration) : this.effectOf(written, fn);
+    const isEffect = Boolean(effT);
+    if (fn.asteriskToken && !isEffect) throw this.fail(fn, "generators are not supported");
     const lean = this.leanName(declaration, declaration.name.text);
-    const entry = { lean, pending: true, recursive: false, async: isAsync };
+    const entry = { lean, pending: true, recursive: false, async: isAsync || isEffect, effect: isEffect, dbl: undefined };
     this.functions.set(declaration, entry);
+    this.leanNames.add(lean);
     this.current.push(declaration);
-    const signature = this.checker.getSignatureFromDeclaration(fn);
-    const written = this.checker.getReturnTypeOfSignature(signature);
-    const returns = isAsync ? this.promised(written, fn) : written;
+    const returns = isAsync ? this.promised(written, fn) : effT ? effT.a : written;
     if (isAsync) this.checkAsync(declaration, fn);
+    else if (isEffect) this.checkEffect(declaration, fn);
     const scope = new Scope(this, fn);
     const prologue = [];
     const env = new Map();
     const params = fn.parameters.map((p, index) => scope.parameter(p, index, prologue, env));
     const generics = this.generics(fn);
     const result = this.type(returns, fn);
+    if (isEffect) { scope.async = true; scope.effMode = true; scope.gen = Boolean(fn.asteriskToken); scope.effResult = result; scope.effResultType = effT.a; }
+    // The mode matters only when the signature mentions `number` or a record
+    // declared per numeric mode: other helpers translate identically for every
+    // caller, so all modes share the one definition.
+    const names = [...this.modeSpecificTypes];
+    entry.dbl = [result, ...params].some(t => /Js\.(Num|Dbl)/.test(t) || names.some(n => t.includes(n))) ? this.doubles : undefined;
     const flow = scope.functionFlow(returns, result);
     const statements = ts.isBlock(fn.body) ? [...fn.body.statements] : [ts.factory.createReturnStatement(fn.body)];
-    const body = [...prologue, ...(ts.isBlock(fn.body) ? scope.block(statements, flow, env) : scope.returning(fn.body, flow, env))];
-    if (isAsync && entry.recursive) throw this.fail(fn, "a recursive `async` function is not supported yet");
-    const monad = isAsync ? `Proofci.Effects.Eff ${result}` : `Result ${result}`;
-    const lines = [`def ${lean} ${[...generics, ...params].join(" ")} : ${monad} := do`, ...body.map(l => `  ${l}`)];
+    const innerBody = [...prologue, ...(ts.isBlock(fn.body) ? scope.block(statements, flow, env) : scope.returning(fn.body, flow, env))];
+    const monad = isAsync || isEffect ? `Proofci.Effects.Eff ${result}` : `Result ${result}`;
+    // `Effect.fn` applies its trailing combinator arguments to the generator's effect.
+    const combos = effFn ? effFn.combinators.map(c => scope.effCombinator(c, env, [])) : [];
+    const body = combos.length
+      ? [`let m := (do`, ...innerBody.map(l => `    ${l}`), `  )`, `  ${combos.reduce((acc, c) => `((${c}) ${acc})`, "m")}`]
+      : innerBody;
+    const lines = [this.sourceMark(fn), `def ${lean} ${[...generics, ...params].join(" ")} : ${monad} := do`, ...body.map(l => `  ${l}`)];
     if (entry.recursive) lines.push("partial_fixpoint");
     this.current.pop();
     entry.pending = false;
-    this.order.push(lines.join("\n"));
+    if (!entry.group) this.order.push(lines.join("\n"));
+    else {
+      entry.group.lines.push(lines.join("\n"));
+      if (entry.group.root === declaration) {
+        // Inside `mutual` the members are known only by the names they are declared with.
+        const members = [...this.functions].filter(([, e]) => e.group === entry.group);
+        const names = members.map(([, e]) => e.lean);
+        const unqualify = t => names.reduce((t, n) => t.replace(new RegExp(`_root_\\.${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.'»])`, "g"), n), t);
+        // String literals are left as they are.
+        const text = ["mutual", ...entry.group.lines, "end"].join("\n\n").split(/(js!"[^"]*")/).map((part, i) => i % 2 ? part : unqualify(part)).join("");
+        this.order.push(text);
+        // Each member reaches every other, so each relies on what any of them does.
+        for (const by of [this.assumedBy, this.effectsBy, this.argsBy, this.constsBy]) {
+          const relied = new Set(members.flatMap(([d]) => [...(by.get(d) ?? [])]));
+          for (const [d] of members) by.set(d, new Set(relied));
+        }
+      }
+    }
     return lean;
   }
 
@@ -768,6 +1450,20 @@ export class Translator {
     return this.checker.getTypeArguments(type)[0];
   }
 
+  // The same rule for an `Effect` function: nothing in-process may change what it reads
+  // between its `yield*`s (hazard.mjs counts `yield*` as an `await`-like suspension).
+  checkEffect(declaration, fn) {
+    this.usesWorld = true;
+    this.hazardsOf ??= createHazards(ts, this.checker, this.program, realpathSync(this.root));
+    const found = this.hazardsOf(fn);
+    if (found.hazards.length) {
+      const first = found.hazards[0];
+      throw this.fail(first.node, `${first.message}, so the function can't be read as if nothing else ran between its \`yield*\`s`);
+    }
+    this.argsBy.set(declaration, new Set(found.arguments.map(a => a.name)));
+    this.constsBy.set(declaration, new Set(found.constants.map(c => c.name)));
+  }
+
   // What the trusted rule (hazard.mjs) says about an `async` function, kept for the report.
   checkAsync(declaration, fn) {
     this.usesWorld = true;
@@ -805,8 +1501,13 @@ export class Translator {
       "@[reducible] def Arg : Op → Type", ...(ops.length ? ops.map(o => arm(o.lean, o.args)) : ["  | x => nomatch x"]), "",
       "@[reducible] def Res : Op → Type", ...(ops.length ? ops.map(o => arm(o.lean, o.result)) : ["  | x => nomatch x"]), "",
       "abbrev world : Js.World := ⟨Op, Arg, Res⟩", "",
-      "abbrev Eff : Type → Type := Js.Eff world", "",
-      "def call (op : Op) (arg : Arg op) : Eff (Res op) := Js.Eff.call (W := world) op arg", "",
+      // The typed-failure channel of every function in this translation: one constructor per
+      // `TaggedError` class, discriminated by which class it is (the `_tag` is a field).
+      "inductive Failure where",
+      ...[...new Map([...this.taggedErrors.values()].map(e => [e.ctor, e])).values()].map(e => `  | ${e.ctor} (v : _root_.${e.lean})`),
+      "  deriving DecidableEq, Repr", "",
+      "abbrev Eff : Type → Type := Js.Eff world Failure", "",
+      "def call (op : Op) (arg : Arg op) : Eff (Res op) := Js.Eff.call (W := world) (ε := Failure) op arg", "",
       "end Proofci.Effects"].join("\n");
   }
 
@@ -821,7 +1522,8 @@ export class Translator {
     if (result === "Unit") throw this.fail(node, `\`${key}\` returns nothing, so it can only be called for its effects`);
     const lean = `Proofci.Assumed.${module.replace(/[^A-Za-z0-9]+/g, "_")}.${name(fn)}`;
     const body = `${parts.map(() => "fun _ => ").join("")}Result.fail .undef`;
-    this.order.push(`opaque ${lean} : ${[...parts, `Result ${result}`].join(" → ")} := ${body}`);
+    const generics = (signature.typeParameters ?? []).map(t => ` {${name(t.symbol.name)} : Type}`).join("");
+    this.order.push(`opaque ${lean}${generics} : ${[...parts, `Result ${result}`].join(" → ")} := ${body}`);
     this.assumed.set(key, lean);
     return lean;
   }
@@ -838,6 +1540,8 @@ export class Translator {
   // elaborates and the other targets are judged. Its theorems are never run.
   stub(declaration) {
     const fn = this.bodyOf(declaration);
+    const known = this.functions.get(declaration);
+    if (known) return known.lean; // already declared by an earlier caller — reuse the name
     const signature = this.checker.getSignatureFromDeclaration(fn);
     const scope = new Stub(this, fn);
     const generics = this.generics(fn);
@@ -848,6 +1552,7 @@ export class Translator {
     if (isAsync) this.usesWorld = true;
     const lean = this.leanName(declaration, declaration.name.text);
     this.order.push(`axiom ${lean} ${params.join(" ")} : ${isAsync ? "Proofci.Effects.Eff" : "Result"} ${result}`);
+    this.leanNames.add(lean);
     return lean;
   }
 
@@ -859,19 +1564,89 @@ export class Translator {
     const lean = this.leanName(declaration, declaration.name.text);
     const value = this.literal(declaration.initializer);
     if (value !== undefined) {
-      this.order.push(`def ${lean} : Js.Num := ${this.number(value, declaration)}`);
-      this.constants.set(declaration, { lean, pure: true });
+      // A safe-integer literal is declared once as `Js.Num`; double code reads
+      // it by bits, so the one definition serves both modes.
+      const dbl = !Number.isSafeInteger(value);
+      const outer = this.doubles;
+      this.doubles = dbl;
+      try {
+        this.order.push(dbl
+          ? `def ${lean} : Js.Dbl := (Js.Dbl.lit ${bitsOf(value)})`
+          : `def ${lean} : Js.Num := ${this.number(value, declaration)}`);
+      } finally {
+        this.doubles = outer;
+      }
+      this.constants.set(declaration, { lean, pure: true, dbl, value });
+      this.leanNames.add(lean);
       return this.constants.get(declaration);
     }
     // Anything else is computed once on import, which a `Result` constant models.
     const scope = new Scope(this, declaration);
     const type = this.checker.getTypeAtLocation(declaration.name);
-    const leanType = this.type(type, declaration);
     const lines = [];
-    const result = scope.convert(declaration.initializer, type, new Map(), lines);
-    this.order.push([`def ${lean} : Result ${leanType} := do`, ...[...lines, `Result.ok ${result}`].map(l => `  ${l}`)].join("\n"));
-    this.constants.set(declaration, { lean, pure: false });
-    return this.constants.get(declaration);
+    const outer = this.doubles;
+    this.doubles = usesDoubles(declaration, this.checker);
+    try {
+      const leanType = this.type(type, declaration);
+      const result = scope.convert(declaration.initializer, type, new Map(), lines);
+      this.order.push([`def ${lean} : Result ${leanType} := do`, ...[...lines, `Result.ok ${result}`].map(l => `  ${l}`)].join("\n"));
+      const numeric = leanType === "Js.Num" || leanType === "Js.Dbl";
+      const modeSpecific = numeric || this.mentionsNumber(type, declaration);
+      this.constants.set(declaration, { lean, leanType, pure: false, dbl: modeSpecific ? this.doubles : undefined });
+      this.leanNames.add(lean);
+      return this.constants.get(declaration);
+    } finally {
+      this.doubles = outer;
+    }
+  }
+
+  // A computed integer constant re-read for double code gets its own
+  // `Result Js.Dbl` evaluation: integer arithmetic would erase `-0` and fail
+  // outside the safe range, and the bridge needs a double result to prove.
+  declareConstantDbl(declaration) {
+    const known = this.dblConstants.get(declaration);
+    if (known) return known;
+    const lean = `${this.constants.get(declaration).lean}Dbl`;
+    if (this.leanNames.has(lean)) {
+      throw this.fail(declaration, `\`${lean}\` is taken — rename it or the constant that made it`);
+    }
+    const scope = new Scope(this, declaration);
+    const type = this.checker.getTypeAtLocation(declaration.name);
+    const lines = [];
+    const outer = this.doubles;
+    this.doubles = true;
+    const snapshot = {
+      order: this.order.length, types: this.types, dblTypes: this.dblTypes, functions: this.functions,
+      constants: this.constants, typeOwners: this.typeOwners, modeSpecificTypes: this.modeSpecificTypes, leanNames: this.leanNames,
+    };
+    this.types = new Map(this.types);
+    this.dblTypes = new Map(this.dblTypes);
+    this.functions = new Map(this.functions);
+    this.constants = new Map(this.constants);
+    this.typeOwners = new Map(this.typeOwners);
+    this.modeSpecificTypes = new Set(this.modeSpecificTypes);
+    this.leanNames = new Set(this.leanNames);
+    try {
+      const leanType = this.type(type, declaration);
+      const result = scope.convert(declaration.initializer, type, new Map(), lines);
+      this.order.push([`def ${lean} : Result ${leanType} := do`, ...[...lines, `Result.ok ${result}`].map(l => `  ${l}`)].join("\n"));
+      this.dblConstants.set(declaration, lean);
+      this.leanNames.add(lean);
+      return lean;
+    } catch (error) {
+      // A failed re-evaluation must not leak the names it registered.
+      this.order.length = snapshot.order;
+      this.types = snapshot.types;
+      this.dblTypes = snapshot.dblTypes;
+      this.functions = snapshot.functions;
+      this.constants = snapshot.constants;
+      this.typeOwners = snapshot.typeOwners;
+      this.modeSpecificTypes = snapshot.modeSpecificTypes;
+      this.leanNames = snapshot.leanNames;
+      throw error;
+    } finally {
+      this.doubles = outer;
+    }
   }
 }
 
@@ -889,6 +1664,58 @@ class Stub {
 
 // Translates one function body. `env` maps a variable's symbol to how it reads
 // in the current branch, which is how narrowing reaches the Lean output.
+// The binary64 bits of a JavaScript number, for `Js.Dbl.lit`.
+function bitsOf(value) {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, value);
+  return `0x${view.getBigUint64(0).toString(16)}`;
+}
+
+// A function works on full IEEE-754 doubles rather than safe integers when its
+// body asks for something safe integers cannot say: a fractional or `-0`
+// literal, `x / y` outside `Math.floor/ceil/trunc(x / y)`, `Math.round` or
+// `Math.sign`, a `Number.is*` test, or `NaN`/`Infinity`/`Number` bit constants.
+function usesDoubles(declaration, checker) {
+  let trigger = null;
+  const file = declaration.getSourceFile();
+  const at = node => {
+    const { line, character } = ts.getLineAndCharacterOfPosition(file, node.getStart());
+    return ` at ${file.fileName}:${line + 1}:${character + 1}`;
+  };
+  const visit = node => {
+    if (trigger || !node) return;
+    if (ts.isNumericLiteral(node) && !Number.isSafeInteger(Number(node.text)))
+      trigger = `the literal \`${node.text}\`${at(node)}`;
+    else if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken
+      && ts.isNumericLiteral(unwrap(node.operand)) && Object.is(-Number(unwrap(node.operand).text), -0))
+      trigger = `the \`-0\` literal${at(node)}`;
+    else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.SlashToken) {
+      const parent = node.parent;
+      const rounded = ts.isCallExpression(parent) && ts.isPropertyAccessExpression(unwrap(parent.expression))
+        && ["floor", "ceil", "trunc"].includes(unwrap(parent.expression).name.text) && parent.arguments[0] === node;
+      // `bigint / bigint` is bigint division, not binary64 arithmetic.
+      if (!rounded && !(checker.getTypeAtLocation(node).flags & ts.TypeFlags.BigIntLike))
+        trigger = `the division \`${node.getText(file)}\`${at(node)}`;
+    } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(unwrap(node.expression))) {
+      const recv = unwrap(unwrap(node.expression).expression), fn = unwrap(node.expression).name.text;
+      if (ts.isIdentifier(recv) && recv.text === "Math" && ["round", "sign"].includes(fn))
+        trigger = `\`Math.${fn}\`${at(node)}`;
+      if (ts.isIdentifier(recv) && recv.text === "Number" && ["isFinite", "isNaN", "isInteger", "isSafeInteger"].includes(fn))
+        trigger = `\`Number.${fn}\`${at(node)}`;
+    } else if (ts.isCallExpression(node) && ts.isIdentifier(unwrap(node.expression))
+      && ["isNaN", "isFinite"].includes(unwrap(node.expression).text))
+      trigger = `\`${unwrap(node.expression).text}\`${at(node)}`;
+    else if (ts.isIdentifier(node) && (node.text === "NaN" || node.text === "Infinity"))
+      trigger = `\`${node.text}\`${at(node)}`;
+    else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "Number"
+      && ["POSITIVE_INFINITY", "NEGATIVE_INFINITY", "NaN", "MAX_VALUE", "MIN_VALUE", "EPSILON"].includes(node.name.text))
+      trigger = `\`Number.${node.name.text}\`${at(node)}`;
+    ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(declaration, visit);
+  return trigger;
+}
+
 export class Scope {
   constructor(translator, fn) {
     this.t = translator;
@@ -902,11 +1729,11 @@ export class Scope {
       if (ts.isIdentifier(node)) this.names.add(node.text);
       const write = writeTarget(node);
       if (write && !this.isBuiltinReceiver(node, write)) this.noteWrite(write, nested, ts.isCallExpression(node));
-      ts.forEachChild(node, child => walk(child, nested || (ts.isFunctionLike(node) && node !== fn && !this.isForEachBody(node))));
+      ts.forEachChild(node, child => walk(child, nested ?? (ts.isFunctionLike(node) && node !== fn && !this.isForEachBody(node) ? node : null)));
     };
     this.owned = new Set();
     this.evolving = new Map(); // `let x;` variables and their types
-    walk(fn, false);
+    walk(fn, null);
     this.checkOwnership();
   }
 
@@ -933,6 +1760,43 @@ export class Scope {
   isString(node) { return (this.typeOf(node).flags & ts.TypeFlags.StringLike) !== 0; }
 
   isCollection(node) { return Boolean(this.t.collection(this.typeOf(node))); }
+
+  // The receiver of `r.m(...)`, deciding which family the method dispatches
+  // to. `T | undefined` receivers (an indexed read under
+  // `noUncheckedIndexedAccess`) unwrap as `Js.unwrapPanic`: a method call on a
+  // missing value throws in JS (`.panic`), unlike `!`/`as` (`Js.unwrap`,
+  // `.undef`), where JavaScript carries on. A named string-literal union is a
+  // Lean enumeration; its text is the generated `toJsStr`.
+  receiver(node, env, lines) {
+    let type = this.typeOf(node);
+    const optional = this.nullable(type);
+    if (optional) type = this.checker.getNonNullableType(type);
+    const stored = this.storedType(node);
+    const held = this.nullable(stored) ? this.checker.getNonNullableType(stored) : stored;
+    let kind, enumText;
+    if (held.isUnion() && held.types.every(part => part.flags & ts.TypeFlags.StringLike)) {
+      const lean = this.leanOf(held, node);
+      if (lean?.startsWith("_root_.")) { kind = "string"; enumText = lean; }
+      else if (lean === "Js.Str") kind = "string";
+    }
+    kind ??= this.checker.isArrayType(type) ? "array"
+      : this.t.collection(type) ? "collection"
+      : type.flags & ts.TypeFlags.StringLike ? "string" : undefined;
+    if (!kind) return undefined;
+    // Only once the family is known: emitting the receiver (and any unwrap)
+    // here and again on the generic path would duplicate its `let` bindings.
+    let value = this.expression(node, env, lines);
+    if (optional) value = this.bind(`Js.unwrapPanic ${value}`, lines);
+    if (enumText) value = `(${enumText}.toJsStr ${value})`;
+    return { kind, type, value };
+  }
+  dictItem(node) { return this.t.dictRecord(this.checker.getApparentType(this.typeOf(node))); }
+  isDict(node) { return Boolean(this.dictItem(node)); }
+
+  dictKey(node, env, lines) {
+    if (!this.isString(node)) throw this.t.fail(node, "a record of dynamic keys is only read and written with string keys");
+    return this.expression(node, env, lines);
+  }
 
   // Writing through a name is only safe if no other name can see the value, so
   // that a value in Lean behaves like the object in JavaScript. A changed object
@@ -986,7 +1850,12 @@ export class Scope {
       || (ts.isElementAccessExpression(parent) && parent.argumentExpression === node)
       || (ts.isForOfStatement(parent) && parent.expression === node)
       || ts.isReturnStatement(parent) || ts.isSpreadElement(parent)
-      || (ts.isBinaryExpression(parent) && parent.left === node && ts.isAssignmentOperator(parent.operatorToken.kind));
+      || (ts.isBinaryExpression(parent) && parent.left === node && ts.isAssignmentOperator(parent.operatorToken.kind))
+      || (ts.isBinaryExpression(parent) && parent.right === node && parent.operatorToken.kind === ts.SyntaxKind.InKeyword && this.isDict(node))
+      || (ts.isCallExpression(parent) && parent.arguments[0] === node && this.isDict(node) && ts.isPropertyAccessExpression(unwrap(parent.expression))
+        && ts.isIdentifier(unwrap(parent.expression).expression) && unwrap(parent.expression).expression.text === "Object"
+        && (unwrap(parent.expression).name.text === "keys"
+          || (unwrap(parent.expression).name.text === "values" && !(this.dictItem(node).flags & ts.TypeFlags.Object))));
     if (read) return;
     // Primitive values aren't shared, so reading them is always fine.
     if (!(this.typeOf(node).flags & ts.TypeFlags.Object)) return;
@@ -996,7 +1865,14 @@ export class Scope {
   noteWrite(target, nested, method) {
     target = unwrap(target);
     const root = rootOf(target);
-    if (nested) throw this.t.fail(target, "assignment inside a nested function is not supported yet");
+    if (nested) {
+      const call = nested.parent;
+      const callback = ts.isCallExpression(call) && ts.isPropertyAccessExpression(unwrap(call.expression)) ? unwrap(call.expression).name.text : undefined;
+      if (callback === "every" || callback === "some") {
+        throw this.t.fail(target, "assignment inside an array callback is not supported yet");
+      }
+      throw this.t.fail(target, "assignment inside a nested function is not supported yet");
+    }
     if (!ts.isIdentifier(root)) throw this.t.fail(target, "this write is not supported yet");
     const symbol = this.symbol(root);
     const declaration = symbol?.valueDeclaration;
@@ -1245,6 +2121,12 @@ export class Scope {
   // plain `let` inside a loop body, and `step*` removes these for free.
   block(statements, flow, env) {
     if (!statements.length) return flow.fall(env);
+    const mark = this.t.sourceMark(statements[0]);
+    const lines = this.blockEmission(statements, flow, env);
+    return mark ? [mark, ...lines] : lines;
+  }
+
+  blockEmission(statements, flow, env) {
     const [first, ...rest] = statements;
     if (ts.isBlock(first)) {
       // Inner declarations go out of scope, which Lean's shadowing can't express
@@ -1300,6 +2182,15 @@ export class Scope {
 
   returning(node, flow, env) {
     const lines = [];
+    // `return <eff>` in Effect code is the effect itself as the tail, not a fulfilled value.
+    // `eff` first: its sub-expressions push their `let` binds into `lines`.
+    if (this.effMode && this.t.effectOf(this.typeOf(node), node)) { const term = this.eff(node, env, lines); return [...lines, term]; }
+    // `return yield* e`: `e` runs, its result is returned (a `yield* fail` yields `never`,
+    // so the bind is dead code — as it should be).
+    if (this.effMode && ts.isYieldExpression(node)) {
+      const value = this.yielding(node, env, lines);
+      return [...lines, ...flow.ret(value, env)];
+    }
     const value = this.convert(node, flow.returns, env, lines);
     return [...lines, ...flow.ret(value, env)];
   }
@@ -1307,16 +2198,176 @@ export class Scope {
   // A thrown value stops the function. `.panic` is only ever produced here, which
   // is how `try` tells a thrown exception from leaving the model.
   throwing(statement, env) {
+    // A `throw` in Effect code is a defect: not an outcome the model can name. The one
+    // exception is the `try` part of `Effect.try`, where it is the value `catch` maps.
+    if (this.effMode && !this.thunkReject) {
+      // A `throw yield* e` runs `e` first: a typed failure there propagates as the
+      // generator's own failure, so `e`'s Effect comes before the defect.
+      const lines = [];
+      const thrown = unwrap(statement.expression);
+      if (ts.isYieldExpression(thrown)) this.yielding(thrown, env, lines);
+      return [...lines, ...(this.catchable ? this.rejecting(statement, env) : ["Js.Eff.die"])];
+    }
     if (this.async) return this.rejecting(statement, env);
     const thrown = unwrap(statement.expression);
-    let simple = ts.isNewExpression(thrown);
-    const walk = node => {
-      if (ts.isCallExpression(node) || (node !== thrown && ts.isNewExpression(node))) simple = false;
-      ts.forEachChild(node, walk);
-    };
-    walk(thrown);
-    if (!simple) throw this.t.fail(statement, "only `throw new SomeError(...)` is supported for now");
+    // The thrown value isn't part of the model — a throw is `.panic` whatever
+    // it carries. What the `new` expression's arguments compute doesn't have to
+    // be translated: a call or a template there still ends in one thrown
+    // exception, and any failure inside it is an exception in JavaScript too.
+    // A write inside them can't be skipped the same way — `xs.push(1)` in the
+    // message still changes `xs` for the `catch` in JavaScript.
+    if (!ts.isNewExpression(thrown)) throw this.t.fail(statement, "only `throw new SomeError(...)` is supported for now");
+    if (!this.errorConstructor(thrown)) {
+      throw this.t.fail(thrown, "only a built-in error class, or a subclass whose constructor is just `super(...)`, can be thrown");
+    }
+    const bad = this.scanThrownArg(thrown);
+    if (bad) throw this.t.fail(bad.node, `a ${bad.kind} inside a thrown error's arguments is not supported yet`);
     return ["Result.fail .panic"];
+  }
+
+  // The identifier names a built-in error class only when it resolves to a
+  // TypeScript lib declaration — a local `class RangeError` or an imported
+  // `Error` lookalike goes through the user-class check instead.
+  builtinError(node) {
+    const name = ts.isIdentifier(node) ? node.text
+      : ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)
+        && node.expression.text === "globalThis" ? node.name.text : undefined;
+    if (!name || !/^(Aggregate|Range|Type|Syntax|Reference|URI|Eval)?Error$/.test(name)) return false;
+    const declaration = this.symbol(node)?.valueDeclaration;
+    return Boolean(declaration) && this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile());
+  }
+
+  // The callee of a `new` expression is an error class that runs no code the
+  // model can't see: a built-in error, or a subclass whose `extends` heritage
+  // is itself one of these, whose constructor is only `super(...)` calls over
+  // primitive arguments, with primitive-only parameter defaults and field
+  // initialisers. `seen` breaks cycles through a constructor that news up its
+  // own class.
+  errorConstructor(node, seen = new Set()) {
+    const callee = unwrap(node.expression);
+    if (this.builtinError(callee)) return true;
+    const declaration = ts.isIdentifier(callee) ? this.symbol(callee)?.valueDeclaration : undefined;
+    if (!declaration || !ts.isClassDeclaration(declaration) || seen.has(declaration)) return false;
+    const checking = new Set(seen).add(declaration);
+    const pure = arg => !arg
+      || (this.isPrimitiveType(this.typeOf(arg)) && !this.scanThrownArg(arg, checking));
+    const heritage = declaration.heritageClauses
+      ?.filter(clause => clause.token === ts.SyntaxKind.ExtendsKeyword)
+      .flatMap(clause => [...clause.types]) ?? [];
+    const parentOk = heritage.every(parent =>
+      this.builtinError(unwrap(parent.expression))
+      || (ts.isIdentifier(unwrap(parent.expression))
+        && this.errorConstructor({ expression: parent.expression }, checking)));
+    return parentOk && declaration.members.every(member => {
+      if (ts.isConstructorDeclaration(member)) {
+        // Only `super(...)` statements, over primitive arguments.
+        return member.parameters.every(param => pure(param.initializer))
+          && (member.body?.statements ?? []).every(statement => {
+            const call = ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
+              && statement.expression.expression.kind === ts.SyntaxKind.SuperKeyword ? statement.expression : null;
+            return Boolean(call) && call.arguments.every(pure);
+          });
+      }
+      if (ts.isPropertyDeclaration(member)) {
+        return !member.initializer
+          || (this.isPrimitiveType(this.typeOf(member.initializer)) && !this.scanThrownArg(member.initializer, checking));
+      }
+      // A static block runs at class definition; methods and accessors don't
+      // run on construction.
+      return !ts.isClassStaticBlockDeclaration(member);
+    });
+  }
+
+  // A string, number, boolean or bigint — or a union of those plus
+  // null/undefined: a value JavaScript can coerce without running user code.
+  isPrimitiveType(type) {
+    return Boolean(type.flags
+      & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike
+        | ts.TypeFlags.ESSymbolLike | ts.TypeFlags.Undefined | ts.TypeFlags.Null))
+      || (type.isUnion() && type.types.every(member => this.isPrimitiveType(member)));
+  }
+
+  // An object/array literal whose members are data only — a getter, method or
+  // spread inside it can run `get`, `Symbol.iterator` or `next` when the
+  // constructor reads the member.
+  dataLiteral(node) {
+    if (ts.isObjectLiteralExpression(node)) return node.properties.every(member =>
+      ts.isPropertyAssignment(member) || ts.isShorthandPropertyAssignment(member));
+    if (ts.isArrayLiteralExpression(node)) return node.elements.every(element =>
+      !ts.isSpreadElement(element) || this.dataLiteral(element.expression));
+    return false;
+  }
+
+  // Expression positions inside a thrown error's arguments where JavaScript
+  // coerces to a primitive — running `toString`, `valueOf` or
+  // `Symbol.toPrimitive` when the operand is an object. `new`/call arguments
+  // aren't here: a `new Error` argument is typed `string` (an object there is
+  // a compile error anyway), and options like `{cause}` or an error list are
+  // stored, not coerced. `o == null` checks nullishness, not the object.
+  coerces(node) {
+    if (ts.isTemplateSpan(node)) return [node.expression];
+    if (ts.isPrefixUnaryExpression(node)
+      && (node.operator === ts.SyntaxKind.PlusToken || node.operator === ts.SyntaxKind.MinusToken
+        || node.operator === ts.SyntaxKind.TildeToken)) return [node.operand];
+    if (!ts.isBinaryExpression(node)) return [];
+    if ((node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken
+        || node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken)
+      && (this.isNull(node.left) || this.isNull(node.right))) return [];
+    const operators = new Set([
+      ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.SlashToken,
+      ts.SyntaxKind.PercentToken, ts.SyntaxKind.AsteriskAsteriskToken, ts.SyntaxKind.LessThanToken,
+      ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.GreaterThanEqualsToken,
+      ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken,
+    ]);
+    return operators.has(node.operatorToken.kind) ? [node.left, node.right] : [];
+  }
+
+  // The first position inside a thrown error's arguments where user code the
+  // model doesn't see could run: a write (a `catch` reads the mutated value),
+  // a call that isn't a built-in pure one, or a coercion on a non-primitive
+  // operand. Returns `{kind, node}` or null.
+  scanThrownArg(node, seen = new Set()) {
+    const write = writeTarget(node);
+    if (write && !this.isBuiltinReceiver(node, write)) return { kind: "write", node };
+    if (ts.isCallExpression(node) && !this.pureCall(node)) return { kind: "call", node };
+    // A nested `new` runs its constructor: only error classes pass the same
+    // check the outer `throw new` does.
+    if (ts.isNewExpression(node)) {
+      if (!this.errorConstructor(node, seen)) return { kind: "call", node };
+      // A variable argument can run a getter or an iterator when the
+      // constructor reads it (`Error` reads `options.cause`, `AggregateError`
+      // consumes its list); an object or array literal's contents are data,
+      // and `AggregateError`'s list may also be an array-typed value.
+      const aggregate = this.builtinError(unwrap(node.expression)) && unwrap(node.expression).text === "AggregateError";
+      if ((node.arguments ?? []).some((arg, index) => {
+        let inner = arg;
+        while (ts.isParenthesizedExpression(inner) || ts.isSatisfiesExpression(inner) || ts.isAsExpression(inner)) inner = inner.expression;
+        return !this.isPrimitiveType(this.typeOf(arg)) && !this.dataLiteral(inner)
+          && !(index === 0 && aggregate && !ts.isArrayLiteralExpression(inner)
+            && this.checker.isArrayType(this.typeOf(arg)));
+      })) return { kind: "non-primitive value", node };
+    }
+    if (this.coerces(node).some(operand => !this.isPrimitiveType(this.typeOf(operand)))) return { kind: "non-primitive value", node };
+    let bad = null;
+    ts.forEachChild(node, child => bad ??= this.scanThrownArg(child, seen));
+    return bad;
+  }
+
+  // The only calls that can appear inside a thrown error's arguments: ones that
+  // can't touch the world — conversions, `Math`/`JSON.stringify`, and methods on
+  // a primitive receiver, with primitive arguments (an object argument's
+  // `toString`/`toJSON` can be user code). Anything else (a project function, a
+  // declared effect, a lookalike method) could run an effect, write, or never
+  // return, and the model doesn't see it.
+  pureCall(node) {
+    const primitive = type => this.isPrimitiveType(type);
+    if (!node.arguments.every(arg => primitive(this.typeOf(arg)))) return false;
+    const callee = unwrap(node.expression);
+    if (ts.isIdentifier(callee)) return ["String", "Number", "Boolean", "BigInt", "Symbol"].includes(callee.text);
+    if (!ts.isPropertyAccessExpression(callee)) return false;
+    const receiver = unwrap(callee.expression);
+    if (ts.isIdentifier(receiver) && (receiver.text === "Math" || (receiver.text === "JSON" && callee.name.text === "stringify"))) return true;
+    return primitive(this.typeOf(receiver));
   }
 
   // In `async` code a thrown error is an outcome: the promise rejects with it, and a `catch`
@@ -1349,6 +2400,14 @@ export class Scope {
       }
       if (ts.isIdentifier(declaration.name)) {
         const symbol = this.symbol(declaration.name);
+        const init = unwrap(declaration.initializer);
+        if (this.effMode && this.t.effectOf(this.typeOf(init), init)) {
+          // The variable holds the `Effect`, not its result: a `:=` definition, used as the
+          // `Eff` term `eff` produces for it. `yield*` and `return` then run it.
+          const app = this.eff(init, next, lines);
+          lines.push(`let ${this.rebind(symbol, next, { isEffect: true })} := ${app}`);
+          continue;
+        }
         const value = this.convert(declaration.initializer, this.declaredType(symbol, declaration.name), next, lines);
         lines.push(`let ${this.rebind(symbol, next)} ← Result.ok (${value})`);
         continue;
@@ -1419,8 +2478,11 @@ export class Scope {
       const op = node.operator === ts.SyntaxKind.PlusPlusToken ? ts.SyntaxKind.PlusToken : ts.SyntaxKind.MinusToken;
       this.update(target, op, ONE, next, lines);
     } else if (ts.isCallExpression(node)) {
-      if (!this.mutation(node, next, lines)) this.expression(node, next, lines);
-    } else if (ts.isAwaitExpression(node)) {
+      if (this.effMode && this.t.effectOf(this.typeOf(node), node)) {
+        // The `Effect` is dropped, so JavaScript only builds it: bind the `Eff` term without running it.
+        lines.push(`let ${this.fresh()} := ${this.eff(node, next, lines)}`);
+      } else if (!this.mutation(node, next, lines)) this.expression(node, next, lines);
+    } else if (ts.isAwaitExpression(node) || ts.isYieldExpression(node)) {
       this.expression(node, next, lines);
     } else {
       throw this.t.fail(node, "this statement is not supported yet");
@@ -1477,6 +2539,12 @@ export class Scope {
     const owner = unwrap(target.expression);
     const symbol = this.symbol(owner);
     const current = this.current(symbol, env);
+    if (this.isDict(owner)) {
+      const key = ts.isElementAccessExpression(target) ? this.dictKey(target.argumentExpression, env, lines) : this.text(target.name.text);
+      const value = this.convert(node.right, this.dictItem(owner), env, lines);
+      lines.push(`let ${this.rebind(symbol, env)} ← Js.recSet ${current} ${key} ${value}`);
+      return;
+    }
     if (ts.isElementAccessExpression(target)) {
       const item = this.checker.getTypeArguments(this.checker.getApparentType(this.typeOf(owner)))[0];
       const value = this.convert(node.right, item, env, lines);
@@ -1521,6 +2589,12 @@ export class Scope {
     return false;
   }
 
+  // A test that narrows, as a function producing the branch lines: a single
+  // null check, or a `&&`/`||`/`!` combination that splits into nested tests.
+  testNarrowing(test, env) {
+    return this.splits(test) ? arm => this.splitTest(test, env, arm) : this.narrowing(test, env);
+  }
+
   // A test whose left side narrows, such as `x !== null && x.y > 0`, is two
   // nested tests, so that the right side and the branch see the narrowed value.
   splitTest(test, env, arm) {
@@ -1551,9 +2625,7 @@ export class Scope {
     const whenFalse = statement.elseStatement;
     const trueExits = this.exits(whenTrue);
     const falseExits = whenFalse ? this.exits(whenFalse) : false;
-    const narrowed = this.splits(statement.expression)
-      ? arm => this.splitTest(statement.expression, env, arm)
-      : this.narrowing(statement.expression, env);
+    const narrowed = this.testNarrowing(statement.expression, env);
 
     // Neither branch leaves, so both can join the code that follows.
     if (!trueExits && !falseExits && rest.length && !this.jumps(whenTrue) && !this.jumps(whenFalse)) {
@@ -1636,7 +2708,10 @@ export class Scope {
       throw this.t.fail(statement, "`try` must either always return or never return for now");
     }
     // `return p` inside `try` would leave the promise uncaught; every call here is awaited, so `return await` is what runs.
+    const wasCatchable = this.catchable ?? 0;
+    this.catchable = wasCatchable + (clause ? 1 : 0);
     const body = this.indent(this.block([...attempted.statements], inner, new Map(env)));
+    this.catchable = wasCatchable;
     let code = ["(do", ...body, ")"];
     if (clause) {
       const handlerEnv = new Map(env);
@@ -1822,7 +2897,7 @@ export class Scope {
   narrowing(test, env) {
     test = unwrap(test);
     if (ts.isPrefixUnaryExpression(test) && test.operator === ts.SyntaxKind.ExclamationToken) {
-      const inner = this.narrowing(test.operand, env);
+      const inner = this.testNarrowing(test.operand, env);
       return inner && (arm => inner((onPath, branchEnv) => arm(!onPath, branchEnv)));
     }
     // `if (x)` on a nullable object: objects are always truthy.
@@ -1847,6 +2922,7 @@ export class Scope {
     const [variable, other] = this.isNull(test.right) ? [unwrap(test.left), test.right] : [unwrap(test.right), test.left];
     if (!this.isNull(other)) return undefined;
     if (this.isFieldPath(variable)) return this.narrowField(variable, other, op, equal, env);
+    if (this.regexMatch(variable)) return undefined;
     if (!ts.isIdentifier(variable)) throw this.t.fail(test, "only a variable or field can be tested against null for now");
     const symbol = this.symbol(variable);
     // `===` tells null from undefined, and a type only ever allows one of them
@@ -2007,14 +3083,14 @@ export class Scope {
       const statements = arms.get(tag) ?? fallback ?? [];
       const path = [...statements, ...rest];
       if (shape.kind === "enum") {
-        lines.push(`| .${name(tag)} =>`, ...this.indent(this.block(path, flow, new Map(env))));
+        lines.push(`| .${ctor(tag)} =>`, ...this.indent(this.block(path, flow, new Map(env))));
         continue;
       }
       const fields = shape.variants.find(v => v.tag === tag).fields;
       const bound = new Map(fields.map(f => [f, this.fresh()]));
       const next = new Map(env);
       next.set(symbol, { ...next.get(symbol), tag, bound });
-      lines.push(`| .${name(tag)} ${[...bound.values()].join(" ")} =>`, ...this.indent(this.block(path, flow, next)));
+      lines.push(`| .${ctor(tag)} ${[...bound.values()].join(" ")} =>`, ...this.indent(this.block(path, flow, next)));
     }
     return lines;
   }
@@ -2044,6 +3120,11 @@ export class Scope {
   // because TypeScript's structural typing would let extra fields through.
   convert(node, target, env, lines) {
     node = unwrap(node);
+    // An `Effect` is not a value the model has: it can only be run (`yield*`, `return`,
+    // `pipe`) — never passed where a plain value is read, where binding it would run it.
+    if (this.effMode && this.t.effectOf(this.typeOf(node), node)) {
+      throw this.t.fail(node, "an `Effect` can't be used as a value — `yield*` it, `pipe` it, or `return` it");
+    }
     if (this.isNull(node)) {
       if (!this.nullable(target)) throw this.t.fail(node, "`null` where the type doesn't allow it");
       return "none";
@@ -2057,15 +3138,42 @@ export class Scope {
     if (ts.isStringLiteralLike(node)) {
       const plain = this.nullable(target) ? this.checker.getNonNullableType(target) : target;
       const lean = this.t.type(plain, node);
-      if (lean !== "Js.Str") return this.wrapIf(target, `(.${name(node.text)} : ${lean})`, node);
+      if (lean !== "Js.Str") return this.wrapIf(target, `(.${ctor(node.text)} : ${lean})`, node);
     }
     const value = this.expression(node, env, lines);
-    const from = this.t.type(this.narrowedType(node, env), node);
+    let fromType = this.narrowedType(node, env);
+    // TS literal-narrowing shrinks a bound enum's type; the Lean binding keeps
+    // the declared one, so `from` must be the declared enum when it differs.
+    if (this.t.literalTags(fromType) && ts.isIdentifier(node)) {
+      const symbol = this.symbol(node);
+      if (symbol?.valueDeclaration) {
+        const declared = this.declaredType(symbol, node);
+        if (this.t.literalTags(declared) && this.t.type(declared, node) !== this.t.type(fromType, node)) fromType = declared;
+      }
+    }
+    const from = this.t.type(fromType, node);
     const to = this.t.type(target, node);
     if (from === to) return value;
+    // A string-literal union is a Lean enumeration; a `Js.Str` context reads
+    // its text through the generated `toJsStr` (`["day"].includes(v)`).
+    if (to === "Js.Str" && from.startsWith("_root_.") && this.t.shape(fromType)?.kind === "enum") {
+      return `(${from}.toJsStr ${value})`;
+    }
     if (to === `(Option ${from})`) return `(some ${value})`;
     // Compiled without index checks, the project assumes this value is present.
     if (from === `(Option ${to})`) return this.bind(`Js.unwrap ${value}`, lines);
+    // One string-literal union read as another (`{a,b}` used as `{a,b,c}`): the
+    // source's members convert one to one. Read the other way, the members the
+    // value can't hold (narrowed away by the checks the code ran) are a defect.
+    const fromTags = this.t.literalTags(fromType), toTags = this.t.literalTags(target);
+    if (fromTags && toTags) {
+      if (fromTags.every(t => toTags.includes(t))) {
+        return `(match ${value} with ${fromTags.map(t => `| .${ctor(t)} => .${ctor(t)}`).join(" ")})`;
+      }
+      if (toTags.every(t => fromTags.includes(t))) {
+        return this.bind(`(match ${value} with ${fromTags.map(t => `| .${ctor(t)} => ${toTags.includes(t) ? `Result.ok .${ctor(t)}` : "Result.fail .panic"}`).join(" ")})`, lines);
+      }
+    }
     throw this.t.fail(node, `a \`${this.checker.typeToString(this.typeOf(node))}\` is used as a \`${this.checker.typeToString(target)}\`, which is not supported yet`);
   }
 
@@ -2136,6 +3244,12 @@ export class Scope {
   record(node, target, env, lines) {
     const type = this.nullable(target) ? this.checker.getNonNullableType(target) : target;
     this.t.type(type, node);
+    if (this.t.dictRecord(type)) {
+      if (!node.properties.length) return `([] : ${this.t.type(type, node)})`;
+      const [only] = node.properties;
+      if (node.properties.length === 1 && ts.isSpreadAssignment(only) && this.isDict(only.expression)) return this.expression(only.expression, env, lines);
+      throw this.t.fail(node, "a record of dynamic keys is only built empty (`{}`) or as a copy (`{ ...r }`)");
+    }
     const shape = this.t.shape(type);
     if (!shape) throw this.t.fail(node, "an object literal needs a declared type");
     const fields = new Map();
@@ -2189,7 +3303,7 @@ export class Scope {
       const property = member.getProperty(field);
       return this.convert(fields.get(field), this.checker.getTypeOfSymbolAtLocation(property, property.valueDeclaration), env, lines);
     });
-    return `(.${name(tag)} ${parts.join(" ")})`;
+    return `(.${ctor(tag)} ${parts.join(" ")})`;
   }
 
   // Binds what must be computed and returns an expression with no effects.
@@ -2204,16 +3318,32 @@ export class Scope {
     if (ts.isPropertyAccessExpression(node)) return this.property(node, env, lines);
     if (ts.isArrayLiteralExpression(node)) return this.arrayLiteral(node, this.typeOf(node), env, lines);
     if (ts.isElementAccessExpression(node)) {
-      if (this.isString(node.expression)) return `(Js.charAt? ${this.expression(node.expression, env, lines)} ${this.numeric(node.argumentExpression, env, lines)})`;
+      if (this.isString(node.expression)) return `(Js.charAt? ${this.expression(node.expression, env, lines)} ${this.numIndex(node.argumentExpression, env, lines)})`;
+      if (this.isDict(node.expression)) {
+        if (node.questionDotToken) throw this.t.fail(node, "`?.[]` on a record of dynamic keys is not supported yet");
+        const record = this.expression(node.expression, env, lines);
+        return this.bind(`Js.recGet ${record} ${this.dictKey(node.argumentExpression, env, lines)}`, lines);
+      }
       if (!this.isArray(node.expression)) throw this.t.fail(node, "`[]` is only supported on arrays for now");
       if (node.questionDotToken) throw this.t.fail(node, "`?.` is not supported yet");
-      const read = `Js.at_ ${this.expression(node.expression, env, lines)} ${this.numeric(node.argumentExpression, env, lines)}`;
+      const read = `Js.at_ ${this.expression(node.expression, env, lines)} ${this.numIndex(node.argumentExpression, env, lines)}`;
       // An element that may be `null` reads as `null` or, past the end, `undefined`: one missing value.
       const item = this.checker.getTypeArguments(this.checker.getApparentType(this.typeOf(node.expression)))[0];
       return item && this.nullable(item) ? `(${read}).join` : `(${read})`;
     }
     if (ts.isNonNullExpression(node)) return this.nonNull(node, env, lines);
     if (ts.isAwaitExpression(node)) return this.awaiting(node, env, lines);
+    if (ts.isYieldExpression(node)) return this.yielding(node, env, lines);
+    if (ts.isNewExpression(node)) {
+      const found = this.t.taggedErrorOfType(this.typeOf(node));
+      if (found) {
+        // `new E({…})` of a `TaggedError` class is its record value; `Js.Eff.fail` wraps it.
+        this.t.declareTaggedError(found.decl, this.typeOf(node), node);
+        const entry = this.t.taggedErrors.get(found.decl);
+        const parts = this.t.errorParts(node, entry, this, env, lines);
+        return `(⟨${leanString(entry.tag)}${parts.length ? `, ${parts.join(", ")}` : ""}⟩ : _root_.${entry.lean})`;
+      }
+    }
     if (ts.isCallExpression(node)) return this.call(node, env, lines);
     if (ts.isConditionalExpression(node)) return this.ternary(node, env, lines);
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) return this.nullish(node, env, lines);
@@ -2221,7 +3351,37 @@ export class Scope {
       if (ts.isAsExpression(node) && ts.isConstTypeReference(node.type)) return this.expression(node.expression, env, lines);
       const caught = ts.isAsExpression(node) && this.caughtVariable(node);
       if (caught && env.get(this.symbol(caught))?.exn) return env.get(this.symbol(caught)).lean;
-      throw this.t.fail(node, "type assertions are not supported yet");
+      // `e as T` and `e satisfies T` are accepted exactly where an implicit
+      // conversion to `T` already is: the model either proves the value has
+      // `T`'s shape (a literal union `T` it can't tell from `number` is one),
+      // or checks it at the value (`x as number` on `number | undefined`
+      // unwraps, like `x!`).
+      const operand = unwrap(node.expression);
+      const asserted = this.checker.getTypeFromTypeNode(node.type);
+      // A literal keeps only the fields it writes — `({x: 1} as {x, y}).y` is
+      // `undefined` in JavaScript but has no value in the asserted shape. An
+      // array or `new` operand is emitted under the asserted type, which must
+      // therefore be a collection — `new Set([1]) as {size: number}` is
+      // assignable but has no collection shape to model.
+      // (`satisfies` can't reach this: the literal has to have the type already.)
+      if (ts.isObjectLiteralExpression(operand) || ts.isArrayLiteralExpression(operand) || ts.isNewExpression(operand)) {
+        const unwrapped = this.nullable(asserted) ? this.checker.getNonNullableType(asserted) : asserted;
+        const shaped = ts.isObjectLiteralExpression(operand) || this.checker.isArrayType(unwrapped)
+          || this.checker.isTupleType(unwrapped) || Boolean(this.t.collection(unwrapped));
+        if (!shaped || !this.checker.isTypeAssignableTo(this.typeOf(operand), asserted)) {
+          throw this.t.fail(node, "a type assertion on a literal is not supported yet");
+        }
+      }
+      // `none` stands for one nullish value; an assertion that drops or swaps
+      // it — `x as number | null` on `x: number | undefined` — would read
+      // `undefined` as `null`. `| null | undefined` is safe to add: a strict
+      // `=== null`/`=== undefined` on it is refused elsewhere already.
+      const fromKinds = this.nothing(this.typeOf(operand));
+      const toKinds = this.nothing(asserted);
+      if (fromKinds && toKinds && toKinds !== "both" && fromKinds !== toKinds) {
+        throw this.t.fail(node, "a type assertion can't trade `null` for `undefined` or the other way");
+      }
+      return this.convert(node.expression, asserted, env, lines);
     }
     if (ts.isStringLiteralLike(node)) return this.text(node.text);
     if (ts.isTemplateExpression(node)) return this.template(node, env, lines);
@@ -2232,7 +3392,7 @@ export class Scope {
         const literal = this.t.literal(node);
         if (literal !== undefined) return this.t.number(literal, node);
         if (this.isBigInt(node.operand)) return `(-${this.expression(node.operand, env, lines)})`;
-        return this.bind(`Js.neg ${this.numeric(node.operand, env, lines)}`, lines);
+        return this.bind(`Js.${this.t.doubles ? "Dbl." : ""}neg ${this.numeric(node.operand, env, lines)}`, lines);
       }
       throw this.t.fail(node, "this operator is not supported");
     }
@@ -2318,6 +3478,7 @@ export class Scope {
     const lean = this.leanOf(type, node);
     if (lean === "Js.Str") return `${value} ≠ []`;
     if (lean === "Js.Num") return `${value}.val ≠ 0`; // NaN never reaches here
+    if (lean === "Js.Dbl") return `Js.Dbl.truthy (some ${value}) = true`;
     if (lean === "Int") return `${value} ≠ 0`;
     if (lean === "Bool") return `${value} = true`;
     if (this.alwaysTruthy(type, node)) throw this.t.fail(node, "this value is always truthy, so the test does nothing");
@@ -2337,7 +3498,7 @@ export class Scope {
     const bigint = this.isBigInt(leftNode);
     if (rightNode !== ONE && bigint !== this.isBigInt(rightNode)) throw this.t.fail(rightNode, "mixing `number` and `bigint`");
     const right = rightNode === ONE ? (bigint ? "(1 : Int)" : this.t.number(1, leftNode)) : this.operand(rightNode, env, lines);
-    if (!bigint) return this.bind(`Js.${ARITHMETIC[op]} ${left} ${right}`, lines);
+    if (!bigint) return this.bind(`Js.${this.t.doubles ? "Dbl." : ""}${ARITHMETIC[op]} ${left} ${right}`, lines);
     if (op === ts.SyntaxKind.SlashToken) return this.bind(`Js.bdiv ${left} ${right}`, lines);
     if (op === ts.SyntaxKind.PercentToken) return this.bind(`Js.brem ${left} ${right}`, lines);
     const symbol = { [ts.SyntaxKind.PlusToken]: "+", [ts.SyntaxKind.MinusToken]: "-", [ts.SyntaxKind.AsteriskToken]: "*" }[op];
@@ -2350,9 +3511,96 @@ export class Scope {
     return fresh;
   }
 
+  // True when this safe-integer expression can never evaluate to `-0`: a
+  // literal, a `number` parameter (a `-0` there is a translator bug), or
+  // `+`/`-` of such values — x + y is `-0` only when both are. `-0`
+  // producers are `*`, `/`, `%`, unary `-` and round/ceil/trunc on a
+  // negative; anything else is assumed unsafe.
+  // A numeric literal or unary minus on one, as a JavaScript `number`;
+  // `undefined` for anything else.
+  literalNumber(node) {
+    node = unwrap(node);
+    if (ts.isNumericLiteral(node)) return Number(node.text.replaceAll("_", ""));
+    if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken &&
+        ts.isNumericLiteral(unwrap(node.operand))) return -Number(unwrap(node.operand).text.replaceAll("_", ""));
+    return undefined;
+  }
+
+  cannotBeNegZero(node, depth = 0, params = null) {
+    if (depth > 8) return false;
+    node = unwrap(node);
+    if (ts.isNumericLiteral(node)) return true;
+    if (ts.isPrefixUnaryExpression(node)) return false;
+    if (ts.isBinaryExpression(node)) {
+      // Literal arithmetic is folded: `-0` is produced exactly when JavaScript
+      // says so (`0 * -1` is `-0`; `0 * 1` and `0 % 1` are `+0`).
+      const left = this.literalNumber(node.left), right = this.literalNumber(node.right);
+      if (left !== undefined && right !== undefined) {
+        const k = node.operatorToken.kind;
+        const value =
+          k === ts.SyntaxKind.PlusToken ? left + right :
+          k === ts.SyntaxKind.MinusToken ? left - right :
+          k === ts.SyntaxKind.AsteriskToken ? left * right :
+          k === ts.SyntaxKind.SlashToken ? left / right :
+          k === ts.SyntaxKind.PercentToken ? left % right : undefined;
+        return value !== undefined && !Number.isNaN(value) && !Object.is(value, -0);
+      }
+      if (node.operatorToken.kind !== ts.SyntaxKind.PlusToken && node.operatorToken.kind !== ts.SyntaxKind.MinusToken) return false;
+      return this.cannotBeNegZero(node.left, depth + 1, params) && this.cannotBeNegZero(node.right, depth + 1, params);
+    }
+    if (ts.isConditionalExpression(node)) {
+      return this.cannotBeNegZero(node.whenTrue, depth + 1, params) && this.cannotBeNegZero(node.whenFalse, depth + 1, params);
+    }
+    if (ts.isIdentifier(node)) {
+      const declaration = this.symbol(node)?.valueDeclaration;
+      if (!declaration) return false;
+      if (ts.isParameter(declaration)) {
+        // A parameter returned to the caller carries the argument's value: it is
+        // `-0`-safe exactly when this call's argument is.
+        if (params?.has(declaration)) return this.cannotBeNegZero(params.get(declaration), depth + 1);
+        return this.isNumber(node);
+      }
+      if (ts.isVariableDeclaration(declaration) && declaration.initializer && this.isModuleLevel(declaration)) {
+        return this.cannotBeNegZero(declaration.initializer, depth + 1);
+      }
+      return false;
+    }
+    if (ts.isCallExpression(node)) {
+      const declaration = this.symbol(node.expression)?.valueDeclaration;
+      if (!declaration || !ts.isFunctionDeclaration(declaration) || !declaration.body) return false;
+      const argumentsOf = new Map();
+      declaration.parameters.forEach((parameter, index) => {
+        if (node.arguments[index]) argumentsOf.set(parameter, node.arguments[index]);
+      });
+      let safe = true;
+      const visit = (inner) => {
+        if (ts.isReturnStatement(inner) && inner.expression &&
+            !this.cannotBeNegZero(inner.expression, depth + 1, argumentsOf)) safe = false;
+        ts.forEachChild(inner, visit);
+      };
+      visit(declaration.body);
+      return safe;
+    }
+    return false;
+  }
+
   numeric(node, env, lines) {
     if (!this.isNumber(node)) throw this.t.fail(node, "only `number` operands are supported here");
     return this.expression(node, env, lines);
+  }
+
+  // A number that must be an exact integer (an index, a count, a length): on
+  // doubles this retypes through `Js.Dbl.numOf`, which fails otherwise.
+  numIndex(node, env, lines) {
+    const value = this.numeric(node, env, lines);
+    return this.t.doubles ? this.bind(`Js.Dbl.numOf ${value}`, lines) : value;
+  }
+
+  // A double, as its `Core.F64` (for comparisons).
+  fOf(node, env, lines) {
+    const literal = this.t.literal(node);
+    if (literal !== undefined) return `(Js.Dbl.lit ${bitsOf(literal)}).f`;
+    return `(${this.numeric(node, env, lines)}).f`;
   }
 
   // A string literal, as code units when it can't be written in Lean source.
@@ -2389,6 +3637,7 @@ export class Scope {
     const plain = this.leanOf(this.checker.getNonNullableType(type), node);
     switch (plain) {
       case "Js.Str": return undefined;
+      case "Js.Dbl": throw this.t.fail(node, "a double can't be printed yet — format it in the host, or compare against an exact value");
       case "Js.Num": return "Js.numStr";
       case "Int": return "Js.intStr";
       case "Bool": return "Js.boolStr";
@@ -2398,11 +3647,37 @@ export class Scope {
 
   identifier(node, env) {
     if (node.text === "undefined") return "none";
+    if (this.t.doubles && (node.text === "NaN" || node.text === "Infinity")) {
+      const declaration = this.symbol(node)?.valueDeclaration;
+      if (!declaration || this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) {
+        return `(Js.Dbl.lit ${bitsOf(node.text === "NaN" ? NaN : Infinity)})`;
+      }
+    }
     const symbol = this.symbol(node);
     const declaration = symbol?.valueDeclaration;
     if (!declaration) throw this.t.fail(node, `\`${node.text}\` is not declared in the translated code`);
     if (this.isModuleLevel(declaration)) {
       const constant = this.t.declareConstant(declaration);
+      if (constant.dbl !== undefined && Boolean(constant.dbl) !== Boolean(this.t.doubles)) {
+        if (!constant.dbl) {
+          if (constant.pure) return `(Js.Dbl.lit ${bitsOf(constant.value)})`;
+          try {
+            return this.bind(`_root_.${this.t.declareConstantDbl(declaration)}`, this.lines);
+          } catch (error) {
+            // What double code can't re-evaluate is lifted from the integer
+            // result instead — exact, but the bridge won't prove it.
+            if (!(error instanceof Unsupported)) throw error;
+            if (constant.leanType === "Js.Num") {
+              // An expression that can never be `-0` lifts plainly; the rest go
+              // through `ofNumNe`, which refuses `0` at runtime.
+              const lift = declaration.initializer && this.cannotBeNegZero(declaration.initializer) ? "Js.Dbl.ofNumR" : "Js.Dbl.ofNumNe";
+              return this.bind(`${lift} _root_.${constant.lean}`, this.lines);
+            }
+            throw error;
+          }
+        }
+        throw this.t.fail(node, `the constant \`${declaration.name.text}\` is ${constant.dbl ? "a double" : "an integer"}, but this function works on ${this.t.doubles ? "doubles" : "safe integers"} — declare it with the same numbers`);
+      }
       return constant.pure ? `_root_.${constant.lean}` : this.bind(`_root_.${constant.lean}`, this.lines);
     }
     if (ts.isFunctionDeclaration(declaration)) throw this.t.fail(node, "functions as values are not supported yet");
@@ -2433,6 +3708,10 @@ export class Scope {
     if (ts.isIdentifier(object) && object.text === "Number" && !this.isLocal(object)) {
       if (node.name.text === "MAX_SAFE_INTEGER") return this.t.number(Number.MAX_SAFE_INTEGER, node);
       if (node.name.text === "MIN_SAFE_INTEGER") return this.t.number(Number.MIN_SAFE_INTEGER, node);
+      if (this.t.doubles) {
+        const special = { POSITIVE_INFINITY: Infinity, NEGATIVE_INFINITY: -Infinity, NaN, MAX_VALUE: Number.MAX_VALUE, MIN_VALUE: Number.MIN_VALUE, EPSILON: Number.EPSILON }[node.name.text];
+        if (special !== undefined) return `(Js.Dbl.lit ${bitsOf(special)})`;
+      }
       throw this.t.fail(node, `\`Number.${node.name.text}\` is not supported`);
     }
     const state = ts.isIdentifier(object) ? env.get(this.symbol(object)) : undefined;
@@ -2447,17 +3726,18 @@ export class Scope {
       const value = this.expression(object, env, lines);
       const bare = this.checker.getNonNullableType(this.typeOf(object));
       const unwrapped = this.bind(`Js.unwrap ${value}`, lines);
-      if (node.name.text === "length" && (bare.flags & ts.TypeFlags.StringLike || this.checker.isArrayType(bare))) return this.bind(`Js.len ${unwrapped}`, lines);
+      if (node.name.text === "length" && (bare.flags & ts.TypeFlags.StringLike || this.checker.isArrayType(bare))) return this.bind(`Js.${this.t.doubles ? "Dbl." : ""}len ${unwrapped}`, lines);
       return `${unwrapped}.${name(node.name.text)}`;
     }
-    if (this.isString(object) && node.name.text === "length") return this.bind(`Js.len ${this.expression(object, env, lines)}`, lines);
-    if (this.isCollection(object) && node.name.text === "size") return this.bind(`Js.len ${this.expression(object, env, lines)}`, lines);
-    if (this.isArray(object) && node.name.text === "length") return this.bind(`Js.len ${this.expression(object, env, lines)}`, lines);
+    if (this.isString(object) && node.name.text === "length") return this.bind(`Js.${this.t.doubles ? "Dbl." : ""}len ${this.expression(object, env, lines)}`, lines);
+    if (this.isCollection(object) && node.name.text === "size") return this.bind(`Js.${this.t.doubles ? "Dbl." : ""}len ${this.expression(object, env, lines)}`, lines);
+    if (this.isArray(object) && node.name.text === "length") return this.bind(`Js.${this.t.doubles ? "Dbl." : ""}len ${this.expression(object, env, lines)}`, lines);
     if (this.isArray(object)) throw this.t.fail(node, `\`.${node.name.text}\` is not supported on arrays yet`);
     const type = this.typeOf(object);
     this.refuseHandle(object, node);
     if (type.isUnion()) throw this.t.fail(node, "reading a field of a union outside a `switch` is not supported yet");
     const owner = this.checker.getApparentType(type);
+    if (this.isDict(object)) return this.bind(`Js.recGet ${this.expression(object, env, lines)} ${this.text(node.name.text)}`, lines);
     if (!this.checker.getPropertyOfType(owner, node.name.text) && this.checker.getIndexInfosOfType(owner).length) {
       throw this.t.fail(node, `\`.${node.name.text}\` is read through an index signature, which is not supported yet`);
     }
@@ -2523,6 +3803,17 @@ export class Scope {
 
   // `a ?? b`: `b` only runs when `a` is null or undefined.
   nullish(node, env, lines, target) {
+    // A left side that can't be missing (`s ?? fb`, `t?.trim() ?? fb` with a
+    // non-nullable `t`) is no Option — the fallback is dead code, emit `a`.
+    // `xs[i]` and `r.foo`/`r.id` on an index signature are exceptions: their
+    // type is `T`, but the emitted `Js.at_`/`Js.recGet` read is still an
+    // Option — the key may be absent.
+    const lhs = unwrap(node.left);
+    const readMayMiss = ts.isElementAccessExpression(lhs)
+      || (ts.isPropertyAccessExpression(lhs) && this.isDict(lhs.expression));
+    if (!this.nullable(this.typeOf(node.left)) && !readMayMiss) {
+      return this.convert(node.left, target ?? this.typeOf(node), env, lines);
+    }
     const left = this.expression(node.left, env, lines);
     const type = target ?? this.typeOf(node);
     const inner = [];
@@ -2545,7 +3836,7 @@ export class Scope {
   }
 
   ternary(node, env, lines, target) {
-    const narrowed = this.narrowing(node.condition, env);
+    const narrowed = this.testNarrowing(node.condition, env);
     const type = target ?? this.typeOf(node);
     const branch = (expression, branchEnv) => {
       const inner = [];
@@ -2564,9 +3855,21 @@ export class Scope {
     return fresh;
   }
 
-  call(node, env, lines, awaited = false) {
+  call(node, env, lines, awaited = false, wantApp = false) {
     const callee = unwrap(node.expression);
     if (node.questionDotToken) throw this.t.fail(node, "optional calls are not supported yet");
+    const effMember = this.t.effectMember(callee);
+    if (effMember) {
+      if (awaited) throw this.t.fail(node, "`await` on an `Effect` — `yield*` it inside `Effect` code or run it at the edge");
+      if (!this.effMode) throw this.t.fail(node, `\`Effect.${effMember}\` is only supported inside a function that returns an \`Effect\``);
+      const term = this.eff(node, env, lines);
+      return wantApp ? term : this.bind(term, lines);
+    }
+    const pkgMember = effectPackageMember(ts, this.checker, callee);
+    if (pkgMember) throw this.t.fail(node, refusePackageMember(pkgMember));
+    if (!wantApp && ts.isPropertyAccessExpression(callee) && callee.name.text === "pipe" && this.effMode && this.t.effectOf(this.typeOf(callee.expression), callee.expression)) {
+      return this.bind(this.pipeFold(callee.expression, [...node.arguments], env, lines), lines);
+    }
     if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "Promise" && !this.isLocal(callee.expression)) {
       throw this.t.fail(node, `\`Promise.${callee.name.text}\` is not supported yet`);
     }
@@ -2580,19 +3883,43 @@ export class Scope {
     if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "Math" && !this.isLocal(callee.expression)) {
       return this.math(callee.name.text, node, env, lines);
     }
+    if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "Object" && !this.isLocal(callee.expression)
+      && ["keys", "values", "entries"].includes(callee.name.text)) {
+      const method = callee.name.text;
+      if (node.arguments.length !== 1 || !this.isDict(node.arguments[0])) {
+        throw this.t.fail(node, `\`Object.${method}\` is only supported on records of dynamic keys (\`Record<string, V>\`)`);
+      }
+      if (method === "entries") throw this.t.fail(node, "`Object.entries` returns tuples, which are not supported yet");
+      return `(List.map Prod.${method === "keys" ? "fst" : "snd"} ${this.expression(node.arguments[0], env, lines)})`;
+    }
+    if (ts.isPropertyAccessExpression(callee) && callee.name.text === "test" && this.isRegex(callee.expression)) {
+      const re = this.regex(callee.expression);
+      if (re.named && re.global) throw this.t.fail(node, "`test` on a named regular expression with the flag `g` depends on its `lastIndex`");
+      if (node.arguments.length !== 1 || !this.isString(node.arguments[0])) throw this.t.fail(node, "`test` is only supported with one string");
+      return this.bind(`Js.reTest ${re.lean} ${re.ic} ${this.expression(node.arguments[0], env, lines)}`, lines);
+    }
     const builtin = this.builtin(callee, node, env, lines);
     if (builtin) return builtin;
-    if (ts.isPropertyAccessExpression(callee) && this.isArray(callee.expression)) return this.arrayMethod(callee, node, env, lines);
-    if (ts.isPropertyAccessExpression(callee) && this.isString(callee.expression)) return this.stringMethod(callee, node, env, lines);
-    if (ts.isPropertyAccessExpression(callee) && this.isCollection(callee.expression)) return this.collectionMethod(callee, node, env, lines);
+    if (ts.isPropertyAccessExpression(callee)) {
+      // `x!?.m()`: the `!` is compile-time only — measure the receiver without
+      // it, so the call goes back to the optional chain it belongs to.
+      const peeled = unwrap(callee.expression);
+      const recv = ts.isNonNullExpression(peeled) ? unwrap(peeled.expression) : peeled;
+      if (!callee.questionDotToken || !this.nullable(this.typeOf(recv))) {
+        const receiver = this.receiver(callee.expression, env, lines);
+        if (receiver?.kind === "array") return this.arrayMethod(callee, node, env, lines, receiver);
+        if (receiver?.kind === "string") return this.stringCall(receiver.value, callee.name.text, node, env, lines);
+        if (receiver?.kind === "collection") return this.collectionMethod(callee, node, env, lines, receiver);
+      }
+    }
     if (ts.isIdentifier(callee) && callee.text === "String" && !this.isLocal(callee) && node.arguments.length === 1) {
       return this.toText(node.arguments[0], env, lines);
     }
     const signature = this.checker.getResolvedSignature(node);
     const effect = this.effectFor(callee, node);
     if (effect) {
-      if (!awaited) throw this.t.fail(node, `\`${effect.key}\` returns a promise that is never awaited`);
-      return this.effectCall(effect, signature, node, env, lines);
+      if (!awaited && !wantApp) throw this.t.fail(node, `\`${effect.key}\` returns a promise that is never awaited`);
+      return this.effectCall(effect, signature, node, env, lines, wantApp);
     }
     if (ts.isPropertyAccessExpression(callee)) {
       const receiver = this.checker.getNonNullableType(this.typeOf(callee.expression));
@@ -2604,56 +3931,128 @@ export class Scope {
     let declaration = signature?.declaration;
     if (declaration && !ts.isFunctionDeclaration(declaration)) declaration = declaration.parent;
     declaration = this.t.resolve(declaration);
+    // `const g = Effect.fn("g")(gen, …)` — the resolved signature lives in effect's
+    // declaration file; the call is really to `g`.
+    if ((!declaration || declaration.getSourceFile().isDeclarationFile) && ts.isIdentifier(callee)) {
+      const site = this.t.resolve(this.checker.getSymbolAtLocation(callee)?.declarations?.[0]);
+      if (site && this.t.effectFnOf(site)) declaration = site;
+    }
     if (!declaration) {
+      if (!awaited && ts.isPropertyAccessExpression(callee)) {
+        const receiver = this.typeOf(callee.expression);
+        if (receiver.isUnion() || this.nullable(receiver)) {
+          throw this.t.fail(node, `a method call on a \`${this.checker.typeToString(receiver)}\` receiver is only supported for strings, arrays, \`Map\`/\`Set\` and string-literal unions`);
+        }
+      }
       throw this.t.fail(node, awaited ? "this `await` is not on an `async` function of the package or an `effects` entry"
         : "this call isn't to a function the translator can see");
     }
     if (declaration.getSourceFile().isDeclarationFile) throw this.t.fail(node, awaited
       ? "this `await` is on a function with no source in the package, and `effects` doesn't list it" : "this function has no source in the package");
     const calleeAsync = this.t.isAsync(this.t.bodyOf(declaration));
+    const effRet = signature && this.t.effectOf(signature.getReturnType(), node);
+    if (effRet) {
+      if (awaited) throw this.t.fail(node, "`await` on an `Effect` — `yield*` it inside `Effect` code or run it at the edge");
+      if (!this.effMode) throw this.t.fail(node, "this call returns an `Effect`, which only functions returning an `Effect` can use — `yield*` it inside `Effect.gen`/`Effect.fn` code");
+    }
     if (calleeAsync && !awaited) throw this.t.fail(node, "an `async` function is called without `await`, so its promise would be dropped or raced");
     if (awaited && !calleeAsync) throw this.t.fail(node, "`await` on a call to a function that isn't `async`");
     const lean = this.t.declareFunction(declaration);
     this.t.noteAssumed(this.t.assumedBy.get(declaration) ?? []);
-    if (calleeAsync) {
+    if (calleeAsync || this.t.functions.get(declaration)?.effect) {
       const name = this.t.bodyOf(declaration) && declaration.name?.text;
       this.t.noteEffects(this.t.effectsBy.get(declaration) ?? [], [...this.t.argsBy.get(declaration) ?? []].map(a => `${name}: ${a}`), [...this.t.constsBy.get(declaration) ?? []]);
     }
-    const parameters = signature.getParameters();
+    const fn = this.t.bodyOf(declaration);
+    // An `Effect.fn` const's signature is effect's generic `(…args: Args)` — the call's
+    // parameters are the generator's own.
+    const fnSig = this.t.effectFnOf(declaration) && fn ? this.checker.getSignatureFromDeclaration(fn) : undefined;
+    const parameters = (fnSig ?? signature).getParameters();
     if (node.arguments.length > parameters.length) throw this.t.fail(node, "too many arguments");
+    const generic = fn.typeParameters?.length > 0;
+    const pairs = [];
     const args = parameters.map((parameter, index) => {
       const site = parameter.valueDeclaration;
       const hasDefault = Boolean(site.initializer);
       const argument = node.arguments[index];
+      const declared = this.checker.getTypeAtLocation(site);
+      const slot = generic ? this.checker.getTypeOfSymbolAtLocation(parameter, node) : declared;
+      if (generic) pairs.push([this.t.type(declared, site), this.t.type(slot, node)]);
       if (!argument) {
         if (!hasDefault && !site.questionToken) throw this.t.fail(node, "a missing argument");
         return "none";
       }
-      const slot = this.checker.getTypeAtLocation(site);
       const value = this.convert(argument, slot, env, lines);
       return hasDefault ? `(some ${value})` : value;
     });
+    if (generic) {
+      const result = (returned, at) => this.t.type(calleeAsync ? this.t.promised(returned, at) : returned, at);
+      pairs.push([result(this.checker.getReturnTypeOfSignature(this.checker.getSignatureFromDeclaration(fn)), fn), result(signature.getReturnType(), node)]);
+    }
+    const typeArgs = this.typeArgs(this.t.generics(fn).map(g => g.match(/^\{(\S+) :/)[1]), pairs, declaration.name?.text ?? "this function", node);
     // A function can't name itself through `_root_` while it is being defined.
     const callee_ = this.t.functions.get(declaration)?.pending ? lean : `_root_.${lean}`;
-    return this.bind(`${callee_} ${args.join(" ")}`, lines);
+    const app = `${callee_} ${[...typeArgs, ...args].join(" ")}`;
+    return wantApp ? `(${app})` : this.bind(app, lines);
   }
 
-  arrayMethod(callee, node, env, lines) {
+  // The Lean arguments for a generic callee's type parameters at this call, read off its
+  // declared and instantiated types. Lean is given them by name, so it never has to infer them.
+  typeArgs(params, pairs, key, node) {
+    if (!params.length) return [];
+    const found = new Map();
+    for (const [declared, given] of pairs) {
+      if (!unify(declared, given, new Set(params), found)) throw this.t.fail(node, `\`${key}\` is called at \`${given}\` where it takes \`${declared}\`, which is not supported yet`);
+    }
+    const missing = params.find(p => !found.has(p));
+    if (missing) throw this.t.fail(node, `\`${key}\`'s type parameter \`${missing}\` can't be read off this call`);
+    return params.map(p => `(${p} := ${found.get(p)})`);
+  }
+
+  arrayMethod(callee, node, env, lines, receiver = undefined) {
     const method = callee.name.text;
     if (MUTATING.has(method)) throw this.t.fail(node, `\`${method}\` is only supported as its own statement, and its result can't be used yet`);
-    const list = this.expression(callee.expression, env, lines);
+    const list = receiver ? receiver.value : this.expression(callee.expression, env, lines);
     const args = node.arguments;
-    const item = this.checker.getTypeArguments(this.checker.getApparentType(this.typeOf(callee.expression)))[0];
+    const item = this.checker.getTypeArguments(this.checker.getApparentType(receiver ? receiver.type : this.typeOf(callee.expression)))[0];
     const comparable = () => {
-      if (item.flags & ts.TypeFlags.Object) throw this.t.fail(node, `\`${method}\` on objects compares identity, which is not supported`);
+      if (args.length !== 1) throw this.t.fail(node, `\`${method}\` with a start index is not supported yet`);
+      if (this.t.mayBeObject(item)) throw this.t.fail(node, `\`${method}\` on objects compares identity, which is not supported${item.flags & ts.TypeFlags.TypeParameter ? "; a type parameter could be an object" : ""}`);
+      const conflates = item.isUnion() && item.types.some(u => u.flags & ts.TypeFlags.Null)
+        && item.types.some(u => u.flags & ts.TypeFlags.Undefined);
+      if (conflates && this.isNull(unwrap(args[0]))) {
+        throw this.t.fail(node, `\`${method}\` can't tell \`null\` from \`undefined\` in this array's type — compare with \`===\` in a loop`);
+      }
     };
     switch (method) {
-      case "includes": comparable(); return `(Js.includes ${list} ${this.convert(args[0], item, env, lines)})`;
-      case "indexOf": comparable(); return this.bind(`Js.indexOf ${list} ${this.convert(args[0], item, env, lines)}`, lines);
+      case "includes":
+        comparable();
+        if (this.t.doubles && (item.flags & ts.TypeFlags.NumberLike || (item.isUnion() && item.types.some(u => u.flags & ts.TypeFlags.NumberLike)))) {
+          throw this.t.fail(node, "`includes` on doubles isn't bridged yet — write the loop, or keep the list integers");
+        }
+        return `(Js.includes ${list} ${this.convert(args[0], item, env, lines)})`;
+      case "indexOf": comparable(); if (this.t.doubles) throw this.t.fail(node, "`indexOf` on doubles isn't bridged yet — write the loop, or keep the index an integer"); return this.bind(`Js.indexOf ${list} ${this.convert(args[0], item, env, lines)}`, lines);
+      case "lastIndexOf":
+        if (args.length !== 1) throw this.t.fail(node, "`lastIndexOf` with a start index is not supported yet");
+        comparable(); if (this.t.doubles) throw this.t.fail(node, "`lastIndexOf` on doubles isn't bridged yet — write the loop, or keep the index an integer"); return this.bind(`Js.lastIndexOf ${list} ${this.convert(args[0], item, env, lines)}`, lines);
+      case "at":
+        if (args.length !== 1) throw this.t.fail(node, "`at` takes one index");
+        if (this.nullable(item)) throw this.t.fail(node, "`at` on an array that may hold `null` or `undefined` is not supported yet");
+        return `(Js.atRel ${list} ${this.numIndex(args[0], env, lines)})`;
+      case "flat":
+        if (args.length) throw this.t.fail(node, "only `flat()` without a depth is supported");
+        if (!this.checker.isArrayType(item)) throw this.t.fail(node, "`flat` is only supported on an array of arrays");
+        return `(Js.flat ${list})`;
+      case "flatMap": {
+        const fn = this.checker.getSignaturesOfType(this.typeOf(args[0] ?? node), ts.SignatureKind.Call)[0];
+        if (!fn || !this.checker.isArrayType(fn.getReturnType())) throw this.t.fail(node, "`flatMap` is only supported with a callback that returns an array");
+        return `(Js.flat ${this.bindCallback("map", this.callback(args, 1, node, env), list, lines)})`;
+      }
+      case "findIndex": if (this.t.doubles) throw this.t.fail(node, "`findIndex` on doubles isn't bridged yet — write the loop, or keep the index an integer"); return this.bindCallback("findIndex", this.callback(args, 1, node, env), list, lines);
       case "slice":
         if (args.length === 0) return list;
-        if (args.length === 1) return `(Js.sliceFrom ${list} ${this.numeric(args[0], env, lines)})`;
-        return `(Js.slice ${list} ${this.numeric(args[0], env, lines)} ${this.numeric(args[1], env, lines)})`;
+        if (args.length === 1) return `(Js.sliceFrom ${list} ${this.numIndex(args[0], env, lines)})`;
+        return `(Js.slice ${list} ${this.numIndex(args[0], env, lines)} ${this.numIndex(args[1], env, lines)})`;
       case "join": {
         if (!(item.flags & ts.TypeFlags.StringLike)) throw this.t.fail(node, "`join` is only supported on strings for now");
         return `(Js.join ${list} ${args[0] ? this.expression(args[0], env, lines) : this.text(",")})`;
@@ -2678,6 +4077,81 @@ export class Scope {
     }
   }
 
+  isRegex(node) {
+    const e = unwrap(node);
+    return ts.isRegularExpressionLiteral(e) || this.typeOf(e).symbol?.name === "RegExp";
+  }
+
+  // A regular expression written as a literal, or a `const` set to one.
+  regex(node) {
+    let e = unwrap(node), named = false;
+    if (ts.isIdentifier(e)) {
+      const declaration = this.symbol(e)?.valueDeclaration;
+      if (declaration && ts.isVariableDeclaration(declaration) && ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const && declaration.initializer) {
+        e = unwrap(declaration.initializer);
+        named = true;
+        if (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Export || !this.regexUsesOnly(declaration)) {
+          throw this.t.fail(node, "a named regular expression is only supported when the module uses it only with `test`, `replace`, `replaceAll`, `split` or `match`");
+        }
+      }
+    }
+    if (!ts.isRegularExpressionLiteral(e)) throw this.t.fail(node, "a regular expression is only supported as a literal or a `const` set to one");
+    const cut = e.text.lastIndexOf("/");
+    try {
+      return { ...parseRegex(e.text.slice(1, cut), e.text.slice(cut + 1)), named };
+    } catch (error) {
+      throw this.t.fail(node, error.message);
+    }
+  }
+
+  // Any other use (`R.compile(...)`, `R.lastIndex = 1`, passing it on) could change what it matches.
+  regexUsesOnly(declaration) {
+    const symbol = this.symbol(declaration.name);
+    let only = true;
+    const visit = n => {
+      if (ts.isIdentifier(n) && n !== declaration.name && this.symbol(n) === symbol) {
+        const p = n.parent;
+        only &&= (ts.isPropertyAccessExpression(p) && p.expression === n && p.name.text === "test" && ts.isCallExpression(p.parent) && p.parent.expression === p)
+          || (ts.isCallExpression(p) && p.arguments[0] === n && ts.isPropertyAccessExpression(p.expression) && ["replace", "replaceAll", "split", "match"].includes(p.expression.name.text));
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(declaration.getSourceFile());
+    return only;
+  }
+
+  regexCall(value, method, node, env, lines) {
+    const args = node.arguments, re = this.regex(args[0]);
+    if (method === "match") throw this.t.fail(node, "`match` with a regular expression is only supported compared with `null`");
+    if (args.length !== (method === "split" ? 1 : 2) || (method !== "split" && !this.isString(args[1]))) {
+      throw this.t.fail(node, `\`${method}\` with a regular expression is only supported with a string replacement and no limit`);
+    }
+    if (method === "split") {
+      if (re.groups) throw this.t.fail(node, "`split` on a regular expression with capturing groups is not supported yet");
+      return this.bind(`Js.reSplit ${re.lean} ${re.ic} ${value}`, lines);
+    }
+    if (method === "replaceAll" && !re.global) throw this.t.fail(node, "`replaceAll` needs a regular expression with the flag `g`");
+    return this.bind(`Js.reReplace ${re.lean} ${re.ic} ${re.global} ${value} ${this.expression(args[1], env, lines)}`, lines);
+  }
+
+  // `s.match(re)` compared with `null` asks what `re.test(s)` does.
+  regexMatch(node) {
+    const e = unwrap(node);
+    return ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "match" && !e.expression.questionDotToken
+      && e.arguments.length === 1 && this.isRegex(e.arguments[0]) && this.isString(e.expression.expression) ? e : undefined;
+  }
+
+  matchTest(node, env, lines) {
+    const op = node.operatorToken.kind;
+    const different = op === ts.SyntaxKind.ExclamationEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken;
+    if (!different && op !== ts.SyntaxKind.EqualsEqualsEqualsToken && op !== ts.SyntaxKind.EqualsEqualsToken) return undefined;
+    const [call, other] = this.regexMatch(node.left) ? [unwrap(node.left), unwrap(node.right)] : [unwrap(node.right), unwrap(node.left)];
+    if (!this.regexMatch(call) || other.kind !== ts.SyntaxKind.NullKeyword) return undefined;
+    const re = this.regex(call.arguments[0]);
+    const found = this.bind(`Js.reTest ${re.lean} ${re.ic} ${this.expression(call.expression.expression, env, lines)}`, lines);
+    return different ? `${found} = true` : `¬(${found} = true)`;
+  }
+
   stringMethod(callee, node, env, lines) {
     return this.stringCall(this.expression(callee.expression, env, lines), callee.name.text, node, env, lines);
   }
@@ -2692,14 +4166,16 @@ export class Scope {
     }
     const first = links[0] && unwrap(links[0].expression);
     if (!first?.questionDotToken || links.at(-1) !== node) return undefined;
-    const base = unwrap(first.expression);
+    // `x!?.m()`: the `!` is compile-time only — the `?.` still skips the call.
+    const peeled = unwrap(first.expression);
+    const base = ts.isNonNullExpression(peeled) ? unwrap(peeled.expression) : peeled;
     const type = this.typeOf(base);
     if (!this.nullable(type)) return undefined;
     // `xs?.includes(v)` on an optional array of strings or numbers.
     const bare = this.checker.getNonNullableType(type);
     if (this.checker.isArrayType(bare) && links.length === 1 && unwrap(node.expression).name.text === "includes" && node.arguments.length === 1) {
       const item = this.checker.getTypeArguments(bare)[0];
-      if (item.flags & ts.TypeFlags.Object) throw this.t.fail(node, "`includes` on objects compares identity, which is not supported");
+      if (this.t.mayBeObject(item)) throw this.t.fail(node, "`includes` on objects compares identity, which is not supported");
       const path = n => { n = unwrap(n); return ts.isIdentifier(n) || (ts.isPropertyAccessExpression(n) && path(n.expression)); };
       if (!path(base)) throw this.t.fail(node, "`?.` on an expression is not supported yet");
       const present = this.fresh(), arm = [];
@@ -2715,9 +4191,13 @@ export class Scope {
     const present = this.fresh(), arm = [];
     let value = present;
     for (const link of links) value = this.stringCall(value, unwrap(link.expression).name.text, link, env, arm);
+    // `v?.at(0)` yields `undefined` both on a missing `v` and past the end: a
+    // nullable chain result means the last link is an Option already — wrap it
+    // in `some` once and `Option.isNone` would stay false out of bounds.
+    const wrapped = this.nullable(this.typeOf(node)) ? `Result.ok ${value}` : `Result.ok (some ${value})`;
     const fresh = this.fresh();
     lines.push(`let ${fresh} ← match ${this.expression(base, env, lines)} with`, `  | some ${present} => do`,
-      ...arm.map(line => `    ${line}`), `    Result.ok (some ${value})`, "  | none => Result.ok none");
+      ...arm.map(line => `    ${line}`), `    ${wrapped}`, "  | none => Result.ok none");
     return fresh;
   }
 
@@ -2727,9 +4207,10 @@ export class Scope {
       if (!args[index] || !this.isString(args[index])) throw this.t.fail(node, `\`${method}\` is only supported with a string here, because it would otherwise take a regular expression`);
       return this.expression(args[index], env, lines);
     };
-    const count = index => this.numeric(args[index], env, lines);
+    const count = index => this.numIndex(args[index], env, lines);
     const none = () => { if (args.length) throw this.t.fail(node, `\`${method}\` with arguments is not supported yet`); };
     const exactly = n => { if (args.length !== n) throw this.t.fail(node, `\`${method}\` with these arguments is not supported yet`); };
+    if (["split", "replace", "replaceAll", "match"].includes(method) && args[0] && this.isRegex(args[0])) return this.regexCall(value, method, node, env, lines);
     switch (method) {
       case "charAt": exactly(1); return `(Js.charAt ${value} ${count(0)})`;
       case "slice":
@@ -2739,9 +4220,9 @@ export class Scope {
       case "startsWith": exactly(1); return `(Js.startsWith ${value} ${text(0)})`;
       case "endsWith": exactly(1); return `(Js.endsWith ${value} ${text(0)})`;
       case "includes": exactly(1); return `(Js.strIncludes ${value} ${text(0)})`;
-      case "indexOf": exactly(1); return this.bind(`Js.strIndexOf ${value} ${text(0)}`, lines);
-      case "lastIndexOf": exactly(1); return this.bind(`Js.strLastIndexOf ${value} ${text(0)}`, lines);
-      case "charCodeAt": exactly(1); return this.bind(`Js.charCodeAt ${value} ${count(0)}`, lines);
+      case "indexOf": exactly(1); return this.bind(`Js.${this.t.doubles ? "Dbl." : ""}strIndexOf ${value} ${text(0)}`, lines);
+      case "lastIndexOf": exactly(1); return this.bind(`Js.${this.t.doubles ? "Dbl." : ""}strLastIndexOf ${value} ${text(0)}`, lines);
+      case "charCodeAt": exactly(1); return this.bind(`Js.${this.t.doubles ? "Dbl." : ""}charCodeAt ${value} ${count(0)}`, lines);
       case "trim": none(); return `(Js.trim ${value})`;
       case "trimStart": none(); return `(Js.trimStart ${value})`;
       case "trimEnd": none(); return `(Js.trimEnd ${value})`;
@@ -2752,15 +4233,20 @@ export class Scope {
       case "replace": exactly(2); return this.bind(`Js.replace ${value} ${text(0)} ${text(1)}`, lines);
       case "replaceAll": exactly(2); return this.bind(`Js.replaceAll ${value} ${text(0)} ${text(1)}`, lines);
       case "concat": exactly(1); return `(${value} ++ ${text(0)})`;
+      case "at": exactly(1); return `(Js.strAt ${value} ${count(0)})`;
+      case "repeat": exactly(1); return this.bind(`Js.strRepeat ${value} ${count(0)}`, lines);
+      case "padStart": case "padEnd":
+        if (args.length !== 1) exactly(2);
+        return this.bind(`Js.${method} ${value} ${count(0)} ${args.length === 2 ? text(1) : this.text(" ")}`, lines);
       default: throw this.t.fail(node, `\`.${method}\` is not supported on strings yet`);
     }
   }
 
-  collectionMethod(callee, node, env, lines) {
+  collectionMethod(callee, node, env, lines, receiver = undefined) {
     const method = callee.name.text;
     if (MUTATING.has(method)) throw this.t.fail(node, `\`${method}\` is only supported as its own statement, and its result can't be used yet`);
-    const value = this.expression(callee.expression, env, lines);
-    const { kind, args: types } = this.t.collection(this.typeOf(callee.expression));
+    const value = receiver ? receiver.value : this.expression(callee.expression, env, lines);
+    const { kind, args: types } = this.t.collection(receiver ? receiver.type : this.typeOf(callee.expression));
     const key = () => this.convert(node.arguments[0], types[0], env, lines);
     if (kind === "Map" && method === "get") return `(Js.dictGet ${value} ${key()})`;
     if (kind === "Map" && method === "has") return `(Js.dictHas ${value} ${key()})`;
@@ -2774,18 +4260,44 @@ export class Scope {
     const global = ts.isIdentifier(callee) && !this.isLocal(callee);
     const onNumber = ts.isPropertyAccessExpression(callee) && !callee.questionDotToken
       && ts.isIdentifier(callee.expression) && callee.expression.text === "Number" && !this.isLocal(callee.expression);
-    const named = global ? callee.text : onNumber ? `Number.${callee.name.text}` : undefined;
-    const test = name => (this.isNumber(args[0]) ? `(Js.${name} ${this.expression(args[0], env, lines)})` : undefined);
+    const onArray = ts.isPropertyAccessExpression(callee) && !callee.questionDotToken
+      && ts.isIdentifier(callee.expression) && callee.expression.text === "Array" && !this.isLocal(callee.expression);
+    const named = global ? callee.text : onNumber ? `Number.${callee.name.text}` : onArray ? `Array.${callee.name.text}` : undefined;
+    const test = name => {
+      const f = this.t.doubles ? { isFinite: "isFinite", isNaN: "isNaN", isInteger: "isInteger", isSafeInteger: "isSafe" }[name] : name;
+      const expr = this.expression(args[0], env, lines);
+      if (this.t.doubles && this.nullable(this.typeOf(args[0])))
+        return this.isOptionalNumber(args[0]) ? `(((${expr}).map Js.Dbl.${f}).getD false)` : undefined;
+      if (!this.isNumber(args[0])) return undefined;
+      return `(Js.${this.t.doubles ? "Dbl." : ""}${f} ${expr})`;
+    };
     if (args.length === 1) {
       switch (named) {
         case "Number.isFinite": case "Number.isInteger": case "Number.isSafeInteger":
-          if (this.nullable(this.typeOf(args[0])) && this.isOptionalNumber(args[0])) return `(Option.isSome ${this.expression(args[0], env, lines)})`;
-          return test("isFinite");
+          if (this.t.doubles && this.nullable(this.typeOf(args[0])) && !this.isOptionalNumber(args[0])) break;
+          if (!this.t.doubles && this.nullable(this.typeOf(args[0])) && this.isOptionalNumber(args[0])) return `(Option.isSome ${this.expression(args[0], env, lines)})`;
+          return test({ isFinite: "isFinite", isInteger: "isInteger", isSafeInteger: "isSafeInteger" }[callee.name.text]);
         case "isFinite": return test("isFinite");
         case "isNaN": case "Number.isNaN": return test("isNaN");
         case "Boolean": return `(decide (¬¬(${this.condition(args[0], env, lines)})))`;
+        case "Number":
+          if (this.nullable(this.typeOf(args[0]))) break;
+          if (this.isNumber(args[0])) return this.expression(args[0], env, lines);
+          if (this.t.doubles) throw this.t.fail(node, "`Number(...)` only parses to an integer for now — compute with the string itself");
+          if (this.isString(args[0])) return this.bind(`Js.numOfStr ${this.expression(args[0], env, lines)}`, lines);
+          if (this.isBoolean(args[0])) return `(Js.boolNum ${this.expression(args[0], env, lines)})`;
+          break;
+        case "Array.isArray": {
+          const type = this.typeOf(args[0]);
+          if (!this.checker.isArrayType(this.checker.getNonNullableType(type))) throw this.t.fail(node, "`Array.isArray` is only supported on values typed as arrays");
+          if (this.nullable(type)) return `(Option.isSome ${this.expression(args[0], env, lines)})`;
+          return `(Js.isArray ${this.expression(args[0], env, lines)})`;
+        }
         default:
       }
+    }
+    if (this.t.doubles && (named === "parseInt" || named === "Number.parseInt") && this.isString(args[0])) {
+      throw this.t.fail(node, "`parseInt` only parses to an integer for now — compute with the string itself");
     }
     if ((named === "parseInt" || named === "Number.parseInt") && this.isString(args[0])) {
       if (args.length === 1) return this.bind(`Js.parseIntStr true ${this.expression(args[0], env, lines)}`, lines);
@@ -2795,11 +4307,13 @@ export class Scope {
     if (ts.isPropertyAccessExpression(callee) && !callee.questionDotToken) {
       const receiver = callee.expression, method = callee.name.text;
       if (method === "toFixed" && this.isNumber(receiver) && !this.nullable(this.typeOf(receiver))) {
+        if (this.t.doubles) throw this.t.fail(node, "`toFixed` on a double isn't modelled — rounding to cents is exact only through `Math.round(x * 100) / 100`, and printing needs the host");
         const value = this.expression(receiver, env, lines);
         if (!args.length) return `(Js.numStr ${value})`;
-        if (args.length === 1) return this.bind(`Js.toFixed ${value} ${this.numeric(args[0], env, lines)}`, lines);
+        if (args.length === 1) return this.bind(`Js.toFixed ${value} ${this.numIndex(args[0], env, lines)}`, lines);
       }
       if (method === "toString" && !args.length && !this.nullable(this.typeOf(receiver))) {
+        if (this.t.doubles && this.isNumber(receiver)) throw this.t.fail(node, "`toString` on a double isn't modelled — format it in the host, or keep its exact value");
         if (this.isNumber(receiver)) return `(Js.numStr ${this.expression(receiver, env, lines)})`;
         if (this.isBigInt(receiver)) return `(Js.intStr ${this.expression(receiver, env, lines)})`;
         if (this.isBoolean(receiver)) return `(Js.boolStr ${this.expression(receiver, env, lines)})`;
@@ -2810,7 +4324,7 @@ export class Scope {
 
   isOptionalNumber(node) {
     const type = this.typeOf(node);
-    return this.nothing(type) !== undefined && this.leanOf(this.checker.getNonNullableType(type), node) === "Js.Num";
+    return this.nothing(type) !== undefined && ["Js.Num", "Js.Dbl"].includes(this.leanOf(this.checker.getNonNullableType(type), node));
   }
 
   // `kebabCase` imported from "lodash" is `lodash::kebabCase`. Relative imports are this code.
@@ -2822,9 +4336,11 @@ export class Scope {
     return module.startsWith(".") ? undefined : `${module}::${(site.propertyName ?? site.name).text}`;
   }
 
-  assumedCall(key, signature, node, env, lines) {
+  assumedCall(key, instance, node, env, lines) {
+    const signature = instance.target ?? instance;
     const site = signature.declaration;
-    if (signature.typeParameters?.length || signature.target || site?.typeParameters?.length) throw this.t.fail(node, `\`${key}\` is generic, so it can't be assumed yet`);
+    if (signature.target || (site?.typeParameters?.length ?? 0) !== (signature.typeParameters?.length ?? 0)) throw this.t.fail(node, `\`${key}\` is generic in a way that can't be assumed yet`);
+    if (signature.typeParameters?.some(t => this.checker.getBaseConstraintOfType(t))) throw this.t.fail(node, `\`${key}\` has a type parameter with a bound, so it can't be assumed yet`);
     const listed = this.t.assumes.get(key);
     const found = this.checker.signatureToString(signature);
     const plain = text => text.replace(/\s+/g, " ").trim();
@@ -2838,14 +4354,18 @@ export class Scope {
     if (!parameters.length) throw this.t.fail(node, `\`${key}\` takes no arguments, so it can't be a function of its inputs`);
     if (node.arguments.length > parameters.length) throw this.t.fail(node, "too many arguments");
     const lean = this.t.declareAssumed(key, signature, node);
-    const args = parameters.map((parameter, index) => {
+    const given = instance.getParameters();
+    const pairs = parameters.map((parameter, index) => [parameter, given[index]].map(p => this.t.type(this.checker.getTypeOfSymbolAtLocation(p, node), node)));
+    pairs.push([signature.getReturnType(), instance.getReturnType()].map(t => this.t.type(t, node)));
+    const typeArgs = this.typeArgs((signature.typeParameters ?? []).map(t => name(t.symbol.name)), pairs, key, node);
+    const args = given.map((parameter, index) => {
       const argument = node.arguments[index];
       if (argument) return this.convert(argument, this.checker.getTypeOfSymbolAtLocation(parameter, node), env, lines);
       if (!site.parameters[index].questionToken) throw this.t.fail(node, "a missing argument");
       return "none";
     });
     this.t.noteAssumed([key]);
-    return this.bind(`_root_.${lean} ${args.join(" ")}`, lines);
+    return this.bind(`_root_.${lean} ${[...typeArgs, ...args].join(" ")}`, lines);
   }
 
   isPromise(node) {
@@ -2855,10 +4375,564 @@ export class Scope {
   }
 
   awaiting(node, env, lines) {
+    if (this.effMode) throw this.t.fail(node, "use `yield*` in `Effect` code, not `await`");
     if (!this.async) throw this.t.fail(node, "`await` outside an `async` function");
     const inner = unwrap(node.expression);
     if (!ts.isCallExpression(inner)) throw this.t.fail(node, "`await` is only supported on a call for now");
     return this.call(inner, env, lines, true);
+  }
+
+  // -------------------------------------------------------------- Effect (phase 1)
+
+  // An expression whose value is an `Effect`, as an `Eff` term. Calls route through `call`
+  // with `wantApp` so the `Eff` stays an application rather than being bound.
+  eff(node, env, lines) {
+    node = unwrap(node);
+    if (ts.isCallExpression(node)) {
+      const callee = unwrap(node.expression);
+      const member = this.t.effectMember(callee);
+      if (member === "pipe" && node.arguments.length >= 1) return this.pipeFold(node.arguments[0], [...node.arguments].slice(1), env, lines);
+      if (member) return this.effectApply(member, node, env, lines);
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === "pipe" && this.t.effectOf(this.typeOf(callee.expression), callee.expression)) {
+        return this.pipeFold(callee.expression, [...node.arguments], env, lines);
+      }
+      return this.call(node, env, lines, false, true);
+    }
+    if (ts.isAsExpression(node) || ts.isNonNullExpression(node)) return this.eff(node.expression, env, lines);
+    if (ts.isIdentifier(node)) {
+      // A `let e := <eff>` variable is itself the `Eff` term for the `Effect` it holds.
+      const symbol = this.symbol(node);
+      if (symbol && env.get(symbol)?.isEffect) return this.current(symbol, env);
+    }
+    if (ts.isConditionalExpression(node)) {
+      const arm = (onPath, next) => {
+        const inner = [];
+        const term = this.eff(onPath ? node.whenTrue : node.whenFalse, next, inner);
+        return inner.length ? ["do", ...this.indent([...inner, `(${term})`])] : [`(${term})`];
+      };
+      const narrowed = this.testNarrowing(node.condition, env);
+      if (narrowed) {
+        const arms = narrowed((onPath, next) => arm(onPath, next));
+        return `(${arms.join("\n")})`;
+      }
+      const test = this.condition(node.condition, env, lines);
+      return `(if ${test} then ${arm(true, env).join("\n")} else ${arm(false, env).join("\n")})`;
+    }
+    throw this.t.fail(node, "this expression doesn't make a supported `Effect`");
+  }
+
+  // `pipe(e, c1, c2, …)` / `e.pipe(c1, c2, …)`: each stage is an `Eff → Eff` term folded over.
+  pipeFold(first, combos, env, lines) {
+    if (!this.t.effectOf(this.typeOf(first), first)) throw this.t.fail(first, "`pipe` here applies to an `Effect`");
+    let acc = this.eff(first, env, lines);
+    for (const combo of combos) acc = `((${this.effCombinator(combo, env, lines)}) ${acc})`;
+    return acc;
+  }
+
+  // The `Effect.X` member used inside `eff`, as an `Eff` term. Anything `run*` leaves the model.
+  effectApply(member, node, env, lines) {
+    const args = [...node.arguments];
+    const refused = EFFECT_REFUSED[member];
+    if (refused) throw this.t.fail(node, refuseEffect(member, refused));
+    if (EFFECT_COMBINATORS.has(member)) {
+      // The data-first form `Effect.map(e, f)`: peel the `Effect` off and apply the stage.
+      const head = args[0] && unwrap(args[0]);
+      if (head && this.t.effectOf(this.typeOf(head), head)) {
+        return `(${this.combText(member, args.slice(1), node, env, lines)} ${this.eff(head, env, lines)})`;
+      }
+      throw this.t.fail(node, `\`Effect.${member}\` is a combinator — apply it in a \`pipe\` chain or as \`Effect.${member}(effect, …)\``);
+    }
+    const cb = (i, count = 1) => this.syncCallback(args[i], count, node, env).join("\n");
+    switch (member) {
+      case "succeed": {
+        if (args.length !== 1) throw this.t.fail(node, "`Effect.succeed` takes one argument");
+        return `(Js.Eff.pure ${this.convert(args[0], this.effResultType ?? this.typeOf(args[0]), env, lines)})`;
+      }
+      case "fail": {
+        if (args.length !== 1) throw this.t.fail(node, "`Effect.fail` takes one argument");
+        return `(Js.Eff.fail ${this.t.failureTerm(args[0], this, env, lines)})`;
+      }
+      case "sync": {
+        if (args.length !== 1) throw this.t.fail(node, "`Effect.sync` takes a `() =>` thunk");
+        const body = this.resultBlock(args[0], env);
+        return `(liftM (do\n${body.map(l => `    ${l}`).join("\n")}))`;
+      }
+      case "die": case "dieMessage": case "dieSync":
+        return "Js.Eff.die";
+      case "orDie": {
+        if (args.length !== 1) throw this.t.fail(node, "`Effect.orDie` takes one `Effect`");
+        return `(Js.Eff.orDie ${this.eff(args[0], env, lines)})`;
+      }
+      case "zip": {
+        if (args.length !== 2) throw this.t.fail(node, "`Effect.zip` takes two `Effect`s");
+        return `(Js.Eff.zipWith ${this.eff(args[0], env, lines)} ${this.eff(args[1], env, lines)} (fun a b => Result.ok (a, b)))`;
+      }
+      case "failSync": {
+        if (args.length !== 1) throw this.t.fail(node, "`Effect.failSync` takes a `() => TaggedError` thunk");
+        const fn = unwrap(args[0]);
+        if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || fn.parameters.length) {
+          throw this.t.fail(node, "`Effect.failSync` takes a `() => TaggedError` thunk");
+        }
+        const returns = this.checker.getReturnTypeOfSignature(this.checker.getSignatureFromDeclaration(fn));
+        const out = this.t.failureEntries(returns, fn);
+        if (out.length !== 1) throw this.t.fail(fn, "`Effect.failSync` must produce one `TaggedError`, not a union");
+        const sub = this.effScope(fn);
+        const flow = { ...sub.functionFlow(returns, "_"), ret: v => [`Js.Eff.fail (Proofci.Effects.Failure.${out[0].ctor} ${v})`] };
+        const inner = new Map(env);
+        const body = ts.isBlock(fn.body) ? sub.block([...fn.body.statements], flow, inner) : sub.returning(fn.body, flow, inner);
+        return `(do\n${body.map(l => `    ${l}`).join("\n")})`;
+      }
+      case "filterOrDie": {
+        if (args.length < 2) throw this.t.fail(node, "`Effect.filterOrDie` takes an `Effect` and a predicate");
+        return `(do let a ← ${this.eff(args[0], env, lines)}; let c ← ((${cb(1)}) a); if c then Result.ok a else Js.Eff.die)`;
+      }
+      case "try": return this.effectTry(args, node, env, lines);
+      case "gen": {
+        const gen = args.length === 1 && unwrap(args[0]);
+        if (!gen || !ts.isFunctionExpression(gen) || !gen.asteriskToken) {
+          throw this.t.fail(node, "`Effect.gen` takes a `function*` — `yield*` each effect it runs");
+        }
+        return `(do\n${this.indent(this.effStatements(gen, new Map(env))).join("\n")})`;
+      }
+      case "suspend": {
+        const fn = args.length === 1 && unwrap(args[0]);
+        if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || fn.parameters.length) {
+          throw this.t.fail(node, "`Effect.suspend` takes a `() => Effect` thunk");
+        }
+        return this.effThunk(fn, env, node);
+      }
+      case "all": return this.effectAll(args, node, env, lines);
+      case "forEach": {
+        if (args.length < 2) throw this.t.fail(node, "`Effect.forEach` takes an array and a function");
+        const options = args[2] && unwrap(args[2]);
+        if (options && ts.isObjectLiteralExpression(options)) {
+          const concurrency = options.properties.find(p => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "concurrency");
+          if (concurrency) {
+            const value = unwrap(concurrency.initializer);
+            const sequential = (ts.isNumericLiteral(value) && value.text === "1") || (ts.isStringLiteral(value) && value.text === "sequential");
+            if (!sequential) throw this.t.fail(node, "only sequential `Effect.forEach` is supported — concurrent effects race on the model");
+          }
+        }
+        return `(Js.Eff.forEach ${this.convert(args[0], this.typeOf(args[0]), env, lines)} (${this.effCallbackText(args[1], 1, env, node).join("\n")}))`;
+      }
+      case "log": case "logDebug": case "logInfo": case "logWarning": case "logError": case "logFatal":
+      case "logTrace": case "logWithLevel": case "annotateCurrentSpan": case "annotateLogs":
+      case "annotateSpans": case "withLogSpan": {
+        // Logging is a no-op in the model, but the arguments still evaluate.
+        const evaluated = args.map(a => `    let _ := ${this.convert(a, this.typeOf(a), env, lines)}`);
+        return `(liftM (do\n${evaluated.join("\n")}\n    Result.ok ()))`;
+      }
+      case "fn": case "fnUntraced": case "fnUntracedEager":
+        throw this.t.fail(node, `\`Effect.${member}\` declares a function — use it as \`const f = Effect.${member}("f")(function* () {…})\` at module level`);
+      default:
+        throw this.t.fail(node, `\`Effect.${member}\` is not supported yet`);
+    }
+  }
+
+  // A `pipe` stage: `Effect.X(…)` standing for the `Eff → Eff` it becomes. `Effect.orDie`
+  // is itself the combinator (no extra arguments), so it passes unapplied.
+  effCombinator(node, env, lines) {
+    const call_ = unwrap(node);
+    const failStage = () => this.t.fail(node, "`pipe` stages must be `Effect` combinators like `Effect.map(f)` or `Effect.catchTag(\"E\", h)`");
+    let member;
+    let args;
+    if (ts.isCallExpression(call_)) {
+      member = this.t.effectMember(unwrap(call_.expression));
+      args = [...call_.arguments];
+    } else {
+      member = this.t.effectMember(call_);
+      if (member !== "orDie") throw failStage();
+      args = [];
+    }
+    if (!member) throw failStage();
+    const refused = EFFECT_REFUSED[member];
+    if (refused) throw this.t.fail(node, refuseEffect(member, refused));
+    return this.combText(member, args, node, env, lines);
+  }
+
+  // The `Eff → Eff` for an `Effect` combinator, given the arguments after any
+  // data-first `Effect` (`Effect.map(e, f)` peels `e` off before this runs).
+  combText(member, args, node, env, lines) {
+    const cb = (i, count = 1) => this.syncCallback(args[i], count, node, env).join("\n");
+    const isFn = n => n && (ts.isArrowFunction(unwrap(n)) || ts.isFunctionExpression(unwrap(n)));
+    switch (member) {
+      case "map": return `(fun m => Js.Eff.map m (${cb(0)}))`;
+      case "flatMap": return `(fun m => m >>= (${this.effCallbackText(args[0], 1, env, node).join("\n")}))`;
+      case "andThen": {
+        const arg = args[0] && unwrap(args[0]);
+        if (!arg) throw this.t.fail(node, "`Effect.andThen` takes an argument");
+        if (isFn(arg)) {
+          const returned = this.checker.getReturnTypeOfSignature(this.checker.getSignatureFromDeclaration(unwrap(arg)));
+          if (this.t.effectOf(returned, arg)) return `(fun m => m >>= (${this.effCallbackText(arg, 1, env, node).join("\n")}))`;
+          return `(fun m => Js.Eff.map m (${cb(0)}))`;
+        }
+        if (this.t.effectOf(this.typeOf(arg), arg)) return `(fun m => Js.Eff.zipRight m ${this.eff(arg, env, lines)})`;
+        return `(fun m => Js.Eff.map m (fun _ => Result.ok ${this.convert(arg, this.typeOf(arg), env, lines)}))`;
+      }
+      case "tap": {
+        const arg = args[0] && unwrap(args[0]);
+        if (isFn(arg)) {
+          const returned = this.checker.getReturnTypeOfSignature(this.checker.getSignatureFromDeclaration(unwrap(arg)));
+          if (this.t.effectOf(returned, arg)) return `(fun m => Js.Eff.tap m (${this.effCallbackText(arg, 1, env, node).join("\n")}))`;
+          return `(fun m => m >>= fun a => do let _ ← ((${cb(0)}) a); Result.ok a)`;
+        }
+        if (this.t.effectOf(this.typeOf(arg), arg)) return `(fun m => Js.Eff.tap m (fun _ => ${this.eff(arg, env, lines)}))`;
+        throw this.t.fail(node, "`Effect.tap` takes a function or an `Effect`");
+      }
+      case "as": return `(fun m => Js.Eff.map m (fun _ => Result.ok ${this.convert(args[0], this.typeOf(args[0]), env, lines)}))`;
+      case "asVoid": return "(fun m => Js.Eff.map m (fun _ => Result.ok ()))";
+      case "asSome": return "(fun m => Js.Eff.map m (fun a => Result.ok (some a)))";
+      case "zip": return `(fun m => Js.Eff.zipWith m ${this.eff(args[0], env, lines)} (fun a b => Result.ok (a, b)))`;
+      case "zipRight": return `(fun m => Js.Eff.zipRight m ${this.eff(args[0], env, lines)})`;
+      case "zipLeft": return `(fun m => Js.Eff.zipLeft m ${this.eff(args[0], env, lines)})`;
+      case "zipWith": return `(fun m => Js.Eff.zipWith m ${this.eff(args[0], env, lines)} (${cb(1, 2)}))`;
+      case "catch": case "catchAll": return `(fun m => Js.Eff.catchFail m ${this.failureCallback(args[0], env, node)})`;
+      case "catchTag": {
+        const tag = args[0] && unwrap(args[0]);
+        if (args.length !== 2 || !ts.isStringLiteral(tag)) throw this.t.fail(node, "`Effect.catchTag` takes a tag string and a handler");
+        const arm = this.tagHandlers([{ tag: tag.text, fn: args[1] }], env, node);
+        return `(fun m => Js.Eff.catchTag m ${arm})`;
+      }
+      case "catchTags": {
+        const obj = args[0] && unwrap(args[0]);
+        if (!ts.isObjectLiteralExpression(obj)) throw this.t.fail(node, "`Effect.catchTags` takes `{ Tag: handler }`");
+        const pairs = obj.properties.map(p => {
+          if (!ts.isPropertyAssignment(p)) throw this.t.fail(p, "`Effect.catchTags` takes `{ Tag: handler }`");
+          const tag = ts.isStringLiteral(p.name) || ts.isIdentifier(p.name) ? p.name.text : undefined;
+          if (!tag) throw this.t.fail(p, "`Effect.catchTags` keys must be tag names");
+          return { tag, fn: p.initializer };
+        });
+        const arm = this.tagHandlers(pairs, env, node);
+        return `(fun m => Js.Eff.catchTag m ${arm})`;
+      }
+      case "orElse": {
+        const arg = args[0] && unwrap(args[0]);
+        if (!isFn(arg)) throw this.t.fail(node, "`Effect.orElse` takes a `() => Effect` thunk");
+        return `(fun m => Js.Eff.catchFail m (fun _ => ${this.effThunk(arg, env, node)}))`;
+      }
+      case "orElseSucceed": {
+        // `(error) => value` — every typed failure in the channel becomes a success.
+        const arg = args[0] && unwrap(args[0]);
+        if (!isFn(arg) || arg.parameters.length !== 1 || !ts.isIdentifier(arg.parameters[0].name)) {
+          throw this.t.fail(node, "`Effect.orElseSucceed` takes an `(error) => …` function");
+        }
+        const pSym = this.symbol(arg.parameters[0].name);
+        const pType = this.checker.getTypeOfSymbolAtLocation(pSym, arg.parameters[0]);
+        const entries = this.t.failureEntries(pType, arg);
+        const returns = this.checker.getReturnTypeOfSignature(this.checker.getSignatureFromDeclaration(arg));
+        const sub = new Scope(this.t, arg);
+        const flow = { ...sub.functionFlow(returns, "_"), ret: v => [`Js.Eff.pure ${v}`] };
+        const arms = entries.map(entry => {
+          const v = this.fresh();
+          const inner = new Map(env);
+          inner.set(pSym, { lean: v });
+          const body = ts.isBlock(arg.body) ? sub.block([...arg.body.statements], flow, inner) : sub.returning(arg.body, flow, inner);
+          return `  | .${entry.ctor} ${v} => do\n${body.map(l => `    ${l}`).join("\n")}`;
+        });
+        return `(fun m => Js.Eff.catchFail m (fun (e : Proofci.Effects.Failure) => match e with\n${arms.join("\n")}\n  | rest => Js.Eff.fail rest))`;
+      }
+      case "orElseFail": return `(fun m => Js.Eff.catchFail m ${this.failProducer(args[0], env, node)})`;
+      case "mapError": return `(fun m => Js.Eff.mapError m ${this.errorMapper(args[0], env, node)})`;
+      case "orDie": return "(fun m => Js.Eff.orDie m)";
+      case "filterOrDie": return `(fun m => do let a ← m; let c ← ((${cb(0)}) a); if c then Result.ok a else Js.Eff.die)`;
+      case "withSpan": case "annotateLogs": case "annotateSpans": case "withLogSpan":
+        return "(fun m => m)";
+      default: throw this.t.fail(node, `\`Effect.${member}\` is not a combinator — it produces an \`Effect\`, so it can't be a \`pipe\` stage`);
+    }
+  }
+
+  // A fresh scope for `Effect` code: world-using, `yield*` allowed when `fn` is a `function*`.
+  effScope(fn, gen) {
+    const sub = new Scope(this.t, fn);
+    sub.async = true;
+    sub.effMode = true;
+    sub.gen = gen ?? Boolean(fn.asteriskToken);
+    // The `Eff` the body's tail produces — for `function*`s the inferred return type,
+    // for `() => Effect` thunks the `Effect`'s `A`.
+    const sig = this.checker.getSignatureFromDeclaration(fn);
+    const ret = sig && this.checker.getReturnTypeOfSignature(sig);
+    const effT = ret && this.t.effectOf(ret, fn);
+    sub.effResult = ret ? this.t.type(effT ? effT.a : ret, fn) : "Unit";
+    sub.effResultType = effT ? effT.a : ret;
+    return sub;
+  }
+
+  // The statements of a body returning an `Effect` (a `function*` body, or an arrow's), in `sub`.
+  effectBodyLines(sub, fn, env) {
+    const returns = this.checker.getReturnTypeOfSignature(this.checker.getSignatureFromDeclaration(fn));
+    const effT = this.t.effectOf(returns, fn);
+    const flow = sub.functionFlow(effT ? effT.a : returns, this.t.type(effT ? effT.a : returns, fn));
+    return ts.isBlock(fn.body) ? sub.block([...fn.body.statements], flow, env) : sub.returning(fn.body, flow, env);
+  }
+
+  // The statements of a `function*` body, in a fresh scope that allows `yield*`.
+  effStatements(fn, env) {
+    return this.effectBodyLines(this.effScope(fn), fn, env);
+  }
+
+  // A `Result`-returning thunk's body, in a plain (sync) scope: a `throw` is a defect.
+  resultBlock(fnNode, env) {
+    const fn = unwrap(fnNode);
+    if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || fn.parameters.length) {
+      throw this.t.fail(fnNode, "a `() =>` thunk is expected here");
+    }
+    const sub = new Scope(this.t, fn);
+    const returns = this.checker.getReturnTypeOfSignature(this.checker.getSignatureFromDeclaration(fn));
+    const flow = sub.functionFlow(returns, this.t.type(returns, fn));
+    return ts.isBlock(fn.body) ? sub.block([...fn.body.statements], flow, new Map(env)) : sub.returning(fn.body, flow, new Map(env));
+  }
+
+  // The `try` part of `Effect.try`: a `() =>` thunk whose `throw`s become `.rejected`,
+  // the single outcome `Js.Eff.tryCatch` maps.
+  effectThunk(fnNode, env, node) {
+    const fn = unwrap(fnNode);
+    if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || fn.parameters.length) {
+      throw this.t.fail(fnNode, "a `() =>` thunk is expected here");
+    }
+    const sub = this.effScope(fn);
+    sub.thunkReject = true;
+    const returns = this.checker.getReturnTypeOfSignature(this.checker.getSignatureFromDeclaration(fn));
+    const flow = sub.functionFlow(returns, this.t.type(returns, fn));
+    const body = ts.isBlock(fn.body) ? sub.block([...fn.body.statements], flow, new Map(env)) : sub.returning(fn.body, flow, new Map(env));
+    return `(do\n${body.map(l => `    ${l}`).join("\n")})`;
+  }
+
+  // `Effect.try({ try: () => …, catch: u => new E(…) })` — one thrown failure, mapped to `_tag`d errors.
+  effectTry(args, node, env, lines) {
+    let tryFn, catchFn;
+    if (args.length === 1) {
+      const arg = unwrap(args[0]);
+      if (ts.isObjectLiteralExpression(arg)) {
+        for (const p of arg.properties) {
+          if (!ts.isPropertyAssignment(p) || !ts.isIdentifier(p.name)) throw this.t.fail(p, "`Effect.try` takes `{ try: () => …, catch: u => … }`");
+          if (p.name.text === "try") tryFn = p.initializer;
+          else if (p.name.text === "catch") catchFn = p.initializer;
+          else if (p.name.text === "finally") throw this.t.fail(p, "`Effect.try`'s `finally` is not supported yet — use a `try`/`finally` statement");
+          else throw this.t.fail(p, `\`Effect.try\`'s \`${p.name.text}\` is not supported yet`);
+        }
+      } else tryFn = arg;
+    }
+    if (!tryFn) throw this.t.fail(node, "`Effect.try` takes `{ try: () => …, catch: u => … }` or a thunk");
+    const body = this.effectThunk(tryFn, env, node);
+    const handler = catchFn ? this.tryHandler(catchFn, env, node) : "(fun _ => Js.Eff.die)";
+    return `(Js.Eff.tryCatch ${body} ${handler})`;
+  }
+
+  // `catch: u => new E(…)` — the thrown value mapped to a typed failure.
+  tryHandler(fnNode, env, node) {
+    const fn = unwrap(fnNode);
+    if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || fn.parameters.length !== 1 || !ts.isIdentifier(fn.parameters[0].name)) {
+      throw this.t.fail(fnNode, "`Effect.try`'s `catch` is a `u => new TaggedError(…)` function");
+    }
+    const returns = this.checker.getReturnTypeOfSignature(this.checker.getSignatureFromDeclaration(fn));
+    const [out] = this.t.failureEntries(returns, fn);
+    if (!out) throw this.t.fail(fn, "`Effect.try`'s `catch` must produce a `TaggedError`");
+    const sub = this.effScope(fn);
+    const lean = `e_${fn.parameters[0].name.text}`;
+    const inner = new Map(env);
+    inner.set(this.symbol(fn.parameters[0].name), { lean, exn: true });
+    const flow = { ...sub.functionFlow(returns, "_"), ret: v => [`Js.Eff.fail (Proofci.Effects.Failure.${out.ctor} ${v})`] };
+    const body = ts.isBlock(fn.body) ? sub.block([...fn.body.statements], flow, inner) : sub.returning(fn.body, flow, inner);
+    return `(fun (${lean} : Js.Exn) => do\n${body.map(l => `    ${l}`).join("\n")})`;
+  }
+
+  // A sync callback inside a combinator (`map`, `zipWith`, predicates): same shape as
+  // `callback`, but in a fresh scope where `yield*` isn't allowed and `throw` is a defect.
+  syncCallback(arg, count, node, env) {
+    const fn = unwrap(arg);
+    if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) throw this.t.fail(arg, "only an inline function is supported here for now");
+    if (fn.parameters.length !== count) throw this.t.fail(fn, `this function must take exactly ${count} parameter${count === 1 ? "" : "s"} for now`);
+    if (fn.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)) throw this.t.fail(fn, "`async` is not supported yet");
+    const sub = new Scope(this.t, fn);
+    const inner = new Map(env);
+    const params = fn.parameters.map(p => {
+      if (!ts.isIdentifier(p.name) || p.initializer || p.dotDotDotToken) throw this.t.fail(p, "only plain parameters are supported for now");
+      const lean = sub.rebind(this.symbol(p.name), inner);
+      return `(${lean} : ${this.t.type(this.checker.getTypeAtLocation(p), p)})`;
+    });
+    const returns = this.checker.getReturnTypeOfSignature(this.checker.getSignatureFromDeclaration(fn));
+    const flow = sub.functionFlow(returns, this.t.type(returns, fn));
+    const body = ts.isBlock(fn.body) ? sub.block([...fn.body.statements], flow, inner) : sub.returning(fn.body, flow, inner);
+    return [`fun ${params.join(" ")} => do`, ...this.indent(body)];
+  }
+
+  // `e => Effect` — `catchAll`'s handler: one arm per `TaggedError` in the handler's error type.
+  failureCallback(arg, env, node) {
+    const fn = unwrap(arg);
+    if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || fn.parameters.length !== 1 || !ts.isIdentifier(fn.parameters[0].name)) {
+      throw this.t.fail(arg, "a `catch` handler is `(error) => …`");
+    }
+    const pSym = this.symbol(fn.parameters[0].name);
+    const pType = this.checker.getTypeOfSymbolAtLocation(pSym, fn.parameters[0]);
+    const entries = this.t.failureEntries(pType, fn);
+    const sub = this.effScope(fn);
+    const arms = entries.map(entry => {
+      const v = this.fresh();
+      const inner = new Map(env);
+      inner.set(pSym, { lean: v });
+      const body = this.effectBodyLines(sub, fn, inner);
+      return `  | .${entry.ctor} ${v} => do\n${body.map(l => `    ${l}`).join("\n")}`;
+    });
+    return [`(fun (e : Proofci.Effects.Failure) => match e with`, ...arms, "  | rest => Js.Eff.fail rest)"].join("\n");
+  }
+
+  // `{ tag, fn }` handlers for `catchTag`/`catchTags`: each handler's parameter type gives the class.
+  tagHandlers(pairs, env, node) {
+    const arms = pairs.map(({ tag, fn }) => {
+      const fn_ = unwrap(fn);
+      if (!fn_ || !(ts.isArrowFunction(fn_) || ts.isFunctionExpression(fn_)) || fn_.parameters.length !== 1 || !ts.isIdentifier(fn_.parameters[0].name)) {
+        throw this.t.fail(fn, "a `catchTag` handler is `(error) => …`");
+      }
+      const pSym = this.symbol(fn_.parameters[0].name);
+      const pType = this.checker.getTypeOfSymbolAtLocation(pSym, fn_.parameters[0]);
+      const entries = this.t.failureEntries(pType, fn_);
+      const entry = entries.find(e => e.tag === tag);
+      if (!entry) throw this.t.fail(node, `\`catchTag("${tag}")\` doesn't match the handler's \`TaggedError\``);
+      const v = this.fresh();
+      const inner = new Map(env);
+      inner.set(pSym, { lean: v });
+      const sub = this.effScope(fn_);
+      const body = this.effectBodyLines(sub, fn_, inner);
+      return `  | .${entry.ctor} ${v} => some (do\n${body.map(l => `    ${l}`).join("\n")})`;
+    });
+    return [`(fun (e : Proofci.Effects.Failure) => match e with`, ...arms, "  | _ => none)"].join("\n");
+  }
+
+  // `mapError`'s `e => E2`, a sync callback whose result becomes the failure channel's value.
+  errorMapper(arg, env, node) {
+    const fn = unwrap(arg);
+    if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || fn.parameters.length !== 1 || !ts.isIdentifier(fn.parameters[0].name)) {
+      throw this.t.fail(arg, "`Effect.mapError` takes a `e => TaggedError` function");
+    }
+    const pSym = this.symbol(fn.parameters[0].name);
+    const pType = this.checker.getTypeOfSymbolAtLocation(pSym, fn.parameters[0]);
+    const entries = this.t.failureEntries(pType, fn);
+    const returns = this.checker.getReturnTypeOfSignature(this.checker.getSignatureFromDeclaration(fn));
+    const out = this.t.failureEntries(returns, fn);
+    if (out.length !== 1) throw this.t.fail(fn, "`Effect.mapError` must return one `TaggedError`, not a union");
+    const sub = new Scope(this.t, fn);
+    const arms = entries.map(entry => {
+      const v = this.fresh();
+      const inner = new Map(env);
+      inner.set(pSym, { lean: v });
+      const flow = { ...sub.functionFlow(returns, "_"), ret: value => [`Result.ok (Proofci.Effects.Failure.${out[0].ctor} ${value})`] };
+      const body = ts.isBlock(fn.body) ? sub.block([...fn.body.statements], flow, inner) : sub.returning(fn.body, flow, inner);
+      return `  | .${entry.ctor} ${v} => do\n${body.map(l => `    ${l}`).join("\n")}`;
+    });
+    return [`(fun (e : Proofci.Effects.Failure) => match e with`, ...arms, "  | rest => Result.ok rest)"].join("\n");
+  }
+
+  // `orElseFail(() => new E(…))` — a thunk whose result is the fallback failure.
+  failProducer(arg, env, node) {
+    const fn = unwrap(arg);
+    if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || fn.parameters.length) {
+      throw this.t.fail(arg, "`Effect.orElseFail` takes a `() => TaggedError` thunk");
+    }
+    const returns = this.checker.getReturnTypeOfSignature(this.checker.getSignatureFromDeclaration(fn));
+    const out = this.t.failureEntries(returns, fn);
+    if (out.length !== 1) throw this.t.fail(fn, "`Effect.orElseFail` must produce one `TaggedError`, not a union");
+    const sub = this.effScope(fn);
+    const flow = { ...sub.functionFlow(returns, "_"), ret: v => [`Js.Eff.fail (Proofci.Effects.Failure.${out[0].ctor} ${v})`] };
+    const inner = new Map(env);
+    const body = ts.isBlock(fn.body) ? sub.block([...fn.body.statements], flow, inner) : sub.returning(fn.body, flow, inner);
+    return `(fun _ => do\n${body.map(l => `    ${l}`).join("\n")})`;
+  }
+
+  // `() => Effect` — `orElse`'s fallback and `suspend`'s thunk.
+  effThunk(fnNode, env, node) {
+    const fn = unwrap(fnNode);
+    if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || fn.parameters.length) {
+      throw this.t.fail(fnNode, "a `() => Effect` thunk is expected here");
+    }
+    const body = this.effectBodyLines(this.effScope(fn), fn, new Map(env));
+    return `(do\n${body.map(l => `    ${l}`).join("\n")})`;
+  }
+
+  // `a => Effect` — the callback of `flatMap`, `tap`, `forEach` and friends.
+  effCallbackText(arg, count, env, node) {
+    const fn = unwrap(arg);
+    if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) throw this.t.fail(arg, "only an inline function is supported here for now");
+    if (fn.parameters.length !== count) throw this.t.fail(fn, `this function must take exactly ${count} parameter${count === 1 ? "" : "s"} for now`);
+    if (fn.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)) throw this.t.fail(fn, "`async` is not supported yet");
+    const sub = this.effScope(fn);
+    const inner = new Map(env);
+    const params = fn.parameters.map(p => {
+      if (!ts.isIdentifier(p.name) || p.initializer || p.dotDotDotToken) throw this.t.fail(p, "only plain parameters are supported for now");
+      const lean = sub.rebind(this.symbol(p.name), inner);
+      return `(${lean} : ${this.t.type(this.checker.getTypeAtLocation(p), p)})`;
+    });
+    const body = this.effectBodyLines(sub, fn, inner);
+    return [`fun ${params.join(" ")} => do`, ...this.indent(body)];
+  }
+
+  // Sequential `Effect.all`: an array of effects, or a `{ key: Effect }` record literal — the
+  // record's values run in order and the record is rebuilt from the results.
+  effectAll(args, node, env, lines) {
+    const arg = args[0] && unwrap(args[0]);
+    if (args.length !== 1 || !arg) throw this.t.fail(node, "`Effect.all` takes one array or `{ key: Effect }` record");
+    if (ts.isArrayLiteralExpression(arg)) {
+      const elements = arg.elements.map(e => this.eff(e, env, lines));
+      return `(Js.Eff.all [${elements.join(", ")}])`;
+    }
+    if (this.isArray(arg)) throw this.t.fail(node, "`Effect.all` takes an array literal of `Effect`s for now");
+    if (!ts.isObjectLiteralExpression(arg) || !arg.properties.length) {
+      throw this.t.fail(node, "`Effect.all` takes an array of `Effect`s or a `{ key: Effect }` record literal");
+    }
+    const binds = [];
+    const parts = arg.properties.map(p => {
+      if (!ts.isPropertyAssignment(p) || !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) {
+        throw this.t.fail(p, "`Effect.all` takes `{ key: Effect }` properties");
+      }
+      const b = this.fresh();
+      binds.push(`let ${b} ← ${this.eff(p.initializer, env, lines)}`);
+      return { name: p.name.text, bound: b, node: p.initializer };
+    });
+    // The record the effects make: each field's type is the `A` of its `Effect`
+    // (the argument's record of `Effect`s isn't a translatable type itself).
+    const fields = parts.map(p => {
+      const made = this.t.effectOf(this.typeOf(p.node), p.node)?.a;
+      if (!made) throw this.t.fail(p.node, "`Effect.all`'s record needs `Effect` properties");
+      return { name: p.name, lean: this.t.type(made, p.node) };
+    });
+    const key = fields.map(f => `${f.name}:${f.lean}`).sort().join(",");
+    if (!this.t.anonymous.has(key)) {
+      const hash = createHash("sha256").update(key).digest("hex").slice(0, 10);
+      const lean = `Proofci.Inline.R${hash}`;
+      const lines_ = fields.map(f => `  ${name(f.name)} : ${f.lean}`);
+      const text = [`structure ${lean} where`, ...lines_, "deriving DecidableEq, Repr"].join("\n");
+      this.t.anonymous.set(key, { lean, kind: "record", fields: fields.map(f => f.name) });
+      this.t.typeTexts.add(text);
+      this.t.order.push(text);
+      this.t.shaped.push({ type: this.typeOf(arg), node: arg });
+    }
+    const shape = this.t.anonymous.get(key);
+    const ordered = shape.fields.map(f => parts.find(p => p.name === f).bound);
+    return `(do\n${binds.map(l => `  ${l}`).join("\n")}\n  Result.ok (⟨${ordered.join(", ")}⟩ : _root_.${shape.lean}))`;
+  }
+
+  // `yield*` inside an `Effect` generator: an `Effect` is bound, a `TaggedError` fails, a `Tag`
+  // asks for a service — phase 2.
+  yielding(node, env, lines) {
+    if (!this.effMode) throw this.t.fail(node, "`yield*` is only supported inside `Effect` code (`Effect.gen`/`Effect.fn`)");
+    if (!this.gen) throw this.t.fail(node, "`yield*` needs a generator — write it inside `Effect.gen(function* () {…})` or `Effect.fn`");
+    if (!node.asteriskToken) throw this.t.fail(node, "only `yield*` is supported; a bare `yield` has no meaning in an `Effect` generator");
+    if (!node.expression) throw this.t.fail(node, "`yield*` needs an `Effect`");
+    const inner = unwrap(node.expression);
+    const type = this.typeOf(inner);
+    if (this.t.effectOf(type, inner)) {
+      const callee = ts.isCallExpression(inner) ? unwrap(inner.expression) : undefined;
+      const member = callee && this.t.effectMember(callee);
+      const app = this.eff(inner, env, lines);
+      // `fail`/`die` produce no value: Lean can't infer their `α` — pin it to the body's.
+      const bare = member && ["fail", "die", "dieMessage", "dieSync"].includes(member);
+      return this.bind(bare ? `(${app} : Proofci.Effects.Eff ${this.effResult ?? "Unit"})` : app, lines);
+    }
+    if (this.t.taggedErrorOfType(type)) return this.bind(`(Js.Eff.fail ${this.t.failureTerm(inner, this, env, lines)} : Proofci.Effects.Eff ${this.effResult ?? "Unit"})`, lines);
+    if (ts.isIdentifier(inner) || (ts.isPropertyAccessExpression(inner) && /^[A-Z]/.test(inner.name.text))) {
+      const text = ts.isIdentifier(inner) ? inner.text : `${inner.expression.getText()}.${inner.name.text}`;
+      throw this.t.fail(node, `\`yield* ${text}\` asks for a service — services (\`R ≠ never\`) are not supported yet; give the values as parameters instead`);
+    }
+    throw this.t.fail(node, "`yield*` is only supported on an `Effect`, a `Schema.TaggedError`/`Data.TaggedError` value, or (not yet) a service tag");
   }
 
   // The `effects` entry for a call, if the policy lists it. A project function is named by its
@@ -2892,7 +4966,7 @@ export class Scope {
   }
 
   // `await f(args)` for a listed outside call: one step of the oracle, recorded in the history.
-  effectCall({ key, entry, receiver, owner }, signature, node, env, lines) {
+  effectCall({ key, entry, receiver, owner }, signature, node, env, lines, wantApp = false) {
     const site = signature.declaration;
     if (signature.typeParameters?.length || signature.target || site?.typeParameters?.length) throw this.t.fail(node, `\`${key}\` is generic, so it can't be an effect yet`);
     if (site?.parameters.some(p => p.dotDotDotToken)) throw this.t.fail(node, `\`${key}\` takes a rest parameter, so it can't be an effect yet`);
@@ -2921,7 +4995,8 @@ export class Scope {
     this.t.noteEffects([entry.id]);
     args.unshift(...self);
     const arg = args.length === 0 ? "()" : args.length === 1 ? args[0] : `(${args.join(", ")})`;
-    return this.bind(`Proofci.Effects.call .${op.lean} ${arg}`, lines);
+    const app = `Proofci.Effects.call .${op.lean} ${arg}`;
+    return wantApp ? `(${app})` : this.bind(app, lines);
   }
 
   bindCallback(method, callback, rest, lines) {
@@ -2954,6 +5029,16 @@ export class Scope {
     const args = node.arguments.map(unwrap);
     if (ROUNDING[method] && args.length === 1) {
       const inner = args[0];
+      if (this.t.doubles) {
+        const f = { floor: "floor", ceil: "ceil", trunc: "trunc" }[method];
+        if (ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.SlashToken) {
+          const left = this.numeric(inner.left, env, lines);
+          const right = this.numeric(inner.right, env, lines);
+          const q = this.bind(`Js.Dbl.div ${left} ${right}`, lines);
+          return this.bind(`Js.Dbl.math Core.F64.${f} ${q}`, lines);
+        }
+        return this.bind(`Js.Dbl.math Core.F64.${f} ${this.numeric(inner, env, lines)}`, lines);
+      }
       if (ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.SlashToken) {
         const left = this.numeric(inner.left, env, lines);
         const right = this.numeric(inner.right, env, lines);
@@ -2961,10 +5046,18 @@ export class Scope {
       }
       return this.numeric(inner, env, lines); // already a safe integer
     }
-    if (method === "abs" && args.length === 1) return `(Js.abs ${this.numeric(args[0], env, lines)})`;
-    if ((method === "min" || method === "max") && args.length === 2) {
-      const left = this.numeric(args[0], env, lines);
-      return `(Js.${method} ${left} ${this.numeric(args[1], env, lines)})`;
+    if (this.t.doubles) {
+      const f = { abs: "abs", round: "jsround", sign: "sign" }[method];
+      if (f && args.length === 1) return this.bind(`Js.Dbl.math Core.F64.${f} ${this.numeric(args[0], env, lines)}`, lines);
+      if ((method === "min" || method === "max") && args.length === 2) {
+        return `(Js.Dbl.${method} ${this.numeric(args[0], env, lines)} ${this.numeric(args[1], env, lines)})`;
+      }
+    } else {
+      if (method === "abs" && args.length === 1) return `(Js.abs ${this.numeric(args[0], env, lines)})`;
+      if ((method === "min" || method === "max") && args.length === 2) {
+        const left = this.numeric(args[0], env, lines);
+        return `(Js.${method} ${left} ${this.numeric(args[1], env, lines)})`;
+      }
     }
     throw this.t.fail(node, `\`Math.${method}\` is not supported`);
   }
@@ -2987,6 +5080,11 @@ export class Scope {
     }
     if (ts.isBinaryExpression(node)) {
       const op = node.operatorToken.kind;
+      if (op === ts.SyntaxKind.InKeyword) {
+        if (!this.isDict(node.right)) throw this.t.fail(node, "`in` is only supported on records of dynamic keys (`Record<string, V>`)");
+        const key = this.dictKey(node.left, env, lines);
+        return `${this.bind(`Js.recHas ${this.expression(node.right, env, lines)} ${key}`, lines)} = true`;
+      }
       if (ORDER[op]) {
         if (this.isString(node.left) && this.isString(node.right)) {
           const a = this.expression(node.left, env, lines), b = this.expression(node.right, env, lines);
@@ -2996,6 +5094,12 @@ export class Scope {
         }
         if (this.isBigInt(node.left) && this.isBigInt(node.right)) {
           return `${this.expression(node.left, env, lines)} ${ORDER[op]} ${this.expression(node.right, env, lines)}`;
+        }
+        if (this.t.doubles && this.isNumber(node.left) && this.isNumber(node.right)) {
+          const a = this.fOf(node.left, env, lines), b = this.fOf(node.right, env, lines);
+          const rel = { [ts.SyntaxKind.LessThanToken]: `(${a}).lt (${b})`, [ts.SyntaxKind.LessThanEqualsToken]: `(${a}).le (${b})`,
+            [ts.SyntaxKind.GreaterThanToken]: `(${b}).lt (${a})`, [ts.SyntaxKind.GreaterThanEqualsToken]: `(${b}).le (${a})` }[op];
+          return `${rel} = true`;
         }
         return `${this.valueOf(node.left, env, lines)} ${ORDER[op]} ${this.valueOf(node.right, env, lines)}`;
       }
@@ -3011,6 +5115,8 @@ export class Scope {
         throw this.t.fail(node, "`instanceof` is only supported on a caught error and `Error` or another built-in error class");
       }
       if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.BarBarToken) return this.logical(node, env, lines);
+      const matched = this.matchTest(node, env, lines);
+      if (matched) return matched;
       if (op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken) {
         const test = this.equality(node, env, lines);
         return op === ts.SyntaxKind.EqualsEqualsEqualsToken ? test : `¬(${test})`;
@@ -3024,6 +5130,7 @@ export class Scope {
       throw this.t.fail(node, "this operator is not supported");
     }
     if (this.isString(node)) return `${this.expression(node, env, lines)} ≠ []`;
+    if (this.isNumber(node) && this.t.doubles) return `Js.Dbl.truthy (some ${this.expression(node, env, lines)}) = true`;
     if (this.isNumber(node)) return `${this.expression(node, env, lines)}.val ≠ 0`; // NaN never reaches here
     if (this.isBigInt(node)) return `${this.expression(node, env, lines)} ≠ 0`;
     if (this.isBoolean(node)) return `${this.expression(node, env, lines)} = true`;
@@ -3045,6 +5152,7 @@ export class Scope {
     const lean = this.leanOf(inner, node);
     if (lean === "Js.Str") return `Js.truthyStr ${value} = true`;
     if (lean === "Js.Num") return `Js.truthyNum ${value} = true`;
+    if (lean === "Js.Dbl") return `Js.Dbl.truthy ${value} = true`;
     if (lean === "Bool") return `Js.truthyBool ${value} = true`;
     if (lean === "Int") return `Js.truthyBig ${value} = true`;
     if (this.alwaysTruthy(inner, node)) return `Option.isSome ${value} = true`;
@@ -3073,6 +5181,22 @@ export class Scope {
       return `${fresh} = true`;
     }
     const and = node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken;
+    if (this.mightNarrow(node.left)) {
+      const narrowed = this.narrowing(node.left, env);
+      if (narrowed) {
+        const fresh = this.fresh();
+        const arms = narrowed((onPath, next) => {
+          if (and ? onPath : !onPath) {
+            const inner = [];
+            const right = this.condition(node.right, next, inner);
+            return [...inner, `Result.ok (decide (${right}))`];
+          }
+          return [`Result.ok ${and ? "false" : "true"}`];
+        });
+        lines.push(`let ${fresh} ← do`, ...this.indent(arms));
+        return `${fresh} = true`;
+      }
+    }
     const left = this.condition(node.left, env, lines);
     const inner = [];
     const right = this.condition(node.right, env, inner);
@@ -3086,10 +5210,32 @@ export class Scope {
     return `${fresh} = true`;
   }
 
+  // Whether `a && b` / `a || b`'s left side can narrow a nullable variable or field
+  // for the right side (`x === undefined || y`, `x !== null && y`, `x && y`, `!x || y`).
+  mightNarrow(node) {
+    node = unwrap(node);
+    if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) {
+      const inner = unwrap(node.operand);
+      if (ts.isIdentifier(inner) && this.symbol(inner)) return this.nullable(this.declaredType(this.symbol(inner), inner));
+      return this.isFieldPath(inner) && this.nullable(this.typeOf(inner));
+    }
+    if (ts.isIdentifier(node) && this.symbol(node)) return this.nullable(this.declaredType(this.symbol(node), node));
+    if (this.isFieldPath(node)) return this.nullable(this.typeOf(node));
+    if (!ts.isBinaryExpression(node)) return false;
+    const op = node.operatorToken.kind;
+    if (![ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken,
+      ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(op)) return false;
+    const [v, other] = this.isNull(node.right) ? [unwrap(node.left), node.right] : [unwrap(node.right), node.left];
+    if (!this.isNull(other)) return false;
+    const declared = ts.isIdentifier(v) && this.symbol(v) ? this.declaredType(this.symbol(v), v) : this.isFieldPath(v) ? this.typeOf(v) : undefined;
+    return Boolean(declared && this.nullable(declared));
+  }
+
   equality(node, env, lines) {
     const left = unwrap(node.left), right = unwrap(node.right);
     if (this.isNull(left) || this.isNull(right)) return this.missing(node, env, lines);
     if (this.isNumber(left) && this.isNumber(right)) {
+      if (this.t.doubles) return `(${this.fOf(left, env, lines)}).eq (${this.fOf(right, env, lines)}) = true`;
       return `${this.valueOf(left, env, lines)} = ${this.valueOf(right, env, lines)}`;
     }
     if ((this.isBoolean(left) && this.isBoolean(right)) || (this.isBigInt(left) && this.isBigInt(right))) {
@@ -3098,6 +5244,10 @@ export class Scope {
     // `undefined === 5` is false, so a possibly missing number compares as an Option.
     for (const [maybe, plain] of [[left, right], [right, left]]) {
       if (this.nullable(this.typeOf(maybe)) && this.isNumber(plain)) {
+        if (this.t.doubles) {
+          const a = this.fresh();
+          return `(((${this.expression(maybe, env, lines)}).map (fun ${a} => ${a}.f.eq ${this.fOf(plain, env, lines)})).getD false)`;
+        }
         return `${this.expression(maybe, env, lines)} = some ${this.expression(plain, env, lines)}`;
       }
     }
@@ -3106,10 +5256,10 @@ export class Scope {
     const otherType = this.narrowedType(other, env);
     if (literal && this.nullable(otherType)) {
       const plain = this.t.type(this.checker.getNonNullableType(this.storedType(other)), other) === "Js.Str";
-      return `${this.expression(other, env, lines)} = some ${plain ? this.text(literal.text) : `.${name(literal.text)}`}`;
+      return `${this.expression(other, env, lines)} = some ${plain ? this.text(literal.text) : `.${ctor(literal.text)}`}`;
     }
     if (literal && this.t.type(this.checker.getNonNullableType(this.storedType(other)), other) !== "Js.Str") {
-      return `${this.expression(other, env, lines)} = .${name(literal.text)}`;
+      return `${this.expression(other, env, lines)} = .${ctor(literal.text)}`;
     }
     if (this.isText(left) && this.isText(right)) {
       return `${this.expression(left, env, lines)} = ${this.expression(right, env, lines)}`;
@@ -3130,6 +5280,91 @@ export class Scope {
     }
     throw this.t.fail(node, "`===` is only supported on numbers, booleans and string-literal unions for now");
   }
+}
+
+// Lean derives `DecidableEq` for a type that holds itself directly but not through a `List` or an
+// `Option`, so for a recursive type it is written out: one function for the type and one for each
+// field type that holds it, all by structural recursion. A type with no finite value is refused:
+// its Lean type would be empty, so anything would hold of it, while JavaScript can build one as a cycle.
+// Decidable equality for inductive types that hold themselves or each other (`members`, the first naming
+// the helpers), written out since Lean can't derive it through `List` or `Option`.
+function recursiveEquality(members, fail) {
+  const lean = members[0].lean;
+  const selves = members.map(m => `_root_.${m.lean}`);
+  const parts = text => {
+    if (!text.startsWith("(")) return [text];
+    const found = [];
+    let depth = 0, start = 1;
+    for (let i = 1; i < text.length; i++) {
+      const c = text[i];
+      if (c === "(") depth += 1;
+      else if (c === ")" && depth > 0) depth -= 1;
+      else if ((c === " " && depth === 0) || i === text.length - 1) {
+        if (i > start) found.push(text.slice(start, i));
+        start = i + 1;
+      }
+    }
+    return found;
+  };
+  const holds = text => selves.includes(text) || (text.startsWith("(") && parts(text).some(holds));
+  const form = text => {
+    const [head, ...rest] = parts(text);
+    if ((head === "List" || head === "Option") && rest.length === 1) return { head, item: rest[0] };
+    const shown = text.replace(/_root_\./g, "");
+    throw fail(null, `a recursive type that holds itself inside \`${shown}\` is not supported yet`);
+  };
+  const finite = new Set();
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const m of members) {
+      if (finite.has(m.lean)) continue;
+      const ok = text => selves.includes(text) ? finite.has(text.slice(7)) : !holds(text) || Boolean(form(text));
+      if (m.shape.ctors.some(c => c.types.every(ok))) { finite.add(m.lean); grew = true; }
+    }
+  }
+  if (members.some(m => !finite.has(m.lean))) throw fail(null, "a recursive type with no finite value is not supported");
+  const helpers = [...selves];
+  const decide = text => {
+    if (!holds(text)) return "_root_.decEq";
+    if (!helpers.includes(text)) { form(text); helpers.push(text); }
+    return `${lean}.decEq_${helpers.indexOf(text)}`;
+  };
+  const differ = "isFalse (by intro e; injection e)";
+  const compare = pairs => {
+    if (!pairs.length) return ["isTrue rfl"];
+    const hs = pairs.map((_, i) => `h${i}`);
+    return [`match ${pairs.map(([t, a, b]) => `${decide(t)} ${a} ${b}`).join(", ")} with`,
+      `| ${hs.map(h => `isTrue ${h}`).join(", ")} => isTrue (by subst ${hs.join(" ")}; rfl)`,
+      ...pairs.map((_, i) => `| ${pairs.map((_, j) => (j === i ? "isFalse h" : "_")).join(", ")} => isFalse (by intro e; injection e; contradiction)`)];
+  };
+  const arm = (left, right, pairs) => [`  | ${left}, ${right} =>`, ...compare(pairs).map(l => `    ${l}`)];
+  const vars = (ctor, v) => ctor.types.map((_, i) => `${v}${i}`).join(" ");
+  const pattern = (ctor, v) => (ctor.types.length ? `.${ctor.name} ${vars(ctor, v)}` : `.${ctor.name}`);
+  const body = text => {
+    if (selves.includes(text)) {
+      const shape = members[selves.indexOf(text)].shape;
+      return shape.ctors.flatMap(c => shape.ctors.map(d => c === d
+        ? arm(pattern(c, "a"), pattern(c, "b"), c.types.map((t, i) => [t, `a${i}`, `b${i}`]))
+        : [`  | .${c.name}${c.types.length ? " .." : ""}, .${d.name}${d.types.length ? " .." : ""} => ${differ}`]).flat());
+    }
+    const f = form(text);
+    if (f.head === "List") {
+      return ["  | [], [] => isTrue rfl", ...arm("a0 :: a1", "b0 :: b1", [[f.item, "a0", "b0"], [text, "a1", "b1"]]),
+        `  | [], _ :: _ => ${differ}`, `  | _ :: _, [] => ${differ}`];
+    }
+    return ["  | none, none => isTrue rfl", ...arm("some a0", "some b0", [[f.item, "a0", "b0"]]),
+      `  | none, some _ => ${differ}`, `  | some _, none => ${differ}`];
+  };
+  const defs = [];
+  for (let i = 0; i < helpers.length; i++) {
+    const lines = body(helpers[i]);
+    defs.push(`def ${lean}.decEq_${i} : (x y : ${helpers[i]}) → Decidable (x = y)`, ...lines);
+  }
+  // Lean resolves a type inside its own declaration only by the name given there.
+  const plain = text => selves.reduce((t, self, i) => t.split(self).join(members[i].lean), text);
+  const declared = members.map(m => plain(m.shape.text).replace(/\nderiving DecidableEq, Repr$/, "\nderiving Repr"));
+  return [...(members.length > 1 ? ["mutual", ...declared, "end"] : declared), "", "mutual", ...defs, "end", "",
+    ...members.map((m, i) => `instance ${m.lean}.instDecidableEq : DecidableEq ${m.lean} := ${lean}.decEq_${i}`)].join("\n");
 }
 
 function leanString(value) {
@@ -3153,7 +5388,7 @@ export function findDeclaration(translator, target) {
   throw new Unsupported(`\`${functionName}\` is not a top-level function in ${path}`);
 }
 
-export function translate({ root, module, targets, paths, repository, policyRoot, requireTypes, assumes, effects }) {
+export function translate({ root, module, targets, paths, repository, policyRoot, requireTypes, assumes, effects, stubs = true }) {
   const resolved = policyRoot ? protectedPaths(policyRoot, repository) : paths;
   const translator = new Translator(root, targets, resolved, repository, assumes, effects);
   translator.requireTypes = Boolean(requireTypes);
@@ -3167,15 +5402,25 @@ export function translate({ root, module, targets, paths, repository, policyRoot
   let fatal = null;
   for (const target of targets) {
     const snapshot = {
-      order: translator.order.length, types: new Map(translator.types),
+      order: translator.order.length, types: new Map(translator.types), dblTypes: new Map(translator.dblTypes),
       functions: new Map(translator.functions), constants: new Map(translator.constants),
       assumed: new Map(translator.assumed), effectOps: new Map(translator.effectOps), anonymous: new Map(translator.anonymous),
+      typeOwners: new Map(translator.typeOwners), modeSpecificTypes: new Set(translator.modeSpecificTypes),
+      dblConstants: new Map(translator.dblConstants), leanNames: new Set(translator.leanNames),
+      taggedErrors: new Map(translator.taggedErrors), failures: new Map(translator.failures),
+      typeTexts: new Set(translator.typeTexts), shaped: [...translator.shaped], usesWorld: translator.usesWorld,
     };
     let declaration;
     try {
       declaration = findDeclaration(translator, target);
+      const trigger = usesDoubles(declaration, translator.checker);
+      translator.doubles = Boolean(trigger);
+      translator.dblTrigger = trigger;
+      if (translator.doubles && translator.isAsync(translator.bodyOf(declaration)))
+        throw translator.fail(declaration, "real `number` arithmetic inside `async` isn't bridged yet — keep the awaited calls and do the numeric work in a plain function");
       names[target] = translator.declareFunction(declaration);
       signatures[target] = translator.signature(declaration);
+      if (translator.dblTrigger) signatures[target].dbl = translator.dblTrigger;
       assumed[target] = [...translator.assumedBy.get(declaration) ?? []].sort();
       if (translator.isAsync(translator.bodyOf(declaration))) {
         effectsUsed[target] = [...translator.effectsBy.get(declaration) ?? []].sort();
@@ -3184,19 +5429,33 @@ export function translate({ root, module, targets, paths, repository, policyRoot
       }
     } catch (error) {
       if (!(error instanceof Unsupported)) throw error;
-      failures[target] = error.message;
+      failures[target] = withHint(error.message);
       translator.order.length = snapshot.order;
       translator.types = snapshot.types;
+      translator.dblTypes = snapshot.dblTypes;
+      translator.doubles = false;
       translator.functions = snapshot.functions;
       translator.assumed = snapshot.assumed;
       translator.constants = snapshot.constants;
+      translator.typeOwners = snapshot.typeOwners;
+      translator.modeSpecificTypes = snapshot.modeSpecificTypes;
+      translator.dblConstants = snapshot.dblConstants;
+      translator.leanNames = snapshot.leanNames;
       translator.effectOps = snapshot.effectOps;
       translator.anonymous = snapshot.anonymous;
-      try {
+      translator.taggedErrors = snapshot.taggedErrors;
+      translator.failures = snapshot.failures;
+      translator.typeTexts = snapshot.typeTexts;
+      translator.shaped = snapshot.shaped;
+      translator.usesWorld = snapshot.usesWorld;
+      // The stub keeps the contract elaborating when another function fails.
+      // A probe (stubs: false) lists refusals instead, so a stub that can't be
+      // written is no reason to hide the failure behind a fatal.
+      if (stubs) try {
         if (declaration) names[target] = translator.stub(declaration);
       } catch (stubError) {
         if (!(stubError instanceof Unsupported)) throw stubError;
-        fatal = stubError.message;
+        fatal = withHint(stubError.message);
       }
     }
   }
@@ -3238,6 +5497,6 @@ if (process.argv[1]?.endsWith("translate.mjs")) {
     console.log(JSON.stringify(result));
   } catch (error) {
     if (!(error instanceof Unsupported)) throw error;
-    console.log(JSON.stringify({ module: config.module, failures: Object.fromEntries(config.targets.map(t => [t, error.message])), names: {} }));
+    console.log(JSON.stringify({ module: config.module, failures: Object.fromEntries(config.targets.map(t => [t, withHint(error.message)])), names: {} }));
   }
 }

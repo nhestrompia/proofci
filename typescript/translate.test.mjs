@@ -45,7 +45,41 @@ test("arithmetic binds each step, so a failure stops the function", () => {
 test("floored division keeps the exact quotient", () => {
   emits("export function f(a: number, b: number) { return Math.floor(a / b); }", "Js.floorDiv a b");
   emits("export function f(a: number, b: number) { return Math.ceil(a / b); }", "Js.ceilDiv a b");
-  emits("export function f(a: number, b: number) { return a / b; }", "Js.div a b");
+  emits("export function f(a: number, b: number) { return a / b; }", "Js.Dbl.div a b");
+  emits("export function f(a: number) { return a * 0.5; }", "Js.Dbl.mul a (Js.Dbl.lit 0x3fe0000000000000)");
+  emits("export function f() { return 9007199254740993; }", "Js.Dbl.lit 0x");
+  emits("export function f(a: number) { return Math.round(a * 10) / 10; }", "Core.F64.jsround", "Js.Dbl.div");
+  emits("export function f(a: number) { return Math.sign(a); }", "Core.F64.sign");
+});
+
+test("a computed integer that can't be `-0` lifts plainly into doubles", () => {
+  // clampInt(0) is a literal or a `number` parameter on every return path, so
+  // `freeUnits` is provably not `-0` and `Js.Dbl.ofNumR` keeps it provable.
+  emits(`export function clampInt(n: number) { return n < 0 ? 0 : n; }
+const freeUnits = clampInt(0);
+export function f(price: number) { return price + freeUnits + 0.5; }`, "Js.Dbl.ofNumR");
+});
+
+test("a computed integer that may be `-0` still lifts through ofNumNe", () => {
+  // `*` can produce `-0`, so the lift must keep its runtime `0` refusal.
+  emits(`export function double(n: number) { return n * 0; }
+const zeroish = double(1);
+export function f(price: number) { return price + zeroish + 0.5; }`, "Js.Dbl.ofNumNe");
+});
+
+test("a parameter returned by a helper is only as `-0`-safe as its argument", () => {
+  // `n` is `-0`-free only because the call passes a literal; passing `n * 0`
+  // (which is `-0` in JavaScript) must keep the runtime `0` refusal.
+  emits(`export function clampInt(n: number) { return n < 0 ? 0 : n; }
+const freeUnits = clampInt(0 * -1);
+export function f(price: number) { return price + freeUnits + 0.5; }`, "Js.Dbl.ofNumNe");
+});
+
+test("literal products that come out `+0` lift plainly", () => {
+  // `0 * 1` is `+0`, so the const can lift without the runtime `0` refusal.
+  emits(`export function clampInt(n: number) { return n < 0 ? 0 : n; }
+const freeUnits = clampInt(0 * 1);
+export function f(price: number) { return price + freeUnits + 0.5; }`, "Js.Dbl.ofNumR");
 });
 
 test("the right side of && only runs when it has to", () => {
@@ -68,6 +102,35 @@ test("a null test on the wrong nullish value is rejected, not treated as null", 
   rejects("export function f(a: number | undefined) { if (a === null) return 0; return 1; }", /always false|TypeScript error/);
 });
 
+test("a null check narrows inside `&&`, `||` and ternary conditions", () => {
+  emits("export function f(value: number, min?: number) { return (min !== undefined && value < min) ? min : value; }", "match min with", "| some min_1 =>");
+  emits("export function f(a: number | null, b: number | null): number { return a != null && b != null ? a + b : 0; }", "| some a_1 =>", "| some b_1 =>");
+  emits("export function f(value: number, min?: number) { if (!(min === undefined || value >= min)) { return min; } return value; }", "match min with");
+  emits("export function f(value: number, min?: number) { const c = (min === undefined || value >= min) ? value : min; return c; }", "match min with");
+});
+
+test("`as` and `satisfies` are accepted where the value converts, refused otherwise", () => {
+  emits("export function f(idx: number) { return (idx !== -1 ? idx : 0) as 0 | 1 | 2 | 3 | 4 | 5 | 6; }", "def a.f");
+  emits("export function f(x?: number) { return (x as number) + 1; }", "Js.unwrap");
+  emits("export function f(a: number) { return a satisfies number; }", "def a.f");
+  emits("export function f() { return ([1, 2] satisfies number[]).length; }", "def a.f");
+  emits("export function f() { const m = new Map() as Map<string, number>; return m.size; }", "def a.f");
+  rejects("export function f(o: { x: number }) { return (o as { x: number, y: number }).y; }", /used as/);
+  rejects("export function f() { const o = { x: 1 } as { x: number, y: number }; return o.y; }", /assertion on a literal/);
+  // `{size: number}` is assignable but is no collection shape the model knows.
+  rejects("export function f() { const s = new Set([1]) as { size: number }; return s.size; }", /assertion on a literal/);
+  rejects("export function f(x?: number) { return (x as number | null) ?? 0; }", /trade `null` for `undefined`/);
+  rejects("export function f(x: number | null | undefined) { return (x as number | undefined) ?? 0; }", /trade `null` for `undefined`/);
+  emits("export function f(x?: number) { return (x as number | undefined) ?? 0; }", "def a.f");
+  emits("export function f(x?: number) { return (x satisfies number | null | undefined) ?? 0; }", "def a.f");
+});
+
+test("assignment to an outer variable inside `every`/`some` is refused", () => {
+  rejects("export function f(xs: number[]) { let bad = false; xs.every(x => { bad = x < 0; return true; }); return bad; }", /inside an array callback/);
+  rejects("export function f(xs: number[]) { let bad = false; xs.some(x => { bad = true; return false; }); return bad; }", /inside an array callback/);
+  rejects("export function f(xs: number[]) { let bad = false; const g = () => { bad = true; }; xs.every(g); return bad; }", /nested function/);
+});
+
 test("types the model can't represent exactly are rejected", () => {
   const cases = [
     ["export function f(a: symbol) { return 1; }", /type `symbol`/],
@@ -86,15 +149,35 @@ test("`extends` flattens into one record, and the base is still a different type
     export function f(b: B) { return g(b); }`, /not supported|different|record/);
 });
 
-test("each use of a generic type is its own structure", () => {
+test("a generic type is one structure with parameters, or one per use when it can't be", () => {
   const result = run(`interface Box<T> { value: T }
     export function f(a: Box<number>, b: Box<string>) { return a.value + b.value.length; }`);
-  assert.equal([...result.source.matchAll(/structure a\.Box_\w+ where/g)].length, 2, result.source);
-  rejects("interface Box<T> { value: T } export function f<T>(a: Box<T>) { return 1; }", /type parameter/);
-  emits("interface L<T = number> { value: T } export function f(a: L) { return a.value; }", "value : Js.Num");
+  assert.equal([...result.source.matchAll(/structure a\.Box \(T : Type\) where/g)].length, 1, result.source);
+  assert.ok(result.source.includes("(a : (_root_.a.Box Js.Num)) (b : (_root_.a.Box Js.Str))"), result.source);
+  emits("interface Box<T> { value: T } export function f<T>(a: Box<T>) { return a.value; }", "(a : (_root_.a.Box T)) : Result T");
+  emits("interface Page<T> { items: T[] } interface W<T> { page: Page<T> } export function f<T>(a: W<T>): Page<T> { return a.page; }",
+    "page : (_root_.a.Page T)", "Result (_root_.a.Page T)");
+  emits("interface L<T = number> { value: T } export function f(a: L) { return a.value; }", "(a : (_root_.a.L Js.Num))");
+  rejects("interface B<T extends { id: string }> { value: T } export function f<T extends { id: string }>(a: B<T>) { return 1; }", /bound/);
+  rejects("export function f<T>(a: { value: T }) { return a.value; }", /inline object type over a type parameter/);
   emits("type P<T> = { value: T; next: T | null }; export function f(a: P<string>) { return a.value; }", "next : (Option Js.Str)");
-  emits("interface Box<T> { value: T } export function f(a: number): Box<number> { return { value: a }; }", "Box_");
-  rejects("interface T<A> { next: T<A> | null } export function f(a: T<number>) { return 1; }", /recursive/);
+  emits("interface Box<T> { value: T } export function f(a: number): Box<number> { return { value: a }; }", "({ value := a } : (_root_.a.Box Js.Num))");
+  emits("interface T<A> { value: A; next: T<A> | null } export function f(a: T<number>) { return 1; }", "next : (Option a.T_");
+  emits("interface T<A> { value: A; next: T<A> | null } export function f(a: { t: T<number> }): number { return a.t.value; }", "next : (Option a.T_");
+  emits("interface Box<A> { value: A } export function f(a: { b: Box<number> }): number { return a.b.value; }", "(_root_.a.Box Js.Num)");
+  const tagged = run(`type R<T> = { kind: "ok"; value: T } | { kind: "err"; code: number };
+    export function f(r: R<number>, d: number): number { switch (r.kind) { case "ok": return r.value; case "err": return d + r.code; } }`);
+  assert.deepEqual(tagged.failures, {}, tagged.source);
+  const described = tagged.signatures["a.ts::f"].params[0];
+  assert.deepEqual([described.kind, described.args, described.variants[0].fields[0].type], ["tagged", [{ kind: "number" }], { kind: "number" }]);
+  // A parameter the declaration already lets be missing: a nullable argument gets a copy with the flat type.
+  emits("interface S<T> { v?: T } export function f(s: S<number | undefined>) { return s.v === undefined; }", "structure a.S_", "v : (Option Js.Num)");
+  emits("interface S<T> { v?: T } export function f(s: S<number>) { return s.v === undefined; }", "(s : (_root_.a.S Js.Num))");
+  emits("interface S<T> { v?: T } export function f<T extends {}>(s: S<T>) { return s.v === undefined; }", "(s : (_root_.a.S T))");
+  rejects("interface S<T> { v?: T } export function f<T>(s: S<T>) { return s.v === undefined; }", /wrapped twice/);
+  rejects("interface S<T> { v: T | null } export function f<T>(s: S<T>) { return 1; }", /wrapped twice/);
+  rejects(`type R<T extends { id: string }> = { kind: "ok"; value: T } | { kind: "err" };
+    export function f<T extends { id: string }>(r: R<T>) { return 1; }`, /bound/);
 });
 
 test("data types from declaration files come in under the package's name", () => {
@@ -127,8 +210,6 @@ test("structural typing can't smuggle one record in as another", () => {
 
 test("JavaScript behavior the model doesn't cover is rejected", () => {
   const cases = [
-    ["export function f(a: number) { return a * 0.5; }", /not a safe integer/],
-    ["export function f() { return 9007199254740993; }", /not a safe integer/],
     ["export function f(a: number) { return a == 1; }", /not supported/],
     ["export function f(a: symbol) { return a ? 1 : 0; }", /truthiness|type `symbol`/],
     ["export function f(a: number, b: boolean) { return a && b; }", /boolean/],
@@ -198,7 +279,58 @@ test("catch runs for throws, and can't see what it can't model", () => {
 
 test("only what can be modelled can be thrown", () => {
   rejects("export function f(a: number) { throw a; }", /throw new/);
-  rejects("function g() { return 1; } export function f(a: number) { throw new Error(String(g())); }", /throw new/);
+  rejects("export function f(a: number) { throw \"bad\"; }", /throw new/);
+  emits("export function f(size: number) { if (size <= 0) { throw new RangeError(`Invalid size: ${size.toString()}`); } return size; }", "panic");
+  emits("export function f(a: number) { throw new Error(`${String(a)} ${Math.abs(a)}`); }", "panic");
+  rejects("export function f() { const xs = [1]; throw new Error(String(xs.push(2))); }", /write inside a thrown/);
+  rejects("export function f(a: number) { let b = 0; throw new Error(`${b = 1}`); }", /write inside a thrown/);
+  // A call the model doesn't see — a project function, an outside one, a
+  // lookalike method — can run an effect or never return, so it stays refused.
+  rejects("function g() { return 1; } export function f(a: number) { throw new Error(String(g())); }", /call inside a thrown/);
+  rejects("interface L { format(x: number): string } declare const logger: L; export function f(a: number) { throw new Error(logger.format(a)); }", /call inside a thrown/);
+  emits("export function f(a: number) { throw new Error(a.toExponential().padStart(2)); }", "panic");
+  rejects("export function f(a: number) { throw new Error(`${Date.now()}`); }", /call inside a thrown/);
+  // `String`/`JSON.stringify` on an object run `toString`/`toJSON` — user code.
+  rejects("export function f(o: { x: number }) { throw new Error(String(o)); }", /call inside a thrown/);
+  rejects("export function f(o: { x: number }) { throw new Error(JSON.stringify(o)); }", /call inside a thrown/);
+  emits("export function f(a: number, n?: number) { throw new Error(`${String(n)} ${a}`); }", "panic");
+  emits("export function f(size: 0 | 1 | 2) { throw new RangeError(`Invalid size: ${size.toString()}`); }", "panic");
+  // An object in a coercion position runs `toString`/`valueOf` — user code.
+  rejects("export function f(o: { x: number }) { throw new Error(`bad ${o}`); }", /non-primitive value inside a thrown/);
+  rejects('export function f(o: { x: number }) { throw new Error("bad " + o); }', /non-primitive value inside a thrown/);
+  // Object arguments the constructor only stores, and null checks on objects, aren't coercions.
+  emits('export function f(a: number) { throw new Error("bad", { cause: a }); }', "panic");
+  emits('export function f(a: number) { throw new AggregateError([new Error("x")], "bad"); }', "panic");
+  emits('export function f(o: { x: number }) { throw new Error(`bad ${o == null}`); }', "panic");
+  // A variable argument can run a getter or an iterator when the constructor reads it.
+  rejects('declare const opts: { cause: number }; export function f(a: number) { throw new Error("bad", opts); }', /non-primitive value inside a thrown/);
+  // A user error class's constructor can write to module state or call effects.
+  emits("class E extends Error {} export function f(a: number) { throw new E(); }", "panic");
+  emits('class E extends Error { code = 1; constructor(a: number) { super("e"); } } export function f(a: number) { throw new E(a); }', "panic");
+  rejects('class E extends Error { constructor(o: { x: number }) { super("e"); } } export function f(o: { x: number }) { throw new E(o); }', /non-primitive value inside a thrown/);
+  rejects('let n = 0; class E extends Error { constructor() { super("e"); n++; } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  rejects('declare function g(): void; class E extends Error { constructor() { super("e"); g(); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  rejects('class E extends Error { constructor() { const m = "e"; super(m); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  rejects('class E extends Error { constructor(a = Date.now()) { super("e"); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  rejects('class E extends Error { constructor() { super(new E() ? "a" : "b"); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  emits("export function f(a: number) { throw new Error(String(Symbol(\"id\"))); }", "panic");
+  // The `extends` chain runs too: a parent's constructor and initialisers are checked.
+  emits('class E extends Error {} class F extends E { constructor(m: string) { super(m); } } export function f(a: number) { throw new F("x"); }', "panic");
+  rejects('let n = 0; class Base { constructor() { n++; } } class E extends Base { constructor(m: string) { super(m); } } export function f(a: number) { throw new E("x"); }', /subclass whose constructor/);
+  // A `*Error` name only counts as built-in when it is the lib declaration.
+  rejects('declare function g(): void; class RangeError { constructor() { g(); } } export function f(a: number) { throw new RangeError(); }', /subclass whose constructor/);
+  rejects('declare function g(): void; class Error { constructor() { g(); } } export function f(a: number) { throw new Error(); }', /subclass whose constructor/);
+  // `AggregateError` iterates its first argument: a list or an array, not a user iterable.
+  emits('declare const es: Error[]; export function f(a: number) { throw new AggregateError(es, "bad"); }', "panic");
+  emits('declare const es: Error[]; export function f(a: number) { throw new AggregateError([...[new Error("x")]], "bad"); }', "panic");
+  rejects('declare const es: Error[]; export function f(a: number) { throw new AggregateError([...es, new Error("x")], "bad"); }', /non-primitive value inside a thrown/);
+  emits('interface I { tag: string } class E extends Error implements I { tag = "e"; constructor(m: string) { super(m); } } export function f(a: number) { throw new E("x"); }', "panic");
+  emits('class E extends globalThis.Error {} export function f(a: number) { throw new E(); }', "panic");
+  emits('export function f(a: number) { throw new Error("bad", { cause: a } satisfies { cause: number }); }', "panic");
+  rejects('let n = 0; export function f(a: number) { throw new Error("bad", { get cause() { return n; } }); }', /non-primitive value inside a thrown/);
+  rejects('declare const it: Iterable<Error>; export function f(a: number) { throw new AggregateError([...it], "bad"); }', /non-primitive value inside a thrown/);
+  rejects('declare const it: Iterable<number>; export function f(a: number) { throw new AggregateError(it, "bad"); }', /non-primitive value inside a thrown/);
+  rejects('declare class Foo { constructor(o: { x: number }); } export function f(o: { x: number }) { throw new Error(String(new Foo(o))); }', /call inside a thrown/);
 });
 
 test("writes that could reach shared state are rejected", () => {
@@ -272,7 +404,7 @@ test("strings are code units, and text the model can't handle is rejected", () =
   emits(`export function f(a: string) { return "😀" + a; }`, "[55357, 56832]");
   emits(`export function f(a: string, b: string) { return a === b || a < b; }`, "Js.strLt a b");
   rejects(`export function f(a: string) { return a.match(/x/); }`, /not supported/);
-  rejects(`export function f(a: string) { return a.replace(/x/, "y"); }`, /regular expression/);
+  rejects(`export function f(a: string) { return a.replace(/x{2}/, "y"); }`, /regular expression/);
   rejects(`export function f(a: string, b: number) { return a + b; }`, /string and another type/);
   rejects(`export function f(a: string) { return a.localeCompare("b"); }`, /not supported on strings/);
 });
@@ -321,6 +453,28 @@ test("inline object types are one type per shape", () => {
 test("generic functions keep their type parameters", () => {
   emits("export function f<T>(xs: T[]): T[] { return xs.slice(1); }", "{T : Type}");
   rejects("export function f<T>(a: T, b: T) { return a === b; }", /only supported/);
+  // `Option T` is only `T | undefined` when `T` itself can't be `undefined`.
+  rejects("export function f<T>(xs: T[]): T | undefined { return xs[0]; }", /`T` could itself be `null` or `undefined`.*T extends \{\}/);
+  rejects("export function f<T>(a: T | null): T | null { return a; }", /T extends \{\}/);
+  emits("export function f<T extends {}>(xs: T[]): T | undefined { return xs[0]; }", "(xs : (List T)) : Result (Option T)");
+  emits("export function f<T extends {}>(a: T | undefined, d: T): T { return a ?? d; }", "(a : (Option T)) (d : T) : Result T");
+  // A call names the type arguments, read off the callee's declared and instantiated types.
+  emits("function g<T>(a: T): T[] { return [a]; } export function f(x: string) { return g(x); }", "_root_.a.g (T := Js.Str) x");
+  emits("interface Box<T> { v: T } function g<T>(b: Box<T>): T { return b.v; } export function f(b: Box<number>) { return g(b); }", "_root_.a.g (T := Js.Num) b");
+  emits("function g<T>(a: T): T[] { return [a]; } export function f<U>(x: U) { return g(x); }", "_root_.a.g (T := U) x");
+  emits("function g<T>(a: T): T { return a; } export function f(x?: number) { return g(x); }", "(T := (Option Js.Num))");
+  emits("function g<T>(): T[] { return []; } export function f() { return g<number>(); }", "(T := Js.Num)");
+  rejects("function g<T>(a: number): number { return a; } export function f() { return g<string>(1); }", /can't be read off this call/);
+  rejects("export function f<T>(xs: T[], x: T) { return xs.includes(x); }", /could be an object/);
+  rejects("export function f<T>(xs: T[] | undefined, x: T) { return xs?.includes(x); }", /compares identity/);
+  const nested = run("interface Box<T> { value: T } export function f(b: Box<Box<number>>): number { return b.value.value; }");
+  assert.equal(nested.signatures["a.ts::f"].params[0].fields[0].type.fields[0].type.kind, "number");
+  emits("export function f<T extends number | string>(xs: T[], x: T) { return xs.includes(x); }", "Js.includes xs x");
+  rejects("export function f<T extends number>(xs: T[], x: T) { return xs.indexOf(x, 1); }", /start index/);
+  rejects("export function f(xs: number[], x: number) { return xs.includes(x, 1); }", /start index/);
+  rejects("interface N<T> { value: T; next: N<T[]> | null } export function f(l: N<number>): number { return l.value; }", /growing type argument/);
+  const deep = run("interface B<T> { v: T } export function f(b: B<B<B<B<B<B<B<B<B<B<number>>>>>>>>>>): number { return 1; }");
+  assert.ok(JSON.stringify(deep.signatures).length < 20000);
 });
 
 test("null checks in their other spellings", () => {
@@ -349,6 +503,8 @@ test("module-level values are computed once", () => {
 
 test("forEach is a loop, and return only ends one call", () => {
   emits("export function f(xs: number[]) { let s = 0; xs.forEach(x => { s += x; }); return s; }", "Aeneas.Std.loop");
+  // an expression-bodied callback is wrapped in a synthetic statement, which has no source position
+  emits("export function f(xs: number[]) { let s = 0; xs.forEach(x => (s += x)); return s; }", "Aeneas.Std.loop");
   emits("export function f(xs: number[]) { let s = 0; xs.forEach(x => { s += 1; if (x > 0) return; s += x; }); return s; }", ".cont (tmp2, s_2)");
   rejects("export function f() { const a = [1]; a.forEach(x => { a.push(x); }); return a; }", /looping over/);
 });
@@ -396,7 +552,8 @@ test("equality on optional values", () => {
   rejects("export function f(a: string | null, b?: string) { return a === b; }", /only supported/);
   rejects("export function f(a: string | null | undefined, b: string | null | undefined) { return a === b; }", /only supported/);
   emits(`type M = "a" | "b"; export function f(a: M, b: M) { return a === b; }`, "a = b");
-  rejects("export function f(a: 'x' | 'y', b: number) { return (a as string) === String(b); }", /assertion|supported/);
+  emits("export function f(a: 'x' | 'y', b: number) { return (a as string) === String(b); }", "a = (Js.numStr b)");
+  rejects("export function f(a: string | null, b: number) { return (a as number | null) === b; }", /used as|supported/);
 });
 
 test("switch handles grouped cases, default and a final break", () => {
@@ -407,9 +564,14 @@ test("switch handles grouped cases, default and a final break", () => {
   rejects(`type S = "a" | "b"; export function f(s: S) { let r = 0; switch (s) { case "a": r = 1; case "b": r = 2; } return r; }`, /falling through|TypeScript error/);
 });
 
-test("self-recursion becomes a fixpoint, and mutual recursion is rejected", () => {
+test("self-recursion becomes a fixpoint, and mutual recursion one mutual block of them", () => {
   emits("export function f(n: number): number { return n <= 0 ? 0 : f(n - 1); }", "partial_fixpoint", "a.f tmp");
-  rejects(`function g(n: number): number { return f(n); } export function f(n: number): number { return g(n); }`, /mutual/);
+  const mutual = run(`function g(n: number): number { return n <= 0 ? 0 : f(n - 1); }
+    function h(n: number): number { return n <= 0 ? 1 : g(n - 1); }
+    export function f(n: number): number { return n <= 0 ? 2 : g(n - 1) + h(n - 1); }`);
+  assert.deepEqual(mutual.failures, {}, mutual.source);
+  assert.match(mutual.source, /mutual\n\n( *-- src:[^\n]*\n|\n)*def a\.g [^]*?partial_fixpoint\n( *-- src:[^\n]*\n|\n)*def a\.h [^]*?partial_fixpoint\n( *-- src:[^\n]*\n|\n)*def a\.f [^]*?partial_fixpoint\n\nend/);
+  assert.ok(!mutual.source.includes("_root_.a.g"), mutual.source);
 });
 
 test("bigint stays exact and division follows JavaScript", () => {
@@ -464,7 +626,7 @@ test("package imports resolve through the protected mapping, not the candidate's
   writeFileSync(join(head, "b.ts"), `import { g } from "@acme/fake"; export function f(a: number) { return g(a); }`);
   const good = translate({ root: head, repository: head, policyRoot: base, module: "M", targets: ["a.ts::f"] });
   assert.deepEqual(good.failures, {});
-  assert.ok(good.source.includes("Js.Num.mk (2)"), good.source);
+  assert.ok(good.source.includes("Js.lit (2)"), good.source);
   const bad = translate({ root: head, repository: head, policyRoot: base, module: "M", targets: ["b.ts::f"] });
   assert.ok(bad.failures["b.ts::f"]);
 });
@@ -509,7 +671,7 @@ test("a function with no source is rejected", () => {
 });
 
 test("a failed target stays declared so that the other targets are judged", () => {
-  const result = run("export function f(a: number) { return a * 0.5; }");
+  const result = run("export function f(a: number) { return Math.sqrt(a); }");
   assert.ok(result.source.includes("axiom a.f"), result.source);
 });
 
@@ -549,6 +711,112 @@ export function twice(a: bigint): bigint {
   assert.equal(replay.match(/#eval/g).length, 3);
 });
 
+test("the Node comparison covers nullable type arguments and the copy for a wrapped parameter", async () => {
+  const repo = join(dir, "nullable-args");
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true } }));
+  writeFileSync(join(repo, "a.ts"), `interface Box<T> { value: T }
+interface Slot<T> { v?: T }
+export function f(b: Box<number | null>, s: Slot<number | undefined>): number {
+  if (b.value === null) return s.v === undefined ? 0 : 1;
+  return b.value;
+}
+`);
+  const result = translate({ root: repo, module: "M", targets: ["a.ts::f"] });
+  assert.deepEqual(result.failures, {}, result.source);
+  assert.ok(result.source.includes("(b : (_root_.a.Box (Option Js.Num)))"), result.source);
+  assert.match(result.source, /structure a\.Slot_\w+ where\n  v : \(Option Js\.Num\)/);
+  const out = join(dir, "nullable-args-out");
+  mkdirSync(out);
+  await differential({ root: repo, out, module: "M", signatures: result.signatures, files: result.files, imports: result.imports, cases: 40 });
+  const replay = readFileSync(join(out, "Differential.lean"), "utf8");
+  assert.equal(replay.match(/#eval/g).length, 40);
+  assert.match(replay, /Box\.mk none/);
+  assert.match(replay, /Slot_\w+\.mk none/);
+});
+
+test("the Node comparison covers mutually recursive functions over a recursive union", async () => {
+  const repo = join(dir, "mutual-args");
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true } }));
+  writeFileSync(join(repo, "a.ts"), `type J = { kind: "num"; n: number } | { kind: "list"; items: J[] };
+export function sum(j: J): number {
+  switch (j.kind) { case "num": return j.n; case "list": return items(j.items, 0); }
+}
+function items(xs: J[], i: number): number { return i >= xs.length ? 0 : sum(xs[i]) + items(xs, i + 1); }
+`);
+  const result = translate({ root: repo, module: "M", targets: ["a.ts::sum"] });
+  assert.deepEqual(result.failures, {}, result.source);
+  assert.match(result.source, /\nmutual\n( *-- src:[^\n]*\n|\n)*def a\.items [^]*\n( *-- src:[^\n]*\n|\n)*def a\.sum [^]*\nend\n/);
+  const out = join(dir, "mutual-args-out");
+  mkdirSync(out);
+  await differential({ root: repo, out, module: "M", signatures: result.signatures, files: result.files, imports: result.imports, cases: 30 });
+  const replay = readFileSync(join(out, "Differential.lean"), "utf8");
+  assert.equal(replay.match(/#eval/g).length, 30);
+  assert.match(replay, /\.list \[[^\]]/);
+});
+
+test("the Node comparison covers declared types that hold each other", async () => {
+  const repo = join(dir, "mutual-types");
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true } }));
+  writeFileSync(join(repo, "a.ts"), `type Doc = { kind: "num"; n: number } | { kind: "obj"; fields: Field[] };
+interface Field { key: string; value: Doc }
+export function count(d: Doc): number {
+  switch (d.kind) { case "num": return d.n; case "obj": return fields(d.fields, 0); }
+}
+function fields(fs: Field[], i: number): number { return i >= fs.length ? 0 : count(fs[i].value) + fields(fs, i + 1); }
+`);
+  const result = translate({ root: repo, module: "M", targets: ["a.ts::count"] });
+  assert.deepEqual(result.failures, {}, result.source);
+  assert.match(result.source, /\nmutual\nstructure a\.Field where[^]*\ninductive a\.Doc where[^]*\nend\n/);
+  const out = join(dir, "mutual-types-out");
+  mkdirSync(out);
+  await differential({ root: repo, out, module: "M", signatures: result.signatures, files: result.files, imports: result.imports, cases: 30 });
+  const replay = readFileSync(join(out, "Differential.lean"), "utf8");
+  assert.equal(replay.match(/#eval/g).length, 30);
+  assert.match(replay, /a\.Field\.mk/);
+});
+
+test("overlapping cycles of declared types are one mutual block", () => {
+  const result = run(`interface A { b: B | null; n: number }
+interface B { a: A | null; c: C | null }
+interface C { b: B | null }
+export function f(a: A): number { return a.b === null ? 0 : 1; }`);
+  assert.deepEqual(result.failures, {}, result.source);
+  assert.match(result.source, /mutual\nstructure a\.C where[^]*\nstructure a\.B where[^]*\nstructure a\.A where[^]*\nend\n/);
+});
+
+test("each member of an async cycle reports the effects any member calls", () => {
+  const root = join(dir, `p${count++}`);
+  mkdirSync(root);
+  writeFileSync(join(root, "world.ts"), WORLD);
+  writeFileSync(join(root, "a.ts"), `import { save, count } from "./world";
+async function g(n: number): Promise<number> { return n <= 0 ? 0 : await f(n - 1); }
+export async function f(n: number): Promise<number> { const r = await g(n); await save("a", "b"); return r + (await count()); }
+`);
+  const ok = translate({ root, module: "M", targets: ["a.ts::f", "a.ts::g"], requireTypes: true, effects: EFFECTS });
+  assert.deepEqual(ok.failures, {}, ok.source);
+  assert.deepEqual(ok.effects["a.ts::g"], ["count", "save"]);
+  assert.deepEqual(ok.effects["a.ts::f"], ["count", "save"]);
+});
+
+test("the Node comparison builds values of records that hold each other", async () => {
+  const repo = join(dir, "mutual-records");
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true } }));
+  writeFileSync(join(repo, "a.ts"), `interface A { kids: B[]; n: number }
+interface B { a: A }
+export function f(a: A): number { return a.kids.length + a.n; }
+`);
+  const result = translate({ root: repo, module: "M", targets: ["a.ts::f"] });
+  assert.deepEqual(result.failures, {}, result.source);
+  const out = join(dir, "mutual-records-out");
+  mkdirSync(out);
+  await differential({ root: repo, out, module: "M", signatures: result.signatures, files: result.files, imports: result.imports, cases: 40 });
+  assert.equal(readFileSync(join(out, "Differential.lean"), "utf8").match(/#eval/g).length, 40);
+});
+
 test("?. reads a length, and refuses other built-in members", () => {
   emits("export function f(a?: number[]) { return a?.length ?? 0; }", "Js.len item");
   rejects("export function f(a?: Map<string, number>) { return a?.size ?? 0; }", /only supported on fields/);
@@ -561,9 +829,10 @@ test("a literal compares with an optional value through some", () => {
 });
 
 test("number built-ins", () => {
-  emits("export function f(a: number) { return Number.isFinite(a); }", "Js.isFinite a");
-  emits("export function f(a?: number) { return Number.isInteger(a); }", "Option.isSome a");
-  emits("export function f(a: number) { return Number.isNaN(a); }", "Js.isNaN a");
+  emits("export function f(a: number) { return Number.isFinite(a); }", "Js.Dbl.isFinite a");
+  emits("export function f(a?: number) { return Number.isInteger(a); }", "map Js.Dbl.isInteger", ".getD false");
+  emits("export function f(a: number) { return Number.isNaN(a); }", "Js.Dbl.isNaN a");
+  emits("export function f(a: number) { return Number.isSafeInteger(a); }", "Js.Dbl.isSafe a");
   emits("export function f(a: number) { return a.toFixed(2); }", "Js.toFixed a");
   emits("export function f(a: number) { return a.toFixed(); }", "Js.numStr a");
   emits("export function f(a: number) { return a.toString(); }", "Js.numStr a");
@@ -607,13 +876,31 @@ test("an outside call is only usable as the policy lists it", () => {
   assert.deepEqual(find.failures, {});
   assert.ok(find.source.includes("(js!\"x\") none"), find.source);
   const refused = (fn, signature, args, pattern) => assert.match(call(using(fn, args), [{ call: `slugger::${fn}`, signature }]).failures["a.ts::f"], pattern);
-  refused("id", "(a: string): string", '"x"', /generic/);
+  refused("id", "(a: string): string", '"x"', /signature `<T>\(a: T\): T`/);
+  const id = call(using("id"), [{ call: "slugger::id", signature: "<T>(a: T): T" }]);
+  assert.deepEqual(id.failures, {});
+  assert.ok(id.source.includes("opaque Proofci.Assumed.slugger.id {T : Type} : T → Result T"), id.source);
+  assert.ok(id.source.includes("_root_.Proofci.Assumed.slugger.id (T := Js.Str) (js!\"x\")"), id.source);
   refused("all", "(...a: string[]): string", '"x"', /rest parameter/);
   assert.match(call(`import { now } from "slugger";\nexport function f(): number { return now(); }`, [{ call: "slugger::now", signature: "(): number" }]).failures["a.ts::f"], /no arguments/);
   refused("later", "(a: string): Promise<string>", '"x"', /Promise/);
   // A caller inherits what its callee relies on.
   const nested = call(`import { slug } from "slugger";\nfunction g(a: string): string { return slug(a); }\nexport function f(): string { return g("x") + g("y"); }`, [slug]);
   assert.deepEqual(nested.assumed["a.ts::f"], ["slugger::slug"]);
+});
+
+test("each member of a mutual cycle relies on what any member calls, and keeps its string literals", () => {
+  const root = join(dir, `p${count++}`);
+  mkdirSync(root);
+  writeFileSync(join(root, "a.ts"), `import { slug } from "not-installed";
+function g(a: string, n: number): string { return n <= 0 ? "_root_.a.g" : f(a, n - 1); }
+export function f(a: string, n: number): string { const b = g(a, n); return slug(b); }
+`);
+  const ok = translate({ root, module: "M", targets: ["a.ts::f", "a.ts::g"], assumes: [{ call: "not-installed::slug", signature: "(a: string): string" }] });
+  assert.deepEqual(ok.failures, {}, ok.source);
+  assert.deepEqual(ok.assumed["a.ts::f"], ["not-installed::slug"]);
+  assert.deepEqual(ok.assumed["a.ts::g"], ["not-installed::slug"]);
+  assert.ok(ok.source.includes('js!"_root_.a.g"'), ok.source);
 });
 
 test("a listed call whose package isn't installed takes its types from the policy", () => {
@@ -1114,24 +1401,81 @@ test("an opaque handle is never looked into, and a method nobody listed is not a
   refused(`export function f(m: Mailer): Mailer { return m; }`, /not supported yet/);
 });
 
-test("a recursive type is cut where it recurs: the inner value is an opaque handle", () => {
+test("a recursive type is an inductive type in async code too, whichever function declares it first", () => {
   const types = `interface Entry { name: string; parent: Entry | null; children: Entry[] }\n`;
+  const ok = asyncEmits(`${types}function depth(e: Entry): number { return e.parent === null ? 0 : 1 + depth(e.parent); }
+  export async function f(e: Entry, id: string): Promise<number> {
+    await save(id, e.name);
+    return e.parent === null ? depth(e) : e.parent.name.length;
+  }`);
+  assert.match(ok.source, /structure a\.Entry where\n  «name» : Js\.Str\n  parent : \(Option a\.Entry\)\n  children : \(List a\.Entry\)/);
+  const rec = asyncEmits(`async function g(n: number): Promise<number> { return n <= 0 ? 0 : await f(n - 1); }
+    export async function f(n: number): Promise<number> { await save("a", "b"); return await g(n); }`, "mutual", "partial_fixpoint");
+  assert.match(rec.source, /def a\.g [^]*: Proofci\.Effects\.Eff Js\.Num := do[^]*partial_fixpoint/);
+});
+
+test("a type that recurs through an inline object type is cut there in async code: the inner value is an opaque handle", () => {
+  const types = `interface Entry { name: string; parent: { e: Entry } | null; children: { e: Entry }[] }\n`;
   const ok = asyncEmits(`${types}export async function f(e: Entry, id: string): Promise<boolean> {
     await save(id, e.name);
     return e.parent !== null || e.children.length > 0;
   }`);
-  assert.match(ok.source, /structure a\.Entry where\n  «name» : Js\.Str\n  parent : \(Option Js\.Handle\)\n  children : \(List Js\.Handle\)/);
-  assert.deepEqual(ok.signatures["a.ts::f"].params[0].fields.map(f => f.type.kind), ["string", "optional", "array"]);
-  // The first level is all there is: reading into the inner value is refused, and so is comparing it.
-  asyncRejects(`${types}export async function f(e: Entry, id: string): Promise<string> { await save(id, e.name); return e.parent === null ? "" : e.parent.name; }`, /holds a value of the type it sits in/);
-  asyncRejects(`${types}export async function f(e: Entry, id: string): Promise<number> { await save(id, e.name); return e.children.filter(c => c.name !== "").length; }`, /holds a value of the type it sits in/);
-  asyncRejects(`${types}export async function f(e: Entry, id: string): Promise<string> { await save(id, e.name); const p = e.parent; return p === null ? "" : p.name; }`, /holds a value of the type it sits in/);
-  asyncRejects(`${types}export async function f({ parent }: Entry, id: string): Promise<boolean> { await save(id, "x"); return parent === null; }`, /holds a value of the type it sits in/);
-  asyncRejects(`${types}export async function f(e: Entry, id: string): Promise<Entry> { await save(id, e.name); return { name: id, parent: e, children: [] }; }`, /only `null`, `undefined` or `\[\]`/);
+  assert.match(ok.source, /where\n  e : Js\.Handle/);
+  // The first level is all there is: reading into the inner value is refused.
+  asyncRejects(`${types}export async function f(e: Entry, id: string): Promise<string> { await save(id, e.name); return e.parent === null ? "" : e.parent.e.name; }`, /holds a value of the type it sits in/);
+  asyncRejects(`${types}export async function f(e: Entry, id: string): Promise<number> { await save(id, e.name); return e.children.filter(c => c.e.name !== "").length; }`, /holds a value of the type it sits in/);
   asyncEmits(`${types}export async function f(id: string): Promise<Entry> { await save(id, "x"); return { name: id, parent: null, children: [] }; }`);
-  // Without `async` there is no bridge to carry a handle, so the type stays unsupported.
-  rejects("interface T<A> { next: T<A> | null } export function f(a: T<number>) { return 1; }", /recursive/);
-  rejects(`${types}export function f(e: Entry): boolean { return e.parent !== null; }`, /recursive/);
+  rejects(`${types}export function f(e: Entry): boolean { return e.parent !== null; }`, /recurs through an inline object type/);
+});
+
+test("a recursive type outside async code is an inductive type, with its equality written out", () => {
+  const tree = "interface Tree { value: number; children: Tree[] }\n";
+  const result = run(`${tree}export function f(t: Tree): number {\n  return t.children.map(c => f(c)).reduce((a, b) => a + b, t.value);\n}`);
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /structure a\.Tree where\n  value : Js\.Num\n  children : \(List a\.Tree\)\nderiving Repr\n/);
+  assert.match(result.source, /mutual\ndef a\.Tree\.decEq_0 : \(x y : _root_\.a\.Tree\) → Decidable \(x = y\)/);
+  assert.match(result.source, /def a\.Tree\.decEq_1 : \(x y : \(List _root_\.a\.Tree\)\)/);
+  assert.match(result.source, /instance a\.Tree\.instDecidableEq : DecidableEq a\.Tree := a\.Tree\.decEq_0/);
+  assert.match(result.source, /let tmp\d+ ← a\.f c[\s\S]*partial_fixpoint/);
+  const param = result.signatures["a.ts::f"].params[0];
+  assert.deepEqual(param.fields[1].type, { kind: "array", item: { kind: "recursive", lean: "a.Tree" } });
+  emits(`interface Node { value: number; next: Node | null }
+export function f(n: Node): number { return n.next === null ? n.value : n.value + f(n.next); }`, "next : (Option a.Node)", "partial_fixpoint");
+  emits(`interface Cell { head: number; tail?: Cell }
+export function f(c: Cell, v: number): Cell { return { head: v, tail: c }; }`, "tail : (Option a.Cell)");
+  emits(`type Json = { kind: "num"; value: number } | { kind: "arr"; items: Json[] } | { kind: "pair"; left: Json; right: Json };
+export function f(j: Json): number {
+  switch (j.kind) {
+    case "num": return 1;
+    case "arr": return j.items.reduce((n, x) => n + f(x), 1);
+    case "pair": return f(j.left) + f(j.right);
+  }
+}`, "| pair (left : a.Json) (right : a.Json)", "| .num .., .arr .. => isFalse", "| .pair a0 a1, .pair b0 b1 =>");
+  emits(`interface Entry { name: string; parent: Entry | null; children: Entry[] }
+export function f(e: Entry): string { return e.parent === null ? e.name : f(e.parent); }`, "parent : (Option a.Entry)");
+});
+
+test("declared types that hold each other are one mutual block; a recursive type is refused where its Lean type would be empty", () => {
+  rejects("interface R { next: R } export function f(r: R) { return 1; }", /no finite value/);
+  rejects(`type E = { kind: "add"; left: E; right: E } | { kind: "neg"; inner: E };
+export function f(e: E) { return 1; }`, /no finite value/);
+  emits("interface A { b: B | null } interface B { a: A } export function f(a: A) { return a.b === null ? 0 : 1; }", "mutual\nstructure a.B where", "instance a.A.instDecidableEq : DecidableEq a.A := a.B.decEq_1");
+  rejects("interface A { b: B } interface B { a: A } export function f(a: A) { return 1; }", /no finite value/);
+  rejects("interface T { kids: { node: T }[] } export function f(t: T) { return 1; }", /recurs through an inline object type/);
+  rejects("interface T { kids: Map<string, T> } export function f(t: T) { return 1; }", /holds itself inside/);
+  rejects("interface T { pair: [T, number] | null } export function f(t: T) { return 1; }", /not supported/);
+  rejects("interface T { kids: Set<T> } export function f(t: T) { return 1; }", /can be keys/);
+  // A Lean value is finite: writes that could tie a JavaScript value into a cycle are refused.
+  rejects(`interface Item { value: number; next: Item | null }
+export function f(list: Item | null, value: number): Item {
+  const item: Item = { value, next: list };
+  if (value === 4242) item.next = item;
+  return item;
+}`, /changed in place/);
+  rejects("interface Item { value: number; next: Item | null } export function f(list: Item): Item { list.next = list; return list; }", /changed in place/);
+  // Lean equality is structural; JavaScript compares objects by identity, also inside a union.
+  rejects("interface Item { value: number; next: Item | null } export function f(xs: (Item | null)[], x: Item) { return xs.includes(x); }", /compares identity/);
+  rejects(`type J = { kind: "n"; v: number } | { kind: "l"; items: J[] }; export function f(xs: J[], x: J) { return xs.indexOf(x); }`, /compares identity/);
 });
 
 test("a read after an await in a loop counts as after", () => {
@@ -1254,4 +1598,176 @@ test("an effect can be a project function whose body is never read", () => {
   const world = `${WORLD}\nexport async function weird(id: string): Promise<number> { return [1].reduce((a, b) => a + b, 0) + (await new Promise<number>(r => r(1))); }\n`;
   asyncEmits(`export async function f(id: string): Promise<number> { return await count(); }`);
   void world;
+});
+
+test("library models: Number(), Array.isArray, padStart and padEnd", () => {
+  emits("export function f(a: string) { return Number(a); }", "Js.numOfStr a");
+  emits("export function f(a: boolean) { return Number(a); }", "Js.boolNum a");
+  emits("export function f(a: number) { return Number(a) + 1; }", "Js.add a");
+  emits("export function f(a: string[]) { return Array.isArray(a); }", "Js.isArray a");
+  emits("export function f(a: number[] | null) { return Array.isArray(a); }", "Option.isSome a");
+  emits("export function f(a: string) { return a.padStart(2, \"0\"); }", "Js.padStart a", "js!\"0\"");
+  emits("export function f(a: string, n: number) { return a.padEnd(n); }", "Js.padEnd a n (js!\" \")");
+  emits("export function f(a?: string) { return a?.trim().padStart(3, \"*\"); }", "Js.padStart");
+  // A redundant `?.` on a receiver TypeScript knows is non-nullable still dispatches.
+  emits("export function f(a: string): string { return a?.trim(); }", "Js.trim");
+  // `??` on a left that can't be missing emits it plainly — no `some`/`none` match.
+  emits("export function f(t: string, fb: string) { return t?.trim() ?? fb; }", "Js.trim t");
+  // An index read types as `string` but still emits `Js.at_`, an Option: `??` keeps the match.
+  emits("export function f(xs: string[], fb: string) { return xs[0] ?? fb; }", "match (Js.at_ xs", "| some value");
+  // `m.missing` on an index signature types as `number` but emits `Js.recGet`,
+  // an Option — the key may be absent at runtime: `??` keeps the match.
+  emits("export function f(m: Record<string, number>): number { return m.missing ?? 0; }", "Js.recGet m", "match");
+  // `v?.at(0)` is `undefined` both on a missing `v` and out of bounds: the
+  // `Js.strAt` Option is the result itself, not wrapped in another `some`.
+  emits("export function f(v?: string): boolean { return v!?.at(0) === undefined; }", "Js.strAt", "| none => Result.ok none");
+  // `x!?.trim()`: the `!` doesn't lift the `?.` — a missing value still skips.
+  emits("export function f(v?: string) { return v!?.trim(); }", "match v", "Js.trim");
+  rejects("export function f(a?: string) { return Number(a); }", /isn't to a function/);
+  rejects("export function f(a: { x: number }) { return Array.isArray(a); }", /typed as arrays/);
+  rejects("export function f(a: string) { return a.padStart(2, \"0\", 1 as never); }", /arguments/);
+});
+
+test("records of dynamic keys", () => {
+  emits("export function f(r: Record<string, number>, k: string): number { return r[k] ?? 0; }", "Js.recGet r k");
+  emits("export function f(r: { [k: string]: string }, k: string): boolean { return k in r; }", "Js.recHas r k");
+  emits("export function f(r: Record<string, number>): string[] { return Object.keys(r); }", "List.map Prod.fst r");
+  emits("export function f(r: Record<string, number>): number[] { return Object.values(r); }", "List.map Prod.snd r");
+  emits("export function f(r: Record<string, number>): number { return r.id ?? 0; }", "Js.recGet r (js!\"id\")");
+  emits("export function f(xs: string[]): Record<string, number> { const out: Record<string, number> = {}; for (const x of xs) { out[x] = 1; } return out; }", "Js.recSet");
+  emits("export function f(r: Record<string, number>, k: string): Record<string, number> { const c = { ...r }; c[k] = 1; return c; }", "Js.recSet c k");
+  rejects("export function f(r: Record<number, string>): number { return 0; }", /number or symbol keys/);
+  rejects("export function f(r: Record<string, number | undefined>, k: string): boolean { return r[k] === undefined; }", /may be `null` or `undefined`/);
+  rejects("interface T { [k: string]: T }\nexport function f(t: T): number { return Object.keys(t).length; }", /holds itself/);
+  emits("export function f(xs: string[]): string[] { const out: Record<string, number> = {}; for (const x of xs) { out[x] = 1; } return Object.keys(out); }", "List.map Prod.fst");
+  emits("export function f(xs: string[]): number[] { const out: Record<string, number> = {}; for (const x of xs) { out[x] = 1; } return Object.values(out); }", "List.map Prod.snd");
+  emits("export function f(xs: string[], k: string): boolean { const out: Record<string, number> = {}; for (const x of xs) { out[x] = 1; } return k in out; }", "Js.recHas");
+  rejects("export function f(xs: string[]): number[][] { const out: Record<string, number[]> = {}; for (const x of xs) { out[x] = []; } return Object.values(out); }", /changed in place/);
+  rejects("export function f(r: Record<string, number>): number { return Object.entries(r).length; }", /returns tuples/);
+  rejects("export function f(r: Record<string, number>): void { r.a = 1; }", /may be shared with the caller/);
+  rejects("export function f(r: Record<string, number>, k: number): number { return r[k] ?? 0; }", /string keys/);
+  rejects("export function f(r: Record<string, number>): Record<string, number> { return { a: 1, ...r }; }", /built empty/);
+  rejects("interface A { a: number }\nexport function f(x: A): boolean { return \"a\" in x; }", /`in` is only supported/);
+  rejects("interface A { a: number }\nexport function f(x: A): string[] { return Object.keys(x); }", /`Object.keys` is only supported/);
+});
+
+test("regular expressions of the modelled subset", () => {
+  emits("export function f(s: string): boolean { return /^[a-z]+$/i.test(s); }", "Js.reTest (Js.Re.seq Js.Re.bol");
+  emits("const DIGITS = /\\d+/;\nexport function f(s: string): boolean { return DIGITS.test(s); }", "Js.reTest");
+  emits("export function f(s: string): string { return s.replace(/a|b/g, \"-\"); }", "Js.reReplace (Js.Re.alt (Js.Re.chr 97) (Js.Re.chr 98)) false true");
+  emits("export function f(s: string): string { return s.replaceAll(/x*/g, \"\"); }", "Js.reReplace (Js.Re.star (Js.Re.chr 120)) false true");
+  emits("export function f(s: string): string[] { return s.split(/,\\s*/); }", "Js.reSplit");
+  emits("export function f(s: string): boolean { return s.match(/a?b/) !== null; }", "Js.reTest (Js.Re.seq (Js.Re.opt (Js.Re.chr 97)) (Js.Re.chr 98)) false");
+  emits("export function f(s: string): number { if (s.match(/^x/) === null) return 0; return 1; }", "Js.reTest");
+});
+
+test("regular expressions outside the subset are refused", () => {
+  rejects("export function f(s: string): boolean { return /a/m.test(s); }", /uses the flag `m`/);
+  rejects("export function f(s: string): boolean { return /(a)\\1/.test(s); }", /backreference/);
+  rejects("export function f(s: string): boolean { return /a(?=b)/.test(s); }", /lookahead or lookbehind/);
+  rejects("export function f(s: string): boolean { return /a{2}/.test(s); }", /counted repeat/);
+  rejects("export function f(s: string): boolean { return /a+?/.test(s); }", /lazy repeat/);
+  rejects("export function f(s: string): boolean { return /\\bx/.test(s); }", /`\\b` or `\\B`/);
+  rejects("const R = /a/g;\nexport function f(s: string): boolean { return R.test(s); }", /lastIndex/);
+  rejects("const R = /a/;\nR.compile(\"b\");\nexport function f(s: string): boolean { return R.test(s); }", /uses it only with/);
+  rejects("export const R = /a/;\nexport function f(s: string): boolean { return R.test(s); }", /uses it only with/);
+  rejects("export function f(s: string): string { return s.replaceAll(/a/, \"b\"); }", /flag `g`/);
+  rejects("export function f(s: string): string[] { return s.split(/(,)/); }", /capturing groups/);
+  rejects("export function f(s: string): string[] | null { return s.match(/a/); }", /compared with `null`/);
+  rejects("export function f(s: string): boolean { let r = /a/; r = /b/; return r.test(s); }", /RegularExpressionLiteral/);
+  rejects("export function f(s: string): string { return s.replace(/a/, m => m); }", /string replacement/);
+});
+
+test("library models: at, lastIndexOf, repeat, flat, flatMap and findIndex", () => {
+  emits("export function f(a: string[]): number { return a.lastIndexOf(\"x\"); }", "Js.lastIndexOf a");
+  emits("export function f(a: number[], i: number): number | undefined { return a.at(i); }", "Js.atRel a i");
+  emits("export function f(a: string, i: number): string | undefined { return a.at(i); }", "Js.strAt a i");
+  emits("export function f(a: string, n: number): string { return a.repeat(n); }", "Js.strRepeat a n");
+  emits("export function f(a: number[][]): number[] { return a.flat(); }", "Js.flat a");
+  emits("export function f(a: number[]): number[] { return a.flatMap(x => [x, x]); }", "Js.map", "Js.flat");
+  emits("export function f(a: number[]): number { return a.findIndex(x => x > 2); }", "Js.findIndex");
+  rejects("export function f(a: (number | null)[]): number | null | undefined { return a.at(0); }", /may hold/);
+  rejects("export function f(a: number[]): number[] { return a.flatMap(x => x + 1); }", /returns an array/);
+  rejects("export function f(a: number[]): number { return a.lastIndexOf(1, 2); }", /start index/);
+  rejects("export function f(a: number[][][]): number[] { return a.flat(2); }", /without a depth/);
+});
+
+test("the Node comparison runs only what the target reaches", async () => {
+  const repo = join(dir, "isolate");
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, "a.ts"), `class Boom { constructor() { throw new Error("unrelated") } }
+const boom = new Boom();
+const STEP = 3;
+function helper(a: number): number { return a + STEP; }
+export function f(a: number): number { return helper(a); }
+export function unrelated(): unknown { return boom; }
+`);
+  const result = translate({ root: repo, module: "M", targets: ["a.ts::f"] });
+  assert.deepEqual(result.failures, {});
+  const out = join(dir, "isolate-out");
+  mkdirSync(out);
+  const { skipped } = await differential({ root: repo, out, module: "M", signatures: result.signatures, files: result.files, imports: result.imports, cases: 3 });
+  assert.deepEqual(skipped, []);
+  const replay = readFileSync(join(out, "Differential.lean"), "utf8");
+  assert.equal(replay.match(/#eval/g).length, 3);
+  const emitted = readFileSync(join(out, "js/a.mjs"), "utf8");
+  assert.ok(!emitted.includes("Boom"), emitted);
+  assert.ok(emitted.includes("helper"));
+});
+
+test("a workspace import outside the package resolves to a stand-in inside out/", async () => {
+  const repo = join(dir, "ws");
+  const sibling = join(dir, "ws-other");
+  mkdirSync(join(repo, "src"), { recursive: true });
+  mkdirSync(join(sibling, "lib"), { recursive: true });
+  writeFileSync(join(sibling, "lib/x.ts"), "export const SINCE = 7n;\n");
+  writeFileSync(join(repo, "src/a.ts"), `import { SINCE } from "../../ws-other/lib/x";
+export function f(a: bigint): bigint { return a + SINCE; }
+`);
+  const result = translate({ root: repo, module: "M", targets: ["src/a.ts::f"] });
+  const out = join(dir, "ws-out");
+  mkdirSync(out);
+  const files = result.files.filter(f => !f.includes("ws-other"));
+  await differential({ root: repo, out, module: "M", signatures: result.signatures, files, imports: result.imports, cases: 3 });
+  const emitted = readFileSync(join(out, "js/src/a.mjs"), "utf8");
+  assert.match(emitted, /from "\.\.\/__stand_in_\d+\.mjs"/);
+  assert.ok(!emitted.includes("differential/differential"), emitted);
+});
+
+test("a string method dispatches on a string-literal union receiver via `toJsStr`", () => {
+  // cal.com: `key.split("_")` where `key: IntervalLimitKey` is
+  // `keyof IntervalLimit`; an explicit `type K = "a" | "b"` is a Lean enum,
+  // converted to text by its generated `toJsStr`.
+  emits("interface IntervalLimit { DAY: number; WEEK: number }\n"
+    + "type IntervalLimitKey = keyof IntervalLimit;\n"
+    + "export function f(key: IntervalLimitKey) { return key.split(\"_\"); }",
+    "Js.split");
+  emits("type K = \"a\" | \"b\";\nexport function f(k: K) { return k.split(\"_\"); }",
+    ".toJsStr k", "Js.split");
+});
+
+test("a method on an index read throws like JS on a missing value", () => {
+  // cal.com: `locationName[0].toUpperCase()` — `noUncheckedIndexedAccess` types
+  // the read `string | undefined`, and a method call on a missing receiver is a
+  // TypeError in JS: `Js.unwrapPanic` (`.panic`), not `Js.unwrap` (`.undef`,
+  // kept for `!`/`as`, where JS carries on).
+  emits("export function f(locationName: string[]) { return locationName[0].toUpperCase(); }",
+    "Js.unwrapPanic", "Js.toUpper");
+  // `""[0]` is `undefined` in JS: `.toUpperCase()` throws — `.panic`, agreed.
+  emits("export function f(s: string) { return s[0].toUpperCase(); }",
+    "Js.unwrapPanic", "Js.toUpper");
+  emits("export function f(xs: string[][]) { return xs[0].includes(\"a\"); }",
+    "Js.unwrapPanic", "Js.includes");
+});
+
+test("a string-literal union value converts to `Js.Str` for `includes` and `Set.has`", () => {
+  emits("type K = \"a\" | \"b\";\nexport function f(k: K) { return [\"a\", \"b\"].includes(k); }",
+    "Js.includes", ".toJsStr k");
+  emits("type K = \"a\" | \"b\";\nexport function f(k: K) { return new Set([\"a\", \"b\"]).has(k); }",
+    "Js.setHas", ".toJsStr k");
+});
+
+test("a method on any other union receiver is refused plainly", () => {
+  rejects("interface P { a: number }\nexport function f(xs: P[]) { return xs[0].toString(); }",
+    /a method call on a `P \| undefined` receiver is only supported/);
 });

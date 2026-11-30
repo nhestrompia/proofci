@@ -14,7 +14,9 @@ for x in index:
     if r == "0" and "sorryAx" not in open(f"{src}/{n}.out").read():
         good.append(n)
 def numbump(m):
-    return f"Js.Num.mk ({int(m.group(1)) + 1}) (of_decide_eq_true rfl) (of_decide_eq_true rfl)"
+    # `Js.lit` yields `default` (val 0) out of range; bump down at MAX_SAFE.
+    n = int(m.group(1))
+    return f"Js.lit ({n + 1 if n + 1 <= 9007199254740991 else n - 1})"
 KINDS = {
     "lt-le": (r"\.val < ", ".val ≤ "),
     "le-lt": (r"\.val ≤ ", ".val < "),
@@ -22,7 +24,10 @@ KINDS = {
     "add-sub": (r"\bJs\.add\b", "Js.sub"),
     "sub-add": (r"\bJs\.sub\b", "Js.add"),
     "string": (r'js!"([^"]*)"', r'js!"\1q"'),
-    "number": (r"Js\.Num\.mk \((\d+)\) \(of_decide_eq_true rfl\) \(of_decide_eq_true rfl\)", numbump),
+    "await-arg": (r"(Proofci\.Effects\.call \.\w+) (p\d+|id|[a-z]\w*)$", r'\1 (\2 ++ js!"q")'),
+    "await-not": (r"if ¬\(", "if ("),
+    "catch-none": (r"Js\.Eff\.tryCatch$", "(fun b (_ : Js.Exn → _) => b)"),
+    "number": (r"Js\.lit \((\d+)\)", numbump),
     "last-first": (r"\bJs\.strLastIndexOf\b", "Js.strIndexOf"),
     "first-last": (r"\bJs\.strIndexOf\b", "Js.strLastIndexOf"),
     "code-trim": (r"\bJs\.charCodeAt (\S+)", r"Js.charCodeAt (Js.trim \1)"),
@@ -35,6 +40,31 @@ KINDS = {
     "parse-auto": (r"\bJs\.parseIntStr true\b", "Js.parseIntStr false"),
     "parse-radix": (r"\bJs\.parseIntStr false\b", "Js.parseIntStr true"),
     "trim-start": (r"\bJs\.trim\b", "Js.trimStart"),
+    "pad-end": (r"\bJs\.padStart\b", "Js.padEnd"),
+    "pad-start": (r"\bJs\.padEnd\b", "Js.padStart"),
+    "pad-fill": (r"\b(Js\.pad(?:Start|End) \S+ \S+) \(js!\"([^\"]*)\"\)", r'\1 (js!"\2-")'),
+    "num-parse": (r"\bJs\.numOfStr\b", "Js.parseIntStr false"),
+    "bool-num": (r"\bJs\.boolNum (\S+)\)", r"Js.boolNum (!\1))"),
+    "is-array": (r"\(Js\.isArray (\S+)\)", r"(!Js.isArray \1)"),
+    "last-index": (r"\bJs\.lastIndexOf\b", "Js.indexOf"),
+    "first-index": (r"\bJs\.indexOf\b", "Js.lastIndexOf"),
+    "at-index": (r"\(Js\.atRel (\S+) ", r"(Js.at_ \1 "),
+    "str-at": (r"\(Js\.strAt (\S+) ", r"(Js.charAt? \1 "),
+    "repeat-pad": (r"\bJs\.strRepeat (\S+) (\S+)", r"Js.padEnd \1 \2 \1"),
+    "flat-id": (r"\(Js\.flat (\S+)\)", r"(Js.flat (List.reverse \1))"),
+    "find-index": (r"\bJs\.findIndex\b", "(fun f l => Js.findIndexFrom f l 1)"),
+    "rec-get": (r"\bJs\.recGet\b", "(fun d k => Js.recGet (d.drop 1) k)"),
+    "rec-set": (r"\bJs\.recSet\b", "(fun d _ _ => (Result.ok d : Result _))"),
+    "re-test": (r"\bJs\.reTest\b", "(fun r i s => (fun b => !b) <$> Js.reTest r i s)"),
+    "re-all": (r"\bJs\.reReplace\b", "(fun r i a s b => Js.reReplace r i (!a) s b)"),
+    "re-split": (r"\bJs\.reSplit\b", "(fun r i s => List.reverse <$> Js.reSplit r i s)"),
+    "re-chr": (r"\(Js\.Re\.chr (\d+)\)", r"(Js.Re.chr (\1 + 1))"),
+    "re-anchor": (r"\bJs\.Re\.(bol|eol)\b", "Js.Re.eps"),
+    "re-star": (r"\bJs\.Re\.star\b", "Js.Re.opt"),
+    "rec-set-swap": (r"\bJs\.recSet (\S+) (\S+) (\S+)", r"Js.recSet \1 \2 \1"),
+    "rec-has": (r"\bJs\.recHas\b", "(fun d k => Js.recHas (d.drop 1) k)"),
+    "rec-keys": (r"\(List\.map Prod\.fst (\S+)\)", r"(List.reverse (List.map Prod.fst \1))"),
+    "rec-values": (r"\(List\.map Prod\.snd (\S+)\)", r"(List.reverse (List.map Prod.snd \1))"),
     "fixed-str": (r"\bJs\.toFixed (\S+) (\S+)$", r"Js.toFixed \1 (Js.lit 3)"),
     "num-test": (r"Result\.ok true$", "Result.ok false"),
     "set-add-skip": (r"\bJs\.setAdd (\S+) (\S+)\)$", r"\1)"),
@@ -76,7 +106,26 @@ KINDS = {
     "ceil-floor": (r"\bJs\.ceilDiv\b", "Js.floorDiv"),
     "ceil-trunc": (r"\bJs\.ceilDiv\b", "Js.truncDiv"),
     "rem-zero": (r"tmp\d+\.val = 0", "False"),
+    # Recursion over a type that holds itself
+    "rec-skip": (r"\b(\w+)\.next\b", r"(\1.next.bind (·.next))"),
+    "rec-tail": (r"\b(\w+)\.kids\b", r"(\1.kids.drop 1)"),
+    "rec-base": (r"Result\.ok \(Js\.lit \(0\)", "Result.ok (Js.lit (1)"),
+    # Unions tagged by `kind`
+    "swapped-field": (r"^(\s*\| \.\w+) (\w+) (\w+)( .*)? =>", r"\1 \3 \2\4 =>"),
+    "wrong-variant": (r"^\s*\| \.\w+(?: \w+)* =>", None),
 }
+
+def wrong_variant(lines, i):
+    """Swaps the constructor of the arm at `i` with another arm of the same match and arity."""
+    arm = re.compile(r"^(\s*)\| \.(\w+)((?: \w+)*) =>")
+    a = arm.match(lines[i])
+    for j, l in enumerate(lines):
+        b = arm.match(l)
+        if j != i and b and b.group(1) == a.group(1) and b.group(2) != a.group(2) and len(b.group(3).split()) == len(a.group(3).split()):
+            lines[i] = lines[i].replace(f"| .{a.group(2)}", f"| .{b.group(2)}", 1)
+            lines[j] = lines[j].replace(f"| .{b.group(2)}", f"| .{a.group(2)}", 1)
+            return True
+    return False
 rng = random.Random(20261105)
 made = []
 for kind, (pat, rep) in KINDS.items():
@@ -87,8 +136,10 @@ for kind, (pat, rep) in KINDS.items():
         if count >= per:
             break
         text = open(f"{src}/{n}.lean").read()
-        cut = text.index("set_option maxRecDepth 4000") if "set_option maxRecDepth 4000" in text else None
         head = text.find("def ")
+        # Only the view: the Core and the bridge's own rules come after it.
+        cut = text.find("set_option maxRecDepth", head)
+        cut = None if cut < 0 else cut
         lines = text[:cut].split("\n")
         body = [i for i, l in enumerate(lines) if re.search(pat, l) and not l.startswith(("structure", "inductive"))]
         if only and not any("Aeneas.Std.loop" in l or re.search(r"\bJs\.(map|filter|some_|every|find)\b", l) for l in lines):
@@ -96,7 +147,11 @@ for kind, (pat, rep) in KINDS.items():
         if not body:
             continue
         i = rng.choice(body)
-        lines[i] = re.sub(pat, rep, lines[i], count=1)
+        if rep is None:
+            if not wrong_variant(lines, i):
+                continue
+        else:
+            lines[i] = re.sub(pat, rep, lines[i], count=1)
         mutant = "\n".join(lines) + text[cut:]
         if mutant == text:
             continue

@@ -7,19 +7,30 @@ status of every guarantee. Run inside the toolchain image:
     PROOFCI_TOOLCHAIN=1 python3 -m unittest tests.test_scenarios -v
 """
 
+import base64
+import hashlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+
+from proofci import cli
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "ledger"
 TS_EXAMPLE = ROOT / "examples" / "ts-bank"
+TS_DBL_EXAMPLE = ROOT / "examples" / "ts-dbl"
+TS_INIT_EXAMPLE = ROOT / "tests" / "fixtures" / "ts-init"
 TS_ASYNC_EXAMPLE = ROOT / "examples" / "ts-async"
+TS_EFFECT_EXAMPLE = ROOT / "examples" / "ts-effect"
+TS_TREE_EXAMPLE = ROOT / "examples" / "ts-tree"
 GUARANTEES = ("fees/fee-capped", "fees/zero-amount", "transfer/conservation", "transfer/rejects-overdraft")
 V, U, X, S = "verified", "unproven", "unsupported", "contract-stale"
 
@@ -312,6 +323,47 @@ def contract_no_panic(head):
 contract_no_panic.also_base = no_panic_contract
 
 
+def unsatisfiable_hypothesis_contract(checkout):
+    # `h` can never hold: the guarantee is vacuous and blocked as contract-stale.
+    edit(checkout / "proofci/Contract.lean", ZERO_CONTRACT,
+         "theorem zero_amount_no_fee (fee_bps : Std.U64) (h : fee_bps.val ≠ fee_bps.val) :\n"
+         "    calculate_fee 0#u64 fee_bps ⦃ fee => fee.val = 0 ⦄ := by sorry")
+
+
+def contract_unsatisfiable_hypothesis(head):
+    unsatisfiable_hypothesis_contract(head)
+
+
+contract_unsatisfiable_hypothesis.also_base = unsatisfiable_hypothesis_contract
+
+
+def contract_adds_undocumented_guarantee(head):
+    edit(head / "proofci.yaml",
+         "      - id: zero-amount\n        theorem: zero_amount_no_fee   # no fee on a zero amount\n",
+         "      - id: zero-amount\n        theorem: zero_amount_no_fee   # no fee on a zero amount\n"
+         "      - id: no-cap\n        theorem: fee_uncapped\n")
+    with open(head / "proofci/Contract.lean", "a") as contract:
+        contract.write("\ntheorem fee_uncapped (amount fee_bps : Std.U64) :\n"
+                       "    calculate_fee amount fee_bps ⦃ fee => fee.val ≤ amount.val * 2 ⦄ := by sorry\n")
+
+
+def contract_adds_undocumented_advisory(head):
+    # Advisory guarantees also need the claim: an invalid contract must block the
+    # run even though `passed` only inspects required guarantees.
+    edit(head / "proofci.yaml",
+         "      - id: zero-amount\n        theorem: zero_amount_no_fee   # no fee on a zero amount\n",
+         "      - id: zero-amount\n        theorem: zero_amount_no_fee   # no fee on a zero amount\n"
+         "      - id: no-cap\n        theorem: fee_uncapped\n        required: false\n")
+    with open(head / "proofci/Contract.lean", "a") as contract:
+        contract.write("\ntheorem fee_uncapped (amount fee_bps : Std.U64) :\n"
+                       "    calculate_fee amount fee_bps ⦃ fee => fee.val ≤ amount.val * 2 ⦄ := by sorry\n")
+
+
+def contract_drops_a_claim(head):
+    edit(head / "proofci/Contract.lean",
+         "/-- The fee never exceeds the amount, and computing it never overflows. -/\n", "")
+
+
 # --- async: examples/ts-async, canViewLink and the two database calls it awaits
 
 ASYNC_LINK = "src/permissions/link.ts"
@@ -387,6 +439,46 @@ def ts_async_dropped_await(head):
     edit(head / ASYNC_LINK, "  const link = await getLink(linkId);\n", "  getLink(linkId);\n  const link = await getLink(linkId);\n")
 
 
+EFFECT_GUARANTEES = ("resolve-interaction-mode/exact-outcome", "resolve-project-id/exact-outcome",
+                   "resolve-thread-id/exact-outcome")
+
+
+def ts_effect_escalation_allowed(head):
+    # The escalation check fires on `>`: flipping it to `<` denies the narrow modes and
+    # lets the broad ones through, which the exact-outcome guarantee does not cover.
+    edit(head / "src/delegatedTaskModes.ts",
+         "interactionModeRank(resolved) > interactionModeRank(parentMode)",
+         "interactionModeRank(resolved) < interactionModeRank(parentMode)")
+
+
+def ts_effect_fake_package(head):
+    # A tarball that only reports version 4.1.5: one runtime file differs, which the
+    # recorded release manifest must catch — the installed `effect` is the
+    # comparison's oracle, so a lookalike must not stand in for it.
+    tarball = head / "effect-4.1.5.tgz"
+    with tempfile.TemporaryDirectory() as tmp:
+        with tarfile.open(tarball) as t:
+            t.extractall(tmp)
+        victim = Path(tmp) / "package" / "dist" / "net" / "AddressResolver.js"
+        victim.write_text(victim.read_text() + "\n// tampered\n")
+        with tarfile.open(tarball, "w:gz") as t:
+            t.add(Path(tmp) / "package", arcname="package")
+    # The lockfile pins the tarball's bytes: re-pin it so `npm ci` installs the fake —
+    # it is the manifest check downstream that must refuse it.
+    integrity = base64.b64encode(hashlib.sha512(tarball.read_bytes()).digest()).decode()
+    lock = json.loads((head / "package-lock.json").read_text())
+    lock["packages"]["node_modules/effect"]["integrity"] = f"sha512-{integrity}"
+    (head / "package-lock.json").write_text(json.dumps(lock, indent=2) + "\n")
+
+
+def ts_effect_wrong_field(head):
+    # `resolveProjectId` returning the caller's thread id is an ordinary planted bug:
+    # the types agree, so only the contract catches it.
+    edit(head / "src/threadAccess.ts",
+         "? Effect.succeed(context.caller.projectId)",
+         "? Effect.succeed(context.caller.id)")
+
+
 SCENARIOS = {
     "baseline": (None, dict.fromkeys(GUARANTEES, V), 0),
     "buggy-fee-rounds-up": (buggy_fee_rounds_up, {
@@ -431,6 +523,18 @@ SCENARIOS = {
     "contract-assumes-result": (weak_contract_assumes_result, {
         "fees/fee-capped": V, "fees/zero-amount": U, "transfer/conservation": V, "transfer/rejects-overdraft": V}, 1),
     "contract-no-panic": (contract_no_panic, dict.fromkeys(GUARANTEES, V), 0),
+    "contract-unsatisfiable-hypothesis": (contract_unsatisfiable_hypothesis, {
+        "fees/fee-capped": V, "fees/zero-amount": S, "transfer/conservation": V,
+        "transfer/rejects-overdraft": V}, 1),
+    # An approved policy change must still put a /-- claim on a new guarantee ...
+    "contract-adds-undocumented-guarantee": (contract_adds_undocumented_guarantee,
+        {**dict.fromkeys(GUARANTEES, V), "fees/no-cap": S}, 1, {"policy": "head"}),
+    # ... and may not take the claim off an existing one.
+    "contract-drops-a-claim": (contract_drops_a_claim,
+        {**dict.fromkeys(GUARANTEES, V), "fees/fee-capped": S}, 1, {"policy": "head"}),
+    # An advisory guarantee without a claim also blocks: the contract is invalid.
+    "contract-adds-undocumented-advisory": (contract_adds_undocumented_advisory,
+        {**dict.fromkeys(GUARANTEES, V), "fees/no-cap": S}, 1, {"policy": "head"}),
 }
 
 
@@ -446,11 +550,41 @@ def function_problems(data, options):
     for function, wanted in options.get("function_reasons", {}).items():
         if wanted not in got.get(function, {}).get("reason", ""):
             problems.append(f"the reason for {function} should mention {wanted!r}: {got.get(function)}")
+    for function, wanted in options.get("function_warnings", {}).items():
+        warns = [w for f in data.get("functions", []) if f["function"] == function
+                 for w in f.get("warnings", [])]
+        if not any(wanted in w for w in warns):
+            problems.append(f"expected a function warning matching {wanted!r} on {function}: {warns}")
     if "summary" in options and data.get("bridge_summary") != options["summary"]:
         problems.append(f"bridge summary {data.get('bridge_summary')} != {options['summary']}")
     for change in options.get("policy_changes", []):
         if not any(change in c for c in data["policy_changes"]):
             problems.append(f"policy change not reported: {change!r}: {data['policy_changes']}")
+    for wanted in options.get("downgrades", []):
+        found = [d for d in data.get("downgrades", []) if d["function"] == wanted["function"]]
+        if not found:
+            problems.append(f"no downgrade recorded for {wanted['function']}: {data.get('downgrades')}")
+        elif any(found[0][key] != value for key, value in wanted.items()):
+            problems.append(f"downgrade {found[0]} != expected {wanted}")
+    if "stale_accepts" in options and sorted(data.get("stale_accepts", [])) != sorted(options["stale_accepts"]):
+        problems.append(f"stale accepts {data.get('stale_accepts')} != {options['stale_accepts']}")
+    if "stale_changes" in options and sorted(data.get("stale_changes", [])) != sorted(options["stale_changes"]):
+        problems.append(f"stale changes {data.get('stale_changes')} != {options['stale_changes']}")
+    if "behavior" in options:
+        got = data.get("behavior", [])
+        if len(got) != len(options["behavior"]):
+            problems.append(f"behaviour entries {got} != expected {options['behavior']}")
+        else:
+            for wanted in options["behavior"]:
+                found = [b for b in got if b["function"] == wanted["function"]]
+                if not found:
+                    problems.append(f"no behaviour entry for {wanted['function']}: {got}")
+                elif any(found[0].get(key) != value for key, value in wanted.items()):
+                    problems.append(f"behaviour entry {found[0]} != expected {wanted}")
+    for key, inputs in options.get("inputs", {}).items():
+        got = [g.get("inputs") for g in data["guarantees"] if f"{g['target']}/{g['guarantee']}" == key]
+        if got != [inputs]:
+            problems.append(f"inputs of {key}: {got}, expected {inputs!r}")
     return problems
 
 
@@ -458,7 +592,10 @@ def run_scenario(name, out_dir=None):
     """Run one scenario. Returns a list of mismatches (empty when it passed)."""
     mutate, expected, expected_exit, *rest = SCENARIOS[name]
     options = rest[0] if rest else {}
-    example = TS_ASYNC_EXAMPLE if name.startswith("ts-async-") else TS_EXAMPLE if name.startswith("ts-") else EXAMPLE
+    example = (Path(options["example"]) if options.get("example") else
+               TS_ASYNC_EXAMPLE if name.startswith("ts-async-") else TS_TREE_EXAMPLE if name.startswith("ts-tree-")
+               else TS_DBL_EXAMPLE if name.startswith("ts-dbl-")
+               else TS_EXAMPLE if name.startswith("ts-") else EXAMPLE)
     with tempfile.TemporaryDirectory() as tmp:
         base, head = Path(tmp) / "base", Path(tmp) / "head"
         shutil.copytree(example, base)
@@ -469,8 +606,16 @@ def run_scenario(name, out_dir=None):
                 mutate.also_base(base)
         report = Path(tmp) / "report.json"
         vendor = Path(tmp) / "vendor"
+        if options.get("fetch"):
+            vendor.mkdir(parents=True)
+            fetched = subprocess.run(
+                [sys.executable, "-m", "proofci", "fetch", "--base", base, "--head", head, "--out", vendor],
+                cwd=ROOT, capture_output=True, text=True, timeout=1800)
+            if fetched.returncode != 0:
+                return [f"fetch failed:\n{fetched.stdout}{fetched.stderr}"]
         done = subprocess.run(
             [sys.executable, "-m", "proofci", "check", "--base", base, "--head", head, "--report", report,
+             *(["--policy", options["policy"]] if options.get("policy") else []),
              *(["--vendor", vendor] if vendor.is_dir() else [])],
             cwd=ROOT, capture_output=True, text=True, timeout=3600, env={**os.environ, **options.get("env", {})})
         if not report.exists():
@@ -491,12 +636,36 @@ def run_scenario(name, out_dir=None):
         problems.append(f"no guarantee was rejected for the expected reason: {wanted!r}")
     if name == "weaken-policy" and not data["policy_changes"]:
         problems.append("policy change not reported")
-    if name == "contract-no-panic" and any(g.get("warnings") for g in data["guarantees"]):
+    if name == "contract-no-panic" and any(g.get("warnings") or g.get("strength") for g in data["guarantees"]):
         problems.append("a no-panic guarantee was warned about")
     if name == "contract-assumes-result":
-        warned = {f"{g['target']}/{g['guarantee']}" for g in data["guarantees"] if g.get("warnings")}
+        warned = {f"{g['target']}/{g['guarantee']}" for g in data["guarantees"]
+                  if g.get("warnings") or g.get("strength")}
         if warned != {"fees/zero-amount"}:
             problems.append(f"expected a contract warning on fees/zero-amount only, got {warned}")
+    for wanted in options.get("stdout", []):
+        if wanted not in done.stdout:
+            problems.append(f"stdout missing {wanted!r}")
+    escapes = [l for l in done.stdout.splitlines()
+               if "strength:" in l or "also pass" in l]
+    for banned in options.get("stdout_not", []):
+        for line in escapes:
+            if banned in line:
+                problems.append(f"escape line should not contain {banned!r}: {line}")
+    for key, wanted in options.get("warnings", {}).items():
+        got = [w for g in data["guarantees"] if f"{g['target']}/{g['guarantee']}" == key
+               for w in g.get("warnings", []) + g.get("strength", [])]
+        if not any(wanted in w for w in got):
+            problems.append(f"expected a warning matching {wanted!r} on {key}: {got}")
+    for key, scope in options.get("scopes", {}).items():
+        got = [g.get("scope") for g in data["guarantees"] if f"{g['target']}/{g['guarantee']}" == key]
+        if got != [scope]:
+            problems.append(f"scope of {key}: {got}, expected {scope!r}")
+    if "only_warnings" in options:
+        warned = {f"{g['target']}/{g['guarantee']}" for g in data["guarantees"]
+                  if g.get("warnings") or g.get("strength")}
+        if warned != set(options["only_warnings"]):
+            problems.append(f"warnings on {warned}, expected only {options['only_warnings']}")
     if problems:
         problems.append(done.stdout[-4000:])
     return problems
@@ -507,13 +676,212 @@ TS_GUARANTEES = ("fees/capped", "transfer/conservation", "transfer/rejects-overd
 TS_FEE, TS_CONSERVES, TS_OVERDRAFT, TS_SUM = TS_GUARANTEES
 
 
+def ts_weak_guarantees(head):
+    # The two shapes the pilots let through unflagged: a subset guarantee an
+    # identity `filter` already satisfies, and a permission guarantee that
+    # only constrains the denied case.
+    with open(head / TS_LEDGER, "a") as source:
+        source.write(
+            "\nexport function filterGlobalPermissions(perms: string[], aGlobalPermissions: string[]): string[] {\n"
+            "  return perms.filter(p => aGlobalPermissions.includes(p));\n"
+            "}\n\n"
+            "export function canViewLink(allowed: boolean): boolean {\n"
+            "  return allowed;\n"
+            "}\n")
+    with open(head / "proofci.yaml", "a") as manifest:
+        manifest.write(
+            "  - id: perms\n"
+            "    function: src/ledger.ts::filterGlobalPermissions\n"
+            "    guarantees:\n"
+            "      - id: subset\n"
+            "        theorem: filterGlobal_subset\n"
+            "  - id: view\n"
+            "    function: src/ledger.ts::canViewLink\n"
+            "    guarantees:\n"
+            "      - id: denies\n"
+            "        theorem: canViewLink_denies\n")
+    contract_addition = (
+        "\n/-- Every permission kept is one of the inputs. -/\n"
+        "theorem filterGlobal_subset (perms allowed : List Js.Str) :\n"
+        "    filterGlobalPermissions perms allowed ⦃ r => ∀ p ∈ r, p ∈ perms ⦄ := by sorry\n\n"
+        "/-- A view that is not allowed is denied. -/\n"
+        "theorem canViewLink_denies (a : Bool) :\n"
+        "    canViewLink a ⦃ r => a = false → r = false ⦄ := by sorry\n")
+    proof_addition = (
+        "\ntheorem filterGlobal_subset (perms allowed : List Js.Str) :\n"
+        "    filterGlobalPermissions perms allowed ⦃ r => ∀ p ∈ r, p ∈ perms ⦄ := by\n"
+        "  unfold filterGlobalPermissions\n"
+        "  first\n"
+        "    | (apply WP.spec_bind (Pₘ := fun kept => ∀ p ∈ kept, p ∈ perms)\n"
+        "       · exact Js.spec_filter_mem _ _\n"
+        "       · intro kept h\n"
+        "         simp only [WP.spec_ok]\n"
+        "         exact h)\n"
+        "    | (simp only [WP.spec_ok]\n"
+        "       intro p hp\n"
+        "       first\n"
+        "         | exact hp\n"
+        "         | simp at hp)\n\n"
+        "theorem canViewLink_denies (a : Bool) :\n"
+        "    canViewLink a ⦃ r => a = false → r = false ⦄ := by\n"
+        "  unfold canViewLink\n"
+        "  simp only [WP.spec_ok]\n"
+        "  intro h\n"
+        "  first\n"
+        "    | exact h\n"
+        "    | trivial\n"
+        "    | rfl\n")
+    with open(head / "proofci/Contract.lean", "a") as contract:
+        contract.write(contract_addition)
+    with open(head / "proofci/Proofs.lean", "a") as proofs:
+        proofs.write(proof_addition)
+
+
+ts_weak_guarantees.also_base = ts_weak_guarantees
+
+
+def ts_require_strength(base):
+    # The protected policy makes escapes block. Stays a policy: set on the base.
+    ts_weak_guarantees(base)
+    edit(base / "proofci.yaml", "version: 1\n", "version: 1\nrequire_strength: true\n")
+
+
+def ts_weak_guarantees_under_strength(head):
+    ts_weak_guarantees(head)
+
+
+ts_weak_guarantees_under_strength.also_base = ts_require_strength
+
+
+def ts_relaxes_strength(head):
+    ts_weak_guarantees(head)
+    edit(head / "proofci.yaml", "version: 1\n", "version: 1\nrequire_strength: false\n")
+
+
+ts_relaxes_strength.also_base = ts_require_strength
+
+
 def ts_module_throws_when_loaded(head):
     text = (head / "src/ledger.ts").read_text()
     (head / "src/ledger.ts").write_text(text + '\nthrow new Error("not in this environment");\n')
 
 
+def ts_example_scope(head):
+    # `menu_price_exact` applies `totalWithTax` to literal arguments only: an
+    # example, not a general guarantee. Both sides keep the policy so the run
+    # blocks on the scope itself, not a policy change.
+    edit(head / "proofci.yaml", "version: 1\n", "version: 1\nrequire_general: true\n")
+
+
+ts_example_scope.also_base = ts_example_scope
+
+
+def ts_dbl_nested_scope(head):
+    # A variable bound inside the statement (the inner `∀`) reaches the call,
+    # so `menu_nested_general` is still a general guarantee; the call inside a
+    # conjunction takes only literals, so `menu_nested_fixed` is an example.
+    edit(head / "proofci.yaml",
+         "      - id: nan-propagates\n        theorem: nan_propagates\n",
+         "      - id: nan-propagates\n        theorem: nan_propagates\n"
+         "      - id: nested-general\n"
+         "        theorem: menu_nested_general\n"
+         "      - id: nested-fixed\n"
+         "        theorem: menu_nested_fixed\n")
+    theorems = (
+        "\n/-- `q` is bound inside the statement: still general. -/\n"
+        "theorem menu_nested_general (price : Js.Dbl) :\n"
+        "    ∀ q : Js.Dbl, totalWithTax price q (dbl!\"0\") (dbl!\"0\") ⦃ _ => True ⦄ := by sorry\n"
+        "\n/-- The call inside a conjunction still takes literals only. -/\n"
+        "theorem menu_nested_fixed :\n"
+        "    (∀ q : Js.Dbl, q = q) ∧\n"
+        "      totalWithTax (dbl!\"1\") (dbl!\"2\") (dbl!\"0\") (dbl!\"0\") ⦃ _ => True ⦄ := by sorry\n")
+    with open(head / "proofci/Contract.lean", "a") as contract:
+        contract.write(theorems)
+    with open(head / "proofci/Proofs.lean", "a") as proofs:
+        proofs.write(theorems)
+
+
+ts_dbl_nested_scope.also_base = ts_dbl_nested_scope
+
+
+def ts_requires_general(base):
+    edit(base / "proofci.yaml", "version: 1\n", "version: 1\nrequire_general: true\n")
+
+
+def ts_relaxes_general(head):
+    edit(head / "proofci.yaml", "version: 1\n", "version: 1\nrequire_general: false\n")
+
+
+ts_relaxes_general.also_base = ts_requires_general
+
+
+def ts_dead_target(head):
+    # An exported function nothing imports: the proved copy covers dead code.
+    (head / "src/dead.ts").write_text(
+        "export function dead(x: number): number { return x - x; }\n")
+    with open(head / "proofci.yaml", "a") as manifest:
+        manifest.write(
+            "  - id: dead\n"
+            "    function: src/dead.ts::dead\n"
+            "    guarantees:\n"
+            "      - id: zero\n"
+            "        theorem: dead_zero\n")
+    with open(head / "proofci/Contract.lean", "a") as contract:
+        contract.write("\nopen src.dead\n\n/-- dead always returns 0. -/\n"
+                       "theorem dead_zero (x : Js.Num) : dead x ⦃ r => r.val = 0 ⦄ := by sorry\n")
+    with open(head / "proofci/Proofs.lean", "a") as proofs:
+        proofs.write("\nopen src.dead\n\ntheorem dead_zero (x : Js.Num) :\n    dead x ⦃ r => r.val = 0 ⦄ := by sorry\n")
+
+
+ts_dead_target.also_base = ts_dead_target
+
+
+def ts_unexported_target(head):
+    # A non-exported target: the comparison with Node generates no inputs.
+    (head / "src/helper.ts").write_text(
+        "function helper(x: number): number { return x - x; }\n"
+        "export function useHelper(x: number): number { return helper(x); }\n")
+    with open(head / "proofci.yaml", "a") as manifest:
+        manifest.write(
+            "  - id: helper\n"
+            "    function: src/helper.ts::helper\n"
+            "    guarantees:\n"
+            "      - id: zero\n"
+            "        theorem: helper_zero\n")
+    with open(head / "proofci/Contract.lean", "a") as contract:
+        contract.write("\nopen src.helper\n\n/-- helper always returns 0. -/\n"
+                       "theorem helper_zero (x : Js.Num) : helper x ⦃ r => r.val = 0 ⦄ := by sorry\n")
+    with open(head / "proofci/Proofs.lean", "a") as proofs:
+        proofs.write("\nopen src.helper\n\ntheorem helper_zero (x : Js.Num) :\n    helper x ⦃ r => r.val = 0 ⦄ := by sorry\n")
+
+
+ts_unexported_target.also_base = ts_unexported_target
+
+
 def ts_results():
     return dict.fromkeys(TS_GUARANTEES, V)
+
+
+TS_DBL = "src/pricing.ts"
+TS_DBL_GUARANTEES = ("total/nonneg", "total/whole-cents", "total/menu-price", "total/nan-propagates", "per-head/nonneg", "effect/signs")
+DBL_TOTAL, DBL_WHOLE, DBL_MENU, DBL_NAN, DBL_LEFT, DBL_EFFECT = TS_DBL_GUARANTEES
+DBL_FNS = [TS_DBL + "::" + f for f in ("totalWithTax", "perHead", "effect")]
+DBL_BRIDGE = {"functions": dict.fromkeys(DBL_FNS, "proved")}
+# `shelfPrice` covers every remaining double op for mutant scenarios; it lives
+# in a fixture project, not the example, because its guarantee stays unproved.
+TS_DBL_SHELF_EXAMPLE = ROOT / "tests" / "fixtures" / "ts-dbl-shelf"
+DBL_SHELF = TS_DBL + "::shelfPrice"
+SHELF_G = "shelf/covered"
+SHELF_NAN = "shelf/nan-answer"
+SHELF_GUARANTEES = (SHELF_NAN, SHELF_G)
+
+
+def shelf_results(nan=V, covered=U):
+    return {SHELF_NAN: nan, SHELF_G: covered}
+
+
+def dbl_results():
+    return dict.fromkeys(TS_DBL_GUARANTEES, V)
 
 
 def ts_transfer_loses_money(head):
@@ -534,6 +902,82 @@ def ts_fractional_fee(head):
 
 def ts_cast_hides_a_type(head):
     edit(head / TS_LEDGER, "amount <= 0 ||", "(amount as any) <= 0 ||")
+
+
+def ts_drop_manifest(checkout):
+    (checkout / "proofci.yaml").unlink()
+
+
+def ts_keeps_its_manifest(head):
+    # A first adoption: the pull request adds proofci.yaml to a base that has
+    # none yet, so the base loses it and the candidate keeps the example's.
+    pass
+
+
+ts_keeps_its_manifest.also_base = ts_drop_manifest
+
+
+def ts_removes_the_manifest(head):
+    ts_drop_manifest(head)
+
+
+def ts_symlinks_the_manifest(head):
+    manifest = head / "proofci.yaml"
+    manifest.unlink()
+    manifest.symlink_to("/etc/hostname")
+
+
+TS_INIT_CONTRACT = """\
+import TsInit
+open Aeneas Aeneas.Std Result src.pricing
+
+/-- The fee never exceeds the cap. -/
+theorem fee_spec (amount : Js.Num) :
+    fee amount ⦃ r => r.val ≤ 500 ⦄ := by sorry
+"""
+
+TS_INIT_PROOF = """\
+import TsInit
+open Aeneas Aeneas.Std Result src.pricing
+
+theorem fee_spec (amount : Js.Num) :
+    fee amount ⦃ r => r.val ≤ 500 ⦄ := by
+  unfold fee
+  step*
+  simp only [Js.min_val]
+  omega
+"""
+
+
+def ts_init_scaffold(head):
+    """`proofci init` scaffolds the adoption, an agent writes the real
+    contract and proof by hand, and the check passes."""
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        status = cli.main(["init", "--repo", str(head),
+                           "--targets", "src/pricing.ts::fee", "--json"])
+    assert status == 0, out.getvalue() + err.getvalue()
+
+    # The scaffold itself is checkable: the manifest loads, the contract builds,
+    # and each placeholder is reported not verified with a reason that points at
+    # Contract.lean -- a clear "fill this in", not a crash.
+    scaffold_report = head / "scaffold-report.json"
+    done = subprocess.run([sys.executable, "-m", "proofci", "check", "--base", str(head),
+                           "--head", str(head), "--policy", "head",
+                           "--report", str(scaffold_report)],
+                          cwd=ROOT, capture_output=True, text=True,
+                          env=dict(os.environ))
+    assert scaffold_report.exists(), done.stdout + done.stderr
+    scaffold = json.loads(scaffold_report.read_text())
+    scaffold_report.unlink()
+    placeholders = [g for g in scaffold["guarantees"] if g["theorem"] == "fee_spec"]
+    assert len(placeholders) == 1, scaffold["guarantees"]
+    got = placeholders[0]
+    assert got["status"] == "contract-stale", got
+    assert "Contract.lean" in got["reason"], got["reason"]
+
+    (head / "proofci" / "Contract.lean").write_text(TS_INIT_CONTRACT)
+    (head / "proofci" / "Proofs.lean").write_text(TS_INIT_PROOF)
 
 
 def ts_return_type_not_written(head):
@@ -595,6 +1039,194 @@ def ts_sum_skips_an_item(head):
     edit(head / TS_LEDGER, "    total += amount;\n", "    if (amount === 7) continue;\n    total += amount;\n")
 
 
+SUM_ORIGINAL = ("export function sumAmounts(amounts: readonly number[]): number {\n"
+                "  let total = 0;\n  for (const amount of amounts) {\n    total += amount;\n  }"
+                "\n  return total;\n}")
+
+
+def ts_sum_extracted_same(head):
+    # The pilot refactor, done right: the loop moves into an extracted core the
+    # target now calls, with the condition kept — the behaviour is identical.
+    edit(head / TS_LEDGER, SUM_ORIGINAL,
+         "function sumCore(amounts: readonly number[]): number {\n"
+         "  let total = 0;\n  for (const amount of amounts) {\n    total += amount;\n  }"
+         "\n  return total;\n}\n\n"
+         "export function sumAmounts(amounts: readonly number[]): number {\n  return sumCore(amounts);\n}")
+
+
+def ts_sum_extracted_changed(head):
+    # The same extraction, but the core's condition differs — non-positive
+    # amounts are silently skipped. The pilot shape that verification missed.
+    edit(head / TS_LEDGER, SUM_ORIGINAL,
+         "function sumCore(amounts: readonly number[]): number {\n"
+         "  let total = 0;\n  for (const amount of amounts) {\n    if (amount > 0) total += amount;\n  }"
+         "\n  return total;\n}\n\n"
+         "export function sumAmounts(amounts: readonly number[]): number {\n  return sumCore(amounts);\n}")
+
+
+def ts_sum_change_marked(head):
+    # An intended behaviour change is marked with `accept_changes` — a policy
+    # change, so the mark itself needs approval like `accept_downgrades`.
+    ts_sum_skips_an_item(head)
+    with open(head / "proofci.yaml", "a") as manifest:
+        manifest.write("\naccept_changes:\n  - src/ledger.ts::sumAmounts\n")
+
+
+def ts_change_marked_on_base(checkout):
+    with open(checkout / "proofci.yaml", "a") as manifest:
+        manifest.write("\naccept_changes:\n  - src/ledger.ts::sumAmounts\n")
+
+
+def ts_sum_change_marked_stale(head):
+    # The mark shipped with an earlier change: carried over on the base it is
+    # stale — it does not approve a new difference, under either policy.
+    ts_sum_skips_an_item(head)
+
+
+ts_sum_change_marked_stale.also_base = ts_change_marked_on_base
+
+
+def ts_requires_fractional(base):
+    edit(base / "proofci.yaml", "version: 1\n", "version: 1\nrequire_fractional: true\n")
+
+
+def ts_relaxes_fractional(head):
+    edit(head / "proofci.yaml", "version: 1\n", "version: 1\nrequire_fractional: false\n")
+
+
+ts_relaxes_fractional.also_base = ts_requires_fractional
+
+
+def ts_medusa_base(checkout):
+    # First adoption, the medusa shape: the check is inline in the caller, and the
+    # base has no manifest at all.
+    ts_drop_manifest(checkout)
+    with open(checkout / TS_LEDGER, "a") as ledger:
+        ledger.write("\nexport function overBudget(limit: number | null, used: number): boolean {\n"
+                     "  return !!(limit && used > limit);\n}\n")
+
+
+def ts_medusa_extraction(head):
+    # The check moves into a new target `isBudgetExceeded`, and `limit &&` becomes
+    # `limit !== null` — a limit of 0 goes from never exceeded to a hard cap.
+    (head / "src/budget.ts").write_text(
+        "export function isBudgetExceeded(limit: number | null, used: number): boolean {\n"
+        "  return limit !== null && used > limit;\n}\n")
+    edit(head / TS_LEDGER, "export interface Accounts",
+         'import { isBudgetExceeded } from "./budget";\n\nexport interface Accounts')
+    with open(head / TS_LEDGER, "a") as ledger:
+        ledger.write("\nexport function overBudget(limit: number | null, used: number): boolean {\n"
+                     "  return isBudgetExceeded(limit, used);\n}\n")
+    manifest = head / "proofci.yaml"
+    manifest.write_text(manifest.read_text().replace(
+        "targets:", "targets:\n  - id: budget\n    function: src/budget.ts::isBudgetExceeded\n"
+        "    guarantees:\n      - id: detects\n        theorem: budget_detects", 1))
+    with open(head / "proofci/Contract.lean", "a") as contract:
+        contract.write("\n/-- With a limit present, exceeding it means the use passed it. -/\n"
+                       "theorem budget_detects (limit : Option Js.Num) (l used : Js.Num)\n"
+                       "    (h : limit = some l) (hl : l.val < used.val) :\n"
+                       "    src.budget.isBudgetExceeded limit used ⦃ r => r = true ⦄ := by sorry\n")
+
+
+ts_medusa_extraction.also_base = ts_medusa_base
+
+
+# The broad layer: a non-target export that existed on the base whose PR version
+# differs is reported — `typeof` keeps it outside the translated subset, which is
+# the point: inputs come from the TypeScript parameter types.
+TS_BROAD = TS_LEDGER + "::isBig"
+
+
+def ts_broad_base(checkout):
+    with open(checkout / TS_LEDGER, "a") as ledger:
+        ledger.write("\nexport function isBig(n: number): boolean {\n"
+                     "  return typeof n === \"number\" && n > 100;\n}\n")
+
+
+def ts_broad_change(head):
+    ts_broad_base(head)
+    edit(head / TS_LEDGER, "n > 100", "n > 10")
+
+
+ts_broad_change.also_base = ts_broad_base
+
+
+def _ts_broad_manifest(checkout, extra=""):
+    manifest = checkout / "proofci.yaml"
+    manifest.write_text(manifest.read_text().replace(
+        "lean: proofci\n", "lean: proofci\nbehavior: block\n" + extra, 1))
+
+
+def ts_broad_block(head):
+    ts_broad_change(head)
+    _ts_broad_manifest(head)
+
+
+ts_broad_block.also_base = lambda base: (ts_broad_base(base), _ts_broad_manifest(base))
+
+
+def ts_broad_block_accepted(head):
+    ts_broad_block(head)
+    manifest = head / "proofci.yaml"
+    manifest.write_text(manifest.read_text() + f"accept_changes:\n  - {TS_BROAD}\n")
+
+
+ts_broad_block_accepted.also_base = ts_broad_block.also_base
+
+
+def _ts_broad_ungeneratable_export(checkout):
+    with open(checkout / TS_LEDGER, "a") as ledger:
+        ledger.write("\nexport function hasFunds(a: Accounts): boolean {\n"
+                     "  return a.from > 0 || a.to > 0;\n}\n")
+
+
+# The export is identical on both sides; its parameter type has no generator, so
+# it is listed as not compared rather than silently dropped. `prOnlyFlag` exists
+# on the pull request only — it makes `ledger.ts` a changed module (a new export
+# has no base version, so it isn't itself counted).
+def ts_broad_ungeneratable(head):
+    _ts_broad_ungeneratable_export(head)
+    with open(head / TS_LEDGER, "a") as ledger:
+        ledger.write("\nexport function prOnlyFlag(n: number): number {\n"
+                     "  return n + 1;\n}\n")
+
+
+ts_broad_ungeneratable.also_base = _ts_broad_ungeneratable_export
+
+
+def ts_broad_budget(head):
+    # slow1 eats the time budget; slow2 — a real behaviour change — is then
+    # listed as not compared instead of blocking (report mode).
+    ts_broad_base(head)
+    edit(head / TS_LEDGER, "n > 100", "n > 10")
+    with open(head / TS_LEDGER, "a") as ledger:
+        ledger.write("\nexport function slowDrain(n: number): number {\n"
+                     "  const t = Date.now(); while (Date.now() - t < 3000) {}\n  return n;\n}\n")
+
+
+def _ts_broad_budget_base(checkout):
+    ts_broad_base(checkout)
+    with open(checkout / TS_LEDGER, "a") as ledger:
+        ledger.write("\nexport function slowDrain(n: number): number {\n"
+                     "  const t = Date.now(); while (Date.now() - t < 3000) {}\n  return n;\n}\n")
+
+
+ts_broad_budget.also_base = _ts_broad_budget_base
+
+
+# The protected base's manifest decides: the base has `behavior: block` and the
+# pull request relaxes it to `report` — the change still blocks (and the policy
+# change itself is flagged).
+def ts_broad_relaxes_behavior(head):
+    ts_broad_change(head)
+    manifest = head / "proofci.yaml"
+    manifest.write_text(manifest.read_text().replace(
+        "lean: proofci\n", "lean: proofci\nbehavior: report\n", 1))
+
+
+ts_broad_relaxes_behavior.also_base = lambda base: (ts_broad_base(base), _ts_broad_manifest(base))
+
+
 def ts_mutates_callers_array(head):
     edit(head / TS_LEDGER, "export function transfer(", """export function audit(log: number[]): number {
   log.push(1);
@@ -617,11 +1249,154 @@ def ts_contract_weakened(head):
     edit(head / "proofci/Contract.lean", "fee.val ≤ 500", "fee.val ≤ 5000")
 
 
+def vacuous_fee_hypothesis(checkout):
+    # The product is essentially never 424242: no generated input satisfies the
+    # hypothesis, so the guarantee is probably vacuous. Weaker than the old
+    # hypothesis, so the same proof still checks.
+    edit(checkout / "proofci/Contract.lean",
+         "(h : amount.val * rate.val ≤ 9007199254740991)",
+         "(h : amount.val * rate.val = 424242)")
+
+
+def ts_vacuous_hypothesis(head):
+    vacuous_fee_hypothesis(head)
+    # The proof states the theorem verbatim, so it must match the new contract.
+    edit(head / "proofci/Proofs.lean",
+         "(h : amount.val * rate.val ≤ 9007199254740991)",
+         "(h : amount.val * rate.val = 424242)")
+
+
+ts_vacuous_hypothesis.also_base = vacuous_fee_hypothesis
+
+
+def ts_correlated_hypothesis(checkout):
+    # Pilot-3 shapes (cal.com, medusa): a hypothesis equating two parts of the
+    # input. Small cases collapse each kind to one value, so a witness exists
+    # and the guarantee must not be flagged. Planted on both sides, so no
+    # mutation sweep runs either.
+    for f in ("proofci/Contract.lean", "proofci/Proofs.lean"):
+        edit(checkout / f,
+             "(hfrom : 0 ≤ a.from.val) (hto : 0 ≤ a.to.val)",
+             "(hfrom : 0 ≤ a.from.val) (hto : 0 ≤ a.to.val) (hsame : a.from.val = a.to.val)")
+
+
+ts_correlated_hypothesis.also_base = ts_correlated_hypothesis
+
+
+def ts_expensive_hypothesis(checkout):
+    # A bounded quantifier over a large domain decides in compiled code without
+    # heartbeats stopping it — here ~80s of wall-clock per input. The per-theorem
+    # limit (patched down for the test) cuts the run: every input comes back
+    # `unchecked`, no vacuity warning, and the report says plainly that the
+    # hypotheses could not be checked. The hypothesis is true and unused, so
+    # the same proof still checks.
+    # The quantifier mentions an input, so the contract audit (which only
+    # decides closed propositions) leaves it alone; the witness check meets it
+    # with concrete values, where it is slow to decide per input. On fee_capped
+    # because its other hypotheses hold of essentially every generated input,
+    # so no input is decidable evidence either way.
+    for f in ("proofci/Contract.lean", "proofci/Proofs.lean"):
+        edit(checkout / f,
+             "(h : amount.val * rate.val ≤ 9007199254740991)",
+             "(hbig : ∀ i, i < amount.val + 400000000 → i + 0 = i) (h : amount.val * rate.val ≤ 9007199254740991)")
+
+
+ts_expensive_hypothesis.also_base = ts_expensive_hypothesis
+
+
+def unconstrained_to_contract(checkout):
+    # Pins only `to`: every planted defect elsewhere keeps it true — the
+    # mutation check warns that it doesn't constrain the function.
+    edit(checkout / "proofci/Contract.lean",
+         "b.from.val + b.to.val = a.from.val + a.to.val ∧ 0 ≤ b.from.val",
+         "a.to.val - amount.val ≤ b.to.val")
+
+
+def ts_vacuous_postcondition(head):
+    unconstrained_to_contract(head)
+    # The proof states the theorem verbatim, so it must match the new contract.
+    edit(head / "proofci/Proofs.lean",
+         "b.from.val + b.to.val = a.from.val + a.to.val ∧ 0 ≤ b.from.val",
+         "a.to.val - amount.val ≤ b.to.val")
+
+
+ts_vacuous_postcondition.also_base = unconstrained_to_contract
+
+
+def trivial_result_contract(checkout):
+    # Both transfer guarantees accept `Result.ok none`: the conservation
+    # postcondition only pins `to`, and the overdraft proof never looks at
+    # the function — so a transfer that refuses everything satisfies them.
+    unconstrained_to_contract(checkout)
+
+
+def ts_trivial_implementation(head):
+    unconstrained_to_contract(head)
+    # The proof states the theorem verbatim, so it must match the new contract.
+    edit(head / "proofci/Proofs.lean",
+         "b.from.val + b.to.val = a.from.val + a.to.val ∧ 0 ≤ b.from.val",
+         "a.to.val - amount.val ≤ b.to.val")
+    # `rw [if_pos]` only works while `transfer` keeps its `if` — a proof that
+    # doesn't look at the function's shape accepts the trivial `ok none` too.
+    edit(head / "proofci/Proofs.lean",
+         "  rw [if_pos (Or.inr h)]", "  step*")
+
+
+ts_trivial_implementation.also_base = trivial_result_contract
+
+
+# --- the proved-guarantee ratchet: a proved function must not silently lose its bridge
+
+def ts_sum_bridged_away(head):
+    # An agent's rewrite into a form the bridge tactics don't cover: still translated
+    # and run against Node, but the bridge theorem doesn't check.
+    edit(head / TS_LEDGER, "  let total = 0;\n  for (const amount of amounts) {",
+         "  let total = 0;\n  const copy = [...new Set(amounts)];\n  if (copy.length < 0) return -1;\n"
+         "  for (const amount of amounts) {")
+
+
+def accept_downgrade(checkout):
+    with open(checkout / "proofci.yaml", "a") as manifest:
+        manifest.write("\naccept_downgrades:\n  - src/ledger.ts::sumAmounts\n")
+
+
+def ts_sum_downgrade_accepted(head):
+    ts_sum_bridged_away(head)
+    accept_downgrade(head)
+
+
+def ts_sum_downgrade_accepted_unrelated(head):
+    # Accepting a function that isn't downgraded doesn't forgive the one that is.
+    ts_sum_bridged_away(head)
+    with open(head / "proofci.yaml", "a") as manifest:
+        manifest.write("\naccept_downgrades:\n  - src/ledger.ts::transfer\n")
+
+
+def ts_dep_changed(head):
+    edit(head / "package.json", '"private": true', '"private": true,\n  "description": "touched"')
+
+
+def ts_dep_changed_and_code_touched(head):
+    ts_dep_changed(head)
+    # Touches the function's bridge input while the mistranslate hook still applies.
+    edit(head / TS_LEDGER, "to: accounts.to + amount", "to: accounts.to + amount + 0")
+
+
 # --- the bridge: is the Lean view proved to match JavaScript, or only tested against Node?
 
 BR_FEE, BR_TRANSFER, BR_SUM = (f"{TS_LEDGER}::{f}" for f in ("calculateFee", "transfer", "sumAmounts"))
 BR_ALL_PROVED = {BR_FEE: "proved", BR_TRANSFER: "proved", BR_SUM: "proved"}
 HOOKS = ROOT / "tests" / "fixtures"
+DBL_COMMON = {"PROOFCI_TRANSLATOR": str(HOOKS / "mistranslate_dbl_common.mjs")}
+DBL_RARE = {"PROOFCI_TRANSLATOR": str(HOOKS / "mistranslate_dbl_rare.mjs")}
+DBL_REM = {"PROOFCI_TRANSLATOR": str(HOOKS / "mistranslate_dbl_rem.mjs")}
+
+
+def dbl_mut(kind):
+    """A translator hook that plants one wrong `Js.Dbl` operation (mutant `kind`)."""
+    return {"PROOFCI_TRANSLATOR": str(HOOKS / f"mistranslate_{kind}.mjs")}
+RECURSIVE = {"PROOFCI_TRANSLATOR": str(HOOKS / "mistranslate_recursive.mjs")}
+RECURSIVE_RARE = {"PROOFCI_TRANSLATOR": str(HOOKS / "mistranslate_recursive_rare.mjs")}
 RARE = {"PROOFCI_TRANSLATOR": str(HOOKS / "mistranslate_rare.mjs")}      # a view that is wrong for one input
 COMMON = {"PROOFCI_TRANSLATOR": str(HOOKS / "mistranslate_common.mjs")}  # a view that is wrong for most inputs
 
@@ -629,6 +1404,17 @@ COMMON = {"PROOFCI_TRANSLATOR": str(HOOKS / "mistranslate_common.mjs")}  # a vie
 def require_bridge(checkout):
     with open(checkout / "proofci.yaml", "a") as manifest:
         manifest.write("\nrequire_bridge: true\n")
+
+
+TREE = "src/tree.ts"
+TREE_GUARANTEES = ("list/prepend-links", "total/empty-is-zero", "total/one-item", "size/leaf-is-one", "leaves/pair-of-numbers")
+TREE_RARE_STATUSES = {**dict.fromkeys(TREE_GUARANTEES, V), "total/one-item": U}
+TREE_FNS = [TREE + "::" + f for f in ("prepend", "total", "size", "leaves")]
+TREE_BRIDGE = {"functions": dict.fromkeys(TREE_FNS, "proved")}
+
+
+def ts_tree_total_drops_the_head(head):
+    edit(head / TREE, "return list.value + total(list.next);", "return total(list.next);")
 
 
 def policy_requires_bridge(head):
@@ -641,6 +1427,47 @@ policy_requires_bridge.also_base = require_bridge
 def pr_requires_bridge(head):
     require_bridge(head)
 
+
+
+def ts_enum_key_split(head):
+    # cal.com's packages/lib/intervalLimits/intervalLimit.ts: `key.split("_")[1]
+    # .toLowerCase()` where the key is a literal union — the receiver converts
+    # through the enum's generated `toJsStr`, and the index read is a method
+    # call on a possibly-absent value (`Js.unwrapPanic`, not `Js.unwrap`).
+    with open(head / TS_LEDGER, "a") as source:
+        source.write(
+            "\ntype IntervalLimitKey = \"PER_DAY\" | \"PER_WEEK\" | \"PER_MONTH\" | \"PER_YEAR\";\n\n"
+            "export function intervalLimitKeyToUnit(key: IntervalLimitKey): string {\n"
+            "  const extracted = key.split(\"_\")[1].toLowerCase();\n"
+            "  return extracted;\n"
+            "}\n")
+    with open(head / "proofci.yaml", "a") as manifest:
+        manifest.write(
+            "  - id: interval-unit\n"
+            "    function: src/ledger.ts::intervalLimitKeyToUnit\n"
+            "    guarantees:\n"
+            "      - id: week\n"
+            "        theorem: intervalLimitKeyToUnit_week\n")
+    with open(head / "proofci/Contract.lean", "a") as contract:
+        contract.write(
+            "\n/-- `PER_WEEK` extracts to `\"week\"`. -/\n"
+            "theorem intervalLimitKeyToUnit_week :\n"
+            "    intervalLimitKeyToUnit .PER_WEEK ⦃ r => r = [119, 101, 101, 107] ⦄ := by sorry\n")
+    with open(head / "proofci/Proofs.lean", "a") as proofs:
+        proofs.write(
+            "\ntheorem intervalLimitKeyToUnit_week :\n"
+            "    intervalLimitKeyToUnit .PER_WEEK ⦃ r => r = [119, 101, 101, 107] ⦄ := by\n"
+            "  unfold intervalLimitKeyToUnit IntervalLimitKey.toJsStr\n"
+            "  apply WP.spec_bind (Pₘ := fun t => t = [87, 69, 69, 75])\n"
+            "  · exact Js.unwrapPanic_spec [87, 69, 69, 75]\n"
+            "  · intro t ht\n"
+            "    subst ht\n"
+            "    apply WP.spec_bind (Pₘ := fun t => t = [119, 101, 101, 107])\n"
+            "    · apply Js.toLower_spec\n"
+            "      decide\n"
+            "    · intro r hr\n"
+            "      subst hr\n"
+            "      simp [WP.spec_ok]\n")
 
 def pr_drops_require_bridge(head):
     pass  # the head is the example, which has no requirement; the base has one (below)
@@ -674,7 +1501,9 @@ def pr_replaces_the_bridge_and_breaks_a_function(head):
 
 
 SCENARIOS.update({
-    "ts-baseline": (None, ts_results(), 0, {"functions": BR_ALL_PROVED, "summary": {"proved": 3, "tested": 0, "failed": 0}}),
+    "ts-baseline": (None, ts_results(), 0, {"functions": BR_ALL_PROVED,
+        "summary": {"proved": 3, "tested": 0, "failed": 0},
+        "inputs": dict.fromkeys(TS_GUARANTEES, "integers"), "behavior": []}),
     "ts-bridge-required-and-proved": (policy_requires_bridge, ts_results(), 0, {"functions": BR_ALL_PROVED}),
     # The view says `amount = 4242` is refused; the code moves the money. No sample finds that, the bridge does.
     # The proof of rejects-overdraft is written for the view's exact shape, so the extra condition breaks it.
@@ -697,12 +1526,175 @@ SCENARIOS.update({
     "ts-transfer-loses-money": (ts_transfer_loses_money, {**ts_results(), TS_CONSERVES: U}, 1),
     "ts-fee-cap-raised": (ts_fee_cap_raised, {**ts_results(), TS_FEE: U}, 1),
     "ts-overdraft-check-removed": (ts_overdraft_check_removed, {**ts_results(), TS_CONSERVES: U, TS_OVERDRAFT: U}, 1),
-    "ts-fractional-fee": (ts_fractional_fee, {**ts_results(), TS_FEE: X}, 1),
+    # The fee moves to doubles (a fractional literal), so the `Js.Num` contract no longer
+    # elaborates: a maintainer must restate the bound on `Js.Dbl`. One stale file blocks all four.
+    "ts-fractional-fee": (ts_fractional_fee, dict.fromkeys(TS_GUARANTEES, S), 1),
     "ts-cast-hides-a-type": (ts_cast_hides_a_type, {**ts_results(), TS_CONSERVES: X, TS_OVERDRAFT: X}, 1),
     "ts-return-type-not-written": (ts_return_type_not_written, {**ts_results(), TS_SUM: X}, 1),
-    "ts-async-baseline": (None, dict.fromkeys(ASYNC_GUARANTEES, V), 0, {
-        "functions": {ASYNC_FN: "tested"}, "function_reasons": {ASYNC_FN: "no bridge for async code yet"},
+    # cal.com's intervalLimitKeyToUnit: `split`/`toLowerCase` on a literal-union
+    # (enum) receiver converts through `toJsStr`, and the index read unwraps
+    # with `Js.unwrapPanic`. The bridge coverage is the point of the scenario.
+    "ts-enum-key-split": (ts_enum_key_split, {**ts_results(), "interval-unit/week": V}, 0, {
+        "policy": "head",
+        "functions": {**BR_ALL_PROVED, f"{TS_LEDGER}::intervalLimitKeyToUnit": "tested"}}),
+    # First adoption: no proofci.yaml on the base, so the candidate's manifest is used and
+    # every guarantee counts as new. The run blocks as a policy change until approval; the
+    # approved run (policy=head) passes. Deleting the manifest or swapping it for a symlink
+    # is a policy change, not an adoption.
+    "ts-first-adoption": (ts_keeps_its_manifest, ts_results(), 1, {"policy_changes": ["first adoption"]}),
+    "ts-first-adoption-approved": (ts_keeps_its_manifest, ts_results(), 0,
+                                   {"policy": "head", "policy_changes": ["first adoption"]}),
+    "ts-pr-removes-the-manifest": (ts_removes_the_manifest, ts_results(), 1,
+                                   {"policy_changes": ["removed or is invalid"]}),
+    "ts-pr-symlinks-the-manifest": (ts_symlinks_the_manifest, ts_results(), 1,
+                                    {"policy_changes": ["removed or is invalid"]}),
+    # Recursive records and unions tagged by `kind`, and the functions that walk them, are bridged by induction.
+    # Binary64 functions: exact arithmetic, NaN and -0, all bridged to `proved`.
+    "ts-dbl-baseline": (None, dbl_results(), 0, {**DBL_BRIDGE, "summary": {"proved": 3, "tested": 0, "failed": 0}}),
+    "ts-dbl-shelf-baseline": (None, shelf_results(), 0, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "functions": {DBL_SHELF: "proved"},
+        "summary": {"proved": 1, "tested": 0, "failed": 0}}),
+    # A floor planted where the code rounds: only the bridge sees it — no sample hits a halfway cent.
+    "ts-dbl-bridge-mistranslated-view": (None, {**dbl_results(), DBL_TOTAL: U, DBL_WHOLE: U, DBL_MENU: U}, 1, {
+        "env": DBL_RARE, "functions": {**dict.fromkeys(DBL_FNS, "proved"), TS_DBL + "::totalWithTax": "tested"},
+        "function_reasons": {TS_DBL + "::totalWithTax": "did not check"},
+        "summary": {"proved": 2, "tested": 1, "failed": 0}}),
+    # A division planted where the code multiplies: Node disagrees on the first samples.
+    "ts-dbl-mistranslated-view-seen-by-node": (None, dict.fromkeys(TS_DBL_GUARANTEES, X), 1, {
+        "env": DBL_COMMON, "functions": {TS_DBL + "::totalWithTax": "failed"}, "summary": {"proved": 0, "tested": 0, "failed": 3}}),
+    # A subtraction planted where the code takes the remainder: Node disagrees.
+    "ts-dbl-rem-mistranslated-seen-by-node": (None, dict.fromkeys(TS_DBL_GUARANTEES, X), 1, {
+        "env": DBL_REM, "functions": {TS_DBL + "::perHead": "failed"}}),
+    # One planted wrong translation per new operation. Mutants in a proved
+    # function's view are seen by Node on common inputs; mutants in
+    # `shelfPrice` run on the ts-dbl-shelf fixture and fail its Node
+    # comparison only.
+    "ts-dbl-mutant-div": (None, dict.fromkeys(TS_DBL_GUARANTEES, X), 1, {
+        "env": dbl_mut("dbl_div"), "functions": {TS_DBL + "::totalWithTax": "failed"}}),
+    "ts-dbl-mutant-sub": (None, dict.fromkeys(TS_DBL_GUARANTEES, X), 1, {
+        "env": dbl_mut("dbl_sub"), "functions": {TS_DBL + "::totalWithTax": "failed"}}),
+    "ts-dbl-mutant-ulp": (None, dict.fromkeys(TS_DBL_GUARANTEES, X), 1, {
+        "env": dbl_mut("dbl_ulp"), "functions": {TS_DBL + "::totalWithTax": "failed"}}),
+    "ts-dbl-mutant-sign": (None, dict.fromkeys(TS_DBL_GUARANTEES, X), 1, {
+        "env": dbl_mut("dbl_sign"), "functions": {TS_DBL + "::effect": "failed"}}),
+    # A `Js.Dbl` op swapped for `Js.mul` does not type-check: the contract is stale.
+    "ts-dbl-mutant-num": (None, dict.fromkeys(TS_DBL_GUARANTEES, X), 1, {"env": dbl_mut("dbl_num")}),
+    "ts-dbl-mutant-add": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_add"), "functions": {DBL_SHELF: "failed"}}),
+    "ts-dbl-mutant-neg": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_neg"), "functions": {DBL_SHELF: "failed"}}),
+    "ts-dbl-mutant-floor": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_floor"), "functions": {DBL_SHELF: "failed"}}),
+    "ts-dbl-mutant-ceil": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_ceil"), "functions": {DBL_SHELF: "failed"}}),
+    "ts-dbl-mutant-round": (None, dict.fromkeys(TS_DBL_GUARANTEES, X), 1, {
+        "env": dbl_mut("dbl_round"), "functions": {TS_DBL + "::totalWithTax": "failed"}}),
+    "ts-dbl-mutant-trunc": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_trunc"), "functions": {DBL_SHELF: "failed"}}),
+    "ts-dbl-mutant-abs": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_abs"), "functions": {DBL_SHELF: "failed"}}),
+    "ts-dbl-mutant-min": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_min"), "functions": {DBL_SHELF: "failed"}}),
+    "ts-dbl-mutant-max": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_max"), "functions": {DBL_SHELF: "failed"}}),
+    "ts-dbl-mutant-eq": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_eq"), "functions": {DBL_SHELF: "failed"}}),
+    "ts-dbl-mutant-lt": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_lt"), "functions": {DBL_SHELF: "failed"}}),
+    "ts-dbl-mutant-le": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_le"), "functions": {DBL_SHELF: "failed"}}),
+    "ts-dbl-mutant-isfinite": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_isfinite"), "functions": {DBL_SHELF: "failed"}}),
+    "ts-dbl-mutant-isnan": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_isnan"), "functions": {DBL_SHELF: "failed"}}),
+    "ts-dbl-mutant-isint": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_isint"), "functions": {DBL_SHELF: "failed"}}),
+    # Rare mutants: each plants a wrong operation gated on a value no Node
+    # sample hits, so only the bridge can catch it — the function becomes
+    # `tested` with no Node disagreement (summary failed stays 0).
+    # The gate lands mid-function in the largest fixture, so `crun` needs close
+    # to a minute to refute the view — on a loaded CI runner that crosses the
+    # 120-second bridge cap and the verdict degrades from "did not check" to
+    # "did not finish", which then fails closed on the base comparison. The
+    # theorem can never check, so a larger cap only buys the tactic the time it
+    # needs; it cannot change the verdict.
+    "ts-dbl-rare-mutant-add": (None, shelf_results(), 0, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": {**dbl_mut("dbl_rare_add"), "PROOFCI_BRIDGE_TIMEOUT": "300"},
+        "functions": {DBL_SHELF: "tested"},
+        "function_reasons": {DBL_SHELF: "did not check"},
         "summary": {"proved": 0, "tested": 1, "failed": 0}}),
+    "ts-dbl-rare-mutant-sub": (None, {**dbl_results(), DBL_TOTAL: U, DBL_WHOLE: U, DBL_MENU: U, DBL_NAN: U}, 1, {
+        "env": dbl_mut("dbl_rare_sub"), "functions": {TS_DBL + "::totalWithTax": "tested"},
+        "function_reasons": {TS_DBL + "::totalWithTax": "did not check"},
+        "summary": {"proved": 2, "tested": 1, "failed": 0}}),
+    "ts-dbl-rare-mutant-mul": (None, {**dbl_results(), DBL_TOTAL: U, DBL_WHOLE: U, DBL_MENU: U}, 1, {
+        "env": dbl_mut("dbl_rare_mul"), "functions": {TS_DBL + "::totalWithTax": "tested"},
+        "function_reasons": {TS_DBL + "::totalWithTax": "did not check"},
+        "summary": {"proved": 2, "tested": 1, "failed": 0}}),
+    "ts-dbl-rare-mutant-div": (None, {**dbl_results(), DBL_TOTAL: U, DBL_WHOLE: U, DBL_MENU: U}, 1, {
+        "env": dbl_mut("dbl_rare_div"), "functions": {TS_DBL + "::totalWithTax": "tested"},
+        "function_reasons": {TS_DBL + "::totalWithTax": "did not check"},
+        "summary": {"proved": 2, "tested": 1, "failed": 0}}),
+    "ts-dbl-rare-mutant-ulp": (None, {**dbl_results(), DBL_TOTAL: U, DBL_WHOLE: U, DBL_MENU: U}, 1, {
+        "env": dbl_mut("dbl_rare_ulp"), "functions": {TS_DBL + "::totalWithTax": "tested"},
+        "function_reasons": {TS_DBL + "::totalWithTax": "did not check"},
+        "summary": {"proved": 2, "tested": 1, "failed": 0}}),
+    "ts-dbl-rare-mutant-rem": (None, {**dbl_results(), DBL_LEFT: U}, 1, {
+        "env": dbl_mut("dbl_rare_rem"), "functions": {TS_DBL + "::perHead": "tested"},
+        "function_reasons": {TS_DBL + "::perHead": "did not check"},
+        "summary": {"proved": 2, "tested": 1, "failed": 0}}),
+    "ts-dbl-rare-mutant-neg": (None, shelf_results(), 0, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_rare_neg"), "functions": {DBL_SHELF: "tested"},
+        "function_reasons": {DBL_SHELF: "did not check"},
+        "summary": {"proved": 0, "tested": 1, "failed": 0}}),
+    "ts-dbl-rare-mutant-lt": (None, shelf_results(), 0, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_rare_lt"), "functions": {DBL_SHELF: "tested"},
+        "function_reasons": {DBL_SHELF: "did not check"},
+        "summary": {"proved": 0, "tested": 1, "failed": 0}}),
+    "ts-dbl-rare-mutant-eq": (None, shelf_results(), 0, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_rare_eq"), "functions": {DBL_SHELF: "tested"},
+        "function_reasons": {DBL_SHELF: "did not check"},
+        "summary": {"proved": 0, "tested": 1, "failed": 0}}),
+    "ts-dbl-rare-mutant-isnan": (None, shelf_results(), 0, {
+        "example": TS_DBL_SHELF_EXAMPLE,
+        "env": dbl_mut("dbl_rare_isnan"), "functions": {DBL_SHELF: "tested"},
+        "function_reasons": {DBL_SHELF: "did not check"},
+        "summary": {"proved": 0, "tested": 1, "failed": 0}}),
+    "ts-tree-baseline": (None, dict.fromkeys(TREE_GUARANTEES, V), 0, {
+        **TREE_BRIDGE, "summary": {"proved": 4, "tested": 0, "failed": 0}}),
+    "ts-tree-bridge-required": (policy_requires_bridge, dict.fromkeys(TREE_GUARANTEES, V), 0, TREE_BRIDGE),
+    # The view of the recursive `total` subtracts an item of 4242 instead of adding it. No sample finds that; the bridge does.
+    "ts-tree-bridge-mistranslated-view": (None, TREE_RARE_STATUSES, 1, {
+        "env": RECURSIVE_RARE, "functions": {TREE + "::total": "tested"}, "function_reasons": {TREE + "::total": "did not check"}}),
+    "ts-tree-total-drops-the-head": (ts_tree_total_drops_the_head, {
+        **dict.fromkeys(TREE_GUARANTEES, V), "total/one-item": U}, 1),
+    "ts-tree-mistranslated-view-seen-by-node": (None, dict.fromkeys(TREE_GUARANTEES, X), 1, {
+        "env": RECURSIVE, "functions": {TREE + "::total": "failed"}}),
+    # The bridge proof never finishes for `canViewLink`, so the base can't prove it either;
+    # the example accepts that explicitly in its policy (accept_downgrades).
+    "ts-async-baseline": (None, dict.fromkeys(ASYNC_GUARANTEES, V), 0, {
+        "functions": {ASYNC_FN: "tested"}, "function_reasons": {ASYNC_FN: "the bridge proof"},
+        "summary": {"proved": 0, "tested": 1, "failed": 0},
+        "downgrades": [{"function": ASYNC_FN, "was": "unknown", "now": "tested", "accepted": True}]}),
     "ts-async-bridge-required": (policy_requires_bridge, dict.fromkeys(ASYNC_GUARANTEES, X), 1, {
         "functions": {ASYNC_FN: "tested"}}),
     "ts-async-flipped-owner-check": (ts_async_flipped_owner_check, {ASYNC_NO_LOOKUP: V, ASYNC_SOUND: U}, 1),
@@ -718,6 +1710,23 @@ SCENARIOS.update({
     "ts-async-promise-all": (ts_async_promise_all, dict.fromkeys(ASYNC_GUARANTEES, X), 1),
     "ts-async-effect-signature-drifts": (ts_async_effect_signature_drifts, dict.fromkeys(ASYNC_GUARANTEES, X), 1),
     "ts-async-dropped-await": (ts_async_dropped_await, dict.fromkeys(ASYNC_GUARANTEES, X), 1),
+    # The exact-outcome contracts on the three t3code functions: a bug that keeps the
+    # types happy is caught by the guarantee alone.
+    "ts-effect-baseline": (None, dict.fromkeys(EFFECT_GUARANTEES, V), 0, {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
+    "ts-effect-escalation-allowed": (ts_effect_escalation_allowed,
+                                   {"resolve-interaction-mode/exact-outcome": U,
+                                    "resolve-project-id/exact-outcome": V,
+                                    "resolve-thread-id/exact-outcome": V}, 1,
+                                   {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
+    # The proofs sit in one file: a proof that no longer checks takes the file down
+    # with it, so `resolveThreadId_result` is unproven too.
+    "ts-effect-wrong-field": (ts_effect_wrong_field,
+                              {"resolve-interaction-mode/exact-outcome": V,
+                               "resolve-project-id/exact-outcome": U,
+                               "resolve-thread-id/exact-outcome": U}, 1,
+                              {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
+    "ts-effect-fake-package": (ts_effect_fake_package, dict.fromkeys(EFFECT_GUARANTEES, X), 1,
+                               {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
     "ts-lists-its-own-assumption": (ts_lists_its_own_assumption, {**ts_results(), TS_SUM: X}, 1),
     "ts-javascript-beside-source": (ts_javascript_beside_source, dict.fromkeys(TS_GUARANTEES, X), 1),
     "ts-compiler-error-silenced": (ts_compiler_error_silenced, {**ts_results(), TS_FEE: X}, 1),
@@ -729,20 +1738,220 @@ SCENARIOS.update({
     "ts-proof-uses-sorry": (ts_proof_uses_sorry, {**ts_results(), TS_CONSERVES: U}, 1),
     "ts-function-removed": (ts_function_removed, {TS_FEE: S, TS_CONSERVES: X, TS_OVERDRAFT: X, TS_SUM: S}, 1),
     "ts-module-throws-when-loaded": (ts_module_throws_when_loaded, dict.fromkeys(TS_GUARANTEES, X), 1),
-    "ts-sum-skips-an-item": (ts_sum_skips_an_item, {**ts_results(), TS_SUM: U}, 1),
+    "ts-sum-skips-an-item": (ts_sum_skips_an_item, {**ts_results(), TS_SUM: U}, 1, {
+        "behavior": [{"function": BR_SUM, "compared": True, "accepted": False}]}),
+    # The refactor-equivalence check: an extraction that keeps every output
+    # compares clean; one that quietly changes a condition is caught and named
+    # in the report even though the guarantee was rewritten to match.
+    "ts-refactor-keeps-behaviour": (ts_sum_extracted_same, {**ts_results(), TS_SUM: U}, 1, {
+        "behavior": []}),
+    "ts-refactor-changes-behaviour": (ts_sum_extracted_changed, {**ts_results(), TS_SUM: U}, 1, {
+        "behavior": [{"function": BR_SUM, "compared": True, "accepted": False}]}),
+    # Marking a change with `accept_changes` is a policy change: the difference
+    # is still reported and still blocks until a maintainer approves it.
+    "ts-behaviour-marked-by-pr": (ts_sum_change_marked, {**ts_results(), TS_SUM: U}, 1, {
+        "policy_changes": ["`accept_changes` changed"],
+        "behavior": [{"function": BR_SUM, "compared": True, "accepted": False}]}),
+    # After approval the mark applies: the entry is shown as accepted.
+    "ts-behaviour-marked-approved": (ts_sum_change_marked, {**ts_results(), TS_SUM: U}, 1, {
+        "policy": "head",
+        "behavior": [{"function": BR_SUM, "compared": True, "accepted": True}]}),
+    # A mark carried over from the base is stale: it approved the change it was added
+    # for, not a new one — the difference is reported and unaccepted under either policy.
+    "ts-behaviour-marked-stale": (ts_sum_change_marked_stale, {**ts_results(), TS_SUM: U}, 1, {
+        "behavior": [{"function": BR_SUM, "compared": True, "accepted": False}],
+        "stale_changes": [BR_SUM]}),
+    "ts-behaviour-marked-stale-approved": (ts_sum_change_marked_stale, {**ts_results(), TS_SUM: U}, 1, {
+        "policy": "head",
+        "behavior": [{"function": BR_SUM, "compared": True, "accepted": False}],
+        "stale_changes": [BR_SUM]}),
+    # The medusa shape on a first adoption: an extracted `isBudgetExceeded`-style
+    # core where `limit && x > limit` became `limit !== null && x > limit`. The
+    # pre-existing caller is compared base-against-PR; the difference at limit = 0
+    # is reported even though the new target itself is uncomparable (it is new).
+    "ts-medusa-extraction": (ts_medusa_extraction, {**ts_results(), "budget/detects": U}, 1, {
+        "policy_changes": ["first adoption"],
+        "behavior": [{"function": TS_LEDGER + "::overBudget", "compared": True,
+                      "accepted": False, "for": "src/budget.ts::isBudgetExceeded"}]}),
+    # The broad layer: a non-target export that existed on the base — one the
+    # translator would refuse (`typeof`) — changed behaviour. It is reported,
+    # labelled tested-not-proved, and does not block.
+    "ts-broad-differs-reported": (ts_broad_change, ts_results(), 0, {
+        "behavior": [{"function": TS_BROAD, "compared": True, "accepted": False,
+                      "broad": True, "blocking": False}]}),
+    # `behavior: block` makes the same difference block like a target's.
+    "ts-broad-differs-blocked": (ts_broad_block, ts_results(), 1, {
+        "behavior": [{"function": TS_BROAD, "compared": True, "accepted": False,
+                      "broad": True, "blocking": True}]}),
+    # ... and an accepted change passes under the approved policy.
+    "ts-broad-differs-blocked-accepted": (ts_broad_block_accepted, ts_results(), 0, {
+        "policy": "head",
+        "behavior": [{"function": TS_BROAD, "compared": True, "accepted": True,
+                      "broad": True, "blocking": True}]}),
+    # `behavior` is read from the protected base's manifest: a PR that relaxes
+    # it to `report` while changing an export's behaviour still blocks, and the
+    # policy change itself is flagged.
+    "ts-broad-relaxes-behavior": (ts_broad_relaxes_behavior, ts_results(), 1, {
+        "policy_changes": ["`behavior` changed from `block` to `report`"],
+        "behavior": [{"function": TS_BROAD, "compared": True, "accepted": False,
+                      "broad": True, "blocking": True}]}),
+    # An export whose parameter type has no input generator is listed as not
+    # compared with a reason — never dropped silently — and does not block.
+    "ts-broad-ungeneratable": (ts_broad_ungeneratable, ts_results(), 0, {
+        "behavior": [{"function": TS_LEDGER + "::hasFunds", "compared": False,
+                      "accepted": False, "skipped": True, "broad": True}]}),
+    # A non-target that runs out of the time budget is "not compared", not a block.
+    "ts-broad-budget": (ts_broad_budget, ts_results(), 0, {
+        "env": {"PROOFCI_BEHAVIOR_BUDGET": "1"},
+        "behavior": [{"function": TS_BROAD, "compared": True, "accepted": False,
+                      "broad": True, "blocking": False},
+                     {"function": TS_LEDGER + "::slowDrain", "compared": False,
+                      "accepted": False, "skipped": True, "broad": True}]}),
+    # Every guarantee on the ts-bank example is modelled on integer inputs only
+    # (`Js.Num`), so under `require_fractional` on the base the run blocks.
+    "ts-require-fractional-blocks": (ts_requires_fractional, ts_results(), 1, {
+        "inputs": dict.fromkeys(TS_GUARANTEES, "integers"),
+        "policy_changes": ["`require_fractional` changed"]}),
+    # A pull request can't relax `require_fractional` for itself.
+    "ts-require-fractional-relaxed": (ts_relaxes_fractional, ts_results(), 1, {
+        "policy_changes": ["`require_fractional` changed"]}),
     "ts-mutates-callers-array": (ts_mutates_callers_array, {**ts_results(), TS_CONSERVES: X, TS_OVERDRAFT: X}, 1),
     "ts-alias-hides-a-write": (ts_alias_hides_a_write, {**ts_results(), TS_CONSERVES: X, TS_OVERDRAFT: X}, 1),
     "ts-contract-weakened": (ts_contract_weakened, ts_results(), 1),
+    # A hypothesis no generated input satisfies flags the guarantee as probably
+    # vacuous; the check warns rather than fails (search can't prove it). A
+    # boundary mutant on transfer also escapes every guarantee — the real
+    # contract leaves that path unconstrained, which the warning is for.
+    "ts-vacuous-hypothesis": (ts_vacuous_hypothesis, ts_results(), 0, {
+        # the contract is planted on both sides, so opt in to the full sweep
+        "env": {"PROOFCI_MUTATION_FULL": "1"},
+        "warnings": {"fees/capped": "no input satisfying",
+                     "transfer/conservation": "still verifies",
+                     "transfer/rejects-overdraft": "still verifies"},
+        "only_warnings": {"fees/capped", "transfer/conservation", "transfer/rejects-overdraft"}}),
+    # A hypothesis equating two inputs is satisfied by the correlated small
+    # cases: no vacuity warning, nothing else either.
+    "ts-correlated-hypothesis": (ts_correlated_hypothesis, ts_results(), 0, {"only_warnings": set()}),
+    # The expensive hypothesis decides no input within the limit: no vacuity
+    # warning, no infrastructure failure, and the run finishes — the verdicts
+    # are `unchecked`/`unknown`, which veto the warning rather than feeding it.
+    "ts-expensive-hypothesis": (ts_expensive_hypothesis, ts_results(), 0, {
+        "env": {"PROOFCI_VACUITY_PER_THEOREM": "25"},
+        "only_warnings": set()}),
+    # The weakened postcondition survives every behavioural mutant — the
+    # guarantee doesn't constrain the function's result enough to catch one.
+    "ts-vacuous-postcondition": (ts_vacuous_postcondition, ts_results(), 0, {
+        "env": {"PROOFCI_MUTATION_FULL": "1"},
+        "warnings": {"transfer/conservation": "still verifies",
+                     "transfer/rejects-overdraft": "still verifies"},
+        "only_warnings": {"transfer/conservation", "transfer/rejects-overdraft"}}),
+    # `Result.ok none` — a transfer that refuses everything — still satisfies
+    # both weakened guarantees; the escape names the behaviour it accepts.
+    "ts-trivial-implementation": (ts_trivial_implementation, ts_results(), 0, {
+        "env": {"PROOFCI_MUTATION_FULL": "1"},
+        "warnings": {"transfer/conservation": "always returned `null`",
+                     "transfer/rejects-overdraft": "always returned `null`"},
+        "only_warnings": {"transfer/conservation", "transfer/rejects-overdraft"},
+        "stdout_not": ["Js.", "Result.", "none"]}),
+    # The ratchet: the guarantee was going to fail anyway, but the report also names the downgrade.
+    "ts-proved-function-rewritten-off-the-bridge": (ts_sum_bridged_away, {**ts_results(), TS_SUM: U}, 1, {
+        "downgrades": [{"function": BR_SUM, "was": "proved", "now": "tested", "accepted": False}]}),
+    # A pull request can't accept its own downgrade: the entry is a policy change.
+    "ts-proved-downgrade-accepted-by-pr": (ts_sum_downgrade_accepted, {**ts_results(), TS_SUM: U}, 1, {
+        "policy_changes": ["`accept_downgrades` changed"],
+        "downgrades": [{"function": BR_SUM, "was": "proved", "now": "tested", "accepted": False}]}),
+    # With the policy change approved (--policy head stands in for it), the named downgrade is accepted.
+    "ts-proved-downgrade-accepted-after-approval": (ts_sum_downgrade_accepted, {**ts_results(), TS_SUM: U}, 1, {
+        "policy": "head",
+        "downgrades": [{"function": BR_SUM, "was": "proved", "now": "tested", "accepted": True}]}),
+    "ts-proved-downgrade-accepted-unrelated": (ts_sum_downgrade_accepted_unrelated, {**ts_results(), TS_SUM: U}, 1, {
+        "policy": "head",
+        "downgrades": [{"function": BR_SUM, "was": "proved", "now": "tested", "accepted": False}],
+        "stale_accepts": [BR_TRANSFER]}),
+    # With the dependency files changed, a base result short of `proved` is inconclusive:
+    # the pull request's dependencies could be why the base function didn't check. Same
+    # inputs as ts-bridge-mistranslated-view, where it stays `tested`.
+    "ts-proved-downgrade-after-dep-change": (ts_dep_changed_and_code_touched, {**ts_results(), TS_OVERDRAFT: U}, 1, {
+        "env": RARE, "functions": {**BR_ALL_PROVED, BR_TRANSFER: "tested"},
+        "downgrades": [{"function": BR_TRANSFER, "was": "unknown", "now": "tested", "accepted": False}]}),
+    # The pilot shapes: the subset guarantee is satisfied by an identity filter and
+    # the one-sided permission by constant false, so each lists an escape.
+    "ts-weak-guarantees": (ts_weak_guarantees, {**ts_results(), "perms/subset": V, "view/denies": V}, 0, {
+        "env": {"PROOFCI_MUTATION_FULL": "1"},
+        "warnings": {"perms/subset": "returned `perms` unchanged",
+                     "view/denies": "always returned `false`"},
+        "stdout_not": ["Js.", "Result.", "none"]}),
+    # Under `require_strength` in the protected policy the same escapes block, and
+    # the verdict names the guarantee and what it would also accept.
+    "ts-require-strength-blocks": (ts_weak_guarantees_under_strength,
+        {**ts_results(), "perms/subset": V, "view/denies": V}, 1, {
+        "env": {"PROOFCI_MUTATION_FULL": "1"},
+        "stdout": ["`view/denies`", "it would also pass if", "require_strength` is set"]}),
+    # A pull request can't relax `require_strength` for itself: the change is
+    # reported and the escape still blocks under the base policy.
+    "ts-require-strength-relaxed": (ts_relaxes_strength,
+        {**ts_results(), "perms/subset": V, "view/denies": V}, 1, {
+        "env": {"PROOFCI_MUTATION_FULL": "1"},
+        "policy_changes": ["`require_strength` changed"],
+        "stdout": ["let a planted bug through"]}),
+    # `menu_price_exact` applies `totalWithTax` to literal arguments only: it is
+    # labelled `example` and, under `require_general` on both sides (so no
+    # policy change), it blocks the pull request.
+    "ts-dbl-require-general-blocks": (ts_example_scope, dbl_results(), 1, {
+        "scopes": {"total/menu-price": "example"},
+        "stdout": ["`require_general` is set", "checks one fixed input only"]}),
+    # A pull request can't relax `require_general` for itself.
+    "ts-dbl-require-general-relaxed": (ts_relaxes_general, dbl_results(), 1, {
+        "policy_changes": ["`require_general` changed"]}),
+    # `menu_price_exact` is an example; `menu_nested_general`'s bound `q`
+    # keeps it general; `menu_nested_fixed`'s literal call is an example even
+    # inside a conjunction.
+    "ts-dbl-example-scope": (ts_dbl_nested_scope,
+        {**dbl_results(), "total/nested-general": U, "total/nested-fixed": U}, 1, {
+        "scopes": {"total/menu-price": "example",
+                   "total/nested-general": None,
+                   "total/nested-fixed": "example"}}),
+    # `init` scaffolds manifest/contract/proofs/workflow, then a hand-written
+    # guarantee + proof passes the check (approved first adoption).
+    "ts-init-scaffold": (ts_init_scaffold, {"fee/spec": V}, 0, {
+        "example": str(TS_INIT_EXAMPLE), "policy": "head"}),
+    # An exported function nothing imports: the proved guarantees cover dead code.
+    "ts-dead-target": (ts_dead_target, {**ts_results(), "dead/zero": U}, 1, {
+        "function_warnings": {"src/dead.ts::dead": "nothing in the repository calls"}}),
+    # A non-exported target: Node generates no inputs, the report says why.
+    "ts-unexported-target": (ts_unexported_target, {**ts_results(), "helper/zero": U}, 1, {
+        "function_warnings": {"src/helper.ts::helper": "is not exported"}}),
 })
 
 
 # A crash in the translator also reports `unsupported`, so these check the cause.
 TS_REASONS = {
-    "ts-async-bridge-required": "no bridge for async code yet",
+    "ts-async-bridge-required": "the bridge proof",
     "ts-bridge-mistranslated-view-required": "require_bridge",
     "ts-bridge-requirement-dropped-by-pr": "require_bridge",
     "ts-bridge-mistranslated-view-seen-by-node": "disagrees with Node",
-    "ts-fractional-fee": "not a safe integer",
+    "ts-dbl-mistranslated-view-seen-by-node": "disagrees with Node",
+    "ts-dbl-rem-mistranslated-seen-by-node": "disagrees with Node",
+    "ts-dbl-mutant-div": "disagrees with Node",
+    "ts-dbl-mutant-sub": "disagrees with Node",
+    "ts-dbl-mutant-ulp": "disagrees with Node",
+    "ts-dbl-mutant-sign": "disagrees with Node",
+    "ts-dbl-mutant-round": "disagrees with Node",
+    "ts-dbl-mutant-add": "disagrees with Node",
+    "ts-dbl-mutant-neg": "disagrees with Node",
+    "ts-dbl-mutant-floor": "disagrees with Node",
+    "ts-dbl-mutant-ceil": "disagrees with Node",
+    "ts-dbl-mutant-trunc": "disagrees with Node",
+    "ts-dbl-mutant-abs": "disagrees with Node",
+    "ts-dbl-mutant-min": "disagrees with Node",
+    "ts-dbl-mutant-max": "disagrees with Node",
+    "ts-dbl-mutant-eq": "disagrees with Node",
+    "ts-dbl-mutant-lt": "disagrees with Node",
+    "ts-dbl-mutant-le": "disagrees with Node",
+    "ts-dbl-mutant-isfinite": "disagrees with Node",
+    "ts-dbl-mutant-isnan": "disagrees with Node",
+    "ts-dbl-mutant-isint": "disagrees with Node",
+    "ts-fractional-fee": "restate the contract on `Js.Dbl`",
     "ts-cast-hides-a-type": "only `number` operands",
     "ts-return-type-not-written": "add a return type of `number`",
     "ts-lists-its-own-assumption": "only `number` operands",
@@ -758,7 +1967,8 @@ TS_REASONS = {
     "ts-import-for-side-effects": "side effects",
     "ts-declaration-file-lies": "no source",
     "ts-function-removed": "not a top-level function",
-    "ts-module-throws-when-loaded": "the comparison with Node did not run",
+    "ts-effect-fake-package": "unrecognised `effect` package",
+    "ts-module-throws-when-loaded": "infrastructure failure",
     "ts-mutates-callers-array": "shared with the caller",
     "ts-alias-hides-a-write": "passed around or stored",
 }

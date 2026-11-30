@@ -1,0 +1,127 @@
+# The supported TypeScript subset
+
+Verified against the translator; `constructs.json` has one tested snippet per
+row. Roughly 8% of real-world pure functions translate unchanged — plan on
+extracting and rewriting, not pointing at existing code.
+
+**"Supported" means the code translates to the Lean view — not that its proof
+or bridge succeeds.** Rows marked ⚠ bridge below translated in the pilots but
+their generated faithfulness proof often ended STUCK (→ `tested, not proved`).
+Design around them when a guarantee must reach `verified`.
+
+## Supported (tested)
+
+- `number` (safe integers; fractions/`NaN`/`Infinity` flip the function to
+  `Js.Dbl` binary64 mode or refuse), `bigint`, `boolean`, `string`,
+  `T | null`, `T | undefined`; interfaces with plain fields; string-literal
+  unions; unions tagged by `kind`; arrays; `Map`/`Set` (limited method sets);
+  `Record<string, V>` as a dynamic-key record (`r[k]`, `k in r`, `Object.keys`).
+  ⚠ bridge: record parameters often STUCK — pass the plain fields instead.
+- `if`/early return, `switch`, `for`, `for...of`, `while`, `break`, `continue`,
+  `throw`, `try`/`catch`. `throw new SomeError(...)` accepts a message built
+  from templates, arithmetic and built-in pure calls (`String`, `Math`,
+  `JSON.stringify`, string/number methods) — since the thrown value isn't
+  modelled. Calls the model can't see (project or outside functions, object
+  arguments that can run `toString`/`toJSON`) stay refused. The thrown class
+  must be a built-in error or a subclass whose whole `extends` chain only
+  forwards `super(...)` over primitive arguments — a constructor, parameter
+  default or field initialiser that runs code is refused, and
+  `AggregateError`'s first argument must be an array literal or an array.
+- `??`, `?.`, `||`, `&&`; `===`/`!==`/`==`/`!=` null/undefined narrowing,
+  including a check and its narrowed use in one `&&`/`||`/ternary condition
+  (`min !== undefined && v < min`, `a != null && b != null ? a + b : 0`,
+  `!(min === undefined || v >= min)`).
+  ⚠ bridge: `?.` chains and optional fields often STUCK — prefer `=== null`
+  narrowing with named reads.
+- Arrays: `length`, `[i]`, `push` (on a fresh copy), `map`, `filter`, `reduce`,
+  `find`, `some`, `every`, `slice`, `includes`, `indexOf`, `join` (strings only).
+  ⚠ bridge: `filter(...).includes().map()`-style chains often STUCK — rewrite
+  as `switch` on the inductive (proved in ~5 s vs the 120 s cap).
+- Strings: `length`, `[i]`, `slice`, `startsWith`, `includes`, `split`, `trim`,
+  `replace` (string arg), templates, `toUpperCase`/`toLowerCase` (ASCII).
+- Numbers: `+ - * / %` (`/` only where the quotient is whole, else Dbl mode),
+  comparisons, `%`, `Math.floor/ceil/trunc(a / b)`, `Math.abs/min/max`.
+- Reassignment, `+=`, `++`, `let x;` assigned before read; in-place changes to a
+  value only one name can see (a fresh `[...xs]` or `{ ...o }` copy).
+- Module-level function calls, self-recursion, inline callbacks that call named
+  functions (`xs.map(x => g(x))`).
+- `e as T` / `e satisfies T` exactly where an implicit conversion to `T` works:
+  a literal union (`x as 0 | 1 | 2`), a compatible widening (`'x' | 'y'` →
+  `string`), or a nullable value asserted present (`x as number` on
+  `number | undefined`, checked like `x!`). A cast that unwraps `| undefined`/
+  `| null` emits `Js.unwrap`: an `undefined`/`null` input leaves the model
+  rather than producing a result, so the guarantee doesn't cover it.
+- `async`/`await` in a narrow form (listed `effects`, sequential awaits only —
+  no `Promise.all`, loops/`finally` downgrade the bridge to `tested`).
+- `effect` (phase 1, `R = never`): `Effect.gen(function* () { yield* … })`,
+  `Effect.fn("f")(gen, …combinators)`/`Effect.fnUntraced`, `pipe`/`x.pipe`
+  chains, `succeed`/`fail`/`sync`/`try`, `map`/`flatMap`/`andThen`/`tap`/`as`/
+  `zip*`, `Schema.TaggedError`/`Data.TaggedError` typed failures discriminated
+  on `_tag`, `catch`/`catchAll`/`catchTag`/`catchTags`/`orElse`/`orElseSucceed`/
+  `orElseFail`/`mapError`, sequential `all`/`forEach`, `orDie`/`die` as defects.
+  The failure comparison runs the real program through `Effect.runPromiseExit`
+  and compares `Exit.fail` on `_tag` + fields. The model is pinned to
+  `effect@4.1.x` — a project resolving a different major.minor refuses Effect
+  targets (`effect-version`), since checking one version's semantics against
+  another's is meaningless. The installed package must also be the official
+  effect 4.1.5 release: it is the comparison's oracle until a bridge proves the
+  translation, so an unrecognised `effect` package (a tarball that only reports
+  the version) refuses the same way. `Effect.log*`, `withSpan`/`withLogSpan` and the
+  `annotate*` members are modelled as no-ops — which holds only because phase 1
+  refuses Layers, so the default logger and tracer always apply; `Logger`/
+  `Tracer` customisation is refused (`effect-observability`).
+
+## Refusals: construct → smallest rewrite that worked in the pilots
+
+The `code` column is the stable refusal code from `scan --json` — use it as
+the `code` field in `proofci/gaps.jsonl`. `type-named` covers every adopter-
+named class/interface; `other` means the reason text carries the detail.
+
+| Code | Refused | Rewrite |
+|---|---|---|
+| `typeof-expression` | `typeof x === "string"` guard | Test for `null`/`undefined` (`x == null`); the declared type already says it. |
+| `null-check` | A null check the narrowing can't place (e.g. remembered in a variable `const ok = x !== undefined && …`) | Test `x` where it's used — `if (a === null) return …; if (b === null) return …` |
+| `assignment-in-array-callback` | Assignment to an outer variable inside `every`/`some`/`map` callbacks | `const bad = !xs.every(x => …)`, a `for...of` loop, `forEach`, or `reduce` to carry the running value. |
+| `throw-argument-call`, `throw-argument-write`, `throw-argument-coercion` | Call, write or object coercion inside `throw new ...` arguments | Compute the message first (`const m = f(xs)`), then `throw new Error(m)`. |
+| `throw-error-class` | `throw new MyErr(...)` where the constructor runs code | Built-in error (`new Error(m)`, `new RangeError(m)`), or a constructor that only calls `super(...)`. |
+| `type-any`, `type-unknown` | `any`, `unknown` | Write the real type (or `narrowed` on an `effects` entry). |
+| `type-date` | `Date` param/field | Split at the boundary: pass the `string`/`number` the pure core needs; `.toISOString()` in a thin wrapper. |
+| `module-level-mutable` | `enum` / Prisma enum import (`Type as ActivityType`) | String-literal union `type T = "a" \| "b"`, compare strings. |
+| `compile-error`, `missing-types` | Missing parameter/return type (implicit `any`) | Annotate everything a guarantee reaches — the manifest requires written types. |
+| `index-non-array` | `?.[key]` optional indexing | `v !== undefined ? v[key] : fallback`. |
+| `in` | `'k' in obj` on an interface | `obj.k !== undefined` (only when the field is set when defined). |
+| `in-place-mutation` | `xs.push(…)` into a parameter / shared value | `const ys = [...xs]; ys.push(…); return ys`. |
+| `no-lean-spelling` | A name that has no Lean identifier spelling | Rename to a Lean-safe ASCII name (letters, digits, `_`). |
+| `record-literal` | `Record`/`Map` lookup into a module const map | Inline the literal, or `switch` returning per-case literals. |
+| `type-named` | `NoInfer<T>`, `z.infer`, schema-derived types | Write the resolved type out by hand. |
+| `type-named` | Class/library object param, method calls | Pass the plain fields in an interface; no methods outside `async` handles. |
+| `rest-parameters`, `type-tuple`, `not-plain-field` | Rest params `...xs`, tuples, method members in interfaces | Array param; named-field interface; plain fields only. |
+| `unknown-callee` | `JSON.*`, `Object`/`Reflect` reflection, `console.*`, `crypto`, `Math.random`, `Date.now` | No rewrite — keep them out of guaranteed functions; `console.log` can be an `assumes` entry in practice. |
+| `math-member` | `Math.pow` and unmodelled `Math.*` | Inline literal arithmetic (`a * a * a`; `quota * 8 / 10` for `Math.ceil(q*0.8)`). |
+| *(translates)* | `filter(...).includes().map()` over literal lists | The generated bridge proof goes STUCK — rewrite as `switch` on the inductive returning literals (proved in ~5 s vs timeout). |
+| `type-named`, `outside-package` | Package calls (`prisma.*`, `zod.*`, `date-fns`, imported fns) | `assumes` for pure named imports (exact signature), `effects` for awaited calls; else unreachable. |
+| `type-promise`, `type-named`, `unsupported-*` | `Promise.all`, `.then`, timers, generators, `for await` | Out of scope — keep orchestration outside guaranteed functions. |
+| `effect-services` | `yield*` a service tag, `R ≠ never`, `Layer`, `Context`/`provide*` | Keep `Effect<A, E, never>`; provide services at the edge (later phase). |
+| `effect-run` | `Effect.runSync`/`runPromise` inside translated code | Return the `Effect`; run it at the edge. |
+| `effect-stream` | `Stream`/`Channel`/`acquireRelease`/`Scope` | Run the stream to a value at the edge and pass the value in. |
+| `effect-concurrency`, `effect-state` | `retry`/`Schedule`/clock/`Fiber`, `Ref`/`FiberRef`/`Deferred` | Sequential `all`/`forEach` only; thread values through `map`/`flatMap`. |
+| `effect-async` | `Effect.promise`/`tryPromise` | Await the call as an `effects` entry in `async` code instead. |
+| `effect-cause` | `Cause` inspection (`catchAllCause`, `sandbox`) | Handle typed failures with `catchTag`/`orElseSucceed`; defects stay defects. |
+| `effect-observability` | `Logger`/`Tracer` customisation (`Effect.withLogger`, `Logger.make`, `tracer`, `track*`) | Keep the default logger — `log*`/`withSpan`/`annotate*` are no-ops. |
+| `effect-version` | a project resolving `effect` outside 4.1.x, or an `effect` package that isn't the official 4.1.5 release | Pin `effect@4.1.5` in package.json — the model is written against that release, and the installed package is the comparison's oracle. |
+| `effect-member` | any other `Effect.*` member | Outside phase 1 — restructure around the supported members above. |
+
+## Picking worthwhile functions
+
+- Look for a decision a wrong answer breaks: authorization/permission
+  predicates, quota/percent arithmetic, parsing/validation, comparators and
+  ordering, response mapping (`favorited`, `following`).
+- Extract the pure core of async/Prisma handlers: a function taking plain
+  values (`string`, `number`, interfaces, unions) and returning a decision;
+  leave I/O in a thin wrapper. `mapArticle` over string fields + a mapper that
+  calls `.toISOString()` at the edge is the pattern.
+- Prefer functions whose doc comment already promises something — the promise
+  is the theorem.
+- `scan --json` reports every exported function with its refusal `reason`,
+  `hint` and stable `code` (`summary.by_code` ranks the blockers). Copy `code`
+  into `proofci/gaps.jsonl` entries.

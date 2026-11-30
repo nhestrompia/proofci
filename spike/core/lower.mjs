@@ -4,6 +4,7 @@ import ts from "../../typescript/node_modules/typescript/lib/typescript.js";
 import { dirname, join, relative, sep } from "node:path";
 import { realpathSync } from "node:fs";
 import { createHazards } from "../../typescript/hazard.mjs";
+import { parseRegex } from "../../typescript/regex.mjs";
 
 const OPS = { "+": "add", "-": "sub", "*": "mul", "<": "lt", "<=": "le", ">": "gt", ">=": "ge", "===": "eq", "!==": "ne", "/": "div", "%": "rem" };
 const lean = s => JSON.stringify(s);
@@ -14,7 +15,7 @@ const num = x => {
   bits.setFloat64(0, x);
   return `(F64.ofBits ${bits.getBigUint64(0)})`;
 };
-const MATH = { floor: "F64.floor", ceil: "F64.ceil", trunc: "F64.trunc" };
+const MATH = { floor: "F64.floor", ceil: "F64.ceil", trunc: "F64.trunc", round: "F64.jsround", sign: "F64.sign", abs: "F64.abs" };
 const UNITS = t => `[${[...Array(t.length).keys()].map(i => t.charCodeAt(i)).join(", ")}]`;
 // Methods that lower to a built-in, by the receiver's type and the number of arguments.
 const STRING_METHODS = {
@@ -22,12 +23,29 @@ const STRING_METHODS = {
   "trimEnd/0": "trimEnd", "toLowerCase/0": "toLower", "toUpperCase/0": "toUpper", "slice/1": "sliceFrom", "slice/2": "slice",
   "indexOf/1": "strIndexOf", "lastIndexOf/1": "strLastIndexOf", "charAt/1": "charAt", "charCodeAt/1": "charCodeAt", "split/1": "split",
   "replace/2": "replace", "replaceAll/2": "replaceAll", "substring/2": "substring",
+  "at/1": "atRel", "repeat/1": "strRepeat",
+  "padStart/1": "padStart", "padStart/2": "padStart", "padEnd/1": "padEnd", "padEnd/2": "padEnd",
 };
-const HOF = { map: "map", filter: "filter", some: "some", every: "every", find: "find" };
+// `s.padStart(n)` pads with spaces.
+const primArgs = (prim, args) => (prim.startsWith("pad") && args.length === 2 ? [...args, ".lit (.str [32])"] : args);
+// A regular expression literal, or a `const` set to one; the translator refused the rest.
+const regexOf = (checker, node) => {
+  let e = node;
+  while (ts.isParenthesizedExpression(e)) e = e.expression;
+  if (ts.isIdentifier(e)) {
+    const d = checker.getSymbolAtLocation(e)?.valueDeclaration;
+    e = d && ts.isVariableDeclaration(d) ? d.initializer : undefined;
+    while (e && ts.isParenthesizedExpression(e)) e = e.expression;
+  }
+  if (!e || !ts.isRegularExpressionLiteral(e)) return undefined;
+  const cut = e.text.lastIndexOf("/");
+  return parseRegex(e.text.slice(1, cut), e.text.slice(cut + 1));
+};
+const HOF = { map: "map", filter: "filter", some: "some", every: "every", find: "find", findIndex: "findIndex" };
 const isSet = t => t.symbol?.name === "Set" || t.symbol?.name === "ReadonlySet";
-const NUMBER_TESTS = { isFinite: "numFinite", isInteger: "numFinite", isSafeInteger: "numFinite", isNaN: "numNaN" };
-const READS = new Set(["length", "join", "slice", "includes", "indexOf", "map", "filter", "some", "every", "find", "reduce", "forEach"]);
-const ARRAY_METHODS = { "includes/1": "includes", "join/1": "join", "slice/1": "sliceFrom", "slice/2": "slice", "indexOf/1": "indexOfStr" };
+const NUMBER_TESTS = { isFinite: "numFinite", isInteger: "numInteger", isSafeInteger: "numSafe", isNaN: "numNaN" };
+const READS = new Set(["length", "join", "slice", "includes", "indexOf", "map", "filter", "some", "every", "find", "reduce", "forEach", "lastIndexOf", "at", "flat", "flatMap", "findIndex"]);
+const ARRAY_METHODS = { "includes/1": "includes", "join/1": "join", "slice/1": "sliceFrom", "slice/2": "slice", "indexOf/1": "indexOfStr", "lastIndexOf/1": "lastIndexOfStr", "at/1": "atRel", "flat/0": "flat" };
 
 // `eff` turns on the lowering of async functions to `CoreAsync` statements (see CoreAsync.lean): the
 // outside calls it may await are listed there, as in the policy. Without it async code is lowered as it
@@ -36,6 +54,10 @@ export function lower(root, targets, { paths, eff } = {}) {
   const files = [...new Set([...targets.map(t => join(root, t.split("::")[0])), ...(ts.sys.fileExists(join(root, "src/prelude.ts")) ? [join(root, "src/prelude.ts")] : [])])];
   const program = ts.createProgram(files, { strict: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, noEmit: true, ...(paths ? { baseUrl: root, paths } : {}) });
   const checker = program.getTypeChecker();
+  const isDict = n => {
+    const t = checker.getApparentType(checker.getTypeAtLocation(n));
+    return !checker.isArrayType(t) && !checker.getPropertiesOfType(t).length && Boolean(checker.getIndexInfoOfType(t, ts.IndexKind.String));
+  };
   const hazards = eff ? createHazards(ts, checker, program, realpathSync(root)) : null;
   const effectByKey = new Map((eff?.effects ?? []).map(e => [e.call, e]));
   const asyncKeys = new Set();
@@ -127,7 +149,7 @@ export function lower(root, targets, { paths, eff } = {}) {
       const c = n.parent;
       if (!ts.isCallExpression(c) || c.arguments[0] !== n || !ts.isPropertyAccessExpression(c.expression)) return false;
       const m = c.expression.name.text;
-      return (HOF[m] || m === "reduce" || m === "forEach") && checker.isArrayType(checker.getTypeAtLocation(c.expression.expression));
+      return (HOF[m] || m === "flatMap" || m === "reduce" || m === "forEach") && checker.isArrayType(checker.getTypeAtLocation(c.expression.expression));
     };
     const walk = (n, f) => { f(n); ts.forEachChild(n, c => walk(c, f)); };
     // A callback must not write outer variables: its writes wouldn't outlive the turn.
@@ -169,6 +191,32 @@ export function lower(root, targets, { paths, eff } = {}) {
           walk(p.statement, m => { if (ts.isIdentifier(m) && resolve(m) === sym) ok = false; });
           return;
         }
+        ok = false;
+      });
+      return ok;
+    };
+    // `r[k] = v` as a new record is the same as JavaScript only if nothing else holds `r`.
+    const ownedRecord = sym => {
+      const d = sym?.valueDeclaration;
+      if (!d || !ts.isVariableDeclaration(d) || !d.initializer) return false;
+      let init = d.initializer;
+      while (ts.isAsExpression(init) || ts.isParenthesizedExpression(init) || ts.isSatisfiesExpression(init)) init = init.expression;
+      if (!ts.isObjectLiteralExpression(init) || init.properties.length > 1 || (init.properties.length && !ts.isSpreadAssignment(init.properties[0]))) return false;
+      let ok = true;
+      walk(decl.body, n => {
+        if (!ts.isIdentifier(n) || n === d.name || resolve(n) !== sym) return;
+        let u = n;
+        while (ts.isParenthesizedExpression(u.parent) || ts.isNonNullExpression(u.parent)) u = u.parent;
+        const p = u.parent;
+        if ((ts.isElementAccessExpression(p) || ts.isPropertyAccessExpression(p)) && p.expression === u) {
+          if (ts.isBinaryExpression(p.parent) && p.parent.left === p && ts.isAssignmentOperator(p.parent.operatorToken.kind)
+            && p.parent.operatorToken.kind !== ts.SyntaxKind.EqualsToken) ok = false;
+          return;
+        }
+        if (ts.isReturnStatement(p) || ts.isSpreadAssignment(p)) return;
+        if (ts.isBinaryExpression(p) && p.right === u && p.operatorToken.kind === ts.SyntaxKind.InKeyword) return;
+        if (ts.isCallExpression(p) && p.arguments.length === 1 && p.arguments[0] === u && ts.isPropertyAccessExpression(p.expression)
+          && ts.isIdentifier(p.expression.expression) && p.expression.expression.text === "Object" && ["keys", "values"].includes(p.expression.name.text)) return;
         ok = false;
       });
       return ok;
@@ -247,7 +295,8 @@ export function lower(root, targets, { paths, eff } = {}) {
         const receiver = checker.getNonNullableType(checker.getTypeAtLocation(link.expression.expression));
         const prim = (checker.isArrayType(receiver) ? ARRAY_METHODS : STRING_METHODS)[`${link.expression.name.text}/${link.arguments.length}`];
         if (!prim) throw new Error(`method ${link.getText()}`);
-        return `.prim .${prim} [${[value, ...link.arguments.map(E)].join(", ")}]`;
+        if (prim === "flat" && !checker.isArrayType(checker.getTypeArguments(receiver)[0])) throw new Error("`flat` of items that aren't arrays");
+        return `.prim .${prim} [${primArgs(prim, [value, ...link.arguments.map(E)]).join(", ")}]`;
       }, `(${base})`);
       return `.cond (.isNullish (${base})) (.lit .undef) (${body})`;
     };
@@ -260,6 +309,20 @@ export function lower(root, targets, { paths, eff } = {}) {
       if (named === "parseInt" && args.length === 1) return `.prim (.parseInt true) [${E(args[0])}]`;
       if (named === "parseInt" && args.length === 2) return `.prim (.parseInt false) [${E(args[0])}]`;
       if (named === "Boolean" && args.length === 1) return `.not (.not (${E(args[0])}))`;
+      if (named === "Number" && ts.isIdentifier(callee) && args.length === 1) {
+        const t = checker.getTypeAtLocation(args[0]);
+        if (t.flags & ts.TypeFlags.NumberLike) return E(args[0]);
+        if (t.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.BooleanLike)) return `.prim .toNum [${E(args[0])}]`;
+      }
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === "keys" && ts.isIdentifier(callee.expression)
+        && callee.expression.text === "Object" && inLibrary(callee.expression) && args.length === 1) return `.prim .keys [${E(args[0])}]`;
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === "values" && ts.isIdentifier(callee.expression)
+        && callee.expression.text === "Object" && inLibrary(callee.expression) && args.length === 1 && isDict(args[0])) return `.prim .recValues [${E(args[0])}]`;
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === "isArray" && ts.isIdentifier(callee.expression)
+        && callee.expression.text === "Array" && inLibrary(callee.expression) && args.length === 1) {
+        if (!checker.isArrayType(checker.getNonNullableType(checker.getTypeAtLocation(args[0])))) throw new Error("`Array.isArray` on a value not typed as an array");
+        return `.prim .isArray [${E(args[0])}]`;
+      }
       if (ts.isPropertyAccessExpression(callee) && !callee.questionDotToken) {
         const t = checker.getTypeAtLocation(callee.expression);
         const number = t.flags & ts.TypeFlags.NumberLike, plain = t.flags & (ts.TypeFlags.NumberLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.BooleanLike);
@@ -315,8 +378,10 @@ export function lower(root, targets, { paths, eff } = {}) {
           return `.cond (.isNullish (${E(e.expression)})) (.lit .undef) (.length (${E(e.expression)}))`;
         }
         if (e.questionDotToken) return `.optField (${E(e.expression)}) ${lean(e.name.text)}`;
+        if (isDict(e.expression)) return `.prim .recGet [${E(e.expression)}, .lit (.str ${UNITS(e.name.text)})]`;
         return `.field (${E(e.expression)}) ${lean(e.name.text)}`;
       }
+      if (ts.isElementAccessExpression(e) && isDict(e.expression)) return `.prim .recGet [${E(e.expression)}, ${E(e.argumentExpression)}]`;
       if (ts.isElementAccessExpression(e)) return `.index (${E(e.expression)}) (${E(e.argumentExpression)})`;
       if (e.kind === ts.SyntaxKind.ThisKeyword) return `.var "this"`;
       if (ts.isArrowFunction(e)) {
@@ -338,13 +403,36 @@ export function lower(root, targets, { paths, eff } = {}) {
       if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) return `.not (${E(e.operand)})`;
       if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(e.operand) && Number(e.operand.text) !== 0) return `.lit (.num ${num(-Number(e.operand.text))})`;
       if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.MinusToken) return `.neg (${E(e.operand)})`;
+      if (ts.isObjectLiteralExpression(e) && e.properties.length === 1 && ts.isSpreadAssignment(e.properties[0]) && isDict(e.properties[0].expression)) {
+        return `.prim .recCopy [${E(e.properties[0].expression)}]`;
+      }
       if (ts.isObjectLiteralExpression(e)) {
-        const fields = e.properties.map(p => {
-          if (ts.isShorthandPropertyAssignment(p)) return `(${lean(p.name.text)}, .var ${lean(scope.get(checker.getShorthandAssignmentValueSymbol(p)))})`;
-          if (ts.isPropertyAssignment(p)) return `(${lean(p.name.text)}, ${E(p.initializer)})`;
+        // A leading `{ ...r, k: v }` spread: on a dict it is a copy plus key sets; on a declared
+        // record the view keeps the declared fields (`{ r with k := v }`), so spell them out and
+        // read each untouched one back off the base.
+        const [first, ...rest] = e.properties;
+        const spread = first && ts.isSpreadAssignment(first) ? first : null;
+        if (!spread && e.properties.some(ts.isSpreadAssignment)) throw new Error("a spread must come first");
+        const own = p => {
+          if (ts.isShorthandPropertyAssignment(p)) return [p.name.text, `.var ${lean(scope.get(checker.getShorthandAssignmentValueSymbol(p)))}`];
+          if (ts.isPropertyAssignment(p)) return [p.name.text, E(p.initializer)];
           throw new Error("object shape");
-        });
-        return `.record [${fields.join(", ")}]`;
+        };
+        if (spread) {
+          const t = checker.getApparentType(checker.getTypeAtLocation(spread.expression));
+          if (checker.getIndexInfoOfType(t, ts.IndexKind.String)) {
+            return rest.reduce((expr, p) => {
+              if (ts.isSpreadAssignment(p)) throw new Error("a second spread is not supported");
+              const [name, value] = own(p);
+              return `.prim .recPut [${expr}, .lit (.str ${UNITS(name)}), ${value}]`;
+            }, `.prim .recCopy [${E(spread.expression)}]`);
+          }
+          const overridden = new Set(rest.map(p => p.name?.text).filter(Boolean));
+          const fields = checker.getPropertiesOfType(t).filter(prop => !overridden.has(prop.name))
+            .map(prop => `(${lean(prop.name)}, .field (${E(spread.expression)}) ${lean(prop.name)})`);
+          return `.record [${fields.concat(rest.map(p => { const [k, v] = own(p); return `(${lean(k)}, ${v})`; })).join(", ")}]`;
+        }
+        return `.record [${e.properties.map(p => { const [k, v] = own(p); return `(${lean(k)}, ${v})`; }).join(", ")}]`;
       }
       if (ts.isArrayLiteralExpression(e)) {
         if (!e.elements.some(ts.isSpreadElement)) return `.array [${e.elements.map(E).join(", ")}]`;
@@ -362,10 +450,10 @@ export function lower(root, targets, { paths, eff } = {}) {
         flush();
         return parts.length === 1 ? `.prim .concat [${parts[0]}, .array []]` : parts.reduce((a, b) => `.prim .concat [${a}, ${b}]`);
       }
-      if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.expression.getText() === "Math" && MATH[e.expression.name.text]) {
+      if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.expression.getText() === "Math" && MATH[e.expression.name.text] && e.arguments.length === 1) {
         return `.math ${MATH[e.expression.name.text]} (${E(e.arguments[0])})`;
       }
-      if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.expression.getText() === "Math" && ["min", "max", "abs"].includes(e.expression.name.text)) {
+      if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.expression.getText() === "Math" && ["min", "max"].includes(e.expression.name.text)) {
         return `.prim .${e.expression.name.text} [${e.arguments.map(E).join(", ")}]`;
       }
       if (ts.isCallExpression(e)) {
@@ -381,13 +469,24 @@ export function lower(root, targets, { paths, eff } = {}) {
         && checker.isArrayType(checker.getTypeAtLocation(e.expression.expression))) {
         const m = e.expression.name.text, recv = e.expression.expression;
         if (HOF[m] && e.arguments.length === 1) return `.hof .${HOF[m]} (${E(recv)}) ${lean(callback(e.arguments[0], 1))}`;
+        if (m === "flatMap" && e.arguments.length === 1
+          && !checker.isArrayType(checker.getSignaturesOfType(checker.getTypeAtLocation(e.arguments[0]), ts.SignatureKind.Call)[0]?.getReturnType())) throw new Error("`flatMap` with a callback that doesn't return an array");
+        if (m === "flatMap" && e.arguments.length === 1) return `.prim .flat [.hof .map (${E(recv)}) ${lean(callback(e.arguments[0], 1))}]`;
         if (m === "reduce" && e.arguments.length === 2) return `.reduce (${E(recv)}) (${E(e.arguments[1])}) ${lean(callback(e.arguments[0], 2))}`;
       }
       if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && !e.expression.questionDotToken && !e.questionDotToken) {
         const m = `${e.expression.name.text}/${e.arguments.length}`, recv = e.expression.expression;
         const t = checker.getTypeAtLocation(recv);
+        const re = m === "test/1" ? regexOf(checker, recv) : ["split/1", "replace/2", "replaceAll/2"].includes(m) ? regexOf(checker, e.arguments[0]) : undefined;
+        if (re && m === "test/1") return `.prim (.reTest ${re.lean} ${re.ic}) [${E(e.arguments[0])}]`;
+        if (re && m === "split/1") {
+          if (re.groups) throw new Error("`split` on a regular expression with groups");
+          return `.prim (.reSplit ${re.lean} ${re.ic}) [${E(recv)}]`;
+        }
+        if (re) return `.prim (.reReplace ${re.lean} ${re.ic} ${re.global}) [${E(recv)}, ${E(e.arguments[1])}]`;
         const table = t.flags & ts.TypeFlags.StringLike ? STRING_METHODS : checker.isArrayType(t) ? ARRAY_METHODS : null;
-        if (table?.[m]) return `.prim .${table[m]} [${[recv, ...e.arguments].map(E).join(", ")}]`;
+        if (table?.[m] === "flat" && !checker.isArrayType(checker.getTypeArguments(t)[0])) throw new Error("`flat` of items that aren't arrays");
+        if (table?.[m]) return `.prim .${table[m]} [${primArgs(table[m], [recv, ...e.arguments].map(E)).join(", ")}]`;
         if (m === "has/1" && isSet(t)) return `.prim .setHas [${[recv, ...e.arguments].map(E).join(", ")}]`;
       }
       if (ts.isCallExpression(e) && e.expression.kind === ts.SyntaxKind.SuperKeyword) throw new Error("super call outside a constructor");
@@ -432,11 +531,21 @@ export function lower(root, targets, { paths, eff } = {}) {
           const isUndef = n => n.getText() === "undefined";
           void isUndef;
         }
+        if (["===", "!==", "==", "!="].includes(op)) {
+          const [call, other] = e.right.kind === ts.SyntaxKind.NullKeyword ? [e.left, e.right] : [e.right, e.left];
+          const re = other.kind === ts.SyntaxKind.NullKeyword && ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression)
+            && call.expression.name.text === "match" && call.arguments.length === 1 ? regexOf(checker, call.arguments[0]) : undefined;
+          if (re) {
+            const test = `.prim (.reTest ${re.lean} ${re.ic}) [${E(call.expression.expression)}]`;
+            return op.startsWith("!") ? test : `.not (${test})`;
+          }
+        }
         if (op === "??") return `.coalesce (${E(e.left)}) (${E(e.right)})`;
         if (op === "||") return `.or (${E(e.left)}) (${E(e.right)})`;
         if (op === "&&") return `.and (${E(e.left)}) (${E(e.right)})`;
         if ((op === "==" || op === "===") && e.right.kind === ts.SyntaxKind.NullKeyword && op === "==") return `.isNullish (${E(e.left)})`;
         if (op === "!=" && e.right.kind === ts.SyntaxKind.NullKeyword) return `.not (.isNullish (${E(e.left)}))`;
+        if (e.operatorToken.kind === ts.SyntaxKind.InKeyword && isDict(e.right)) return `.prim .recHas [${E(e.right)}, ${E(e.left)}]`;
         if (OPS[op]) return `.bin .${OPS[op]} (${E(e.left)}) (${E(e.right)})`;
       }
       throw new Error(`expression: ${e.getText()}`);
@@ -625,6 +734,14 @@ export function lower(root, targets, { paths, eff } = {}) {
         if (target && decl.__env?.has(target)) out.push(`.setField (.field (.var "__env") "__up") ${lean(left.text)} (${value})`);
         else if (target && captured.has(target)) out.push(`.setField (.var "__scope") ${lean(left.text)} (${value})`);
         else if (ts.isIdentifier(left)) out.push(`.set ${lean(scope.get(resolve(left)))} (${value})`);
+        else if ((ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) && isDict(left.expression)) {
+          const key = ts.isElementAccessExpression(left) ? E(left.argumentExpression) : `.lit (.str ${UNITS(left.name.text)})`;
+          const r = ts.isIdentifier(left.expression) ? resolve(left.expression) : null;
+          if (r && scope.has(r) && !captured.has(r) && !decl.__env?.has(r) && ownedRecord(r)) {
+            const n = lean(scope.get(r));
+            out.push(`.set ${n} (.prim .recPut [.var ${n}, ${key}, ${value}])`);
+          } else out.push(`.expr (.prim .recSet [${E(left.expression)}, ${key}, ${value}])`);
+        }
         else if (ts.isPropertyAccessExpression(left)) out.push(`.setField (${E(left.expression)}) ${lean(left.name.text)} (${value})`);
         else if (ts.isElementAccessExpression(left)) out.push(`.setIndex (${E(left.expression)}) (${E(left.argumentExpression)}) (${value})`);
         else throw new Error("assignment target");
@@ -685,6 +802,12 @@ export function lower(root, targets, { paths, eff } = {}) {
       const list = n => { const inner = []; AS(n, inner); return `[${inner.join(", ")}]`; };
 
       if (ts.isBlock(s)) { for (const c of s.statements) AS(c, out); return; }
+      // A branch or a return is kept at this level, so a bridge walks it the same way with or without awaits.
+      if (!hasAsync(s) && ts.isReturnStatement(s) && !inForEach) { out.push(`.ret (${s.expression ? E(s.expression) : ".lit .undef"})`); return; }
+      if (!hasAsync(s) && ts.isIfStatement(s)) {
+        out.push(`.ite (${E(s.expression)}) ${list(s.thenStatement)} ${s.elseStatement ? list(s.elseStatement) : "[]"}`);
+        return;
+      }
       if (!hasAsync(s)) { sync(s); return; }
       if (ts.isThrowStatement(s)) {
         const e = unwrapP(s.expression);
@@ -743,7 +866,12 @@ export function lower(root, targets, { paths, eff } = {}) {
         }
         return;
       }
-      if (ts.isVariableStatement(s) || ts.isReturnStatement(s) || ts.isExpressionStatement(s)) {
+      if (ts.isReturnStatement(s)) {
+        hoist(s, out);
+        out.push(`.ret (${s.expression ? E(s.expression) : ".lit .undef"})`);
+        return;
+      }
+      if (ts.isVariableStatement(s) || ts.isExpressionStatement(s)) {
         hoist(s, out);
         sync(s);
         return;
