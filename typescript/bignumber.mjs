@@ -214,6 +214,9 @@ function mathbnBody(ts, method, checker) {
       return e?.t === "rest" ? e : null;
     }
     if (ts.isNewExpression(node)) {
+      // `new BigNumber(x, radix)` parses in another base — only the
+      // single-argument coercion is modelled.
+      if (node.arguments && node.arguments.length > 1) return null;
       const a = node.arguments?.[0];
       return a ? { t: "conv", a: evalExpr(a) } : { t: "num", v: 0 };
     }
@@ -232,14 +235,17 @@ function mathbnBody(ts, method, checker) {
     if (!ts.isCallExpression(node)) return null;
     const callee = node.expression;
     if (ts.isIdentifier(callee)) {
-      // A bare `convert(x)` (destructured) coerces the same way.
-      return node.arguments.length ? { t: "conv", a: evalExpr(node.arguments[0]) } : null;
+      // A bare `convert(x)` (destructured) coerces the same way — extra
+      // arguments are conversion options the model does not carry.
+      return node.arguments.length === 1 ? { t: "conv", a: evalExpr(node.arguments[0]) } : null;
     }
     if (!ts.isPropertyAccessExpression(callee)) return null;
     const m = callee.name.text;
     const recv = callee.expression;
     if (ts.isIdentifier(recv) && recv.text === "MathBN") {
-      if (m === "convert") return node.arguments.length ? { t: "conv", a: evalExpr(node.arguments[0]) } : null;
+      // `MathBN.convert(x, places)` rounds during coercion — only the plain
+      // `convert(x)` form is modelled.
+      if (m === "convert") return node.arguments.length === 1 ? { t: "conv", a: evalExpr(node.arguments[0]) } : null;
       const args = node.arguments.map(evalExpr);
       return args.every(a => a) ? { t: "ref", m, args } : null;
     }
