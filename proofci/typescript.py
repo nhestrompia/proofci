@@ -1059,21 +1059,24 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
             or (base_pkg / f.relative_to(head_pkg)).read_bytes() != f.read_bytes()
             for f in head_pkg.rglob("*") if watched(f))
         if not changed:
-            # Dependency manifests: the first ancestor on either side that has
-            # one decides — mirrors changedModules in differential.mjs.
-            pkg_dir, base_dir = head_pkg, base_pkg
-            while True:
-                found = False
-                for name in PACKAGE_FILES:
+            # Dependency manifests: for each name, the first ancestor on
+            # either side that has it decides — a member's package.json does
+            # not shadow the workspace lockfile above it. Mirrors
+            # changedModules in differential.mjs.
+            for name in PACKAGE_FILES:
+                pkg_dir, base_dir = head_pkg, base_pkg
+                while True:
                     head_f, base_f = pkg_dir / name, base_dir / name
                     if head_f.is_file() or base_f.is_file():
-                        found = True
                         if head_f.is_file() != base_f.is_file() or (
                                 head_f.is_file() and head_f.read_bytes() != base_f.read_bytes()):
                             changed = True
-                if changed or found or pkg_dir == extraction.checkout or not pkg_dir.is_relative_to(extraction.checkout):
+                        break
+                    if pkg_dir == extraction.checkout or not pkg_dir.is_relative_to(extraction.checkout):
+                        break
+                    pkg_dir, base_dir = pkg_dir.parent, base_dir.parent
+                if changed:
                     break
-                pkg_dir, base_dir = pkg_dir.parent, base_dir.parent
     else:
         changed = True
     if not changed:
