@@ -262,12 +262,15 @@ def run(repo: Path, package: str, targets=None, limit=3, as_json=False, vendor=N
     made, staged = [], []
     try:
         for path, text in files.items():
-            path.parent.mkdir(parents=True, exist_ok=True)
             parent = path.parent.resolve()
             if parent != checkout and checkout not in parent.parents:
                 raise check_mod.ConfigError(
                     f"{path.parent} resolves outside the checkout; refusing to write there")
             temp = path.with_name(path.name + ".proofci-tmp")
+            if temp.exists() or temp.is_symlink():
+                raise check_mod.ConfigError(
+                    f"{temp} already exists; refusing to overwrite it")
+            path.parent.mkdir(parents=True, exist_ok=True)
             temp.write_text(text)
             staged.append((temp, path))
         for temp, path in staged:
