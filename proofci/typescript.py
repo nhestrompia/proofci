@@ -369,7 +369,9 @@ def prepare(checkout: Path, work: Path, vendor_dir=None):
         return checkout, []
     staged = stage(checkout, work / "code", exclude=vendor_dir)
     binds = []
-    for relative in json.loads(index.read_text())["modules"]:
+    # An install that failed records {"error": ...} and no modules — there is
+    # nothing to mount, but the comparison still runs package-free targets.
+    for relative in json.loads(index.read_text()).get("modules", []):
         source = Path(vendor_dir) / MODULES / relative / "node_modules"
         place = staged / relative
         if source.is_dir() and place.is_dir() and not (place / "node_modules").exists():

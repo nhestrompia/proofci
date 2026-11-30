@@ -2173,7 +2173,19 @@ export async function equivalence({ root, out, base, repository, baseRepository,
             // An Effect is compared on its Exit, like an effect target — the unrun
             // object two versions return compares equal whatever the program does.
             if (ns?.Effect?.isEffect?.(v)) {
-              const exit = await ns.Effect.runPromiseExit(v);
+              // An Effect that never settles must not hang the run: the raw
+              // object goes to the comparability check, which lists the export
+              // as not compared.
+              const exit = await Promise.race([
+                ns.Effect.runPromiseExit(v),
+                new Promise(done => setTimeout(() => done(null), 5000)),
+              ]);
+              if (exit === null) { set(v); return "uncomparable"; }
+              // A Success value is what a caller's consumers receive — compare
+              // it structurally like any other return so an uncomparable payload
+              // (a callback, a class instance) can't print `undefined` twice and
+              // pass as equal.
+              if (exit._tag === "Success") set(exit.value);
               return exitOutcome({ outcome: { exit }, trace: [] }, ns);
             }
             // A promise reports `resolved` — wrapping a value changes what the caller's
