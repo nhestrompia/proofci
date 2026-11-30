@@ -91,7 +91,11 @@ class Report:
         return (policy_ok and not self.invalid_contract and bool(required)
                 and all(o.status == VERIFIED for o in required)
                 and all(d["accepted"] for d in self.downgrades)
-                and all(b["accepted"] or b.get("skipped") or not b.get("blocking", True)
+                # An infrastructure failure blocks and is never waived:
+                # `accept_changes` can mark a real behaviour difference, not a
+                # check that never ran.
+                and all(not b.get("infrastructure")
+                        and (b["accepted"] or b.get("skipped") or not b.get("blocking", True))
                         for b in self.behavior)
                 and (not self.escapes or not self.strength_required)
                 and not (self.general_required and any(o.scope == "example" for o in self.outcomes))
@@ -446,7 +450,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     # pass: every target is uncompared, which blocks, and the
                     # report still exists to say so.
                     report.behavior = [
-                        {"function": t, "compared": False,
+                        {"function": t, "compared": False, "infrastructure": True,
                          "reason": f"the behaviour check failed to run: {error}"}
                         for t in functions]
                     eq_notes = ["the behaviour check failed before producing results"]
