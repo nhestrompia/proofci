@@ -170,7 +170,7 @@ const MATHBN_CONVERT = `if(num==null){returnnewBigNumberJS(0)}letnum_=numif(numi
 // The method body, evaluated in a grammar wide enough for wrapper code:
 // `const`/`let` bindings, `for..of` and indexed `for` folds over the rest
 // operand, `return`. Returns the final expression tree or null.
-function mathbnBody(ts, method) {
+function mathbnBody(ts, method, checker) {
   const env = new Map();
   const params = new Map();
   method.parameters.forEach((p, i) => {
@@ -234,7 +234,8 @@ function mathbnBody(ts, method) {
     }
     const args = node.arguments.map(evalExpr);
     if (args.includes(null)) return null;
-    if (m === "minimum" || m === "maximum" || m === "min" || m === "max") return { t: "static", m, args };
+    if ((m === "minimum" || m === "maximum" || m === "min" || m === "max")
+        && checker && bignumberCtorOf(ts, checker, recv)) return { t: "static", m, args };
     const r = evalExpr(recv);
     return r ? { t: "call", m, recv: r, args } : null;
   };
@@ -375,7 +376,7 @@ const MATHBN_BODIES = {
 // `classDecl`'s `MathBN.<name>` computes the operation the name is modelled as
 // (its `MATHBN` value), or false. `convert` is pinned to medusa's normalized
 // source — the `BigNumberInput` coercion is wider than the grammar.
-export function mathbnSemantics(ts, classDecl, name) {
+export function mathbnSemantics(ts, classDecl, name, checker) {
   const method = classDecl.members.find(m => ts.isMethodDeclaration(m) && ts.isIdentifier(m.name)
     && m.name.text === name && m.body && (m.modifiers ?? []).some(x => x.kind === ts.SyntaxKind.StaticKeyword));
   if (!method?.body) return false;
@@ -386,7 +387,7 @@ export function mathbnSemantics(ts, classDecl, name) {
   }
   let shape;
   try {
-    shape = mathbnShape(mathbnBody(ts, method));
+    shape = mathbnShape(mathbnBody(ts, method, checker));
   } catch {
     return false;
   }

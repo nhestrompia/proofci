@@ -5181,7 +5181,7 @@ export class Scope {
         this.t.bignumberVersion(node);
         // The name means nothing — the method's own body must compute the op,
         // or the wrapper is refused (`convert` is pinned to medusa's source).
-        const op = mathbnSemantics(ts, mathbnClass, callee.name.text);
+        const op = mathbnSemantics(ts, mathbnClass, callee.name.text, this.checker);
         if (!op) throw this.t.fail(node, `the \`MathBN.${callee.name.text}\` method is not supported yet`);
         // The wrapper runs for real in the Node comparison, so its source file
         // must be reached too — an import of an unlisted file is replaced by a
