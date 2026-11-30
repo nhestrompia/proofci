@@ -991,7 +991,7 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
     if replay.timed_out:
         detail["differ"] = sorted(signatures)
         return [], notes, f"replaying the comparison did not finish in {timeout} seconds"
-    counts = {"agree": 0, "differ": 0, "failed": 0}
+    counts = {"agree": 0, "differ": 0, "failed": 0, "skipped": 0}
     disagreements = []
     for line in replay.output.splitlines():
         if line.startswith(MARKER):
@@ -1009,5 +1009,6 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
         return [], notes, (f"only {sum(counts.values())} of {expected} comparisons ran: "
                            + _lean_errors(replay.output))
     notes.append(f"compared with Node: {counts['agree']} results agree, "
-                 f"{counts['failed']} inputs left the safe-integer model")
+                 f"{counts['failed']} inputs left the safe-integer model"
+                 + (f", {counts['skipped']} unmodelled Node outcomes" if counts["skipped"] else ""))
     return disagreements, notes, None

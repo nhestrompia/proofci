@@ -94,8 +94,11 @@ export const REFUSED = {
   replicate: "collection", replicateEffect: "collection", each: "collection",
   // binding helpers — `gen`/`yield*`/`map`/`flatMap` cover the same ground
   bind: "bind", bindTo: "bind", let: "bind", Do: "bind", flatten: "bind", structural: "bind",
-  // observability beyond the no-op logging members
-  tracer: "logging", track: "logging", trackDefects: "logging", trackDuration: "logging",
+  // observability beyond the no-op logging members — including customising the
+  // logger or tracer, which a no-op model can only name when it stays default
+  tracer: "logging", track: "logging", withLogger: "logging", withTracer: "logging",
+  withTracerEnabled: "logging", withTracerTiming: "logging", withParentSpan: "logging",
+  withSpanScoped: "logging", useSpan: "logging", trackDefects: "logging", trackDuration: "logging",
   trackErrors: "logging", trackSuccesses: "logging", spanAnnotations: "logging",
   spanLinks: "logging", linkSpans: "logging", makeSpan: "logging", makeSpanScoped: "logging",
   currentSpan: "logging", currentParentSpan: "logging", annotateLogsScoped: "logging",
@@ -155,6 +158,7 @@ const PACKAGE_NAMESPACES = {
   Queue: "concurrency", PubSub: "concurrency", Semaphore: "concurrency", Latch: "concurrency",
   Schedule: "concurrency", Ref: "concurrency", SynchronizedRef: "concurrency", RcRef: "concurrency",
   Cause: "cause", Exit: "cause",
+  Logger: "logging", Tracer: "logging", LoggerUtils: "logging", Metric: "logging",
   Option: "either", Either: "either",
   Schema: "schema", Data: "schema",
 };
@@ -187,6 +191,7 @@ export function refusePackageMember({ ns, member, kind }) {
     cause: `\`${ns}.${member}\` inspects a \`Cause\` — not supported`,
     either: `\`${ns}.${member}\` builds an \`Option\`/\`Either\` — not supported yet`,
     schema: `\`${ns}.${member}\` is a schema call — only \`Schema.TaggedError\`/\`Data.TaggedError\` declarations are supported`,
+    logging: `\`${ns}.${member}\` is observability — \`log\`/\`withSpan\` no-ops are the only observability supported`,
   }[kind];
   return reason ?? `\`${ns}.${member}\` of the \`effect\` package is not supported yet`;
 }

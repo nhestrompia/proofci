@@ -926,6 +926,7 @@ export class Translator {
   // The `effect` package's `Effect<A, E, never>`, or `undefined`. `R ≠ never` (services) refuses.
   effectOf(type, node) {
     if (effectTypeOf(type)) {
+      this.effectVersion(node);
       const [a, e, r] = this.checker.getTypeArguments(type);
       if (r && !(r.flags & ts.TypeFlags.Never)) throw this.fail(node, "services (`R ≠ never`) are not supported yet — only `Effect<A, E, never>`");
       return { a, e };
@@ -941,6 +942,26 @@ export class Translator {
     const yielded = args[0] && this.effectOf(args[0], node);
     if (!yielded) return undefined;
     return { a: args[1] ?? yielded.a, e: yielded.e };
+  }
+
+  // The model is written against `effect` 4.1.x: a project resolving a different
+  // major.minor would check one version's semantics against another's, so it refuses.
+  effectVersion(node) {
+    if (this.effectChecked) return;
+    this.effectChecked = true;
+    for (const f of this.program.getSourceFiles()) {
+      const dir = f.fileName.match(/^(.*node_modules[\/]effect)[\/]/)?.[1];
+      if (!dir) continue;
+      const manifest = join(dir, "package.json");
+      if (!existsSync(manifest)) continue;
+      const { name: pkg, version } = JSON.parse(readFileSync(manifest, "utf8"));
+      if (pkg === "effect" && version) {
+        const [major, minor] = version.split(".");
+        if (`${major}.${minor}` !== "4.1") {
+          throw this.fail(node, `the project resolves \`effect\` ${version}, but the model is pinned to effect 4.1.x`);
+        }
+      }
+    }
   }
 
   // `cond ? Effect.succeed(x) : Effect.fail(e)` types as a union of `Effect`s;
@@ -2164,7 +2185,7 @@ export class Scope {
   throwing(statement, env) {
     // A `throw` in Effect code is a defect: not an outcome the model can name. The one
     // exception is the `try` part of `Effect.try`, where it is the value `catch` maps.
-    if (this.effMode && !this.thunkReject) return this.rejecting(statement, env);
+    if (this.effMode && !this.thunkReject) return this.catchable ? this.rejecting(statement, env) : ["Js.Eff.die"];
     if (this.async) return this.rejecting(statement, env);
     const thrown = unwrap(statement.expression);
     // The thrown value isn't part of the model — a throw is `.panic` whatever
@@ -2665,7 +2686,10 @@ export class Scope {
       throw this.t.fail(statement, "`try` must either always return or never return for now");
     }
     // `return p` inside `try` would leave the promise uncaught; every call here is awaited, so `return await` is what runs.
+    const wasCatchable = this.catchable ?? 0;
+    this.catchable = wasCatchable + (clause ? 1 : 0);
     const body = this.indent(this.block([...attempted.statements], inner, new Map(env)));
+    this.catchable = wasCatchable;
     let code = ["(do", ...body, ")"];
     if (clause) {
       const handlerEnv = new Map(env);

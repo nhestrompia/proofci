@@ -60,7 +60,13 @@ Design around them when a guarantee must reach `verified`.
   on `_tag`, `catch`/`catchAll`/`catchTag`/`catchTags`/`orElse`/`orElseSucceed`/
   `orElseFail`/`mapError`, sequential `all`/`forEach`, `orDie`/`die` as defects.
   The failure comparison runs the real program through `Effect.runPromiseExit`
-  and compares `Exit.fail` on `_tag` + fields.
+  and compares `Exit.fail` on `_tag` + fields. The model is pinned to
+  `effect@4.1.x` — a project resolving a different major.minor refuses Effect
+  targets (`effect-version`), since checking one version's semantics against
+  another's is meaningless. `Effect.log*`, `withSpan`/`withLogSpan` and the
+  `annotate*` members are modelled as no-ops — which holds only because phase 1
+  refuses Layers, so the default logger and tracer always apply; `Logger`/
+  `Tracer` customisation is refused (`effect-observability`).
 
 ## Refusals: construct → smallest rewrite that worked in the pilots
 
@@ -98,6 +104,8 @@ named class/interface; `other` means the reason text carries the detail.
 | `effect-concurrency`, `effect-state` | `retry`/`Schedule`/clock/`Fiber`, `Ref`/`FiberRef`/`Deferred` | Sequential `all`/`forEach` only; thread values through `map`/`flatMap`. |
 | `effect-async` | `Effect.promise`/`tryPromise` | Await the call as an `effects` entry in `async` code instead. |
 | `effect-cause` | `Cause` inspection (`catchAllCause`, `sandbox`) | Handle typed failures with `catchTag`/`orElseSucceed`; defects stay defects. |
+| `effect-observability` | `Logger`/`Tracer` customisation (`Effect.withLogger`, `Logger.make`, `tracer`, `track*`) | Keep the default logger — `log*`/`withSpan`/`annotate*` are no-ops. |
+| `effect-version` | a project resolving `effect` outside 4.1.x | Pin `effect@4.1.x` in package.json — the model is written against that version. |
 | `effect-member` | any other `Effect.*` member | Outside phase 1 — restructure around the supported members above. |
 
 ## Picking worthwhile functions

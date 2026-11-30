@@ -359,4 +359,13 @@ def agreeAsync {W : World} {α ε : Type} [DecidableEq α] [DecidableEq ε] (lab
     IO.println (if same && trace h then s!"PROOFCI_DIFF agree {label}" else s!"PROOFCI_DIFF differ {label}")
   | _ => IO.println s!"PROOFCI_DIFF failed {label}"
 
+/-- `agreeAsync` for a Node defect (`Effect.die`, `orDie`, a thrown exception inside
+`sync`/`gen`): Node left the model, so the model must leave it too — a named `Settled`
+outcome is a disagreement. -/
+def agreeDefectAsync {W : World} {α ε : Type} (label : String)
+    (r : Result (Settled α ε × W.Hist)) : IO Unit :=
+  match r.match with
+  | .ok _ => IO.println s!"PROOFCI_DIFF differ {label}"
+  | _ => IO.println s!"PROOFCI_DIFF agree {label}"
+
 end Js

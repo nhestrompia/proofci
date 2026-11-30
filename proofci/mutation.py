@@ -254,6 +254,26 @@ def _eff_mutants(lines, block):
         replacement = f"(fun {name} => {name})"
         mutated = lines[:i] + [lines[i][:found.start()] + replacement + lines[jend][kend:]] + lines[jend + 1:]
         mutants.append((f"drop-{op}", i + 1, replacement, "".join(mutated)))
+    for i in range(*block):
+        if lines[i].lstrip().startswith("--"):
+            continue
+        # A defect JavaScript raises but the model doesn't: `let x ← Js.Eff.pure v`
+        # becomes `let x ← Js.Eff.die`. A guarantee comparing outcomes must see it.
+        if re.search(r"let \w+ ← Js\.Eff\.pure", lines[i]):
+            mutated = lines[:]
+            mutated[i] = re.sub(r"(let \w+ ← )Js\.Eff\.pure [^\n]*", r"\1Js.Eff.die", lines[i], count=1)
+            mutants.append(("insert-die", i + 1, mutated[i].strip(), "".join(mutated)))
+            break
+    for i in range(*block):
+        if lines[i].lstrip().startswith("--"):
+            continue
+        # A typed failure on a `_tag` the signature doesn't declare: rewrite the tag
+        # literal inside `Js.Eff.fail` so model and Node disagree on the failure.
+        if re.search(r"Js\.Eff\.fail.*js!\"", lines[i]):
+            mutated = lines[:]
+            mutated[i] = re.sub(r'js!"[^"]+"', 'js!"__wrong_tag__"', lines[i], count=1)
+            mutants.append(("fail-wrong-tag", i + 1, mutated[i].strip(), "".join(mutated)))
+            break
     return mutants
 
 

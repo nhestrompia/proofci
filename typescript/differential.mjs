@@ -939,21 +939,26 @@ async function effectModule(root) {
 }
 
 // The `Js.Settled` term an `Exit` stands for, or `undefined` for something the model can't express
-// (a defect, an interrupt, a failure outside the declared tags, or a value `term` can't write).
+// What Node's `Exit` means for the comparison: a `term` the model must produce, `defect`
+// (the model must leave the model too), `undeclared` (a tagged failure the signature
+// doesn't declare — always a disagreement), or `unmodelled` (an interrupt, or a value
+// `term` can't write — counted and reported, never silently agreed).
 function expectedExit(effectNs, result, exit) {
   if (exit._tag === "Success") {
     const t = term(result.value, exit.value);
-    return t === undefined ? undefined : `(Js.Settled.fulfilled ${t})`;
+    return t === undefined ? "unmodelled" : `(Js.Settled.fulfilled ${t})`;
   }
   const found = effectNs.Cause.findErrorOption(exit.cause);
-  if (found?._tag !== "Some") return undefined;
-  const error = found.value;
-  const entry = (result.errors ?? []).find(e => e.tag === error?._tag);
-  if (!entry) return undefined;
-  const fields = entry.fields.map(f => term(f.type, error[f.name]));
-  if (fields.includes(undefined)) return undefined;
-  const record = `(⟨${text(entry.tag)}${fields.length ? `, ${fields.join(", ")}` : ""}⟩ : _root_.${entry.lean})`;
-  return `(Js.Settled.failed (Proofci.Effects.Failure.${entry.ctor} ${record}))`;
+  if (found?._tag === "Some") {
+    const error = found.value;
+    const entry = (result.errors ?? []).find(e => e.tag === error?._tag);
+    if (!entry) return "undeclared";
+    const fields = entry.fields.map(f => term(f.type, error[f.name]));
+    if (fields.includes(undefined)) return "unmodelled";
+    const record = `(⟨${text(entry.tag)}${fields.length ? `, ${fields.join(", ")}` : ""}⟩ : _root_.${entry.lean})`;
+    return `(Js.Settled.failed (Proofci.Effects.Failure.${entry.ctor} ${record}))`;
+  }
+  return effectNs.Cause.hasDies(exit.cause) ? "defect" : "unmodelled";
 }
 
 // The oracle that replays Node's answers, and the check that the model asked the same questions.
@@ -1048,6 +1053,7 @@ export async function differential({ root, out, module, signatures, files, impor
       if (signature.result?.kind === "effect" && !effectNs) {
         skipped.push(`${target}: the \`effect\` package could not be loaded`); continue;
       }
+      let unmodelled = 0;
       for (let index = 0; index < cases; index += 1) {
         const inputs = signature.params.map(valueFor(index));
         const { outcome, trace } = await runAsync(fn, structuredClone(inputs), effects, seed * 1000 + index, effectNs);
@@ -1063,10 +1069,28 @@ export async function differential({ root, out, module, signatures, files, impor
         const args = signature.params.map((type, i) => term(type, inputs[i]));
         const run = replay(trace, effects);
         labels.push(`${target} ${show(inputs)}`);
-        if (args.includes(undefined) || !run) { emit(`#eval IO.println "PROOFCI_DIFF failed ${labels.length - 1}"`); continue; }
+        const label = labels.length - 1;
+        if (args.includes(undefined) || !run) { emit(`#eval IO.println "PROOFCI_DIFF failed ${label}"`); continue; }
         witness(target, args, inputs);
-        emit(`#eval Js.agreeAsync "${labels.length - 1}" (_root_.${signature.lean} ${typeArgs}${args.join(" ")} ${run.oracle} ([] : Proofci.Effects.world.Hist)) `
-          + `${expected === undefined ? "none" : `(some ${expected})`} ${run.trace}`);
+        const model = `(_root_.${signature.lean} ${typeArgs}${args.join(" ")} ${run.oracle} ([] : Proofci.Effects.world.Hist))`;
+        if (expected === "defect") {
+          emit(`#eval Js.agreeDefectAsync "${label}" ${model}`);
+        } else if (expected === "undeclared") {
+          // Node failed on a `_tag` the signature doesn't declare: the model can't agree.
+          emit(`#eval IO.println "PROOFCI_DIFF differ ${label}"`);
+        } else if (expected === "unmodelled") {
+          unmodelled++;
+          emit(`#eval IO.println "PROOFCI_DIFF skipped ${label}"`);
+        } else {
+          emit(`#eval Js.agreeAsync "${label}" ${model} ${expected === undefined ? "none" : `(some ${expected})`} ${run.trace}`);
+        }
+      }
+      // A target whose cases all left Node's outcome unmodelled compared nothing — that
+      // must not pass silently, so it reports as left-the-model rather than agreeing.
+      if (unmodelled === cases) {
+        skipped.push(`${target}: every case produced an unmodelled Node outcome (an interrupt or a value the model can't write)`);
+      } else if (unmodelled) {
+        skipped.push(`${target}: ${unmodelled} of ${cases} cases produced an unmodelled Node outcome`);
       }
       continue;
     }

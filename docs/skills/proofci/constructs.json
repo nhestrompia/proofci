@@ -364,6 +364,13 @@
       "source": "import { Effect, Schema } from \"effect\";\nclass E extends Schema.TaggedError<E>()(\"E\", { m: Schema.String }) {}\ndeclare const g: Effect.Effect<string>;\nexport function f(x: number): Effect.Effect<number, E> | Effect.Effect<string> {\n  return x > 0 ? Effect.succeed(x) : g;\n}",
       "reason": "a union of different `Effect` results or failures is not supported yet",
       "code": "effect-union"
+    },
+    {
+      "construct": "`Logger`/`Tracer` customisation (`Effect.withLogger`, `Logger.make`, \u2026)",
+      "workaround": "keep the default logger \u2014 `Effect.log*`, `withSpan` and `annotate*` are modelled as no-ops",
+      "source": "import { Effect, Logger } from \"effect\"\nexport function f(n: number): Effect.Effect<number> { return Effect.succeed(n).pipe(Effect.withLogger(Logger.defaultLogger)); }",
+      "reason": "`Effect.withLogger` is observability",
+      "code": "effect-observability"
     }
   ]
 }
