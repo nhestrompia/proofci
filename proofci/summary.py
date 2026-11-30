@@ -81,23 +81,34 @@ def _behavior(report):
     if not entries:
         return []
     lines = ["", "### Behaviour changes against the base", "",
-             "Every target that already existed on the protected base — and each pre-existing "
-             "function that now calls a new target — was run in Node, base version against the "
-             "pull request's, on the same generated inputs.", "",
+             "Every target that already existed on the protected base — each pre-existing "
+             "function that now calls a new target, and every export of a module the pull "
+             "request affected — was run in Node, base version against the pull request's, "
+             "on the same generated inputs.", "",
              "| | Function | Result | Accepted |",
              "|---|---|---|---|"]
     for b in entries:
         what = (f"{b['count']} input{'s' if b['count'] != 1 else ''} differ"
                 if b.get("compared")
                 else "not compared" if b.get("skipped") else "could not be compared")
+        if b.get("broad"):
+            what += (f" — tested on {b['tested']} generated inputs, not proved"
+                     if b.get("compared") and b.get("tested")
+                     else " — not proved")
         if b.get("for"):
             what += f" — calls the new `{b['for']}`"
-        mark = "✅" if b["accepted"] else "⚠️" if b.get("skipped") else "⛔"
-        accepted = "yes" if b["accepted"] else "—" if b.get("skipped") else "no"
+        # A broad entry only blocks when `behavior: block` is in force.
+        soft = b.get("skipped") or (b.get("broad") and not b.get("blocking", True))
+        mark = "✅" if b["accepted"] else "⚠️" if soft else "⛔"
+        accepted = "yes" if b["accepted"] else "—" if soft else "no"
         lines.append(f"| {mark} | `{b['function']}` | {what} | {accepted} |")
     for b in entries:
         if b.get("compared"):
-            lines += ["", f"Inputs where `{b['function']}` differs:"]
+            lines += ["", f"Inputs where `{b['function']}` differs"
+                     + (f" (tested on {b['tested']} generated inputs, not proved):"
+                        if b.get("broad") and b.get("tested") else ":")]
+            if b.get("broad") and not b.get("blocking", True):
+                lines.append("- reported for review; it does not block the pull request")
             lines += [f"- `{d}`" for d in b["differences"]]
             if b["count"] > len(b["differences"]):
                 lines.append(f"- … and {b['count'] - len(b['differences'])} more")
@@ -105,7 +116,7 @@ def _behavior(report):
             lines += ["", f"`{b['function']}` was not compared: {b['reason']} — this does not block"]
         else:
             lines += ["", f"`{b['function']}` could not be compared: {b['reason']}"]
-    if any(not b["accepted"] and not b.get("skipped") for b in entries):
+    if any(not b["accepted"] and not b.get("skipped") and b.get("blocking", True) for b in entries):
         lines += ["", "A maintainer marks an intended change by listing the function under `accept_changes` in "
                   "`proofci.yaml`; that is a policy change and is approved the same way. An entry marks the "
                   "one change it was added for: the pull request's own `accept_changes` does not count until "
@@ -243,7 +254,8 @@ def _verdict(report):
         reasons.append(" and ".join(f"`{f}`" for f in unknown)
                        + " may have been proved on the base branch — the base could not be checked — and "
                        + ("are" if plural else "is") + " not proved now")
-    behaviour = [b for b in report.get("behavior") or [] if not b["accepted"]]
+    behaviour = [b for b in report.get("behavior") or []
+                 if not b["accepted"] and b.get("blocking", True)]
     differ = [b["function"] for b in behaviour if b.get("compared")]
     if differ:
         plural = len(differ) > 1

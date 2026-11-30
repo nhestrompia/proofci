@@ -834,7 +834,12 @@ test("equivalence: a namespace import's other members are not callers", async ()
     params: [{ kind: "number" }, { kind: "number" }], async: false, exported: true } };
   const result = await equivalence({ root: head, base, out: join(head, "eq"),
     signatures, files: ["index.ts", "core.ts", "usage.ts"], imports: {}, cases: 40 });
-  assert.equal(result.equivalence["usage.ts::overBudget"], undefined);
+  // Not a caller of the new target — but its module changed and the broad layer
+  // reports the real difference, with no `for` naming a caller.
+  const entry = result.equivalence["usage.ts::overBudget"];
+  assert.equal(entry.state, "differ");
+  assert.equal(entry.broad, true);
+  assert.equal(entry.for, undefined);
 });
 
 test("equivalence: a `T | undefined` caller gets optional inputs", async () => {
@@ -1572,4 +1577,175 @@ export function t(x: number): number { return x + 1; }
   assert.deepEqual(reasons, {});
   const { t } = await import(join(dir, "out/a.mjs"));
   assert.equal(t(1), 2);
+});
+
+test("equivalence: a changed non-target export is reported by the broad layer", async () => {
+  const base = project({
+    "usage.ts": "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return !!(limit && used > limit);\n}\n",
+  });
+  const head = project({
+    "usage.ts": "export function overBudget(limit: number, used: number): boolean {\n"
+      + "  return limit !== null && used > limit;\n}\n",
+  });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 40 });
+  const entry = result.equivalence["usage.ts::overBudget"];
+  assert.equal(entry.state, "differ");
+  assert.equal(entry.broad, true);
+  assert.ok(entry.differences.some(d => d.includes("overBudget(0,")));
+  assert.equal(result.broad.exports, 1);
+  assert.equal(result.broad.compared, 1);
+});
+
+test("equivalence: a pull request touching no TypeScript module does no work", async () => {
+  const base = project({ "usage.ts": "export function f(x: number): number { return x; }\n" });
+  const head = project({ "usage.ts": "export function f(x: number): number { return x; }\n" });
+  writeFileSync(join(head, "README.md"), "docs\n");
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 10 });
+  assert.deepEqual(result.equivalence, {});
+  assert.equal(result.broad.exports, 0);
+});
+
+test("equivalence: an export with no generatable parameters is listed as not compared", async () => {
+  const base = project({ "usage.ts": "export interface A { n: number }\n"
+    + "export function hasFunds(a: A): boolean { return a.n > 0; }\n" });
+  const head = project({ "usage.ts": "export interface A { n: number }\n"
+    + "export function hasFunds(a: A): boolean { return a.n >= 0; }\n" });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 10 });
+  const entry = result.equivalence["usage.ts::hasFunds"];
+  assert.equal(entry.state, "skipped");
+  assert.equal(entry.code, "behavior-generator");
+});
+
+test("equivalence: a brand-new export is not compared — there is no base version", async () => {
+  const base = project({ "usage.ts": "export function f(x: number): number { return x; }\n" });
+  const head = project({ "usage.ts": "export function f(x: number): number { return x; }\n"
+    + "export function added(x: number): number { return x + 1; }\n" });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 10 });
+  assert.deepEqual(result.equivalence, {});
+  assert.equal(result.broad.exports, 1); // only f counted; `added` has nothing to compare with
+});
+
+test("equivalence: an importer of a changed module is compared too", async () => {
+  const base = project({
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+    "usage.ts": 'import { helper } from "./core";\nexport function f(x: number): number { return helper(x); }\n',
+  });
+  const head = project({
+    "core.ts": "export function helper(x: number): number { return x - 1; }\n",
+    "usage.ts": 'import { helper } from "./core";\nexport function f(x: number): number { return helper(x); }\n',
+  });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["core.ts", "usage.ts"], imports: {}, cases: 40 });
+  assert.equal(result.equivalence["usage.ts::f"].state, "differ");
+  assert.equal(result.equivalence["core.ts::helper"].state, "differ");
+});
+
+test("equivalence: a repointed export alias compares the public name, not the helper", async () => {
+  const base = project({
+    "usage.ts": "function a(n: number): number { return n + 1; }\n"
+      + "export { a as check };\n",
+  });
+  const head = project({
+    "usage.ts": "function b(n: number): number { return n - 1; }\n"
+      + "export { b as check };\n",
+  });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["usage.ts::check"].state, "differ");
+});
+
+test("equivalence: a base re-export is followed to the declaring module", async () => {
+  const base = project({
+    "usage.ts": 'export { a as check } from "./impl";\n',
+    "impl.ts": "export function a(n: number): number { return n > 0; }\n",
+  });
+  const head = project({
+    "usage.ts": "export function check(n: number): number { return n >= 0; }\n",
+    "impl.ts": "export function a(n: number): number { return n > 0; }\n",
+  });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts", "impl.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["usage.ts::check"].state, "differ");
+});
+
+test("equivalence: a package the base never had reports its exports as new", async () => {
+  const base = join(project({}), "missing");
+  const head = project({
+    "usage.ts": "export function f(x: number): number { return x; }\n",
+  });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 10 });
+  assert.deepEqual(result.equivalence, {});
+  assert.equal(result.broad.exports, 0);
+});
+
+test("equivalence: a target past the budget is uncomparable — skipped is broad-only", async () => {
+  const base = project({ "usage.ts": "export function t(x: number): number { return x; }\n" });
+  const head = project({ "usage.ts": "export function t(x: number): number { return x + 1; }\n" });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: { "usage.ts::t": { file: "usage.ts", name: "t",
+      params: [{ kind: "number" }], async: false, exported: true } },
+    files: ["usage.ts"], imports: {}, cases: 10, budget: 0 });
+  const entry = result.equivalence["usage.ts::t"];
+  assert.equal(entry.state, "uncomparable");
+  assert.notEqual(entry.state, "skipped");
+});
+
+test("equivalence: targets never count toward the export cap", async () => {
+  const base = project({
+    "usage.ts": "export function t(x: number): number { return x; }\n"
+      + "export function other(x: number): number { return x; }\n",
+  });
+  const head = project({
+    "usage.ts": "export function t(x: number): number { return x + 1; }\n"
+      + "export function other(x: number): number { return x + 1; }\n",
+  });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: { "usage.ts::t": { file: "usage.ts", name: "t",
+      params: [{ kind: "number" }], async: false, exported: true } },
+    files: ["usage.ts"], imports: {}, cases: 10, maxExports: 0 });
+  assert.equal(result.equivalence["usage.ts::t"].state, "differ");
+  assert.equal(result.equivalence["usage.ts::other"].state, "skipped");
+  assert.equal(result.equivalence["usage.ts::other"].code, "behavior-cap");
+});
+
+test("equivalence: the coverage count includes clean comparisons", async () => {
+  const base = project({
+    "usage.ts": "export function same1(x: number): number { return x; }\n"
+      + "export function same2(x: number): number { return x + 1; }\n"
+      + "export function changed(x: number): number { return x; }\n",
+  });
+  const head = project({
+    "usage.ts": "export function same1(x: number): number { return x; }\n"
+      + "export function same2(x: number): number { return x + 1; }\n"
+      + "export function changed(x: number): number { return x - 1; }\n",
+  });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 10 });
+  // "compared X of Y": all three exports ran — the two that matched still count.
+  assert.equal(result.broad.exports, 3);
+  assert.equal(result.broad.compared, 3);
+  assert.equal(result.equivalence["usage.ts::changed"].state, "differ");
+});
+
+test("equivalence: a dependency bump can't prove sameness through stand-ins", async () => {
+  const files = {
+    "package-lock.json": null, // filled per side
+    "usage.ts": 'import helper from "helpers";\n'
+      + "export function f(x: number): number { return helper(x); }\n",
+  };
+  const base = project({ ...files, "package-lock.json": '{"version":1}' });
+  const head = project({ ...files, "package-lock.json": '{"version":2}' });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 10 });
+  // The importer is affected, but a stand-in on both sides can't prove the
+  // upgraded dependency kept behaviour — it is listed as not compared.
+  const entry = result.equivalence["usage.ts::f"];
+  assert.equal(entry.state, "skipped");
+  assert.ok(entry.reason.includes("dependencies"));
 });

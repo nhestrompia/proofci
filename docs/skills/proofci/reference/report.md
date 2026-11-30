@@ -55,7 +55,16 @@ claims, and how far each function's translation is trusted.
   only rows that warn without blocking are the declared skips, shown as `not
   compared` (⚠️) with the reason: a function that relies on an assumed outside
   call — there is no modelled body to run — or one with no signature to
-  generate inputs for. A difference is marked
+  generate inputs for. The section also lists every export of a module the pull
+  request affected — changed itself, or through a transitive import — that
+  already existed on the base, including exports the translator refuses: its
+  inputs are generated from the TypeScript parameter types, and a difference is
+  shown as `tested on N generated inputs, not proved` and warns without
+  blocking (unless the policy sets `behavior: block`, which accepts through the
+  same `accept_changes` mechanism). An export whose inputs can't be generated
+  or whose return can't be compared (a function, a class instance, `async`) is
+  listed as `not compared` with the reason, never dropped silently. A
+  difference is marked
   `accepted: yes` only when `accept_changes` in `proofci.yaml` names the
   function; a PR that adds itself to `accept_changes` is reported as a policy
   change and blocks until a maintainer approves it (then the column reads

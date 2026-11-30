@@ -101,6 +101,30 @@ and any change to it is reported as a policy change that waits for approval.
 The default is `false`. A function whose guarantees are all examples is
 called out under its name in the report.
 
+**Behaviour against the base.** Every pull request runs the base version and
+the PR version of each target — and of every export of a module the pull
+request affected, changed itself or through a transitive import — in Node on
+the same generated inputs. The broad layer needs no proofs written: inputs are
+generated from the TypeScript parameter types, so an export the translator
+refuses is covered too, and it is what catches a refactor that silently
+changed behaviour (a `limit = 0` where `0` used to mean "no limit"). A
+difference on a target — or on a pre-existing caller of a new target —
+blocks; a difference on any other export is reported as `tested on N generated
+inputs, not proved` and warns without blocking, and an export whose inputs
+can't be generated or whose return can't be compared is listed as `not
+compared` with the reason. To make those differences block too, set in
+`proofci.yaml`:
+
+```yaml
+behavior: block
+```
+
+With it, a broad export's difference blocks like a target's and is accepted
+the same way: name the function under `accept_changes`, a policy change that
+waits for maintainer approval. It is policy, like `require_bridge`: the pull
+request's own value is ignored, and any change to it is reported as a policy
+change that waits for approval. The default is `report`.
+
 **Proved on the base stays proved.** Independently of `require_bridge`, the check re-derives each
 function's bridge status on the base branch with the same toolchain: a function that was `proved`
 there and is anything less in the pull request (`tested`, `failed`, `unsupported`, or gone) is a

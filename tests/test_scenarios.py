@@ -1131,6 +1131,102 @@ def ts_medusa_extraction(head):
 ts_medusa_extraction.also_base = ts_medusa_base
 
 
+# The broad layer: a non-target export that existed on the base whose PR version
+# differs is reported — `typeof` keeps it outside the translated subset, which is
+# the point: inputs come from the TypeScript parameter types.
+TS_BROAD = TS_LEDGER + "::isBig"
+
+
+def ts_broad_base(checkout):
+    with open(checkout / TS_LEDGER, "a") as ledger:
+        ledger.write("\nexport function isBig(n: number): boolean {\n"
+                     "  return typeof n === \"number\" && n > 100;\n}\n")
+
+
+def ts_broad_change(head):
+    ts_broad_base(head)
+    edit(head / TS_LEDGER, "n > 100", "n > 10")
+
+
+ts_broad_change.also_base = ts_broad_base
+
+
+def _ts_broad_manifest(checkout, extra=""):
+    manifest = checkout / "proofci.yaml"
+    manifest.write_text(manifest.read_text().replace(
+        "lean: proofci\n", "lean: proofci\nbehavior: block\n" + extra, 1))
+
+
+def ts_broad_block(head):
+    ts_broad_change(head)
+    _ts_broad_manifest(head)
+
+
+ts_broad_block.also_base = lambda base: (ts_broad_base(base), _ts_broad_manifest(base))
+
+
+def ts_broad_block_accepted(head):
+    ts_broad_block(head)
+    manifest = head / "proofci.yaml"
+    manifest.write_text(manifest.read_text() + f"accept_changes:\n  - {TS_BROAD}\n")
+
+
+ts_broad_block_accepted.also_base = ts_broad_block.also_base
+
+
+def _ts_broad_ungeneratable_export(checkout):
+    with open(checkout / TS_LEDGER, "a") as ledger:
+        ledger.write("\nexport function hasFunds(a: Accounts): boolean {\n"
+                     "  return a.from > 0 || a.to > 0;\n}\n")
+
+
+# The export is identical on both sides; its parameter type has no generator, so
+# it is listed as not compared rather than silently dropped. `prOnlyFlag` exists
+# on the pull request only — it makes `ledger.ts` a changed module (a new export
+# has no base version, so it isn't itself counted).
+def ts_broad_ungeneratable(head):
+    _ts_broad_ungeneratable_export(head)
+    with open(head / TS_LEDGER, "a") as ledger:
+        ledger.write("\nexport function prOnlyFlag(n: number): number {\n"
+                     "  return n + 1;\n}\n")
+
+
+ts_broad_ungeneratable.also_base = _ts_broad_ungeneratable_export
+
+
+def ts_broad_budget(head):
+    # slow1 eats the time budget; slow2 — a real behaviour change — is then
+    # listed as not compared instead of blocking (report mode).
+    ts_broad_base(head)
+    edit(head / TS_LEDGER, "n > 100", "n > 10")
+    with open(head / TS_LEDGER, "a") as ledger:
+        ledger.write("\nexport function slowDrain(n: number): number {\n"
+                     "  const t = Date.now(); while (Date.now() - t < 3000) {}\n  return n;\n}\n")
+
+
+def _ts_broad_budget_base(checkout):
+    ts_broad_base(checkout)
+    with open(checkout / TS_LEDGER, "a") as ledger:
+        ledger.write("\nexport function slowDrain(n: number): number {\n"
+                     "  const t = Date.now(); while (Date.now() - t < 3000) {}\n  return n;\n}\n")
+
+
+ts_broad_budget.also_base = _ts_broad_budget_base
+
+
+# The protected base's manifest decides: the base has `behavior: block` and the
+# pull request relaxes it to `report` — the change still blocks (and the policy
+# change itself is flagged).
+def ts_broad_relaxes_behavior(head):
+    ts_broad_change(head)
+    manifest = head / "proofci.yaml"
+    manifest.write_text(manifest.read_text().replace(
+        "lean: proofci\n", "lean: proofci\nbehavior: report\n", 1))
+
+
+ts_broad_relaxes_behavior.also_base = lambda base: (ts_broad_base(base), _ts_broad_manifest(base))
+
+
 def ts_mutates_callers_array(head):
     edit(head / TS_LEDGER, "export function transfer(", """export function audit(log: number[]): number {
   log.push(1);
@@ -1677,6 +1773,40 @@ SCENARIOS.update({
         "policy_changes": ["first adoption"],
         "behavior": [{"function": TS_LEDGER + "::overBudget", "compared": True,
                       "accepted": False, "for": "src/budget.ts::isBudgetExceeded"}]}),
+    # The broad layer: a non-target export that existed on the base — one the
+    # translator would refuse (`typeof`) — changed behaviour. It is reported,
+    # labelled tested-not-proved, and does not block.
+    "ts-broad-differs-reported": (ts_broad_change, ts_results(), 0, {
+        "behavior": [{"function": TS_BROAD, "compared": True, "accepted": False,
+                      "broad": True, "blocking": False}]}),
+    # `behavior: block` makes the same difference block like a target's.
+    "ts-broad-differs-blocked": (ts_broad_block, ts_results(), 1, {
+        "behavior": [{"function": TS_BROAD, "compared": True, "accepted": False,
+                      "broad": True, "blocking": True}]}),
+    # ... and an accepted change passes under the approved policy.
+    "ts-broad-differs-blocked-accepted": (ts_broad_block_accepted, ts_results(), 0, {
+        "policy": "head",
+        "behavior": [{"function": TS_BROAD, "compared": True, "accepted": True,
+                      "broad": True, "blocking": True}]}),
+    # `behavior` is read from the protected base's manifest: a PR that relaxes
+    # it to `report` while changing an export's behaviour still blocks, and the
+    # policy change itself is flagged.
+    "ts-broad-relaxes-behavior": (ts_broad_relaxes_behavior, ts_results(), 1, {
+        "policy_changes": ["`behavior` changed from `block` to `report`"],
+        "behavior": [{"function": TS_BROAD, "compared": True, "accepted": False,
+                      "broad": True, "blocking": True}]}),
+    # An export whose parameter type has no input generator is listed as not
+    # compared with a reason — never dropped silently — and does not block.
+    "ts-broad-ungeneratable": (ts_broad_ungeneratable, ts_results(), 0, {
+        "behavior": [{"function": TS_LEDGER + "::hasFunds", "compared": False,
+                      "accepted": False, "skipped": True, "broad": True}]}),
+    # A non-target that runs out of the time budget is "not compared", not a block.
+    "ts-broad-budget": (ts_broad_budget, ts_results(), 0, {
+        "env": {"PROOFCI_BEHAVIOR_BUDGET": "1"},
+        "behavior": [{"function": TS_BROAD, "compared": True, "accepted": False,
+                      "broad": True, "blocking": False},
+                     {"function": TS_LEDGER + "::slowDrain", "compared": False,
+                      "accepted": False, "skipped": True, "broad": True}]}),
     # Every guarantee on the ts-bank example is modelled on integer inputs only
     # (`Js.Num`), so under `require_fractional` on the base the run blocks.
     "ts-require-fractional-blocks": (ts_requires_fractional, ts_results(), 1, {

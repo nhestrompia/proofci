@@ -369,7 +369,9 @@ def prepare(checkout: Path, work: Path, vendor_dir=None):
         return checkout, []
     staged = stage(checkout, work / "code", exclude=vendor_dir)
     binds = []
-    for relative in json.loads(index.read_text())["modules"]:
+    # An install that failed records {"error": ...} and no modules — there is
+    # nothing to mount, but the comparison still runs package-free targets.
+    for relative in json.loads(index.read_text()).get("modules", []):
         source = Path(vendor_dir) / MODULES / relative / "node_modules"
         place = staged / relative
         if source.is_dir() and place.is_dir() and not (place / "node_modules").exists():
@@ -848,7 +850,14 @@ def _decl_end(text, decl):
         if depth == 0:
             return i + 1
     return decl.end()
-_TEST_FILE = re.compile(r"[._-](test|spec|stories|e2e)\.[cm]?tsx?$")
+_TEST_FILE = re.compile(r"[._-](test|spec|stories|e2e)\.[cm]?[jt]sx?$")
+# The file universe the broad behaviour check watches — mirrors changedModules
+# in differential.mjs: package modules plus dependency manifests, whose changes
+# affect every module importing a package.
+MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts",
+                   ".js", ".jsx", ".mjs", ".cjs")
+PACKAGE_FILES = {"package.json", "package-lock.json", "npm-shrinkwrap.json",
+                 "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"}
 
 
 def _package_json(path: Path):
@@ -1027,7 +1036,7 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
 
 
 def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, work: Path, extraction,
-                functions, cases=None, literals=None, vendor_dir=None):
+                functions, cases=None, literals=None, block=False, vendor_dir=None):
     """Run each of `functions` (PR targets the protected base already had) in Node,
     base version against PR version, on the same generated inputs.
 
@@ -1047,7 +1056,46 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
         elif t not in extraction.signatures:
             entries.append({"function": t, "compared": False, "skipped": True,
                             "reason": "it has no signature to generate inputs for"})
+    # The broad layer needs no signatures: it compares every pre-existing export
+    # of a module the pull request affected, from the TypeScript parameter types.
+    # Skip the Node run only when nothing could compare — no target signatures
+    # and no changed module. The watched-file universe matches the one Node's
+    # changedModules uses (module extensions plus package.json and lockfiles),
+    # so the two sides cannot disagree on whether there is work. A PR that
+    # touches no TypeScript module does no extra work.
     if not signatures:
+        head_pkg, base_pkg = extraction.checkout / package_rel, base_checkout / base_package_rel
+        def watched(f):
+            return (f.is_file()
+                    and not any(p in _SKIP_DIRS or p.startswith(".") for p in f.relative_to(head_pkg).parts)
+                    and (f.suffix in MODULE_SUFFIXES or f.parent == head_pkg and f.name in PACKAGE_FILES)
+                    and not _TEST_FILE.search(f.name))
+        changed = any(
+            not (base_pkg / f.relative_to(head_pkg)).is_file()
+            or (base_pkg / f.relative_to(head_pkg)).read_bytes() != f.read_bytes()
+            for f in head_pkg.rglob("*") if watched(f))
+        if not changed:
+            # Dependency manifests: for each name, the first ancestor on
+            # either side that has it decides — a member's package.json does
+            # not shadow the workspace lockfile above it. Mirrors
+            # changedModules in differential.mjs.
+            for name in PACKAGE_FILES:
+                pkg_dir, base_dir = head_pkg, base_pkg
+                while True:
+                    head_f, base_f = pkg_dir / name, base_dir / name
+                    if head_f.is_file() or base_f.is_file():
+                        if head_f.is_file() != base_f.is_file() or (
+                                head_f.is_file() and head_f.read_bytes() != base_f.read_bytes()):
+                            changed = True
+                        break
+                    if pkg_dir == extraction.checkout or not pkg_dir.is_relative_to(extraction.checkout):
+                        break
+                    pkg_dir, base_dir = pkg_dir.parent, base_dir.parent
+                if changed:
+                    break
+    else:
+        changed = True
+    if not changed:
         return entries, _skipped_notes(entries)
     if cases is None:
         cases = max(25, min(200, MAX_CASES // max(len(signatures), 1)))
@@ -1071,7 +1119,8 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
         "basePackagesMissing": base_missing,
         "out": str(out), "cases": cases, "signatures": signatures, "files": extraction.files,
         "imports": extraction.imports, "effects": extraction.effect_list or [],
-        "literals": literals or {}}))
+        "literals": literals or {},
+        "budget": int(os.environ.get("PROOFCI_BEHAVIOR_BUDGET") or 90)}))
     program = support_dir() / "differential.mjs"
     heap = os.environ.get("PROOFCI_NODE_HEAP") or ""
     node_args = [f"--max-old-space-size={int(heap)}"] if heap.isdigit() and 0 < int(heap) <= 16384 else []
@@ -1079,31 +1128,64 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
                        readable=[checkout, base_staged, program.parent],
                        binds=[*getattr(extraction, "binds", ()), *base_binds], writable=[out], cwd=out, timeout=120)
     if node.status != 0 or node.timed_out:
-        # Fail closed: none of the functions could be compared.
+        # Fail closed: none of the functions could be compared. Broad exports the
+        # run enumerated before dying (broad.json) are only reported — a crash is
+        # not their failure.
         reason = f"the behaviour comparison could not run: {_node_failure(node)}"
-        return entries + [{"function": t, "compared": False, "reason": reason} for t in signatures], []
-    states = json.loads(node.output.splitlines()[-1])["equivalence"]
+        entries += [{"function": t, "compared": False, "reason": reason} for t in signatures]
+        broad = out / "broad.json"
+        if broad.is_file():
+            for t in json.loads(broad.read_text()).get("keys", []):
+                entries.append({"function": t, "compared": False, "skipped": True, "broad": True,
+                                "reason": "could not compare: " + reason})
+        return entries, []
+    result = json.loads(node.output.splitlines()[-1])
+    states = result["equivalence"]
     notes = []
-    compared = differ = 0
+    compared = differ = broad_compared = broad_differ = 0
     # `states` also holds the callers of new targets (extraction through which a
-    # change moved): the keys to report, not `signatures`.
+    # change moved) and every pre-existing export of an affected module: the
+    # keys to report, not `signatures`. A broad (non-target) export's difference
+    # is labelled, reported and, under `behavior: block`, blocking — and is
+    # accepted through the same `accept_changes` mechanism.
     for t, state in states.items():
         if state["state"] == "new":
             continue
         entry = {"function": t}
         if state.get("for"):
             entry["for"] = state["for"]
+        if state.get("broad"):
+            entry["broad"] = True
+            entry["blocking"] = bool(block)
         if state["state"] == "same":
             compared += 1
+            broad_compared += bool(state.get("broad"))
             continue
         if state["state"] == "differ":
             compared += 1
             differ += 1
+            broad_compared += bool(state.get("broad"))
+            broad_differ += bool(state.get("broad"))
             entry.update(compared=True, count=state["count"], differences=state["differences"])
+            if state.get("tested"):
+                entry["tested"] = state["tested"]
             entries.append(entry)
             continue
-        entries.append(entry | {"compared": False, "reason": state["reason"]})
+        # "skipped" is a broad-only state: listed as not compared, never
+        # blocking. A target coming back "skipped" for any reason stays
+        # uncompared, which blocks.
+        uncompared = entry | {"compared": False, "reason": state["reason"]}
+        if state["state"] == "skipped" and state.get("broad"):
+            uncompared["skipped"] = True
+        entries.append(uncompared)
     notes.append(f"behaviour compared with the base: {compared} functions, {differ} differ")
+    coverage = result.get("broad") or {}
+    if coverage.get("exports"):
+        # The compared count comes from Node's coverage: done() strips clean
+        # broad results, so counting states here would only see the differing
+        # exports and "compared X of Y" would be wrong whenever one matched.
+        notes.append(f"compared {coverage.get('compared', broad_compared)} of {coverage['exports']} exports "
+                     f"of the modules the pull request affected, {broad_differ} differ")
     return entries, notes + _skipped_notes(entries)
 
 

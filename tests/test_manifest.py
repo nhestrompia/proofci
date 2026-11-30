@@ -242,6 +242,14 @@ targets:
                             .replace(b"src/fees.ts::calculateFee", b"ledger::calculate_fee")
                             + b"require_fractional: true\n", "only available for TypeScript")
 
+    def test_behavior(self):
+        self.assertEqual(manifest.parse(self.TS_SIMPLE).behavior, "report")
+        self.assertEqual(manifest.parse(self.TS_SIMPLE + b"behavior: block\n").behavior, "block")
+        self.assertRejected(self.TS_SIMPLE + b"behavior: warn\n", "must be `report` or `block`")
+        self.assertRejected(self.TS_SIMPLE.replace(b"language: typescript\n", b"")
+                            .replace(b"src/fees.ts::calculateFee", b"ledger::calculate_fee")
+                            + b"behavior: block\n", "only available for TypeScript")
+
     def test_lean_function_name(self):
         self.assertEqual(lean_function("ledger::Accounts::deposit"), "ledger.Accounts.deposit")
 
@@ -325,6 +333,8 @@ targets:""")
                          ["`require_fractional` changed from `False` to `True`"])
         self.assertEqual(self.compare(base_ts, ManifestTests.TS_SIMPLE + b"accept_changes:\n  - src/fees.ts::calculateFee\n"),
                          ["`accept_changes` changed (added: `src/fees.ts::calculateFee`; removed: none)"])
+        self.assertEqual(self.compare(base_ts, ManifestTests.TS_SIMPLE + b"behavior: block\n"),
+                         ["`behavior` changed from `report` to `block`"])
 
 
 if __name__ == "__main__":
