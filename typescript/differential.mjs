@@ -6,6 +6,7 @@
 //   config: { root, out, module, signatures, files, imports, cases }
 
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync, writeSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, posix, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -805,8 +806,13 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       const resolved = imports[file]?.[specifier.text];
       const target = resolved && relative(realRoot, resolved);
       let replacement;
+      // The `effect` package is part of the model: its producers and combinators are the
+      // semantics under test, so its imports stay real rather than becoming stand-ins.
+      const effectSpec = specifier.text === "effect" || specifier.text.startsWith("effect/");
       if (target && reached.has(target)) {
         replacement = posix.relative(dirname(module_(file)), module_(target));
+      } else if (effectSpec) {
+        replacement = pathToFileURL(createRequire(join(realRoot, "package.json")).resolve(specifier.text)).href;
       } else {
         const stub = `__stand_in_${stubs += 1}.mjs`;
         writeFileSync(join(out, stub), STAND_IN + importedNames(statement).map(n => byName.has(n)
@@ -816,7 +822,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
           : `export { stub as ${n} };\n`).join(""));
         replacement = posix.relative(dirname(module_(file)), stub);
       }
-      if (!replacement.startsWith(".")) replacement = `./${replacement}`;
+      if (!replacement.startsWith(".") && !replacement.startsWith("file:")) replacement = `./${replacement}`;
       const quoted = JSON.stringify(replacement);
       const pruned = pruneClause(statement, required, parsed);
       if (pruned !== null) {
@@ -871,7 +877,7 @@ function emptied(type, value, random) {
 // Runs an async function in Node against stand-ins for its outside calls. Each call is answered
 // from a random script (a value of the declared type, or a rejection), after a random number of
 // turns of the event loop, so the real scheduler is exercised. Returns what happened.
-export async function runAsync(fn, inputs, effects, seed) {
+export async function runAsync(fn, inputs, effects, seed, effectModule) {
   const random = chance(seed);
   // A handle is a stand-in object. A call on it, `h.method(...)`, is the outside call listed for its class
   // and that method, and it is answered like any other. Reading anything else from it gives `undefined`.
@@ -909,13 +915,41 @@ export async function runAsync(fn, inputs, effects, seed) {
     if (turns === 0) queueMicrotask(settle); else setTimeout(settle, turns - 1);
   });
   let outcome;
-  try {
-    outcome = { value: await fn(...proxify(inputs)) };
-  } catch (error) {
-    outcome = { error };
+  if (effectModule) {
+    outcome = { exit: await effectModule.Effect.runPromiseExit(fn(...proxify(inputs))) };
+  } else {
+    try {
+      outcome = { value: await fn(...proxify(inputs)) };
+    } catch (error) {
+      outcome = { error };
+    }
   }
   delete globalThis.__proofciWorld;
   return { outcome, trace };
+}
+
+// The `effect` package as the project under test resolves it (`Effect.runPromiseExit`, `Cause`).
+async function effectModule(root) {
+  const req = createRequire(join(root, "package.json"));
+  return await import(pathToFileURL(req.resolve("effect")).href);
+}
+
+// The `Js.Settled` term an `Exit` stands for, or `undefined` for something the model can't express
+// (a defect, an interrupt, a failure outside the declared tags, or a value `term` can't write).
+function expectedExit(effectNs, result, exit) {
+  if (exit._tag === "Success") {
+    const t = term(result.value, exit.value);
+    return t === undefined ? undefined : `(Js.Settled.fulfilled ${t})`;
+  }
+  const found = effectNs.Cause.findErrorOption(exit.cause);
+  if (found?._tag !== "Some") return undefined;
+  const error = found.value;
+  const entry = (result.errors ?? []).find(e => e.tag === error?._tag);
+  if (!entry) return undefined;
+  const fields = entry.fields.map(f => term(f.type, error[f.name]));
+  if (fields.includes(undefined)) return undefined;
+  const record = `(⟨${text(entry.tag)}${fields.length ? `, ${fields.join(", ")}` : ""}⟩ : _root_.${entry.lean})`;
+  return `(Js.Settled.failed (Proofci.Effects.Failure.${entry.ctor} ${record}))`;
 }
 
 // The oracle that replays Node's answers, and the check that the model asked the same questions.
@@ -1003,11 +1037,20 @@ export async function differential({ root, out, module, signatures, files, impor
     const valueFor = index => generator(targetSeed * 1000 + index, literals[target] ?? {}, index < SMALL);
     if (signature.async) {
       if ([...ambiguous].length) { skipped.push(`${target}: two effects have the same function name`); continue; }
+      // An `Effect`-returning function is run as an Effect program: `runPromiseExit` ends it in an
+      // `Exit`, and a `Failure` exit's error is compared on its `_tag` and declared fields.
+      const effectNs = signature.result?.kind === "effect"
+        ? await effectModule(root).catch(() => null) : null;
+      if (signature.result?.kind === "effect" && !effectNs) {
+        skipped.push(`${target}: the \`effect\` package could not be loaded`); continue;
+      }
       for (let index = 0; index < cases; index += 1) {
         const inputs = signature.params.map(valueFor(index));
-        const { outcome, trace } = await runAsync(fn, structuredClone(inputs), effects, seed * 1000 + index);
+        const { outcome, trace } = await runAsync(fn, structuredClone(inputs), effects, seed * 1000 + index, effectNs);
         let expected;
-        if ("value" in outcome) {
+        if ("exit" in outcome) {
+          expected = expectedExit(effectNs, signature.result, outcome.exit);
+        } else if ("value" in outcome) {
           const t = term(signature.result, outcome.value);
           if (t !== undefined) expected = `(Js.Settled.fulfilled ${t})`;
         } else if (outcome.error instanceof Error) {

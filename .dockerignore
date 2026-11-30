@@ -9,6 +9,7 @@
 !typescript/translate.mjs
 !typescript/probe.mjs
 !typescript/differential.mjs
+!typescript/effect.mjs
 !typescript/paths.mjs
 !typescript/hazard.mjs
 !typescript/narrow.mjs

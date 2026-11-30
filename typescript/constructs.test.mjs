@@ -3,7 +3,7 @@
 // refused must still fail, so the table an adopting agent reads can't drift from
 // the translator. Each `source` is compiled as a whole a.ts with a.ts::f the target.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,10 @@ let count = 0;
 function outcome(source) {
   const root = join(dir, `p${count++}`);
   mkdirSync(root);
+  // Packages the translator's own install pins (`effect` for Effect support) resolve the
+  // way a project under test resolves its dependencies.
+  const modules = join(dirname(fileURLToPath(import.meta.url)), "node_modules");
+  if (existsSync(modules)) symlinkSync(modules, join(root, "node_modules"), "dir");
   writeFileSync(join(root, "a.ts"), source);
   return translate({ root, module: "M", targets: ["a.ts::f"] });
 }

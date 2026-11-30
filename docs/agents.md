@@ -35,7 +35,11 @@ cp -r <proofci checkout>/docs/skills/proofci .agents/skills/proofci
 
 `constructs.json` in the skill is the machine-readable version of the supported/
 refused construct table; `typescript/constructs.test.mjs` keeps it honest
-against the translator.
+against the translator. The subset includes phase-1 `effect` support
+(`Effect.gen`/`Effect.fn`/`pipe` combinators, `Schema.TaggedError`/`Data.TaggedError`
+typed failures, sequential `all`/`forEach`, `R = never`; services, `Stream`,
+`Fiber`, `Ref`, `Schedule` and `run*` inside translated code are refused with a
+hint — see `reference/typescript-subset.md`).
 
 ## Commands
 

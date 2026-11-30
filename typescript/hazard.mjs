@@ -361,7 +361,9 @@ export function createHazards(ts, checker, program, root) {
     const found = [];
     const walk = n => {
       if (n !== fn && isFunctionLike(n)) return;
-      if (ts.isAwaitExpression(n)) found.push(n);
+      // `yield*` suspends a generator the same way `await` suspends `async`: a read after it
+      // can see a world that changed while the function was out.
+      if (ts.isAwaitExpression(n) || (ts.isYieldExpression(n) && n.asteriskToken)) found.push(n);
       ts.forEachChild(n, walk);
     };
     ts.forEachChild(fn, walk);

@@ -1,0 +1,8 @@
+{
+  "name": "ts-effect",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "effect": "4.1.5"
+  }
+}

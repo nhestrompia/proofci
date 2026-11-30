@@ -21,6 +21,7 @@ EXAMPLE = ROOT / "examples" / "ledger"
 TS_EXAMPLE = ROOT / "examples" / "ts-bank"
 TS_DBL_EXAMPLE = ROOT / "examples" / "ts-dbl"
 TS_ASYNC_EXAMPLE = ROOT / "examples" / "ts-async"
+TS_EFFECT_EXAMPLE = ROOT / "examples" / "ts-effect"
 TS_TREE_EXAMPLE = ROOT / "examples" / "ts-tree"
 GUARANTEES = ("fees/fee-capped", "fees/zero-amount", "transfer/conservation", "transfer/rejects-overdraft")
 V, U, X, S = "verified", "unproven", "unsupported", "contract-stale"
@@ -430,6 +431,26 @@ def ts_async_dropped_await(head):
     edit(head / ASYNC_LINK, "  const link = await getLink(linkId);\n", "  getLink(linkId);\n  const link = await getLink(linkId);\n")
 
 
+EFFECT_GUARANTEES = ("resolve-interaction-mode/exact-outcome", "resolve-project-id/exact-outcome",
+                   "resolve-thread-id/exact-outcome")
+
+
+def ts_effect_escalation_allowed(head):
+    # The escalation check fires on `>`: flipping it to `<` denies the narrow modes and
+    # lets the broad ones through, which the exact-outcome guarantee does not cover.
+    edit(head / "src/delegatedTaskModes.ts",
+         "interactionModeRank(resolved) > interactionModeRank(parentMode)",
+         "interactionModeRank(resolved) < interactionModeRank(parentMode)")
+
+
+def ts_effect_wrong_field(head):
+    # `resolveProjectId` returning the caller's thread id is an ordinary planted bug:
+    # the types agree, so only the contract catches it.
+    edit(head / "src/threadAccess.ts",
+         "? Effect.succeed(context.caller.projectId)",
+         "? Effect.succeed(context.caller.id)")
+
+
 SCENARIOS = {
     "baseline": (None, dict.fromkeys(GUARANTEES, V), 0),
     "buggy-fee-rounds-up": (buggy_fee_rounds_up, {
@@ -540,6 +561,13 @@ def run_scenario(name, out_dir=None):
                 mutate.also_base(base)
         report = Path(tmp) / "report.json"
         vendor = Path(tmp) / "vendor"
+        if options.get("fetch"):
+            vendor.mkdir(parents=True)
+            fetched = subprocess.run(
+                [sys.executable, "-m", "proofci", "fetch", "--base", base, "--head", head, "--out", vendor],
+                cwd=ROOT, capture_output=True, text=True, timeout=1800)
+            if fetched.returncode != 0:
+                return [f"fetch failed:\n{fetched.stdout}{fetched.stderr}"]
         done = subprocess.run(
             [sys.executable, "-m", "proofci", "check", "--base", base, "--head", head, "--report", report,
              *(["--policy", options["policy"]] if options.get("policy") else []),
@@ -1394,6 +1422,21 @@ SCENARIOS.update({
     "ts-async-promise-all": (ts_async_promise_all, dict.fromkeys(ASYNC_GUARANTEES, X), 1),
     "ts-async-effect-signature-drifts": (ts_async_effect_signature_drifts, dict.fromkeys(ASYNC_GUARANTEES, X), 1),
     "ts-async-dropped-await": (ts_async_dropped_await, dict.fromkeys(ASYNC_GUARANTEES, X), 1),
+    # The exact-outcome contracts on the three t3code functions: a bug that keeps the
+    # types happy is caught by the guarantee alone.
+    "ts-effect-baseline": (None, dict.fromkeys(EFFECT_GUARANTEES, V), 0, {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
+    "ts-effect-escalation-allowed": (ts_effect_escalation_allowed,
+                                   {"resolve-interaction-mode/exact-outcome": U,
+                                    "resolve-project-id/exact-outcome": V,
+                                    "resolve-thread-id/exact-outcome": V}, 1,
+                                   {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
+    # The proofs sit in one file: a proof that no longer checks takes the file down
+    # with it, so `resolveThreadId_result` is unproven too.
+    "ts-effect-wrong-field": (ts_effect_wrong_field,
+                              {"resolve-interaction-mode/exact-outcome": V,
+                               "resolve-project-id/exact-outcome": U,
+                               "resolve-thread-id/exact-outcome": U}, 1,
+                              {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
     "ts-lists-its-own-assumption": (ts_lists_its_own_assumption, {**ts_results(), TS_SUM: X}, 1),
     "ts-javascript-beside-source": (ts_javascript_beside_source, dict.fromkeys(TS_GUARANTEES, X), 1),
     "ts-compiler-error-silenced": (ts_compiler_error_silenced, {**ts_results(), TS_FEE: X}, 1),
