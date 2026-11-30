@@ -1836,7 +1836,7 @@ def toFixed (x : Dec) (p : Int) (rm : RMode) : Result Str :=
 def toStringDec (x : Dec) : Result Str :=
   if x.scaled == 0 then ok (render x x.exp) else
     let adj : Int := (toString x.scaled.natAbs).length - 1 - x.exp
-    if adj < -7 || adj > 20 then fail .undef else ok (render x x.exp)
+    if adj ≤ -7 || adj > 20 then fail .undef else ok (render x x.exp)
 
 /-- `x.toFixed()` with no argument keeps every digit in fixed notation —
     `bignumber.js` never applies `EXPONENTIAL_AT` here. -/
