@@ -4210,6 +4210,12 @@ export class Scope {
       const optional = Boolean(fnSite && (fnSite.initializer || fnSite.questionToken))
         || (!callParameters && Boolean(site.initializer || site.questionToken));
       const argument = callArguments[index];
+      // A `null` into a defaulted parameter reads as `none` — the model
+      // substitutes the default — but JavaScript keeps the null, so refuse
+      // rather than model the wrong call. `undefined` does take the default.
+      if ((fnSite?.initializer || (!callParameters && site?.initializer))
+          && argument && unwrap(argument).kind === ts.SyntaxKind.NullKeyword)
+        throw this.t.fail(node, "a `null` argument where the parameter has a default");
       const declared = this.checker.getTypeAtLocation(site);
       const slot = generic ? this.checker.getTypeOfSymbolAtLocation(parameter, node) : declared;
       if (generic) pairs.push([this.t.type(declared, site), this.t.type(slot, node)]);
