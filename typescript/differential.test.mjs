@@ -1644,3 +1644,28 @@ test("equivalence: an importer of a changed module is compared too", async () =>
   assert.equal(result.equivalence["usage.ts::f"].state, "differ");
   assert.equal(result.equivalence["core.ts::helper"].state, "differ");
 });
+
+test("equivalence: a repointed export alias compares the public name, not the helper", async () => {
+  const base = project({
+    "usage.ts": "function a(n: number): number { return n + 1; }\n"
+      + "export { a as check };\n",
+  });
+  const head = project({
+    "usage.ts": "function b(n: number): number { return n - 1; }\n"
+      + "export { b as check };\n",
+  });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 10 });
+  assert.equal(result.equivalence["usage.ts::check"].state, "differ");
+});
+
+test("equivalence: a package the base never had reports its exports as new", async () => {
+  const base = join(project({}), "missing");
+  const head = project({
+    "usage.ts": "export function f(x: number): number { return x; }\n",
+  });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 10 });
+  assert.deepEqual(result.equivalence, {});
+  assert.equal(result.broad.exports, 0);
+});

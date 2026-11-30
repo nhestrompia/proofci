@@ -1494,13 +1494,16 @@ const TEST_FILE = /[._-](test|spec|stories|e2e)\.[cm]?tsx?$/;
 // request's — added or modified files. A PR that touches no TypeScript module
 // returns an empty set and the broad check does no work at all.
 function changedModules(base, root) {
-  const realRoot = realpathSync(root), realBase = realpathSync(base);
+  const realRoot = realpathSync(root);
+  // A base without the package at all (a first adoption that adds one) counts
+  // every module as changed — but none of its exports have a base version.
+  const realBase = existsSync(base) ? realpathSync(base) : null;
   const changed = new Set();
   for (const abs of sourceFiles(root)) {
     const rel = relative(realRoot, abs);
     if (TEST_FILE.test(rel)) continue;
-    const other = join(realBase, rel);
-    if (!existsSync(other) || readFileSync(other, "utf8") !== readFileSync(abs, "utf8")) changed.add(rel);
+    const other = realBase && join(realBase, rel);
+    if (!other || !existsSync(other) || readFileSync(other, "utf8") !== readFileSync(abs, "utf8")) changed.add(rel);
   }
   return changed;
 }
@@ -1564,6 +1567,28 @@ function exportedFunctions(source) {
     }
   }
   return [...found].map(([name, local]) => ({ name, local, node: locals.get(local) }));
+}
+
+// The local name a base file exports a public `name` under — `x` for
+// `export {x as name}`, `name` for `export function name` — or null when the
+// base doesn't export it. Compared sides use each side's own local name: an
+// `export {x as y}` repointed at a different helper compares the two public
+// behaviours, not the same helper twice.
+function baseExportLocal(source, name) {
+  const decls = new Map(), aliases = new Map();
+  for (const s of source.statements) {
+    const exported = (ts.getModifiers?.(s) ?? []).some(m => m.kind === ts.SyntaxKind.ExportKeyword);
+    if (ts.isFunctionDeclaration(s) && s.name) decls.set(s.name.text, exported);
+    else if (ts.isVariableStatement(s)) {
+      for (const d of s.declarationList.declarations)
+        if (ts.isIdentifier(d.name)) decls.set(d.name.text, exported);
+    } else if (ts.isExportDeclaration(s) && !s.moduleSpecifier && s.exportClause
+               && ts.isNamedExports(s.exportClause)) {
+      for (const el of s.exportClause.elements) aliases.set(el.name.text, (el.propertyName ?? el.name).text);
+    }
+  }
+  if (aliases.has(name)) return aliases.get(name);
+  return decls.get(name) ? name : null;
 }
 
 // A strict version of `paramKinds`: every parameter maps to a generator input
@@ -1647,6 +1672,12 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   // Base side: which PR targets existed there — on the base source, not the base
   // manifest, so a first adoption compares too — and which file declares each.
   const results = {}, wanted = {}, headNeeds = {}, compare = {};
+  if (!existsSync(base)) {
+    // The base never had the package (a first adoption adding it): every target
+    // is new code and there is nothing to compare against.
+    for (const target of Object.keys(signatures)) results[target] = { state: "new" };
+    return { equivalence: results, broad: { exports: 0, compared: 0, skipped: 0 } };
+  }
   const policyRepo = baseRepository ?? base;
   const headResolve = resolveIn(sideOptions(policyRepo, base, repository ?? root, root));
   const baseResolve = resolveIn(sideOptions(policyRepo, base, baseRepository ?? base, base));
@@ -1720,6 +1751,10 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   // refuses is covered too. Broad entries never collide with the targets above:
   // a key already reported stays the target's or caller's.
   const coverage = { exports: 0, compared: 0, skipped: 0 };
+  // Broad exports emit into their own modules (js-broad/js-broad-base): pulling
+  // their needs into a target's module could make it unloadable in Node and
+  // block a required comparison on an advisory export's dependencies.
+  const broadBase = {}, broadHead = {};
   if (broad) {
     const changed = changedModules(base, root);
     if (changed.size) {
@@ -1734,15 +1769,18 @@ export async function equivalence({ root, out, base, repository, baseRepository,
           source = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"),
             ts.ScriptTarget.ES2022, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
         } catch { continue; }
+        let baseSource;
+        const basePath = join(base, file);
+        try {
+          baseSource = existsSync(basePath) && ts.createSourceFile(file, readFileSync(basePath, "utf8"),
+            ts.ScriptTarget.ES2022, true);
+        } catch { baseSource = null; }
         for (const { name, local, node } of exportedFunctions(source)) {
           const key = `${file}::${name}`;
           if (reported.has(key)) continue;
+          const baseLocal = baseSource && baseExportLocal(baseSource, name);
+          if (!baseLocal) continue; // a new export has nothing to compare with
           coverage.exports += 1;
-          const basePath = join(base, file);
-          const baseDeclared = existsSync(basePath)
-            && ts.createSourceFile(file, readFileSync(basePath, "utf8"), ts.ScriptTarget.ES2022, true)
-              .statements.some(s => boundNames(s).has(local));
-          if (!baseDeclared) { coverage.exports -= 1; continue; } // new export: nothing to compare with
           reported.set(key, join(realRoot, file));
           if (coverage.exports - coverage.skipped > maxExports) {
             coverage.skipped += 1; capped += 1;
@@ -1764,11 +1802,13 @@ export async function equivalence({ root, out, base, repository, baseRepository,
             continue;
           }
           results[key] = { state: "same", broad: true };
-          // The lookup name is the local one: `export {x as y}` goes out under
-          // `y`, and `x` reaches the emitted module as `__proofci_x`.
-          compare[key] = { file, name: local, local, params, async: false, exported: true, broad: true };
-          (wanted[file] ??= []).push(local);
-          (headNeeds[file] ??= []).push(local);
+          // Each side looks up its own local name: `export {x as y}` emits `x`
+          // as `__proofci_x`; a repointed alias compares the two public
+          // behaviours, not the pull request's helper twice.
+          compare[key] = { file, name: local, baseName: baseLocal, local,
+            params, async: false, exported: true, broad: true };
+          (broadBase[file] ??= []).push(baseLocal);
+          (broadHead[file] ??= []).push(local);
         }
       }
       // The list the caller reports if this process dies mid-run.
@@ -1789,20 +1829,35 @@ export async function equivalence({ root, out, base, repository, baseRepository,
           ? "is a class member — only top-level functions can be isolated"
           : "is outside the package — only callers inside it can be isolated") };
   };
-  if (!Object.keys(wanted).length) { unisolated(); return done(); }
-  const walk = walkModules(base, Object.keys(wanted), baseResolve);
+  if (!Object.keys(wanted).length && !Object.keys(broadHead).length) { unisolated(); return done(); }
   // The translator's import map stands where it resolved; specifiers it could not are
   // filled under the same rules, and the files they lead to join the emitted set.
   const headImports = {};
   for (const [file, map] of Object.entries(imports)) headImports[file] = { ...map };
-  const headWalk = walkModules(root, Object.keys(headNeeds), headResolve, headImports);
   const headDir = join(out, "js"), baseDir = join(out, "js-base");
-  const headReasons = compile(root, [...new Set([...files, ...headWalk.files])], headImports, headDir, usable, headNeeds);
-  const baseReasons = compile(base, walk.files, walk.imports, baseDir, usable, wanted);
+  let headReasons = {}, baseReasons = {};
+  if (Object.keys(wanted).length) {
+    const walk = walkModules(base, Object.keys(wanted), baseResolve);
+    const headWalk = walkModules(root, Object.keys(headNeeds), headResolve, headImports);
+    headReasons = compile(root, [...new Set([...files, ...headWalk.files])], headImports, headDir, usable, headNeeds);
+    baseReasons = compile(base, walk.files, walk.imports, baseDir, usable, wanted);
+  }
+  // Broad exports emit separately, so a dependency only a broad export needs can
+  // never stop a required target's module from loading.
+  const broadHeadDir = join(out, "js-broad"), broadBaseDir = join(out, "js-broad-base");
+  let broadHeadReasons = {}, broadBaseReasons = {};
+  if (Object.keys(broadHead).length) {
+    const broadHeadWalk = walkModules(root, Object.keys(broadHead), headResolve, headImports);
+    broadHeadReasons = compile(root, [...new Set([...files, ...broadHeadWalk.files])], headImports, broadHeadDir, usable, broadHead);
+    const broadWalk = walkModules(base, Object.keys(broadBase), baseResolve);
+    broadBaseReasons = compile(base, broadWalk.files, broadWalk.imports, broadBaseDir, usable, broadBase);
+  }
   // Identical emitted modules prove the refactor kept behaviour; nothing else to run.
   const headEmitted = emitted(headDir), baseEmitted = emitted(baseDir);
-  if (Object.keys(headEmitted).length > 0 && Object.keys(headEmitted).length === Object.keys(baseEmitted).length
-    && Object.entries(headEmitted).every(([f, t]) => baseEmitted[f] === t)) return done();
+  const sameEmit = (a, b) => Object.keys(a).length === Object.keys(b).length
+    && Object.entries(a).every(([f, t]) => b[f] === t);
+  if (Object.keys(headEmitted).length > 0 && sameEmit(headEmitted, baseEmitted)
+    && sameEmit(emitted(broadHeadDir), emitted(broadBaseDir))) return done();
   unisolated();
   let seed = 1, lastBase, lastHead;
   for (const [target, signature] of Object.entries(compare)) {
@@ -1811,6 +1866,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     if (Date.now() > deadline) {
       // The budget ran out: a target stays fail-closed, a broad export is only
       // reported as not compared.
+      if (entry.broad) coverage.skipped += 1;
       results[target] = entry.broad
         ? { state: "skipped", broad: true, code: "behavior-budget", reason: "ran out of the comparison time budget" }
         : { state: "uncomparable", for: entry.for, reason: `${target} ran out of the comparison time budget` };
@@ -1818,23 +1874,31 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     }
     // A comparison the run can't perform still fails closed for a target; a
     // broad export is listed as not compared instead.
-    const uncompared = reason => entry.broad
-      ? { state: "skipped", broad: true, code: "behavior-uncomparable", reason }
-      : { state: "uncomparable", reason };
-    if (headReasons[signature.file]) { results[target] = uncompared(`${target}: ${headReasons[signature.file]}`); continue; }
-    if (baseReasons[signature.file]) { results[target] = uncompared(`${target} on the base: ${baseReasons[signature.file]}`); continue; }
+    const uncompared = reason => {
+      if (entry.broad) coverage.skipped += 1;
+      return entry.broad
+        ? { state: "skipped", broad: true, code: "behavior-uncomparable", reason }
+        : { state: "uncomparable", reason };
+    };
+    const headReason = (entry.broad ? broadHeadReasons : headReasons)[signature.file];
+    const baseReason = (entry.broad ? broadBaseReasons : baseReasons)[signature.file];
+    if (headReason) { results[target] = uncompared(`${target}: ${headReason}`); continue; }
+    if (baseReason) { results[target] = uncompared(`${target} on the base: ${baseReason}`); continue; }
     const [headLoaded, baseLoaded] = await Promise.all([
-      loadModule(out, join(headDir, module_(signature.file)))
+      loadModule(out, join(entry.broad ? broadHeadDir : headDir, module_(signature.file)))
         .catch(error => `the pull request's module could not be run: ${error?.message ?? error}`),
-      loadModule(out, join(baseDir, module_(signature.file)))
+      loadModule(out, join(entry.broad ? broadBaseDir : baseDir, module_(signature.file)))
         .catch(error => `the base module could not be run: ${error?.message ?? error}`),
     ]);
     if (typeof headLoaded === "string") { results[target] = uncompared(`${target}: ${headLoaded}`); continue; }
     if (typeof baseLoaded === "string") { results[target] = uncompared(`${target}: ${baseLoaded}`); continue; }
     // A name the file lacked a public export for went out under `__proofci_<name>`;
     // prefer it so an export alias can't point the lookup at a different local.
+    // Each side uses its own local name (`baseName` for the base's): a repointed
+    // `export {x as y}` compares the two public behaviours.
     const headFn = headLoaded[`__proofci_${signature.name}`] ?? headLoaded[signature.name];
-    const baseFn = baseLoaded[`__proofci_${signature.name}`] ?? baseLoaded[signature.name];
+    const baseFn = baseLoaded[`__proofci_${signature.baseName ?? signature.name}`]
+      ?? baseLoaded[signature.baseName ?? signature.name];
     if (typeof headFn !== "function" || typeof baseFn !== "function") {
       results[target] = uncompared(`${target} no longer exposes a callable function`);
       continue;
@@ -1849,8 +1913,13 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     for (let index = 0; index < cases + inputs_.length; index += 1) {
       // A broad function gets the time that is left; a target always runs.
       if (entry.broad && Date.now() > deadline) {
-        results[target] = { state: "skipped", broad: true, code: "behavior-budget",
-          reason: "ran out of the comparison time budget" };
+        // A difference already found keeps its evidence; only a clean run so
+        // far is reported as skipped.
+        if (!count) {
+          coverage.skipped += 1;
+          results[target] = { state: "skipped", broad: true, code: "behavior-budget",
+            reason: "ran out of the comparison time budget" };
+        }
         break;
       }
       const inputs = index < inputs_.length ? inputs_[index] : signature.params.map(value);
@@ -1886,8 +1955,13 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       // instance) is listed as not compared rather than trusted on text alone.
       if (entry.broad && !signature.async && !baseText.startsWith("threw ") && !headText.startsWith("threw ")
         && (!comparableValue(lastHead) || !comparableValue(lastBase))) {
-        results[target] = { state: "skipped", broad: true, code: "behavior-uncomparable",
-          reason: "the return value can't be compared (a function or a class instance)" };
+        // A difference on an earlier input is real evidence even though later
+        // inputs produce returns the run can't compare.
+        if (!count) {
+          coverage.skipped += 1;
+          results[target] = { state: "skipped", broad: true, code: "behavior-uncomparable",
+            reason: "the return value can't be compared (a function or a class instance)" };
+        }
         break;
       }
       if (baseText === headText) continue;
