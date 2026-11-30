@@ -2237,17 +2237,32 @@ def ts_text_mutants(root):
 ts_text_mutants.also_base = ts_text_mutants
 
 
+TS_TEXT_BOUNDED = {
+    "Contract.lean": "/-- `take` never returns more than its input. -/\n"
+                     "theorem take_bounded (s : Js.Str) (n : Js.Num) :\n"
+                     "    take s n \u2983 r => r.length \u2264 s.length \u2984 := by sorry\n\n",
+    # The proof holds whatever `slice` is given, so it survives a wrong bound.
+    "Proofs.lean": "theorem take_bounded (s : Js.Str) (n : Js.Num) :\n"
+                   "    take s n \u2983 r => r.length \u2264 s.length \u2984 := by\n"
+                   "  unfold take\n"
+                   "  simp only [WP.spec_ok]\n"
+                   "  exact Js.slice_length_le _ _ _\n\n",
+}
+
+
 def ts_text_weak_take(root):
-    # Only the prefix guarantee is left on `take`: an empty result satisfies it.
+    # `take`'s guarantees are replaced by a bound that an empty result satisfies.
     edit(root / "proofci.yaml", "version: 1\n", "version: 1\nrequire_strength: true\n")
-    edit(root / "proofci.yaml", "      - id: length\n        theorem: take_length\n", "")
-    for file in ("Contract.lean", "Proofs.lean"):
+    edit(root / "proofci.yaml",
+         "      - id: length\n        theorem: take_length\n      - id: prefix\n        theorem: take_is_prefix\n",
+         "      - id: bounded\n        theorem: take_bounded\n")
+    for file, replacement in TS_TEXT_BOUNDED.items():
         text = (root / "proofci" / file).read_text()
         start = text.index("theorem take_length")
         start = text.rfind("\n\n", 0, start) + 2
-        end = text.index("theorem take_is_prefix")
+        end = text.index("theorem addTax_pointwise")
         end = text.rfind("\n\n", 0, end) + 2
-        (root / "proofci" / file).write_text(text[:start] + text[end:])
+        (root / "proofci" / file).write_text(text[:start] + replacement + text[end:])
 
 
 def ts_text_mutant_survives(head):
@@ -2278,8 +2293,8 @@ SCENARIOS.update({
     # (b) A guarantee too weak to rule out a committed mutant: the mutant
     #     survives, is an escape, and `require_strength` blocks.
     "ts-committed-mutant-survives": (ts_text_mutant_survives,
-        {"roundtrip/identity": V, "take/prefix": V, "tax/pointwise": V}, 1, {
-        "example": TS_TEXT_EXAMPLE, "mutants": {"survived": 1}, "escapes": ["take/prefix"],
+        {"roundtrip/identity": V, "take/bounded": V, "tax/pointwise": V}, 1, {
+        "example": TS_TEXT_EXAMPLE, "mutants": {"survived": 1}, "escapes": ["take/bounded"],
         "stdout": ["committed mutant `empty`", "s.slice(0, 0)", "src/text.ts line", "`require_strength` is set"],
         "stdout_not": [".lean", "Js."]}),
     # (c) Deleting a base mutant is a policy change; under the protected policy
