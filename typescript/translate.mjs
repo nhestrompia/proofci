@@ -19,7 +19,7 @@ import { narrowedSources, narrowingProblem, withSources } from "./narrow.mjs";
 import { withHint } from "./hints.mjs";
 import { parseRegex } from "./regex.mjs";
 import { REFUSED as EFFECT_REFUSED, COMBINATORS as EFFECT_COMBINATORS, refuseEffect, effectMember, effectFnOf, effectTypeOf, taggedErrorOf, SCHEMA_FIELDS, effectPackageMember, refusePackageMember, effectIntegrity } from "./effect.mjs";
-import { bignumberTypeOf, bignumberCtorOf, mathbnCtorOf, bignumberIntegrity, bignumberMethod, STATICS as BN_STATICS, MATHBN, RMODE_VALUES, rmodeOf, refuseBignumber } from "./bignumber.mjs";
+import { bignumberTypeOf, bignumberCtorOf, mathbnClassOf, mathbnSemantics, bignumberIntegrity, bignumberMethod, STATICS as BN_STATICS, RMODE_VALUES, rmodeOf, refuseBignumber } from "./bignumber.mjs";
 
 export class Unsupported extends Error {}
 
@@ -1028,31 +1028,29 @@ export class Translator {
   // the installed package is the Node comparison's oracle, so it must be the
   // pinned release byte for byte — a lookalike must never stand in for it.
   bignumberVersion(node) {
-    if (this.bignumberChecked) return;
-    const dirs = [];
+    // Verified per resolved package directory, not once per translator: a
+    // project with nested `node_modules` can hold several `bignumber.js`
+    // copies, and every one a declaration resolves to is checked.
+    const verified = (this.bignumberChecked ??= new Set());
     for (const f of this.program.getSourceFiles()) {
       const dir = f.fileName.match(/^(.*node_modules[\/]bignumber\.js)[\/]/)?.[1];
-      if (dir) dirs.push(dir);
-    }
-    const shallow = Math.min(...dirs.map(d => (d.match(/node_modules/g) ?? []).length));
-    for (const dir of dirs.filter(d => (d.match(/node_modules/g) ?? []).length === shallow)) {
+      if (!dir || verified.has(dir)) continue;
       const manifest = join(dir, "package.json");
-      if (!existsSync(manifest)) continue;
-      const { name: pkg, version } = JSON.parse(readFileSync(manifest, "utf8"));
-      if (pkg === "bignumber.js" && version) {
-        const [major, minor] = version.split(".");
-        if (`${major}.${minor}` !== "11.1") {
-          throw this.fail(node, `the project resolves \`bignumber.js\` ${version}, but the model is pinned to bignumber.js 11.1.x`);
-        }
-        const bad = bignumberIntegrity(dir);
-        if (bad) {
-          throw this.fail(node, `the project's \`bignumber.js\` is an unrecognised \`bignumber.js\` package — \`${bad}\` does not match the official bignumber.js 11.1.5 release it must be`);
+      if (existsSync(manifest)) {
+        const { name: pkg, version } = JSON.parse(readFileSync(manifest, "utf8"));
+        if (pkg === "bignumber.js" && version) {
+          const [major, minor] = version.split(".");
+          if (`${major}.${minor}` !== "11.1") {
+            throw this.fail(node, `the project resolves \`bignumber.js\` ${version}, but the model is pinned to bignumber.js 11.1.x`);
+          }
+          const bad = bignumberIntegrity(dir);
+          if (bad) {
+            throw this.fail(node, `the project's \`bignumber.js\` is an unrecognised \`bignumber.js\` package — \`${bad}\` does not match the official bignumber.js 11.1.5 release it must be`);
+          }
         }
       }
+      verified.add(dir);
     }
-    // Set after the loop: a thrown refusal must not mark the check done, or later
-    // exports in the same batch would skip it.
-    this.bignumberChecked = true;
   }
 
   taggedErrorOf(declaration) { return taggedErrorOf(ts, declaration); }
@@ -5113,7 +5111,15 @@ export class Scope {
   decArgOf(node, env, lines) {
     if (this.isDec(node)) return `(Result.ok ${this.expression(node, env, lines)})`;
     if (this.isNumber(node)) {
-      if (this.t.doubles) throw this.t.fail(node, "a `BigNumber` argument can't come from a double — pass a `BigNumber`, a string or an integer");
+      if (this.t.doubles) {
+        // A doubles-mode function holds its numbers as binary64: an integer
+        // literal is still exact, anything else can't be trusted to be whole.
+        const lit = this.t.literal(node);
+        if (lit === undefined || !Number.isInteger(lit)) {
+          throw this.t.fail(node, "a `BigNumber` argument can't come from a double — pass a `BigNumber`, a string or an integer");
+        }
+        return `Js.Dec.ofNum (Js.lit (${lit}))`;
+      }
       return `Js.Dec.ofNum ${this.numeric(node, env, lines)}`;
     }
     if (this.isString(node)) return `Js.Dec.ofStr ${this.expression(node, env, lines)}`;
@@ -5122,6 +5128,7 @@ export class Scope {
 
   // A `BigNumber.ROUND_*` constant or literal `0`–`8`, as a `Js.RMode`.
   decRmode(node) {
+    this.t.bignumberVersion(node);
     const named = rmodeOf(ts, this.checker, node);
     if (named) return named;
     const lit = this.t.literal(node);
@@ -5169,22 +5176,22 @@ export class Scope {
         if (!op) throw this.t.fail(node, refuseBignumber(callee.name.text));
         return this.decFold(op === "sum" ? "add" : op, callee.name.text, node, env, lines);
       }
-      if (mathbnCtorOf(ts, this.checker, recv)) {
-        const op = MATHBN[callee.name.text];
+      const mathbnClass = mathbnClassOf(ts, this.checker, recv);
+      if (mathbnClass) {
+        this.t.bignumberVersion(node);
+        // The name means nothing — the method's own body must compute the op,
+        // or the wrapper is refused (`convert` is pinned to medusa's source).
+        const op = mathbnSemantics(ts, mathbnClass, callee.name.text);
         if (!op) throw this.t.fail(node, `the \`MathBN.${callee.name.text}\` method is not supported yet`);
         // The wrapper runs for real in the Node comparison, so its source file
         // must be reached too — an import of an unlisted file is replaced by a
         // stand-in and `MathBN.mult` would never execute.
-        let symbol = this.checker.getSymbolAtLocation(recv);
-        if (symbol && (symbol.flags & ts.SymbolFlags.Alias)) symbol = this.checker.getAliasedSymbol(symbol);
-        const file = (symbol?.getDeclarations() ?? []).find(ts.isClassDeclaration)?.getSourceFile();
-        if (file) {
-          const path = realpathSync(file.fileName);
-          if (file.isDeclarationFile || !(path === this.t.repository || path.startsWith(this.t.repository + sep))) {
-            throw this.t.fail(node, "the `MathBN` class is outside the translated package");
-          }
-          if (!this.t.fileChecks.has(file)) this.t.fileChecks.set(file, null);
+        const file = mathbnClass.getSourceFile();
+        const path = realpathSync(file.fileName);
+        if (file.isDeclarationFile || !(path === this.t.repository || path.startsWith(this.t.repository + sep))) {
+          throw this.t.fail(node, "the `MathBN` class is outside the translated package");
         }
+        this.t.checkFile(file);
         return this.mathbn(op, callee.name.text, node, env, lines);
       }
     }
@@ -5222,7 +5229,7 @@ export class Scope {
       case "toFixed":
         // `x.toFixed()` with no argument keeps every digit — `toString`, not
         // `toFixed(0)`.
-        if (!args.length) return this.bind(`Js.Dec.toStringDec ${a}`, lines);
+        if (!args.length) return this.bind(`Js.Dec.toFixedAll ${a}`, lines);
         return this.bind(`Js.Dec.toFixed ${a} ${this.decInt(args[0], env, lines, "places")} ${rm(1)}`, lines);
       case "toNumber": {
         const d = this.bind(`Js.Dec.toNumber ${a}`, lines);
