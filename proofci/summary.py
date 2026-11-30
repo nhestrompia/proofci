@@ -150,6 +150,13 @@ def _claims(report):
     for g in report["guarantees"]:
         claim = g.get("claim") or "*(the contract gives this theorem no `/--` doc comment)*"
         lines.append(f"- {ICON.get(g['status'], '')} `{g['target']}/{g['guarantee']}` — **{_status(g)}**: {claim}")
+        if g.get("statement_view"):
+            terms = "TypeScript" if report.get("language") == "typescript" else "Rust"
+            view, prefix = g["statement_view"], "raw Lean: "
+            if view.startswith(prefix):
+                lines.append(f"  - the statement (Lean, shown as written): `{view[len(prefix):]}`")
+            else:
+                lines.append(f"  - the statement (in {terms} terms): `{view}`")
         if g.get("previous_claim") is not None and g["previous_claim"] != claim:
             lines.append(f"  - before this change it claimed: {g['previous_claim'] or '*(nothing)*'}")
         if g.get("scope") == "example":
@@ -413,7 +420,7 @@ def _fence_text(value):
 
 _CODE_KEYS = {
     "assumes", "assumed", "effects", "function", "guarantee", "hypotheses",
-    "statement", "target", "theorem",
+    "statement", "statement_view", "target", "theorem",
 }
 _FENCE_KEYS = {"reason"}
 
