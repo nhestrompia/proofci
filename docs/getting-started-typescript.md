@@ -238,13 +238,34 @@ The labels that matter for TypeScript:
   Lean view is trusted; `require_bridge` makes *tested, not proved* block.
   See [the TypeScript doc](typescript.md).
 
-## 11. The PR comment
+## 11. The optional PR comment
 
-Today the action runs read-only (`contents: read`, `pull-requests: read` — it
-reads reviews to detect contract approvals) and delivers the report as the job
-summary and an uploaded artifact; there is no comment mode on this branch. The
-planned `comment: true` input posts the report on the pull request and
-additionally needs `pull-requests: write` — read-only stays the default.
+By default the action is read-only: `contents: read` and `pull-requests: read`
+(the token only reads reviews to detect contract approvals). The report is the
+job summary and an uploaded artifact.
+
+To also post the report on the pull request, opt in with `comment: true` and
+give the job `pull-requests: write`:
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write    # only needed for the comment
+    ...
+      - uses: nhestrompia/proofci@v0.1.1
+        with:
+          comment: true
+```
+
+- **Sticky:** one comment, found by a marker and updated on each run — it is
+  never duplicated.
+- **Token isolation:** the step that runs pull-request code has no token at
+  all; the write token only reaches the later comment step, which reads only
+  the generated `report.json`.
+- **Non-blocking:** the comment step is `continue-on-error` — if posting fails,
+  the check result is unchanged and a warning is emitted.
+- **Skipped events:** the comment posts only on `pull_request_target`; on
+  `merge_group` and `push` there is nothing to post to, so it's skipped.
 
 ## 12. Point your agent at the skill
 
