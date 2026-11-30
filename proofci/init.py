@@ -138,6 +138,7 @@ def _target_id(function, taken):
     base = re.sub(r"[^a-z0-9-]", "", base).strip("-") or "target"
     if not base[0].isalpha():
         base = "f-" + base
+    base = base[:56].rstrip("-")  # manifest ids cap at 64; leave room for "-NN"
     candidate, suffix = base, 2
     while candidate in taken:
         candidate = f"{base}-{suffix}"
