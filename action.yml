@@ -209,6 +209,7 @@ runs:
         REPORT: .proofci/out/report.json
         SERVER_URL: ${{ github.server_url }}
         RUN_ID: ${{ github.run_id }}
+        DEFAULT_TOKEN: ${{ inputs.token == github.token }}
       run: |
         if ! python3 "$GITHUB_ACTION_PATH/action/comment.py"; then
           echo "::warning::ProofCI could not update the pull request comment; the verification result is unchanged."

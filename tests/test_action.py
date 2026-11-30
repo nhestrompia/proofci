@@ -202,6 +202,31 @@ class CommentTests(unittest.TestCase):
             self.assertEqual([call[0] for call in calls], ["GET", "GET", "PATCH"])
             self.assertNotIn("secret", json.dumps(calls))
 
+    def test_default_token_does_not_query_user_identity(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "report.json"
+            report.write_text(json.dumps(self.report()))
+            calls = []
+
+            def fake_request(method, url, token, payload=None, with_headers=False):
+                calls.append((method, url, payload))
+                if method == "GET":
+                    return ([{"id": 42, "body": "old " + comment_marker("."),
+                              "user": {"login": "github-actions[bot]", "type": "Bot"}}], {})
+                return {}
+
+            env = {
+                "GH_TOKEN": "secret", "DEFAULT_TOKEN": "true",
+                "API_URL": "https://api.github.test", "REPOSITORY": "o/r",
+                "PR_NUMBER": "7", "REPORT": str(report),
+                "SERVER_URL": "https://github.test", "RUN_ID": "9",
+            }
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(comment_action, "request", side_effect=fake_request):
+                comment_action.main()
+            self.assertEqual([call[0] for call in calls], ["GET", "PATCH"])
+
 
 if __name__ == "__main__":
     unittest.main()

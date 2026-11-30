@@ -36,7 +36,10 @@ def main():
     body = comment(report, summary_url, marker)
     base = f"{api}/repos/{repo}/issues/{number}/comments"
     existing = None
-    identity = request("GET", f"{api}/user", token).get("login")
+    if os.environ.get("DEFAULT_TOKEN") == "true":
+        identity = "github-actions[bot]"
+    else:
+        identity = request("GET", f"{api}/user", token).get("login")
     url = base + "?per_page=100"
     for _ in range(50):
         page, headers = request("GET", url, token, with_headers=True)
