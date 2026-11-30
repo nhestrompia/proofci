@@ -2128,6 +2128,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   unisolated();
   let seed = 1, lastBase, lastHead;
   let sharedEffectNs, baseEffectNs;
+  const emittedCache = new Map(); // dir -> its emitted modules, for moved-tag lookups
   for (const [target, signature] of Object.entries(compare)) {
     const entry = results[target];
     if (!entry || entry.state === "new") continue;
@@ -2244,11 +2245,27 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         // Each side gets every service it can provide — a base that kept a lookup the
         // pull request removed must still run.
         const needed = services.filter(svc => usedEffects.has(svc.id));
-        const tagClasses = dir => Promise.all(services.map(async svc => {
-          const [file, tag] = svc.service.split("::");
-          const mod = await loadModule(out, join(dir, module_(file))).catch(() => null);
-          return { ...svc, tag, tagClass: mod?.[tag] ?? mod?.default?.[tag] };
-        }));
+        const tagClasses = async dir => {
+          // A tag that moved files between base and pull request keeps its name: look
+          // it up wherever this side's emitted modules export it, not only at the
+          // path the manifest names.
+          if (!emittedCache.has(dir)) emittedCache.set(dir, emitted(dir));
+          const emittedModules = emittedCache.get(dir);
+          return await Promise.all(services.map(async svc => {
+            const [file, tag] = svc.service.split("::");
+            let mod = await loadModule(out, join(dir, module_(file))).catch(() => null);
+            let tagClass = mod?.[tag] ?? mod?.default?.[tag];
+            if (!tagClass) {
+              for (const f of Object.keys(emittedModules)) {
+                if (f === module_(file)) continue;
+                const other = await loadModule(out, join(dir, f)).catch(() => null);
+                tagClass = other?.[tag] ?? other?.default?.[tag];
+                if (tagClass) break;
+              }
+            }
+            return { ...svc, tag, tagClass };
+          }));
+        };
         const baseServices = services.length ? await tagClasses(entry.broad ? broadBaseDir : baseDir) : [];
         const headServices = services.length ? await tagClasses(entry.broad ? broadHeadDir : headDir) : [];
         // Only the pull request's own side must supply what its target looks up: a
