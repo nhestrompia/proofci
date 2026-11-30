@@ -2238,7 +2238,12 @@ export async function equivalence({ root, out, base, repository, baseRepository,
           if (entry.broad) {
             timeoutStreak += 1;
             uncomparableSeen = true;
-            if (timeoutStreak >= 3) break;
+            // An export with no parameters gets the same input every time, so a
+            // third timeout proves the rest and ends the run early — an
+            // always-pending zero-arg export can't starve the ones still
+            // waiting. Parametrized exports keep testing: a different input can
+            // still settle and prove a change, and the deadline bounds the rest.
+            if (timeoutStreak >= 3 && !signature.params.length) break;
             continue;
           }
           if (!count) results[target] = uncompared(`${target}: the returned Effect did not settle`);
