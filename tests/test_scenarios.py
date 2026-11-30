@@ -1525,7 +1525,7 @@ SCENARIOS.update({
     "ts-text-baseline": (None, {"roundtrip/identity": V, "take/length": V, "take/prefix": V,
                                 "tax/pointwise": V}, 0, {"example": TS_TEXT_EXAMPLE}),
     "ts-baseline": (None, ts_results(), 0, {"functions": BR_ALL_PROVED,
-        "summary": {"proved": 0, "tested": 3, "failed": 0},
+        "summary": {"proved": 3, "tested": 0, "failed": 0},
         "inputs": dict.fromkeys(TS_GUARANTEES, "integers"), "behavior": []}),
     "ts-bridge-required-and-proved": (policy_requires_bridge, ts_results(), 0, {"functions": BR_ALL_PROVED}),
     # The view says `amount = 4242` is refused; the code moves the money. No sample finds that, the bridge does.
@@ -1573,7 +1573,7 @@ SCENARIOS.update({
                                     {"policy_changes": ["removed or is invalid"]}),
     # Recursive records and unions tagged by `kind`, and the functions that walk them, are bridged by induction.
     # Binary64 functions: exact arithmetic, NaN and -0, all bridged to `proved`.
-    "ts-dbl-baseline": (None, dbl_results(), 0, {**DBL_BRIDGE, "summary": {"proved": 0, "tested": 3, "failed": 0}}),
+    "ts-dbl-baseline": (None, dbl_results(), 0, {**DBL_BRIDGE, "summary": {"proved": 3, "tested": 0, "failed": 0}}),
     "ts-dbl-shelf-baseline": (None, shelf_results(), 0, {
         "example": TS_DBL_SHELF_EXAMPLE,
         "functions": {DBL_SHELF: "proved"},
