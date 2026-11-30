@@ -179,9 +179,9 @@ only advice.
 
 ### Optional pull request comment
 
-The action can update one marked comment on pull requests instead of making
-reviewers open the artifact. Opt in only when wanted, and grant write access
-only to this job:
+The default is read-only. The action can update one marked comment on pull
+requests instead of making reviewers open the artifact. Opt in only when
+wanted, and grant write access only to this job:
 
 ```yaml
 jobs:

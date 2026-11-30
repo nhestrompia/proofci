@@ -200,6 +200,7 @@ runs:
         github.event_name == 'pull_request_target' &&
         hashFiles('.proofci/out/report.json') != ''
       shell: bash
+      continue-on-error: true
       env:
         GH_TOKEN: ${{ inputs.token }}
         API_URL: ${{ github.api_url }}
@@ -208,7 +209,10 @@ runs:
         REPORT: .proofci/out/report.json
         SERVER_URL: ${{ github.server_url }}
         RUN_ID: ${{ github.run_id }}
-      run: python3 "$GITHUB_ACTION_PATH/action/comment.py"
+      run: |
+        if ! python3 "$GITHUB_ACTION_PATH/action/comment.py"; then
+          echo "::warning::ProofCI could not update the pull request comment; the verification result is unchanged."
+        fi
 
     - name: Keep the report
       if: always()

@@ -75,8 +75,8 @@ jobs:
 
 Then make `ProofCI / proofci` a required status check. A typical check takes about a minute.
 
-To keep the result visible on the pull request, opt in and grant write access only
-to this job:
+The default is read-only. To keep the result visible on the pull request, opt in
+and grant write access only to this job:
 
 ```yaml
 jobs:

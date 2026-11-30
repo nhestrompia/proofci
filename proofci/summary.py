@@ -305,13 +305,23 @@ def _comment_text(value):
     return value
 
 
-def _sanitize(value):
+def _code_text(value):
+    return str(value).replace("\r", "").replace("\x00", "").replace("`", "'")
+
+
+_CODE_KEYS = {
+    "assumes", "assumed", "effects", "function", "guarantee", "hypotheses",
+    "statement", "target", "theorem",
+}
+
+
+def _sanitize(value, key=None):
     if isinstance(value, dict):
-        return {key: _sanitize(item) for key, item in value.items()}
+        return {name: _sanitize(item, name) for name, item in value.items()}
     if isinstance(value, list):
-        return [_sanitize(item) for item in value]
+        return [_sanitize(item, key) for item in value]
     if isinstance(value, str):
-        return _comment_text(value)
+        return _code_text(value) if key in _CODE_KEYS else _comment_text(value)
     return value
 
 

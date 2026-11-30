@@ -129,6 +129,24 @@ class CommentTests(unittest.TestCase):
         self.assertIn("@\u200b", text)
         self.assertIn("Full ProofCI details", text)
 
+    def test_comment_preserves_code_values_but_neutralizes_claims(self):
+        report = self.report()
+        guarantee = report["guarantees"][0]
+        guarantee.update({
+            "function": "label_tagged",
+            "theorem": "Array<number>",
+            "claim": "@evil <img> [x](y)",
+        })
+        text = summary.comment(report, "https://github.test/run")
+        self.assertIn("`label_tagged`", text)
+        self.assertIn("`Array<number>`", text)
+        self.assertNotIn("@evil", text)
+        self.assertNotIn("<img>", text)
+        self.assertNotIn("[x](y)", text)
+        self.assertIn("@\u200bevil", text)
+        self.assertIn("&lt;img&gt;", text)
+        self.assertIn("\\[x\\](y)", text)
+
     def test_comment_is_bounded(self):
         report = self.report()
         report["guarantees"][0]["reason"] = "x" * 100000
@@ -151,6 +169,12 @@ class CommentTests(unittest.TestCase):
         self.assertNotIn("PR_NUMBER:", check)
         self.assertNotIn("PR_AUTHOR:", check)
         self.assertIn("PROOFCI_POLICY: base", check)
+
+    def test_comment_failure_cannot_change_verdict(self):
+        action = Path(__file__).parents[1].joinpath("action.yml").read_text()
+        publish = action.split("name: Post ProofCI report", 1)[1].split("name: Keep the report", 1)[0]
+        self.assertIn("continue-on-error: true", publish)
+        self.assertIn("verification result is unchanged", publish)
 
     def test_existing_marker_is_updated(self):
         import tempfile
