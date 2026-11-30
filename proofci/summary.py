@@ -164,6 +164,9 @@ def _claims(report):
         if g.get("inputs") == "integers":
             lines.append("  - inputs: **integers** — covers integer-valued inputs only; a fractional "
                          "call argument is outside this guarantee")
+        if g.get("excluded"):
+            lines.append("  - excludes: " + ", ".join(f"**{e}**" for e in g["excluded"])
+                         + " — the hypotheses rule out these inputs, so the guarantee never covers them")
         rests = []
         if g.get("hypotheses"):
             rests.append("the hypotheses " + ", ".join(f"`{h}`" for h in g["hypotheses"]))
