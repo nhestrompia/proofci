@@ -1462,6 +1462,9 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       reported.set(key, caller.abs);
       const before = baseDecl(caller.inside ? base : (baseRepository ?? base), caller.file, caller.name);
       if (!before) continue;                                // the caller itself is new
+      // Its body did not move — an unchanged caller cannot be a behaviour change
+      // however it is declared, so the isolation limits below don't apply to it.
+      if (before.text === caller.text) continue;
       if (caller.kind !== "function" || !caller.inside) {
         results[key] = { state: "uncomparable", for: target,
           reason: `${key} calls the new ${target}, but ` + (caller.kind !== "function"
@@ -1469,7 +1472,6 @@ export async function equivalence({ root, out, base, repository, baseRepository,
             : "is outside the package — only callers inside it can be isolated") };
         continue;
       }
-      if (before.text === caller.text) continue;            // its body did not move
       results[key] = { state: "same", for: target };
       compare[key] = { file: caller.file, name: caller.name,
         params: paramKinds(caller.node), async: isAsyncFn(caller.node), exported: true };
@@ -1495,7 +1497,6 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   for (const [target, signature] of Object.entries(compare)) {
     const entry = results[target];
     if (!entry || entry.state === "new") continue;
-    if (!signature.exported) { results[target] = { state: "uncomparable", reason: `${target} is not exported` }; continue; }
     if (headReasons[signature.file]) { results[target] = { state: "uncomparable", reason: `${target}: ${headReasons[signature.file]}` }; continue; }
     if (baseReasons[signature.file]) { results[target] = { state: "uncomparable", reason: `${target} on the base: ${baseReasons[signature.file]}` }; continue; }
     const [headLoaded, baseLoaded] = await Promise.all([

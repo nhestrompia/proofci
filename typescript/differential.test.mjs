@@ -484,13 +484,14 @@ test("equivalence: a function the base never had is skipped, not compared", asyn
   assert.equal((await run(head, base, sig([{ kind: "number" }]))).equivalence["a.ts::f"].state, "new");
 });
 
-test("equivalence: a target Node can't call fails closed instead of guessing", async () => {
+test("equivalence: a target that is not exported is still compared", async () => {
+  // The emitted module appends the export a wanted name lacks — a private target is
+  // loadable the same way, so it is compared rather than guessed.
   const base = project({ "a.ts": "export function f(x: number): number { return x + 1; }\n" });
   const head = project({ "a.ts": "export function f(x: number): number { return x + 2; }\n" });
   const signatures = { "a.ts::f": { file: "a.ts", name: "f", params: [{ kind: "number" }], result: { kind: "number" }, exported: false, async: false } };
   const entry = (await run(head, base, signatures)).equivalence["a.ts::f"];
-  assert.equal(entry.state, "uncomparable");
-  assert.ok(entry.reason);
+  assert.equal(entry.state, "differ");
 });
 
 // The base checkout doesn't go through the translator, so its imports are resolved in the
@@ -954,6 +955,23 @@ test("equivalence: an export named then does not stall the module load", async (
   const result = await equivalence({ root: head, base, out: join(head, "eq"),
     signatures, files: ["a.ts"], imports: {}, cases: 10 });
   assert.equal(result.equivalence["a.ts::then"].state, "same");
+});
+
+test("equivalence: an unchanged class member caller is not reported", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: number): number { return x + 1; }\n"
+      + "export class C {\n  static m(x: number): number { return helper(x); }\n}\n",
+  });
+  const head = project({
+    "usage.ts": `import { helper } from "./core";\n`
+      + "export class C {\n  static m(x: number): number { return helper(x); }\n}\n",
+    "core.ts": "export function helper(x: number): number { return x + 1; }\n",
+  });
+  const signatures = { "core.ts::helper": { file: "core.ts", name: "helper",
+    params: [{ kind: "number" }], async: false, exported: true } };
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures, files: ["core.ts", "usage.ts"], imports: {}, cases: 10 });
+  assert.ok(!("usage.ts::C#m" in result.equivalence), JSON.stringify(result.equivalence));
 });
 
 test("equivalence: a recursive input type still gets compared", async () => {
