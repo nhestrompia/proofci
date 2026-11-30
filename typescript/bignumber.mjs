@@ -234,7 +234,7 @@ function mathbnBody(ts, method) {
     }
     const args = node.arguments.map(evalExpr);
     if (args.includes(null)) return null;
-    if (m === "minimum" || m === "maximum") return { t: "static", m, args };
+    if (m === "minimum" || m === "maximum" || m === "min" || m === "max") return { t: "static", m, args };
     const r = evalExpr(recv);
     return r ? { t: "call", m, recv: r, args } : null;
   };
@@ -339,7 +339,7 @@ function mathbnShape(e) {
   }
   if (e.t === "call") return { m: e.m, seed: e.recv, items: e.args };
   if (e.t === "fold") return { m: e.m, seed: e.seed, items: [e.items] };
-  if (e.t === "static") return { m: e.m === "minimum" ? "min" : "max", seed: null, items: e.args };
+  if (e.t === "static") return { m: STATICS[e.m] ?? e.m, seed: null, items: e.args };
   return null;
 }
 
