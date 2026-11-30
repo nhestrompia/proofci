@@ -1009,7 +1009,11 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
   if (effectModule) {
     try {
       const v = fn(...proxify(inputs));
-      const provided = stubs.reduce((e, s) => s.tagClass ? effectModule.Effect.provideService(e, s.tagClass, s.stub) : e, v);
+      // `provideService` only wraps an `Effect`: a Promise-returning target run with
+      // services still present must settle as itself, not a defect both sides share.
+      const provided = effectModule.Effect?.isEffect?.(v)
+        ? stubs.reduce((e, s) => s.tagClass ? effectModule.Effect.provideService(e, s.tagClass, s.stub) : e, v)
+        : v;
       outcome = effectModule.Effect?.isEffect?.(provided)
         ? { exit: await effectModule.Effect.runPromiseExit(provided) }
         : { value: await provided };
@@ -2239,10 +2243,16 @@ export async function equivalence({ root, out, base, repository, baseRepository,
           const mod = await loadModule(out, join(dir, module_(file))).catch(() => null);
           return { ...svc, tag, tagClass: mod?.[tag] ?? mod?.default?.[tag] };
         }));
-        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true, baseEffectNs,
-          services.length ? await tagClasses(entry.broad ? broadBaseDir : baseDir) : []);
-        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true, effectNs,
-          services.length ? await tagClasses(entry.broad ? broadHeadDir : headDir) : []);
+        const baseServices = services.length ? await tagClasses(entry.broad ? broadBaseDir : baseDir) : [];
+        const headServices = services.length ? await tagClasses(entry.broad ? broadHeadDir : headDir) : [];
+        // A tag whose class a side can't load — moved files, a private export — is
+        // a comparison that can't run, not a difference in behaviour.
+        if (headServices.some(svc => !svc.tagClass) || baseServices.some(svc => !svc.tagClass)) {
+          results[target] = uncompared(`${target}: a declared service's tag class could not be loaded`);
+          continue;
+        }
+        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true, baseEffectNs, baseServices);
+        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true, effectNs, headServices);
         baseText = b.outcome.exit !== undefined ? exitOutcome(b, baseEffectNs) : asyncOutcome(b);
         headText = h.outcome.exit !== undefined ? exitOutcome(h, effectNs) : asyncOutcome(h);
       } else {
