@@ -5183,7 +5183,7 @@ export class Scope {
         // or the wrapper is refused (`convert` is pinned to medusa's source).
         const sem = mathbnSemantics(ts, mathbnClass, callee.name.text, this.checker);
         if (!sem) throw this.t.fail(node, `the \`MathBN.${callee.name.text}\` method is not supported yet`);
-        if (node.arguments.length <= sem.defaultsFrom)
+        if (sem.defaultsFrom >= 0 && node.arguments.length <= sem.defaultsFrom)
           throw this.t.fail(node, `the \`MathBN.${callee.name.text}\` call omits a defaulted operand — the wrapper's default is not modelled`);
         const op = sem.op;
         // The wrapper runs for real in the Node comparison, so its source file

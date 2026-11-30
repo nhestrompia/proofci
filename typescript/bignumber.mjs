@@ -398,7 +398,7 @@ export function mathbnSemantics(ts, classDecl, name, checker) {
   // operation than the model, so that callsite is refused — explicit calls are
   // still translated.
   const defaultsFrom = method.parameters.findIndex(prm => prm.initializer);
-  const arity = { defaultsFrom: defaultsFrom < 0 ? Infinity : defaultsFrom };
+  const arity = { defaultsFrom };
   if (name === "convert") {
     const normalized = method.body.getText().replace(/^[{]|[}]$/g, "")
       .replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, "");
