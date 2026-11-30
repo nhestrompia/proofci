@@ -11,9 +11,11 @@ caller re-runs with `policy="head"`.
 import hashlib
 import itertools
 import json
+import math
 import os
 import re
 import shutil
+import struct
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -588,7 +590,8 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                                         f"{vacuity_errors[theorem]}")
                 for o in pending:
                     results = verdicts.get(o.theorem, [])
-                    excluded = _excluded_inputs(o, results, ts_inputs.get(o.function))
+                    excluded = _excluded_inputs(o, results, ts_inputs.get(o.function),
+                                                witness.get(o.function))
                     if excluded:
                         o.excluded = sorted(excluded)
                         o.warnings.append(
@@ -808,11 +811,30 @@ BOUNDARY_VALUES = (0, 1, -1, 0.5, "", "a", False, True, None,
                    9007199254740991, -9007199254740991, [], {})
 
 
-def _excluded_inputs(o, results, inputs):
+def _dbl_value(lean):
+    """The TypeScript spelling of a `(Js.Dbl.lit 0x…)` argument, or None.
+    inputs-ts.json serializes NaN and ±Infinity as null; the Lean literal keeps
+    the real bits, so an excluded double is labelled with the value it was."""
+    if not isinstance(lean, str):
+        return None
+    m = re.fullmatch(r"\(?\s*Js\.Dbl\.lit 0x([0-9a-fA-F]+)\s*\)?", lean)
+    if not m:
+        return None
+    value = struct.unpack(">d", int(m.group(1), 16).to_bytes(8, "big"))[0]
+    if math.isnan(value):
+        return "NaN"
+    if math.isinf(value):
+        return "Infinity" if value > 0 else "-Infinity"
+    return "0" if value == 0 else repr(value)
+
+
+def _excluded_inputs(o, results, inputs, lean_inputs=None):
     """`name = value` pairs a hypothesis of `o.theorem` rules out on the
     generated boundary inputs. `results` parallels `inputs` (the JS argument
     vectors); an `unsatisfied` verdict names the hypothesis that failed, and
-    the input binders it mentions give the excluded argument's position."""
+    the input binders it mentions give the excluded argument's position.
+    `lean_inputs` is the Lean spelling of the same cases (inputs.json), used
+    to tell `null` from the non-finite doubles it serializes as."""
     if not results or not inputs or not o.statement:
         return []
     binders = claims.arguments(o.statement)
@@ -841,8 +863,22 @@ def _excluded_inputs(o, results, inputs):
         if not isinstance(args, list) or positions[name] >= len(args):
             continue
         value = args[positions[name]]
-        if any(value == boundary and type(value) is type(boundary)
-               for boundary in BOUNDARY_VALUES):
+        if value is None:
+            lean_args = (lean_inputs or [])
+            lean = lean_args[i][positions[name]] \
+                if i < len(lean_args) and positions[name] < len(lean_args[i]) else None
+            dbl = _dbl_value(lean)
+            if dbl is not None:
+                # Non-finite boundary inputs a finiteness hypothesis rules out.
+                excluded.add(f"{name} = {dbl}")
+            elif lean == "none":
+                # The optional's nothing value — `null` or `undefined` in the
+                # signature, `none` on the Lean side.
+                excluded.add(f"{name} = none")
+            elif lean is None or "Dbl.lit" not in lean:
+                excluded.add(f"{name} = null")
+        elif any(value == boundary and type(value) is type(boundary)
+                 for boundary in BOUNDARY_VALUES):
             excluded.add(f"{name} = {json.dumps(value)}")
     return sorted(excluded)
 
