@@ -6,10 +6,12 @@
 //   config: { root, out, module, signatures, files, imports, cases }
 
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync, writeSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, posix, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { protectedPaths } from "./paths.mjs";
+import { effectIntegrity } from "./effect.mjs";
 
 const MAX = Number.MAX_SAFE_INTEGER;
 const DBL_EDGES = [NaN, Infinity, -Infinity, -0, 0.1, 0.2, 0.5, -0.5, 2 ** 53, 2 ** 53 - 1, -(2 ** 53), 5e-324,
@@ -853,8 +855,13 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       const resolved = imports[file]?.[specifier.text];
       const target = resolved && relative(realRoot, resolved);
       let replacement;
+      // The `effect` package is part of the model: its producers and combinators are the
+      // semantics under test, so its imports stay real rather than becoming stand-ins.
+      const effectSpec = specifier.text === "effect" || specifier.text.startsWith("effect/");
       if (target && reached.has(target)) {
         replacement = posix.relative(dirname(module_(file)), module_(target));
+      } else if (effectSpec) {
+        replacement = pathToFileURL(createRequire(join(realRoot, "package.json")).resolve(specifier.text)).href;
       } else {
         const stub = `__stand_in_${stubs += 1}.mjs`;
         writeFileSync(join(out, stub), STAND_IN + importedNames(statement).map(n => byName.has(n)
@@ -864,7 +871,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
           : `export { stub as ${n} };\n`).join(""));
         replacement = posix.relative(dirname(module_(file)), stub);
       }
-      if (!replacement.startsWith(".")) replacement = `./${replacement}`;
+      if (!replacement.startsWith(".") && !replacement.startsWith("file:")) replacement = `./${replacement}`;
       const quoted = JSON.stringify(replacement);
       const pruned = pruneClause(statement, required, parsed);
       if (pruned !== null) {
@@ -927,7 +934,8 @@ const PROBED = new Set(["then", "toJSON", "valueOf", "toString"]);
 // turns of the event loop, so the real scheduler is exercised. Returns what happened.
 // `strict` records a call to a method no declared effect covers — the equivalence run needs
 // those in the trace, or a call the pull request stopped declaring would disappear silently.
-export async function runAsync(fn, inputs, effects, seed, strict = false) {
+// `effectModule` runs the returned value as an Effect program (`runPromiseExit`).
+export async function runAsync(fn, inputs, effects, seed, strict = false, effectModule) {
   const random = chance(seed);
   // A handle is a stand-in object. A call on it, `h.method(...)`, is the outside call listed for its class
   // and that method, and it is answered like any other. Reading anything else from it gives `undefined`.
@@ -970,13 +978,58 @@ export async function runAsync(fn, inputs, effects, seed, strict = false) {
     if (turns === 0) queueMicrotask(settle); else setTimeout(settle, turns - 1);
   });
   let outcome;
-  try {
-    outcome = { value: await fn(...proxify(inputs)) };
-  } catch (error) {
-    outcome = { error };
+  if (effectModule) {
+    try {
+      const v = fn(...proxify(inputs));
+      outcome = effectModule.Effect?.isEffect?.(v)
+        ? { exit: await effectModule.Effect.runPromiseExit(v) }
+        : { value: await v };
+    } catch (error) {
+      outcome = { error };
+    }
+  } else {
+    try {
+      outcome = { value: await fn(...proxify(inputs)) };
+    } catch (error) {
+      outcome = { error };
+    }
   }
   delete globalThis.__proofciWorld;
   return { outcome, trace };
+}
+
+// The `effect` package as the project under test resolves it (`Effect.runPromiseExit`,
+// `Cause`). It is the comparison's oracle, so it must be the official 4.1.5 release:
+// a tarball that only reports the version would prove its own semantics, not Effect's.
+async function effectModule(root) {
+  const req = createRequire(join(root, "package.json"));
+  const dir = dirname(req.resolve("effect/package.json"));
+  const bad = effectIntegrity(dir);
+  if (bad) throw new Error(`the project's \`effect\` is an unrecognised \`effect\` package — \`${bad}\` does not match the official effect 4.1.5 release it must be`);
+  return await import(pathToFileURL(req.resolve("effect")).href);
+}
+
+// The `Js.Settled` term an `Exit` stands for, or `undefined` for something the model can't express
+// What Node's `Exit` means for the comparison: a `term` the model must produce, `defect`
+// (the model must leave the model too), `undeclared` (a tagged failure the signature
+// doesn't declare — always a disagreement), or `unmodelled` (an interrupt, or a value
+// `term` can't write — counted and reported, never silently agreed).
+function expectedExit(effectNs, result, exit) {
+  if (exit._tag === "Success") {
+    const t = term(result.value, exit.value);
+    return t === undefined ? "unmodelled" : `(Js.Settled.fulfilled ${t})`;
+  }
+  const found = effectNs.Cause.findErrorOption(exit.cause);
+  if (found?._tag === "Some") {
+    const error = found.value;
+    const entry = (result.errors ?? []).find(e => e.tag === error?._tag);
+    if (!entry) return "undeclared";
+    const fields = entry.fields.map(f => term(f.type, error[f.name]));
+    if (fields.includes(undefined)) return "unmodelled";
+    const record = `(⟨${text(entry.tag)}${fields.length ? `, ${fields.join(", ")}` : ""}⟩ : _root_.${entry.lean})`;
+    return `(Js.Settled.failed (Proofci.Effects.Failure.${entry.ctor} ${record}))`;
+  }
+  return effectNs.Cause.hasDies(exit.cause) ? "defect" : "unmodelled";
 }
 
 // The oracle that replays Node's answers, and the check that the model asked the same questions.
@@ -1064,11 +1117,21 @@ export async function differential({ root, out, module, signatures, files, impor
     const valueFor = index => generator(targetSeed * 1000 + index, literals[target] ?? {}, index < SMALL);
     if (signature.async) {
       if ([...ambiguous].length) { skipped.push(`${target}: two effects have the same function name`); continue; }
+      // An `Effect`-returning function is run as an Effect program: `runPromiseExit` ends it in an
+      // `Exit`, and a `Failure` exit's error is compared on its `_tag` and declared fields.
+      const effectNs = signature.result?.kind === "effect"
+        ? await effectModule(root).catch(() => null) : null;
+      if (signature.result?.kind === "effect" && !effectNs) {
+        skipped.push(`${target}: the \`effect\` package could not be loaded`); continue;
+      }
+      let unmodelled = 0;
       for (let index = 0; index < cases; index += 1) {
         const inputs = signature.params.map(valueFor(index));
-        const { outcome, trace } = await runAsync(fn, structuredClone(inputs), effects, seed * 1000 + index);
+        const { outcome, trace } = await runAsync(fn, structuredClone(inputs), effects, seed * 1000 + index, false, effectNs);
         let expected;
-        if ("value" in outcome) {
+        if ("exit" in outcome) {
+          expected = expectedExit(effectNs, signature.result, outcome.exit);
+        } else if ("value" in outcome) {
           const t = term(signature.result, outcome.value);
           if (t !== undefined) expected = `(Js.Settled.fulfilled ${t})`;
         } else if (outcome.error instanceof Error) {
@@ -1077,10 +1140,28 @@ export async function differential({ root, out, module, signatures, files, impor
         const args = signature.params.map((type, i) => term(type, inputs[i]));
         const run = replay(trace, effects);
         labels.push(`${target} ${show(inputs)}`);
-        if (args.includes(undefined) || !run) { emit(`#eval IO.println "PROOFCI_DIFF failed ${labels.length - 1}"`); continue; }
+        const label = labels.length - 1;
+        if (args.includes(undefined) || !run) { emit(`#eval IO.println "PROOFCI_DIFF failed ${label}"`); continue; }
         witness(target, args, inputs);
-        emit(`#eval Js.agreeAsync "${labels.length - 1}" (_root_.${signature.lean} ${typeArgs}${args.join(" ")} ${run.oracle} ([] : Proofci.Effects.world.Hist)) `
-          + `${expected === undefined ? "none" : `(some ${expected})`} ${run.trace}`);
+        const model = `(_root_.${signature.lean} ${typeArgs}${args.join(" ")} ${run.oracle} ([] : Proofci.Effects.world.Hist))`;
+        if (expected === "defect") {
+          emit(`#eval Js.agreeDefectAsync "${label}" ${model}`);
+        } else if (expected === "undeclared") {
+          // Node failed on a `_tag` the signature doesn't declare: the model can't agree.
+          emit(`#eval IO.println "PROOFCI_DIFF differ ${label}"`);
+        } else if (expected === "unmodelled") {
+          unmodelled++;
+          emit(`#eval IO.println "PROOFCI_DIFF skipped ${label}"`);
+        } else {
+          emit(`#eval Js.agreeAsync "${label}" ${model} ${expected === undefined ? "none" : `(some ${expected})`} ${run.trace}`);
+        }
+      }
+      // A target whose cases all left Node's outcome unmodelled compared nothing — that
+      // must not pass silently, so it reports as left-the-model rather than agreeing.
+      if (unmodelled === cases) {
+        skipped.push(`${target}: every case produced an unmodelled Node outcome (an interrupt or a value the model can't write)`);
+      } else if (unmodelled) {
+        skipped.push(`${target}: ${unmodelled} of ${cases} cases produced an unmodelled Node outcome`);
       }
       continue;
     }
@@ -1705,6 +1786,22 @@ function comparableValue(v, seen = new Set()) {
   return Object.values(v).every(x => comparableValue(x, seen));
 }
 
+// An Effect run's settled outcome for the equivalence comparison: the `Exit` the
+// program ended in, printed the way `expectedExit` reads it.
+const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
+  calls: trace.map(c => [c.id, c.args]),
+  result: outcome.error !== undefined ? `rejected ${outcome.error?.name ?? "Error"}: ${outcome.error?.message ?? outcome.error}`
+    : outcome.exit?._tag === "Success" ? `fulfilled ${text_(outcome.exit.value)}`
+    : (() => {
+        // A base on another `effect` version may lack these Cause helpers: print a
+        // generic exit rather than throwing and losing the whole comparison.
+        const found = effectNs.Cause?.findErrorOption?.(outcome.exit?.cause);
+        if (found?._tag === "Some") return `failed ${found.value?._tag} ${text_(found.value)}`;
+        const defect = effectNs.Cause?.findDefect?.(outcome.exit?.cause);
+        if (defect?.success !== undefined) return `defect ${text_(defect.success)}`;
+        return effectNs.Cause?.hasDies?.(outcome.exit?.cause) ? "defect" : `exit ${outcome.exit?._tag}`;
+      })(),
+});
 // The refactor-equivalence check: for every PR target that the protected base already had,
 // run the base version and the PR version on the same generated inputs. Each differing input
 // is reported; a target the base cannot supply or run counts as uncompared (fail closed).
@@ -1714,7 +1811,7 @@ function comparableValue(v, seen = new Set()) {
 // parameter types, never the Lean translation). A difference on those is reported as
 // tested-on-generated-inputs, not proved; `budget` (seconds) bounds the whole run and
 // `maxExports` the number of non-target exports compared.
-export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50 }) {
+export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false }) {
   const named = effects.filter(e => e.call.includes("::"));
   const names = named.map(e => e.call.split("::").at(-1));
   const ambiguous = new Set(names.filter((n, i) => names.indexOf(n) !== i));
@@ -1956,6 +2053,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   }
   unisolated();
   let seed = 1, lastBase, lastHead;
+  let sharedEffectNs, baseEffectNs;
   for (const [target, signature] of Object.entries(compare)) {
     const entry = results[target];
     if (!entry || entry.state === "new") continue;
@@ -2013,6 +2111,31 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       continue;
     }
     if (signature.async && ambiguous.size) { results[target] = { state: "uncomparable", reason: `${target}: two effects have the same function name` }; continue; }
+    // A base whose own packages failed to install cannot be trusted under the head's:
+    // an upgrade the pull request also made would compare the same version twice.
+    // Package-free targets still compare under the head's mounts.
+    if (basePackagesMissing) {
+      const specMaps = walkModules(base, [signature.file], baseResolve).imports;
+      const packaged = Object.values(specMaps).some(map => map && Object.keys(map)
+        .some(spec => !spec.startsWith(".") && !spec.startsWith("/") && !spec.startsWith("node:")));
+      if (packaged) {
+        results[target] = { state: "uncomparable", reason: `${target}: the base's dependencies could not be installed` };
+        continue;
+      }
+    }
+    // An `Effect`-returning function is compared on its `Exit`, like the Lean comparison —
+    // the unrun `Effect` object two versions return would compare equal whatever it does.
+    // Callers of a new target carry no result kind, so `sharedEffectNs` is resolved for
+    // every async run and `isEffect` decides per returned value.
+    sharedEffectNs ??= await effectModule(root).catch(() => null);
+    // The base's `effect` may be a different version: its `isEffect` recognises the
+    // objects the base builds — the head's module would take them for unrun values.
+    baseEffectNs ??= await effectModule(base).catch(() => null);
+    const effectNs = sharedEffectNs;
+    if (signature.result?.kind === "effect" && (!effectNs || !baseEffectNs)) {
+      results[target] = { state: "uncomparable", reason: `${target}: the \`effect\` package could not be loaded` };
+      continue;
+    }
     const value = generator(seed++, literals[target] ?? {});
     const differences = [];
     let count = 0;
@@ -2036,16 +2159,23 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       if (signature.async) {
         const caseSeed = seed * 1000 + index;
         // The effect world is a process-global stand-in; the two runs must not overlap.
-        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true);
-        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true);
-        baseText = asyncOutcome(b); headText = asyncOutcome(h);
+        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true, baseEffectNs);
+        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true, effectNs);
+        baseText = b.outcome.exit !== undefined ? exitOutcome(b, baseEffectNs) : asyncOutcome(b);
+        headText = h.outcome.exit !== undefined ? exitOutcome(h, effectNs) : asyncOutcome(h);
       } else {
         // A caller can return a promise without `async` on its signature: settle it,
         // or the two handles compare equal whatever they resolve to.
         lastBase = lastHead = undefined;
-        const outcome = async (fn, set) => {
+        const outcome = async (fn, set, ns) => {
           try {
             const v = fn(...structuredClone(inputs));
+            // An Effect is compared on its Exit, like an effect target — the unrun
+            // object two versions return compares equal whatever the program does.
+            if (ns?.Effect?.isEffect?.(v)) {
+              const exit = await ns.Effect.runPromiseExit(v);
+              return exitOutcome({ outcome: { exit }, trace: [] }, ns);
+            }
             // A promise reports `resolved` — wrapping a value changes what the caller's
             // consumers receive even when it settles to the same result.
             if (v?.then) {
@@ -2058,7 +2188,8 @@ export async function equivalence({ root, out, base, repository, baseRepository,
           }
           catch (error) { return `threw ${error?.name ?? "Error"}: ${error?.message ?? error}`; }
         };
-        baseText = await outcome(baseFn, v => { lastBase = v; }); headText = await outcome(headFn, v => { lastHead = v; });
+        baseText = await outcome(baseFn, v => { lastBase = v; }, baseEffectNs);
+        headText = await outcome(headFn, v => { lastHead = v; }, effectNs);
       }
       // A broad export whose return can't be compared (a function, a class
       // instance) is listed as not compared rather than trusted on text alone.

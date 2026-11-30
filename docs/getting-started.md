@@ -3,7 +3,8 @@
 This walks through adding ProofCI to a Rust repository, from nothing to a
 required check that blocks a pull request breaking a proved guarantee. You
 need Docker locally. The example is a crate `bank` with a function
-`bank::withdraw`.
+`bank::withdraw`. For TypeScript repositories, see [Getting started with
+TypeScript](getting-started-typescript.md).
 
 ## 1. Pick a function and a guarantee
 

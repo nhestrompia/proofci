@@ -54,6 +54,14 @@ REFUSAL_CODES = frozenset({
     "throw-argument-coercion", "throw-error-class",
     # Documented kebab-case construct codes (docs/skills/proofci/constructs.json)
     "in", "typeof-expression",
+    # Effect (`effect` package, phase 1) refused families
+    "effect", "effect-services", "effect-version", "effect-stream", "effect-concurrency",
+    "effect-state", "effect-cause", "effect-run", "effect-async",
+    "effect-either-option", "effect-flip", "effect-match", "effect-reason",
+    "effect-catch-if", "effect-collection", "effect-bind",
+    "effect-observability", "effect-inspect", "effect-member", "effect-union",
+    "schema-literals", "pipe",
+    "yield", "effect-fn",
 })
 REFUSAL_PREFIXES = ("type-", "unsupported-", "method-")
 

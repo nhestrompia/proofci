@@ -221,7 +221,7 @@ def check_lockfile(path: Path, manager: str, checkout: Path | None = None):
                           "only registry.npmjs.org and registry.yarnpkg.com are installed")
 
 
-def drop_foreign_packages(cwd: Path):
+def drop_foreign_packages(cwd: Path, root: Path | None = None):
     """Remove from the private copy's npm lockfile the packages that would be
     fetched from anywhere but the public registry (git repositories, other
     hosts, paths), along with the root's dependencies on them. The rest is
@@ -237,7 +237,19 @@ def drop_foreign_packages(cwd: Path):
 
     def foreign(entry):
         url = entry.get("resolved") if isinstance(entry, dict) else None
-        return bool(url) and not entry.get("link") and not _from_registry(url)
+        if not url or entry.get("link"):
+            return False
+        if url.startswith("file:"):
+            # A `file:` tarball that resolves inside the staged checkout installs without
+            # the network; one that escapes it is foreign like any other non-registry source.
+            boundary = (root or cwd).resolve()
+            target = (cwd / url[5:]).resolve()
+            try:
+                target.relative_to(boundary)
+            except ValueError:
+                return True
+            return not target.is_file()
+        return not _from_registry(url)
 
     dropped = sorted(key for key, entry in packages.items() if key and foreign(entry))
     if not dropped:
@@ -323,7 +335,7 @@ def install(checkout: Path, package_rel: str, vendor_dir: Path, work: Path):
         raise
     staged = stage(checkout, work / "install", exclude=vendor_dir)
     cwd = staged / directory.relative_to(checkout.resolve())
-    skipped = drop_foreign_packages(cwd) if manager == "npm" else []
+    skipped = drop_foreign_packages(cwd, staged) if manager == "npm" else []
     cache = work / "install-cache"
     cache.mkdir()
     env = {"CI": "1", "npm_config_update_notifier": "false", "COREPACK_ENABLE_STRICT": "0",
@@ -998,7 +1010,7 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
     if replay.timed_out:
         detail["differ"] = sorted(signatures)
         return [], notes, f"replaying the comparison did not finish in {timeout} seconds"
-    counts = {"agree": 0, "differ": 0, "failed": 0}
+    counts = {"agree": 0, "differ": 0, "failed": 0, "skipped": 0}
     disagreements = []
     for line in replay.output.splitlines():
         if line.startswith(MARKER):
@@ -1016,12 +1028,13 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
         return [], notes, (f"only {sum(counts.values())} of {expected} comparisons ran: "
                            + _lean_errors(replay.output))
     notes.append(f"compared with Node: {counts['agree']} results agree, "
-                 f"{counts['failed']} inputs left the safe-integer model")
+                 f"{counts['failed']} inputs left the safe-integer model"
+                 + (f", {counts['skipped']} unmodelled Node outcomes" if counts["skipped"] else ""))
     return disagreements, notes, None
 
 
 def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, work: Path, extraction,
-                functions, cases=None, literals=None, block=False):
+                functions, cases=None, literals=None, block=False, vendor_dir=None):
     """Run each of `functions` (PR targets the protected base already had) in Node,
     base version against PR version, on the same generated inputs.
 
@@ -1085,10 +1098,23 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     if cases is None:
         cases = max(25, min(200, MAX_CASES // max(len(signatures), 1)))
     checkout = extraction.checkout  # the copy with packages mounted
+    # The base's emitted modules resolve package imports from its own vendored
+    # packages when `fetch` installed them; otherwise the head's.
+    base_index = vendor_dir / "base" / INDEX if vendor_dir else None
+    # The base's dependencies could not be installed: the comparison runs it under
+    # the head's mounts so package-free targets still compare, while targets whose
+    # base code imports a package are reported uncomparable — running them under
+    # the pull request's own packages could mask the change an upgrade made.
+    base_missing = bool(base_index is not None and base_index.is_file()
+                        and "error" in json.loads(base_index.read_text()))
+    base_vendor = vendor_dir / "base" if base_index is not None and base_index.is_file() else vendor_dir
+    base_staged, base_binds = prepare(base_checkout, work / "code-base",
+                                      base_vendor) if vendor_dir else (base_checkout, [])
     config = out / "config.json"
     config.write_text(json.dumps({
-        "root": str(checkout / package_rel), "base": str(base_checkout / base_package_rel),
-        "repository": str(checkout), "baseRepository": str(base_checkout),
+        "root": str(checkout / package_rel), "base": str(base_staged / base_package_rel),
+        "repository": str(checkout), "baseRepository": str(base_staged),
+        "basePackagesMissing": base_missing,
         "out": str(out), "cases": cases, "signatures": signatures, "files": extraction.files,
         "imports": extraction.imports, "effects": extraction.effect_list or [],
         "literals": literals or {},
@@ -1097,8 +1123,8 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     heap = os.environ.get("PROOFCI_NODE_HEAP") or ""
     node_args = [f"--max-old-space-size={int(heap)}"] if heap.isdigit() and 0 < int(heap) <= 16384 else []
     node = sandbox.run(["node", *node_args, str(program), str(config)],
-                       readable=[checkout, base_checkout, program.parent],
-                       binds=getattr(extraction, "binds", ()), writable=[out], cwd=out, timeout=120)
+                       readable=[checkout, base_staged, program.parent],
+                       binds=[*getattr(extraction, "binds", ()), *base_binds], writable=[out], cwd=out, timeout=120)
     if node.status != 0 or node.timed_out:
         # Fail closed: none of the functions could be compared. Broad exports the
         # run enumerated before dying (broad.json) are only reported — a crash is

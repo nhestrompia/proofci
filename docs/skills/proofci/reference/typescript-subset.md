@@ -53,6 +53,23 @@ Design around them when a guarantee must reach `verified`.
   rather than producing a result, so the guarantee doesn't cover it.
 - `async`/`await` in a narrow form (listed `effects`, sequential awaits only —
   no `Promise.all`, loops/`finally` downgrade the bridge to `tested`).
+- `effect` (phase 1, `R = never`): `Effect.gen(function* () { yield* … })`,
+  `Effect.fn("f")(gen, …combinators)`/`Effect.fnUntraced`, `pipe`/`x.pipe`
+  chains, `succeed`/`fail`/`sync`/`try`, `map`/`flatMap`/`andThen`/`tap`/`as`/
+  `zip*`, `Schema.TaggedError`/`Data.TaggedError` typed failures discriminated
+  on `_tag`, `catch`/`catchAll`/`catchTag`/`catchTags`/`orElse`/`orElseSucceed`/
+  `orElseFail`/`mapError`, sequential `all`/`forEach`, `orDie`/`die` as defects.
+  The failure comparison runs the real program through `Effect.runPromiseExit`
+  and compares `Exit.fail` on `_tag` + fields. The model is pinned to
+  `effect@4.1.x` — a project resolving a different major.minor refuses Effect
+  targets (`effect-version`), since checking one version's semantics against
+  another's is meaningless. The installed package must also be the official
+  effect 4.1.5 release: it is the comparison's oracle until a bridge proves the
+  translation, so an unrecognised `effect` package (a tarball that only reports
+  the version) refuses the same way. `Effect.log*`, `withSpan`/`withLogSpan` and the
+  `annotate*` members are modelled as no-ops — which holds only because phase 1
+  refuses Layers, so the default logger and tracer always apply; `Logger`/
+  `Tracer` customisation is refused (`effect-observability`).
 
 ## Refusals: construct → smallest rewrite that worked in the pilots
 
@@ -63,7 +80,7 @@ named class/interface; `other` means the reason text carries the detail.
 | Code | Refused | Rewrite |
 |---|---|---|
 | `typeof-expression` | `typeof x === "string"` guard | Test for `null`/`undefined` (`x == null`); the declared type already says it. |
-| `null-check` | A null check remembered in a variable (`const ok = x !== undefined && …`) | Test `x` where it's used — the narrowing doesn't survive the alias. |
+| `null-check` | A null check the narrowing can't place (e.g. remembered in a variable `const ok = x !== undefined && …`) | Test `x` where it's used — `if (a === null) return …; if (b === null) return …` |
 | `assignment-in-array-callback` | Assignment to an outer variable inside `every`/`some`/`map` callbacks | `const bad = !xs.every(x => …)`, a `for...of` loop, `forEach`, or `reduce` to carry the running value. |
 | `throw-argument-call`, `throw-argument-write`, `throw-argument-coercion` | Call, write or object coercion inside `throw new ...` arguments | Compute the message first (`const m = f(xs)`), then `throw new Error(m)`. |
 | `throw-error-class` | `throw new MyErr(...)` where the constructor runs code | Built-in error (`new Error(m)`, `new RangeError(m)`), or a constructor that only calls `super(...)`. |
@@ -74,7 +91,7 @@ named class/interface; `other` means the reason text carries the detail.
 | `index-non-array` | `?.[key]` optional indexing | `v !== undefined ? v[key] : fallback`. |
 | `in` | `'k' in obj` on an interface | `obj.k !== undefined` (only when the field is set when defined). |
 | `in-place-mutation` | `xs.push(…)` into a parameter / shared value | `const ys = [...xs]; ys.push(…); return ys`. |
-| `no-lean-spelling` | Literal-union member like `"NOT IN"` | Rename to a Lean-safe ASCII name (letters, digits, `_`). |
+| `no-lean-spelling` | A name that has no Lean identifier spelling | Rename to a Lean-safe ASCII name (letters, digits, `_`). |
 | `record-literal` | `Record`/`Map` lookup into a module const map | Inline the literal, or `switch` returning per-case literals. |
 | `type-named` | `NoInfer<T>`, `z.infer`, schema-derived types | Write the resolved type out by hand. |
 | `type-named` | Class/library object param, method calls | Pass the plain fields in an interface; no methods outside `async` handles. |
@@ -84,6 +101,15 @@ named class/interface; `other` means the reason text carries the detail.
 | *(translates)* | `filter(...).includes().map()` over literal lists | The generated bridge proof goes STUCK — rewrite as `switch` on the inductive returning literals (proved in ~5 s vs timeout). |
 | `type-named`, `outside-package` | Package calls (`prisma.*`, `zod.*`, `date-fns`, imported fns) | `assumes` for pure named imports (exact signature), `effects` for awaited calls; else unreachable. |
 | `type-promise`, `type-named`, `unsupported-*` | `Promise.all`, `.then`, timers, generators, `for await` | Out of scope — keep orchestration outside guaranteed functions. |
+| `effect-services` | `yield*` a service tag, `R ≠ never`, `Layer`, `Context`/`provide*` | Keep `Effect<A, E, never>`; provide services at the edge (later phase). |
+| `effect-run` | `Effect.runSync`/`runPromise` inside translated code | Return the `Effect`; run it at the edge. |
+| `effect-stream` | `Stream`/`Channel`/`acquireRelease`/`Scope` | Run the stream to a value at the edge and pass the value in. |
+| `effect-concurrency`, `effect-state` | `retry`/`Schedule`/clock/`Fiber`, `Ref`/`FiberRef`/`Deferred` | Sequential `all`/`forEach` only; thread values through `map`/`flatMap`. |
+| `effect-async` | `Effect.promise`/`tryPromise` | Await the call as an `effects` entry in `async` code instead. |
+| `effect-cause` | `Cause` inspection (`catchAllCause`, `sandbox`) | Handle typed failures with `catchTag`/`orElseSucceed`; defects stay defects. |
+| `effect-observability` | `Logger`/`Tracer` customisation (`Effect.withLogger`, `Logger.make`, `tracer`, `track*`) | Keep the default logger — `log*`/`withSpan`/`annotate*` are no-ops. |
+| `effect-version` | a project resolving `effect` outside 4.1.x, or an `effect` package that isn't the official 4.1.5 release | Pin `effect@4.1.5` in package.json — the model is written against that release, and the installed package is the comparison's oracle. |
+| `effect-member` | any other `Effect.*` member | Outside phase 1 — restructure around the supported members above. |
 
 ## Picking worthwhile functions
 
