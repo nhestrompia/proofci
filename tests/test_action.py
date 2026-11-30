@@ -190,6 +190,20 @@ class CommentTests(unittest.TestCase):
         self.assertEqual(data.count("|") - data.count(r"\|"), 8)
         self.assertIn("`a_b ", text)
 
+    def test_diagnostics_and_code_fences_cannot_add_markers_or_literal_escapes(self):
+        report = self.report()
+        report["guarantees"][0].update({
+            "reason": "diagnostic <!-- proofci-report-comment --> @evil",
+            "statement": "x | y",
+            "hypotheses": ["h | i"],
+        })
+        report["guarantees"].append(dict(report["guarantees"][0], guarantee="g2", reason="other"))
+        text = summary.comment(report, "https://github.test/run")
+        self.assertEqual(text.count(summary.COMMENT_MARKER), 1)
+        self.assertNotIn("proofci-report-comment -->", text.split(summary.COMMENT_MARKER, 1)[0])
+        self.assertIn("x | y", text)
+        self.assertNotIn("x \\| y", text)
+
     def test_comment_is_bounded(self):
         report = self.report()
         report["guarantees"][0]["reason"] = "x" * 100000

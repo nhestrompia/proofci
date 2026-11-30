@@ -36,9 +36,9 @@ def _functions(report):
              f"of {len(functions)} function{'s' if len(functions) != 1 else ''}.", "",
              "| | Function | Status | Why | Seconds |", "|---|---|---|---|---|"]
     for f in functions:
-        why = (f["reason"] or "").replace("|", "\\|").replace("\n", " ")[:300]
+        why = _comment_text(f["reason"] or "")[:300]
         seconds = "" if f.get("seconds") is None else f["seconds"]
-        lines.append(f"| {BRIDGE_ICON[f['status']]} | `{f['function']}` | {BRIDGE_WORDS[f['status']]} | {why} | {seconds} |")
+        lines.append(f"| {BRIDGE_ICON[f['status']]} | `{_table(f['function'])}` | {BRIDGE_WORDS[f['status']]} | {why} | {seconds} |")
     for f in functions:
         for w in f.get("warnings") or []:
             lines.append(f"> ⚠️ {w}")
@@ -61,8 +61,8 @@ def _downgrades(report):
              "|---|---|---|---|---|---|"]
     for d in downgrades:
         now = "tested, not proved" if d["now"] == "tested" else d["now"]
-        why = (d["reason"] or "").replace("|", "\\|").replace("\n", " ")[:300]
-        lines.append(f"| {'✅' if d['accepted'] else '⛔'} | `{d['function']}` | {d['was']} | {now} | "
+        why = _comment_text(d["reason"] or "")[:300]
+        lines.append(f"| {'✅' if d['accepted'] else '⛔'} | `{_table(d['function'])}` | {d['was']} | {now} | "
                      f"{'yes' if d['accepted'] else 'no'} | {why} |")
     if stale:
         lines += ["", "Accepted under `accept_downgrades` but not a downgrade here — stale entries a "
@@ -76,7 +76,7 @@ def _downgrades(report):
 
 
 def _reason(g):
-    lines = ["```", g["reason"].strip()[:4000], "```"]
+    lines = ["```", _fence_text(g["reason"]).strip()[:4000], "```"]
     if g.get("hint"):
         lines += ["", "**How to fix:** " + g["hint"].strip()[:1000]]
     return lines
@@ -87,6 +87,10 @@ def _status(g):
     caused by a tool failure is an infrastructure failure, not unsupported
     code."""
     return "infrastructure failure" if g.get("infrastructure") else g["status"]
+
+
+def _table(value):
+    return str(value).replace("|", r"\|")
 
 
 def _claims(report):
@@ -220,8 +224,9 @@ def markdown(report):
     for g in report["guarantees"]:
         claim = (g.get("claim") or "*(no plain-English claim)*").replace("|", "\\|").replace("\n", " ")[:500]
         lines.append(
-            f"| {ICON.get(g['status'], '')} | `{g['target']}/{g['guarantee']}` | {claim} | `{g['function']}` | "
-            f"`{g['theorem']}` | {'yes' if g['required'] else 'no'} | {_status(g)} |")
+            f"| {ICON.get(g['status'], '')} | `{_table(g['target'])}/{_table(g['guarantee'])}` | {claim} | "
+            f"`{_table(g['function'])}` | `{_table(g['theorem'])}` | "
+            f"{'yes' if g['required'] else 'no'} | {_status(g)} |")
     lines += _claims(report)
     lines += _functions(report)
     lines += _downgrades(report)
@@ -296,6 +301,7 @@ def markdown(report):
 def _comment_text(value):
     """Make report-controlled text inert while retaining the report layout."""
     value = str(value).replace("\r", "").replace("\x00", "")
+    value = value.replace("proofci-report-comment", "proofci-report-text")
     value = re.sub(r"\s+", " ", value)
     value = re.sub(r"@", "@\u200b", value)
     value = value.replace("<", "&lt;").replace(">", "&gt;")
@@ -307,12 +313,14 @@ def _comment_text(value):
 
 def _code_text(value):
     value = str(value).replace("\x00", "")
+    value = value.replace("proofci-report-comment", "proofci-report-text")
     value = re.sub(r"\s+", " ", value)
-    return value.replace("|", r"\|").replace("`", "'")
+    return value.replace("`", "'")
 
 
 def _fence_text(value):
     value = str(value).replace("\r", "").replace("\x00", "")
+    value = value.replace("proofci-report-comment", "proofci-report-text")
     return re.sub(r"`{3,}", lambda match: "'" * len(match.group()), value)
 
 
