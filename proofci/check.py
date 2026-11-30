@@ -453,6 +453,14 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                         {"function": t, "compared": False, "infrastructure": True,
                          "reason": f"the behaviour check failed to run: {error}"}
                         for t in functions]
+                    # With no targets there is still the broad layer to crash:
+                    # under `behavior: block` an unwaivable entry says so; in
+                    # report mode it is only a note.
+                    if not report.behavior and getattr(active, "behavior", "report") == "block":
+                        report.behavior = [
+                            {"function": "behaviour check", "compared": False,
+                             "infrastructure": True,
+                             "reason": f"the behaviour check failed to run: {error}"}]
                     eq_notes = ["the behaviour check failed before producing results"]
                 report.notes += eq_notes
                 # An `accept_changes` entry marks the one change it was added for: only
