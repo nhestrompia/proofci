@@ -140,7 +140,8 @@ jobs:
         arch: [amd64, arm64]
     name: toolchain (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 150
+    # The slow path runs all ~185 scenarios and the example suite in one job: over 2.5 h on amd64.
+    timeout-minutes: 240
     permissions:
       contents: read
       packages: write
