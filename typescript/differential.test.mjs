@@ -26,10 +26,10 @@ test("generator emits empty arrays sometimes", () => {
   assert.ok(hits([...Array(40).keys()], type).some(v => v.length === 0));
 });
 
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { callersOf, compile, differential } from "./differential.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "differential-"));
@@ -1793,4 +1793,42 @@ const gImpl = (data: number, n: number) => data + n;
   // An extra argument still reaches `dataFirst` — remeda tolerates the
   // excess; the model's purryN path never dispatches on it.
   assert.equal(g.g(1, 2, 3), 3);
+});
+
+// The curried (data-last) form gets the same decimal materialization as the
+// flat call: without it a generated decimal string reaches `.plus()` and Node
+// throws where Lean returned a value — a false disagreement.
+test("a curried decimal call materializes the real BigNumber on both forms", async () => {
+  const internal = file => readFileSync(new URL(`../examples/ts-remeda/src/internal/${file}`, import.meta.url), "utf8");
+  const dir = project({
+    "internal/purryByArity.ts": internal("purryByArity.ts"),
+    "internal/dataLastImplementation.ts": internal("dataLastImplementation.ts"),
+    "a.ts": `import BigNumber from "bignumber.js";
+import { purry2 } from "./internal/purryByArity";
+export function f(data: BigNumber, n: number): BigNumber;
+export function f(n: number): (data: BigNumber) => BigNumber;
+export function f(dataOrN: BigNumber | number, n?: number): unknown {
+  return purry2(fImpl, arguments.length, dataOrN, n);
+}
+const fImpl = (data: BigNumber, n: number): BigNumber => data.plus(n);
+` });
+  const modules = join(dirname(fileURLToPath(import.meta.url)), "node_modules");
+  if (existsSync(modules)) symlinkSync(modules, join(dir, "node_modules"), "dir");
+  const out = join(dir, "diff");
+  const key = "a.ts::f";
+  await differential({
+    root: dir, out, module: "Ledger",
+    signatures: { [key]: { file: "a.ts", name: "f",
+      params: [{ kind: "decimal" }, { kind: "number" }],
+      result: { kind: "decimal" }, exported: true, async: false, lean: "f",
+      overloads: [{ lean: "f.last", curried: 1,
+        params: [{ kind: "number" }, { kind: "decimal" }], result: { kind: "decimal" } }] } },
+    files: ["a.ts"], imports: { "a.ts": { "./internal/purryByArity": join(dir, "internal/purryByArity.ts") } }, cases: 8,
+  });
+  const lean = readFileSync(join(out, "Differential.lean"), "utf8");
+  const last = lean.split("\n").filter(line => line.includes("_root_.f.last "));
+  assert.ok(last.length === 8, lean);
+  // Every data-last case agreed to a concrete `some` — Node never threw on a
+  // raw decimal string.
+  assert.ok(last.every(line => line.includes("(some ") && line.endsWith(" false")), last.join("\n"));
 });

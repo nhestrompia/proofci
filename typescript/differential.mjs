@@ -1277,7 +1277,8 @@ export async function differential({ root, out, module, signatures, files, impor
     // pinned package — never a reimplementation.
     // Only decimal *inputs* need the package: a decimal result arrives as the
     // `BigNumber` the function itself built, which `term` already reads.
-    const usesDec = signature.params.some(p => JSON.stringify(p).includes("\"kind\":\"decimal\""));
+    const usesDec = [signature.params, ...(signature.overloads ?? []).flatMap(a => a.params)]
+      .some(p => JSON.stringify(p).includes("\"kind\":\"decimal\""));
     const BN = usesDec ? await bignumberModule(root).catch(() => null) : null;
     if (usesDec && !BN) { skipped.push(`${target}: the \`bignumber.js\` package could not be loaded`); continue; }
     const argV = (v, i) => BN ? materialize(BN, signature.params[i], v) : v;
@@ -1372,8 +1373,9 @@ export async function differential({ root, out, module, signatures, files, impor
         const inputs = alt.params.map(valueFor(index));
         let expected, threw = false;
         try {
-          const curried = fn(...structuredClone(inputs).slice(0, alt.curried));
-          expected = term(alt.result, curried(...structuredClone(inputs).slice(alt.curried)));
+          const jsInputs = structuredClone(inputs).map((v, i) => BN ? materialize(BN, alt.params[i], v) : v);
+          const curried = fn(...jsInputs.slice(0, alt.curried));
+          expected = term(alt.result, curried(...jsInputs.slice(alt.curried)));
         } catch {
           threw = true;
         }
