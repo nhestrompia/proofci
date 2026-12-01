@@ -54,7 +54,11 @@ class Pipeline(unittest.TestCase):
                                   root=self.lean_root, crate_module="TsText")),
             mock.patch.object(mutants.lean, "_lake", side_effect=lambda ws, args, timeout=0: self.lake[args[1]]),
             mock.patch.object(mutants.mutation, "_failed_declarations", side_effect=lambda *a: self.failed),
+            mock.patch.object(mutants.lean, "comparator", side_effect=lambda *a, **k: self.verdict),
+            mock.patch.object(mutants.lean, "build_proofs", side_effect=lambda ws: self.removed),
         ]
+        self.verdict = mutants.lean.Verdict(True, "", "")
+        self.removed = {}
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -94,6 +98,9 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(entry["outcome"], mutants.SURVIVED)
         self.assertFalse(entry["blocking"])  # a new mutant only adds evidence
         self.assertTrue(self.run_one(origin="base")["blocking"])
+        # A failing lemma that is no guarantee of `take` (a canary) is no kill.
+        self.lake["Proofs"], self.failed = done(1, "error: canary"), {"take_canary"}
+        self.assertEqual(self.run_one()["outcome"], mutants.SURVIVED)
         self.assertEqual(mutants.plain(entry),
                          "were the committed mutant `off-by-one` — `return s.slice(0, n + 1);` "
                          "on src/text.ts line 2")
@@ -129,6 +136,15 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(entry["outcome"], mutants.SKIPPED)
         self.assertIn("PROOFCI_MUTATION_BUDGET", entry["reason"])
         self.assertFalse(entry["blocking"])
+        # A protected base mutant left untried is unchecked: it blocks.
+        base = self.run_one(origin="base", deadline=time.monotonic() - 1)
+        self.assertEqual(base["outcome"], mutants.SKIPPED)
+        self.assertTrue(base["budget"] and base["blocking"])
+        # Skipping for want of a verified guarantee stays non-blocking: the
+        # downgrade check covers that.
+        unverified = self.run_one(origin="base", verified={})
+        self.assertEqual(unverified["outcome"], mutants.SKIPPED)
+        self.assertFalse(unverified["blocking"])
 
     def test_crash_is_infrastructure(self):
         with mock.patch.object(mutants, "_splice", side_effect=OSError("disk full")):
@@ -209,6 +225,10 @@ class ReportShape(unittest.TestCase):
         self.assertEqual(data["mutant_counts"]["equivalent"], 1)
         self.assertFalse(self.report([self.entry(mutants.ERROR)]).passed)
         self.assertFalse(self.report([self.entry(mutants.SURVIVED, "base")]).passed)
+        m = mutants.Mutant(f"{TAKE}/a", TAKE, "a", "proofci/mutants/src/text.ts/take/a.ts", "", origin="base")
+        untried = self.report([mutants._entry(m, mutants.SKIPPED, "budget", budget=True)])
+        self.assertFalse(untried.passed)
+        self.assertIn("raise `PROOFCI_MUTATION_BUDGET`", summary.markdown(untried.to_json()))
 
     def test_summary_is_source_like(self):
         text = summary.markdown(self.report([self.entry(mutants.KILLED), self.entry(mutants.INVALID),

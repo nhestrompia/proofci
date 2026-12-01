@@ -245,8 +245,10 @@ only the named function's body changed.
   don't count). The translator must accept the mutant, and the contract must
   still elaborate against its translation (same types and number mode),
   otherwise it is `mutant-invalid`.
-- Killed means some proof in `Proofs.lean` fails against it; survived means
-  every proof still builds — the report shows the mutant's TypeScript line in
+- Killed means a verified guarantee of that function rejects it — its theorem
+  fails, or it rests on a lemma that fails against the mutant; a lemma no
+  guarantee uses (a canary like `example : take "ab" 1 = ...`) never kills.
+  Survived means every guarantee of the function still verifies — the report shows the mutant's TypeScript line in
   the guarantee's **strength:** note.
 - Mutants on the base branch are policy: deleting or editing one waits for
   maintainer approval. When the code changes, add new mutants rather than

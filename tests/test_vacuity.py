@@ -80,7 +80,17 @@ def src.api.permit (auth : Auth) (id : Js.Str) : Proofci.Effects.Eff Bool := do
 """
 
 
+def accept_all(test):
+    """Stub the comparator to accept, as for proofs that verify."""
+    p = patch.object(lean, "comparator", return_value=lean.Verdict(True, "", ""))
+    test.comparator = p.start()
+    test.addCleanup(p.stop)
+
+
 class TsPlantTest(unittest.TestCase):
+    def setUp(self):
+        accept_all(self)
+
     """Operators that hit TypeScript-generated Lean: `Js.*` calls, `decide`,
     `match`/`if` branches, `some _` results, list results."""
 
@@ -307,6 +317,9 @@ class FailedDeclarationsTest(unittest.TestCase):
 class UnknownMutantsTest(unittest.TestCase):
     """A mutant we cannot judge is dropped, never counted as an escape."""
 
+    def setUp(self):
+        accept_all(self)
+
     def run_check(self, evals, build, proofs=""):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -333,10 +346,10 @@ class UnknownMutantsTest(unittest.TestCase):
                                     sandbox.Result(1, "error: boom", False))
         self.assertEqual(escaped, {})
 
-    def test_failure_of_another_guarantee_is_inconclusive_not_escape(self):
-        """`other` is a verified theorem of a different function; its failure
-        means the mutant's build was not clean, so it is judged inconclusive —
-        not reported as an escape of the guarantees under test."""
+    def test_failure_of_another_guarantee_is_not_a_kill(self):
+        """`other` is a verified theorem of a different function: its failure
+        says nothing about `f`'s guarantees. They are judged with `other`
+        removed, and still verify, so the mutant escapes `t`."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "Model.lean").write_text(VIEW)
@@ -349,18 +362,27 @@ class UnknownMutantsTest(unittest.TestCase):
                 return {0: "r0"} if next(seen) == 0 else {0: "r1"}
             with patch.object(mutation, "_eval_outputs", fake_eval), \
                  patch.object(lean, "clone", return_value=ws), \
+                 patch.object(lean, "build_proofs", return_value={"other": "failed"}), \
                  patch.object(lean, "_lake", return_value=sandbox.Result(
                      1, "error: Proofs.lean:3:8: failed", False)):
                 escaped, _ = mutation.check(ws, root, VIEW, {"f": [["x"]]},
                                             {"f": "transfer"}, 1, [o], [o, other])
-        self.assertEqual(escaped, {})
+        self.assertIn("t", escaped)
 
-    def test_broken_proof_helper_is_inconclusive_not_escape(self):
-        """The failing `helper` is no guarantee's theorem — its module may never
-        have been built, so the mutant is dropped rather than counted escaped."""
-        escaped, _ = self.run_check(lambda i: {0: "r0"} if i == 0 else {0: "r1"},
-                                    sandbox.Result(1, "error: Proofs.lean:3:8: failed", False),
-                                    "theorem helper := by\n  skip\n  skip\n  skip\n")
+    def test_a_failing_canary_lemma_is_not_a_kill(self):
+        """A lemma no guarantee uses fails against every mutant: it must not
+        count as `t` rejecting them."""
+        with patch.object(lean, "build_proofs", return_value={"canary": "failed"}):
+            escaped, _ = self.run_check(lambda i: {0: "r0"} if i == 0 else {0: "r1"},
+                                        sandbox.Result(1, "error: Proofs.lean:3:8: failed", False),
+                                        "theorem canary := by\n  skip\n  skip\n  skip\n")
+        self.assertIn("t", escaped)
+
+    def test_a_helper_build_that_cannot_be_repaired_is_inconclusive(self):
+        with patch.object(lean, "build_proofs", return_value=None):
+            escaped, _ = self.run_check(lambda i: {0: "r0"} if i == 0 else {0: "r1"},
+                                        sandbox.Result(1, "error: Proofs.lean:3:8: failed", False),
+                                        "theorem helper := by\n  skip\n  skip\n  skip\n")
         self.assertEqual(escaped, {})
 
     def test_an_unchanged_guarantee_that_rejects_suppresses_the_warning(self):
@@ -421,6 +443,76 @@ class UnknownMutantsTest(unittest.TestCase):
             sandbox.Result(1, "error: Proofs.lean:3:8: failed\nerror: Proofs.lean:7:8: failed", False),
             [suspect], [suspect])
         self.assertEqual(escaped, {})
+
+
+class RejectedByTest(unittest.TestCase):
+    """`mutation.rejected_by`: a mutant is killed only through a verified
+    guarantee of the mutated function."""
+
+    PROOFS = ("theorem helper : True := by\n  skip\n  trivial\n\n"
+              "theorem t : True := by\n  skip\n  exact helper\n")
+
+    def judge(self, build, removed=None, verdicts=(lean.Verdict(True, "", ""),), theorems=("t",)):
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "Model.lean").write_text(VIEW)
+        (tmp / "Proofs.lean").write_text(self.PROOFS)
+        ws = SimpleNamespace(root=tmp, crate_module="Model")
+
+        def repair(ws):
+            if removed is None:
+                return None
+            text = (tmp / "Proofs.lean").read_text()
+            for name in removed:
+                start = text.index(f"theorem {name} ")
+                end = text.find("\n\n", start)
+                text = text[:start] + (text[end + 2:] if end != -1 else "")
+            (tmp / "Proofs.lean").write_text(text)
+            return {name: "failed" for name in removed}
+        verdicts = iter(verdicts)
+        with patch.object(lean, "clone", return_value=ws), \
+             patch.object(lean, "_lake", return_value=build), \
+             patch.object(lean, "build_proofs", side_effect=repair), \
+             patch.object(lean, "comparator", side_effect=lambda *a, **k: next(verdicts)) as judged:
+            result = mutation.rejected_by(ws, ws, list(theorems), tmp / "judge", 60)
+        return result, judged.call_count
+
+    def test_a_failing_guarantee_kills(self):
+        result, judged = self.judge(sandbox.Result(1, "error: Proofs.lean:6:2: failed", False))
+        self.assertEqual((result, judged), (["t"], 0))
+
+    def test_a_failing_helper_alone_does_not_kill(self):
+        # `helper` fails, is removed, and `t` (which no longer uses it here)
+        # still verifies: the mutant escapes.
+        self.PROOFS = "theorem helper : True := by\n  skip\n  trivial\n\ntheorem t : True := by\n  trivial\n"
+        result, judged = self.judge(sandbox.Result(1, "error: Proofs.lean:2:2: failed", False),
+                                    removed=["helper"])
+        self.assertEqual((result, judged), ([], 1))
+
+    def test_a_guarantee_resting_on_a_failed_helper_kills(self):
+        # Removing `helper` takes `t` with it: `t` rejects the mutant.
+        result, judged = self.judge(sandbox.Result(1, "error: Proofs.lean:2:2: failed", False),
+                                    removed=["helper", "t"])
+        self.assertEqual((result, judged), (["t"], 0))
+
+    def test_the_comparator_judges_a_clean_build(self):
+        clean = sandbox.Result(0, "", False)
+        self.assertEqual(self.judge(clean), ([], 1))
+        sorry = lean.Verdict(False, "a proof uses `sorry`", "")
+        self.assertEqual(self.judge(clean, verdicts=[sorry])[0], ["t"])
+        # A comparator that could not run is no verdict on the mutant.
+        broken = lean.Verdict(False, "comparator timed out", "")
+        self.assertIsNone(self.judge(clean, verdicts=[broken])[0])
+
+    def test_rejection_is_attributed_per_guarantee(self):
+        sorry = lean.Verdict(False, "a proof uses `sorry`", "")
+        ok = lean.Verdict(True, "", "")
+        result, judged = self.judge(sandbox.Result(0, "", False), verdicts=[sorry, ok, sorry],
+                                    theorems=("a", "b"))
+        self.assertEqual((result, judged), (["b"], 3))
+
+    def test_unattributed_failures_are_inconclusive(self):
+        self.assertIsNone(self.judge(sandbox.Result(1, "error: boom", False))[0])
+        self.assertIsNone(self.judge(sandbox.Result(1, "timeout", True))[0])
 
 
 class SuspectsTest(unittest.TestCase):

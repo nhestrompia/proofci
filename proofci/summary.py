@@ -322,11 +322,18 @@ def _verdict(report):
             reasons.append(f"{len(integers)} guarantee{'s' if plural else ''} cover integer inputs "
                            "only — `require_fractional` is set")
     held = [m["mutant"] for m in report.get("mutants") or []
-            if m.get("blocking") and m["outcome"] != "error"]
+            if m.get("blocking") and m["outcome"] not in ("error", "skipped")]
     if held:
         reasons.append("the protected base's committed mutant" + ("s " if len(held) > 1 else " ")
                        + " and ".join(f"`{k}`" for k in held)
                        + (" are" if len(held) > 1 else " is") + " no longer killed")
+    untried = [m["mutant"] for m in report.get("mutants") or []
+               if m.get("blocking") and m["outcome"] == "skipped"]
+    if untried:
+        reasons.append("the mutation budget ran out before the protected base's committed mutant"
+                       + ("s " if len(untried) > 1 else " ") + " and ".join(f"`{k}`" for k in untried)
+                       + (" were" if len(untried) > 1 else " was")
+                       + " tried — raise `PROOFCI_MUTATION_BUDGET`")
     crashed = [m["mutant"] for m in report.get("mutants") or [] if m["outcome"] == "error"]
     if crashed:
         reasons.append("the committed mutant check could not run for "

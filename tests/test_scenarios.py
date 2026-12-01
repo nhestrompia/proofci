@@ -2257,6 +2257,10 @@ TS_TEXT_SOURCE = "src/text.ts"
 TS_TEXT_ALL = {"roundtrip/identity": V, "take/length": V, "take/prefix": V, "tax/pointwise": V}
 
 
+TS_TEXT_EXAMPLE_PROOFS = (Path(__file__).resolve().parent.parent / "examples" / "ts-text" / "proofci"
+                          / "Proofs.lean").read_text()
+
+
 def commit_mutant(root, function, name, old, new):
     source = (root / TS_TEXT_SOURCE).read_text()
     assert old in source, old
@@ -2309,6 +2313,20 @@ def ts_text_mutant_survives(head):
 ts_text_mutant_survives.also_base = ts_text_weak_take
 
 
+def ts_text_mutant_canary(head):
+    # The weak guarantee again, plus a lemma no guarantee uses that fails
+    # against the mutant: a canary is no kill, so the mutant still survives.
+    ts_text_mutant_survives(head)
+    source = (head / "proofci" / "Proofs.lean").read_text()
+    start = TS_TEXT_EXAMPLE_PROOFS.index("theorem take_length")
+    end = TS_TEXT_EXAMPLE_PROOFS.index("\n\n", start)
+    canary = TS_TEXT_EXAMPLE_PROOFS[start:end].replace("theorem take_length", "theorem take_canary", 1)
+    (head / "proofci" / "Proofs.lean").write_text(source.rstrip("\n") + "\n\n" + canary + "\n")
+
+
+ts_text_mutant_canary.also_base = ts_text_weak_take
+
+
 def ts_text_mutant_deleted(head):
     pass
 
@@ -2333,6 +2351,12 @@ SCENARIOS.update({
         "example": TS_TEXT_EXAMPLE, "mutants": {"survived": 1}, "escapes": ["take/bounded"],
         "stdout": ["committed mutant `empty`", "s.slice(0, 0)", "src/text.ts line", "`require_strength` is set"],
         "stdout_not": [".lean", "Js."]}),
+    # A canary lemma that fails against the mutant does not kill it: only a
+    # verified guarantee of `take` rejecting it counts.
+    "ts-committed-mutant-canary": (ts_text_mutant_canary,
+        {"roundtrip/identity": V, "take/bounded": V, "tax/pointwise": V}, 1, {
+        "example": TS_TEXT_EXAMPLE, "mutants": {"survived": 1}, "escapes": ["take/bounded"],
+        "stdout": ["committed mutant `empty`", "`require_strength` is set"]}),
     # (c) Deleting a base mutant is a policy change; under the protected policy
     #     the base mutant still runs.
     "ts-committed-mutant-deleted": (ts_text_mutant_deleted, TS_TEXT_ALL, 1, {

@@ -112,17 +112,17 @@ workspace and builds the proofs against it:
 
 | Result | Meaning |
 |---|---|
-| killed | a proof fails against the mutant — the guarantees rule this bug out |
-| survived | every proof still builds: an `escapes[]` entry and a **strength:** line, like a planted defect; it blocks under `require_strength: true` |
+| killed | a verified guarantee of that function rejects it: its theorem fails, or the comparator no longer accepts it (it rests on a failed lemma, `sorry` or a forbidden axiom). Other declarations failing — a canary or helper lemma no guarantee uses — do not count |
+| survived | every verified guarantee of the function still holds: an `escapes[]` entry and a **strength:** line, like a planted defect; it blocks under `require_strength: true` |
 | equivalent, ignored | behaves like the code on every generated input; proves nothing, counted neither way |
 | mutant-invalid | refused by the translator, does not compile against the contract, changes anything besides the named function (its signature included), or names no target; never counted as killed |
-| skipped | the `PROOFCI_MUTATION_BUDGET` ran out first, or the function has no verified guarantee — listed, not dropped |
+| skipped | the `PROOFCI_MUTATION_BUDGET` ran out first, or the function has no verified guarantee — listed, not dropped. A protected base mutant skipped for budget blocks: raise the budget |
 | infrastructure | the check itself crashed or timed out; blocks, never a pass |
 
 Committed mutants run before the planted defects and share their budget.
 Mutants are read from both the protected base and the pull request: one on
 the base must still be there and still be killed — it blocks if it survives,
-is equivalent or is invalid against the pull request's code. Removing or
+is equivalent, is invalid, or is not tried for budget against the pull request's code. Removing or
 editing a base mutant is a policy change that waits for maintainer approval;
 under the protected policy the base version still runs. Mutants the pull
 request adds only add evidence. The report lists each mutant with its

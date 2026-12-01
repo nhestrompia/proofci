@@ -65,7 +65,8 @@ a constant — as `proofci/mutants/<module path>/<function>/<name>.ts`: a copy o
 the whole module in which **only that function's body** differs (e.g.
 `proofci/mutants/src/text.ts/take/off-by-one.ts`). CI translates each one,
 checks in Node that it really behaves differently, and builds your proofs
-against it: a proof must fail (killed). A mutant whose proofs still build is a
+against it: a verified guarantee of that function must reject it (killed); a
+failing helper or canary lemma doesn't count. A mutant every guarantee still accepts is a
 weak guarantee (an escape); one that behaves like the code is ignored; one that
 touches anything else or doesn't translate is `mutant-invalid`. See
 `reference/proving.md#committed-mutants`.

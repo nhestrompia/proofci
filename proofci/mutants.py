@@ -134,8 +134,9 @@ def _entry(m, outcome, reason="", **extra):
         entry["infrastructure"] = True
     entry.update(extra)
     # A base mutant must still be killed; a crash never counts as a pass.
+    # A base mutant left untried for budget is unchecked, so it blocks too.
     entry["blocking"] = outcome == ERROR or (
-        m.origin == "base" and outcome in (SURVIVED, EQUIVALENT, INVALID))
+        m.origin == "base" and (outcome in (SURVIVED, EQUIVALENT, INVALID) or entry.get("budget", False)))
     return entry
 
 
@@ -178,7 +179,8 @@ def _one(m, ctx, index, deadline):
     if not ctx.verified.get(m.function):
         return _entry(m, SKIPPED, f"no verified guarantee of `{m.function}` to test it against")
     if deadline - time.monotonic() <= 0:
-        return _entry(m, SKIPPED, "the mutation budget (PROOFCI_MUTATION_BUDGET) ran out first")
+        return _entry(m, SKIPPED, "the mutation budget ran out first; raise PROOFCI_MUTATION_BUDGET",
+                      budget=True)
     sub = ctx.work / f"committed-{index}"
     sub.mkdir()
     file = m.function.split("::")[0]
@@ -230,14 +232,15 @@ def _one(m, ctx, index, deadline):
     if contract.status != 0:
         return _entry(m, INVALID, "the contract does not elaborate against the mutant's translation "
                       "(a type or the number mode changed): " + lean._errors(contract.output)[:600], **where)
-    done = lean._lake(copy, ["build", "Proofs"], timeout=max(30, int(deadline - time.monotonic())))
-    if done.status == 0 and not done.timed_out:
-        return _entry(m, SURVIVED, "the proofs still build against it", **where)
-    failed = mutation._failed_declarations(copy.root, done.output)
-    if done.timed_out or not failed:
-        return _entry(m, ERROR, "the proof build against the mutant failed outside any declaration "
-                      "(timeout or tooling error): " + done.output[-600:], **where)
-    return _entry(m, KILLED, "", killed_by=sorted(failed), **where)
+    rejected = mutation.rejected_by(ctx.ws, copy, ctx.verified[m.function], sub / "judge",
+                                    max(30, int(deadline - time.monotonic())))
+    if rejected is None:
+        return _entry(m, ERROR, "the proofs could not be judged against the mutant "
+                      "(timeout, tooling error, or a failure outside any declaration)", **where)
+    if not rejected:
+        return _entry(m, SURVIVED, "every verified guarantee of the function still holds against it",
+                      **where)
+    return _entry(m, KILLED, "", killed_by=rejected, **where)
 
 
 def run(chosen, ctx, deadline):
