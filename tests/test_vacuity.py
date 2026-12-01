@@ -296,6 +296,12 @@ class FailedDeclarationsTest(unittest.TestCase):
             # namespace, is not attributed to the declaration above it
             self.assertEqual(mutation._failed_declarations(root, "error: Proofs.lean:4:2: failed"), set())
             self.assertEqual(mutation._failed_declarations(root, "error: Proofs.lean:7:4: failed"), set())
+            # the theorem's own error still counts when the command after it fails too
+            self.assertEqual(mutation._failed_declarations(
+                root, "error: Proofs.lean:3:2: failed\nerror: Proofs.lean:4:2: failed"), {"a"})
+            (root / "Proofs.lean").write_text(
+                "@[simp]\nprivate theorem c := by\n  have := #[1, 2]\n  skip\n")
+            self.assertEqual(mutation._failed_declarations(root, "error: Proofs.lean:4:2: failed"), {"c"})
 
 
 class UnknownMutantsTest(unittest.TestCase):

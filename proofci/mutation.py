@@ -493,8 +493,8 @@ def _eval_outputs(ws, calls, module_text, timeout):
 ERROR_LINE_ANY = re.compile(r"(?:error: (Proofs(?:/[\w.-]+)*\.lean):(\d+):|(Proofs(?:/[\w.-]+)*\.lean):(\d+):(\d+): error)")
 
 
-_ATTRS = re.compile(r"^(?:@\[[^\]]*\]\s*)+")
-_NESTED = re.compile(r"\s+(?:#|@\[|(?:theorem|lemma|def|abbrev|instance|example|opaque|axiom|"
+_PREFIX = re.compile(r"^(?:\s*(?:@\[[^\]]*\]|(?:private|protected|noncomputable|nonrec|partial|unsafe)\b))*\s*")
+_NESTED = re.compile(r"\s+(?:#[A-Za-z]|@\[|(?:theorem|lemma|def|abbrev|instance|example|opaque|axiom|"
                      r"namespace|section)\b)")
 
 
@@ -516,14 +516,14 @@ def _failed_declarations(root, output):
         for start, end, _ in lean._blocks(source):
             if any(start < line <= end for line in lines):  # error lines are 1-based
                 # A block starts at its doc comment or attribute: the declaration
-                # is the first line left once comments are masked out.
+                # is the first line left once comments are masked out. An
+                # indented command or declaration later in the block is not part
+                # of it: errors from there on stay unattributed.
                 head = next((i for i in range(start, end) if masked_lines[i].strip()), start)
-                m = lean.DECL_NAME.match(_ATTRS.sub("", file_lines[head]))
-                # An indented command or declaration later in the block is not
-                # part of this declaration: an error there stays unattributed.
                 stop = next((i for i in range(head + 1, end) if _NESTED.match(masked_lines[i])), end)
-                if any(line - 1 >= stop for line in lines if start < line <= end):
+                if not any(start < line <= stop for line in lines):
                     continue
+                m = lean.DECL_NAME.match(_PREFIX.sub("", "\n".join(masked_lines[head:stop]), count=1))
                 if m:
                     pos = sum(len(l) for l in source[:start])
                     failed.add(".".join([*claims._scope_at(masked, pos), m.group(1)]))
