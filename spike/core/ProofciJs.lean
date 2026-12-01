@@ -205,8 +205,9 @@ def brem (a b : Int) : Result Int := if b = 0 then fail .panic else ok (Int.tmod
 @[step] theorem brem_spec (a b : Int) (h : b ≠ 0) : brem a b ⦃ r => r = Int.tmod a b ⦄ := by
   simp [brem, h, WP.spec_ok]
 
-/-- `try { body } catch { handler }`. `.panic` is only produced by `throw`, so
-    the handler runs for exceptions and never for leaving the model. -/
+/-- `try { body } catch { handler }`. `.panic` is only produced by `throw` (and by an
+    Effect defect, `Js.Eff.die`, which no synchronous `try` encloses), so the handler runs
+    for exceptions and never for leaving the model (`.undef` and the other codes). -/
 def attempt {α} (body handler : Result α) : Result α :=
   match body.match with
   | .vis (.fail .panic) _ => handler
@@ -1460,7 +1461,10 @@ theorem mk_ok (v : Int) (h : -9007199254740991 ≤ v ∧ v ≤ 9007199254740991)
 
 /-- Compares the model with what Node computed. `expected` is `none` when Node
     produced something other than a value of the declared type. The model may
-    always fail, but when it returns a value, Node must have returned the same. -/
+    always fail, but when it returns a value, Node must have returned the same. Only
+    `.panic` (a throw) can agree with a Node throw; any other failure (`.undef` for a
+    model limit or an unmodelled input, `.integerOverflow`, `.divisionByZero`) is the
+    model not computing the case and is reported as left-the-model. -/
 def agree {α} [DecidableEq α] (label : String) (r : Result α) (expected : Option α) (threw : Bool) : IO Unit :=
   match r.match with
   | .ok v => IO.println (if some v = expected then s!"PROOFCI_DIFF agree {label}" else s!"PROOFCI_DIFF differ {label}")
