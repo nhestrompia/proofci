@@ -16,6 +16,7 @@
 !typescript/narrow.mjs
 !typescript/hints.mjs
 !typescript/regex.mjs
+!typescript/mutant.mjs
 !typescript/lean-tokens.json
 !typescript/effect-4.1.5.manifest.json
 !typescript/remeda-2.62.4.manifest.json

@@ -493,6 +493,11 @@ def _eval_outputs(ws, calls, module_text, timeout):
 ERROR_LINE_ANY = re.compile(r"(?:error: (Proofs(?:/[\w.-]+)*\.lean):(\d+):|(Proofs(?:/[\w.-]+)*\.lean):(\d+):(\d+): error)")
 
 
+_PREFIX = re.compile(r"^(?:\s*(?:@\[[^\]]*\]|(?:private|protected|noncomputable|nonrec|partial|unsafe)\b))*\s*")
+_NESTED = re.compile(r"\s+(?:#[A-Za-z]|@\[|(?:theorem|lemma|def|abbrev|instance|example|opaque|axiom|"
+                     r"namespace|section)\b)")
+
+
 def _failed_declarations(root, output):
     """Map error locations in the judge's output back to declaration names."""
     files = {}
@@ -507,23 +512,99 @@ def _failed_declarations(root, output):
         file_lines = text.splitlines()
         source = text.splitlines(keepends=True)
         masked = claims._mask(text)
+        masked_lines = masked.splitlines()
         for start, end, _ in lean._blocks(source):
             if any(start < line <= end for line in lines):  # error lines are 1-based
-                m = lean.DECL_NAME.match(file_lines[start])
+                # A block starts at its doc comment or attribute: the declaration
+                # is the first line left once comments are masked out. An
+                # indented command or declaration later in the block is not part
+                # of it: errors from there on stay unattributed.
+                head = next((i for i in range(start, end) if masked_lines[i].strip()), start)
+                stop = next((i for i in range(head + 1, end) if _NESTED.match(masked_lines[i])), end)
+                if not any(start < line <= stop for line in lines):
+                    continue
+                m = lean.DECL_NAME.match(_PREFIX.sub("", "\n".join(masked_lines[head:stop]), count=1))
                 if m:
                     pos = sum(len(l) for l in source[:start])
                     failed.add(".".join([*claims._scope_at(masked, pos), m.group(1)]))
     return failed
 
 
-def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, sigs=None):
+# Comparator reasons that are a verdict on the proofs; anything else (a
+# timeout, a sandbox failure) says nothing about the mutant.
+_REJECTIONS = ("uses `sorry`", "forbidden axiom", "kernel rejects")
+
+
+def rejected_by(ws, build, theorems, judge_dir, timeout):
+    """Which of `theorems` (the verified guarantees of the mutated function)
+    reject the mutant whose view is already written into `build`, a clone of
+    the trusted `ws` holding the proofs under test.
+
+    Returns the rejecting theorems; [] when every one still verifies, so the
+    mutant escapes; None when it cannot be judged (timeout, tooling error).
+    Only those guarantees count: another declaration failing (a canary lemma,
+    a helper the guarantees never use) is not evidence. As in the main run,
+    failing declarations are removed and the comparator judges what remains,
+    so a guarantee resting on a failed helper, `sorry` or a forbidden axiom
+    is rejected."""
+    deadline = time.monotonic() + timeout
+    theorems = sorted(set(theorems))
+    done = lean._lake(build, ["build", "Proofs"], timeout=timeout)
+    if done.timed_out:
+        return None
+    failed = set() if done.status == 0 else _failed_declarations(build.root, done.output)
+    if done.status != 0 and not failed:
+        return None
+    hit = [t for t in theorems if t in failed]
+    if hit:
+        return hit
+    if done.status != 0:
+        proofs = build.root / "Proofs.lean"
+
+        def present():
+            return set(claims.theorems(proofs.read_text())) if proofs.is_file() else set()
+        before = present()
+        if lean.build_proofs(build) is None:
+            return None
+        after = present()
+        hit = [t for t in theorems if t in before and t not in after]
+        if hit:
+            return hit
+    view = (build.root / f"{build.crate_module}.lean").read_text()
+
+    def judge(names, dest):
+        left = int(deadline - time.monotonic())
+        if left <= 0:
+            return None
+        copy = lean.clone(ws, dest, proofs_from=build)
+        (copy.root / f"{copy.crate_module}.lean").write_text(view)
+        verdict = lean.comparator(copy, names, timeout=max(30, left))
+        if verdict.accepted:
+            return True
+        return False if any(r in verdict.reason for r in _REJECTIONS) else None
+
+    whole = judge(theorems, judge_dir)
+    if whole is not False:
+        return None if whole is None else []
+    if len(theorems) == 1:
+        return theorems
+    single = [(t, judge([t], judge_dir.with_name(f"{judge_dir.name}-{i}")))
+              for i, t in enumerate(theorems)]
+    hit = [t for t, accepted in single if accepted is False]
+    return hit or None
+
+
+def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, sigs=None,
+          deadline=None, skipped=None):
     """`inputs`: {function: [arg terms]} from the comparison with Node;
     `names`: {function: lean def name}; `candidates`: the guarantees under
     test; `all_outcomes`: every verified guarantee (a mutant is rejected when
     any guarantee of the function fails it, not only those under test).
     Returns (escaped, planted): escaped maps each theorem that rejected no
     behavioural mutant to the mutant descriptions it let through; planted maps
-    each candidate function to how many mutants were planted in it."""
+    each candidate function to how many mutants were planted in it.
+    `deadline` (monotonic) defaults to PROOFCI_MUTATION_BUDGET from now; each
+    mutant the budget left untried appends its function to `skipped`."""
     pending = {}
     for o in candidates:
         if o.function in pending or not inputs.get(o.function) or o.function not in names:
@@ -533,7 +614,12 @@ def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, 
             pending[o.function] = mutants
     if not pending:
         return {}, {}
-    deadline = time.monotonic() + BUDGET
+    if deadline is None:
+        deadline = time.monotonic() + BUDGET
+    if deadline - time.monotonic() <= 0:
+        if skipped is not None:
+            skipped += [f for f in pending for _ in pending[f]]
+        return {}, {f: len(m) for f, m in pending.items()}
 
     # Evaluate the original view on every input once; a mutant that produces
     # the same repr on all of them changes no observable behaviour.
@@ -551,10 +637,14 @@ def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, 
             for i, (f, (kind, line, src, mutant)) in enumerate(
                 (f, m) for f in pending for m in pending[f])]
 
+    guarantees = {f: [o.theorem for o in all_outcomes if o.function == f] for f in pending}
+
     def one(entry):
         i, f, kind, line, src, mutant = entry
         left = deadline - time.monotonic()
         if left <= 0:
+            if skipped is not None:
+                skipped.append(f)
             return None
         copy = lean.clone(ws, work / f"mutant-{i}")
         (copy.root / f"{copy.crate_module}.lean").write_text(mutant)
@@ -568,21 +658,19 @@ def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, 
         if (all(out.get(k) == original.get(offset + k) for k in range(len(calls[f])))
                 and not kind.startswith("trivial-")):
             return None  # equivalent mutant: changes no observable behaviour
-        done = lean._lake(copy, ["build", "Proofs"], timeout=max(30, int(left)))
-        failed = set() if done.status == 0 else _failed_declarations(copy.root, done.output)
-        # A failure we cannot attribute to a declaration (timeout, sandbox
-        # error, error outside Proofs*) is not evidence of escape: don't judge.
-        if done.timed_out or (done.status != 0 and not failed):
+        rejected = rejected_by(ws, copy, guarantees[f], work / f"mutant-{i}-judge",
+                               max(30, int(left)))
+        # A mutant we cannot judge (timeout, sandbox error, an error outside
+        # any declaration) is not evidence of escape: drop it.
+        if rejected is None:
             return ("unknown", f)
-        return ("done", f, kind, line, src, failed)
+        return ("done", f, kind, line, src, rejected)
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         results = [r for r in pool.map(one, todo) if r]
 
-    # A mutant escapes a guarantee only when the mutant's proof build came out
-    # clean: any failure — this function's theorems rejecting it, another
-    # guarantee's theorem erroring, or support code — means the mutant did not
-    # plainly verify, so it is no evidence of weakness. Per mutant, so one
+    # A mutant escapes when no verified guarantee of its function rejects it;
+    # other declarations failing against it do not count. Per mutant, so one
     # rejected mutant never hides a sibling that slipped through.
     escaped = {}
     for o in candidates:

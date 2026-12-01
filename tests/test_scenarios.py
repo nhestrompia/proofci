@@ -692,6 +692,17 @@ def run_scenario(name, out_dir=None):
                   if g.get("warnings") or g.get("strength")}
         if warned != set(options["only_warnings"]):
             problems.append(f"warnings on {warned}, expected only {options['only_warnings']}")
+    if "mutants" in options:
+        got = {k: n for k, n in (data.get("mutant_counts") or {}).items() if n}
+        if got != options["mutants"]:
+            problems.append(f"committed mutants {got} != expected {options['mutants']}: {data.get('mutants')}")
+    if "escapes" in options:
+        got = sorted(e["guarantee"] for e in data.get("escapes") or [])
+        if got != sorted(options["escapes"]):
+            problems.append(f"escapes {got} != expected {sorted(options['escapes'])}")
+    for wanted in options.get("policy_changes", []):
+        if not any(wanted in c for c in data["policy_changes"]):
+            problems.append(f"policy change {wanted!r} not reported: {data['policy_changes']}")
     if problems:
         problems.append(done.stdout[-4000:])
     return problems
@@ -2299,6 +2310,123 @@ TS_REASONS = {
     "ts-mutates-callers-array": "shared with the caller",
     "ts-alias-hides-a-write": "passed around or stored",
 }
+
+
+# Committed mutants (`proofci/mutants/<module>/<function>/<name>.ts`) on examples/ts-text.
+TS_TEXT_SOURCE = "src/text.ts"
+TS_TEXT_ALL = {"roundtrip/identity": V, "take/length": V, "take/prefix": V, "tax/pointwise": V}
+
+
+TS_TEXT_EXAMPLE_PROOFS = (Path(__file__).resolve().parent.parent / "examples" / "ts-text" / "proofci"
+                          / "Proofs.lean").read_text()
+
+
+def commit_mutant(root, function, name, old, new):
+    source = (root / TS_TEXT_SOURCE).read_text()
+    assert old in source, old
+    path = root / "proofci" / "mutants" / TS_TEXT_SOURCE / function / f"{name}.ts"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(source.replace(old, new))
+
+
+def ts_text_mutants(root):
+    commit_mutant(root, "take", "off-by-one", "s.slice(0, n)", "s.slice(0, n + 1)")
+    commit_mutant(root, "rejoin", "wrong-separator", 'join(",")', 'join(";")')
+
+
+ts_text_mutants.also_base = ts_text_mutants
+
+
+TS_TEXT_BOUNDED = {
+    "Contract.lean": "/-- `take` never returns more than its input. -/\n"
+                     "theorem take_bounded (s : Js.Str) (n : Js.Num) :\n"
+                     "    take s n \u2983 r => r.length \u2264 s.length \u2984 := by sorry\n\n",
+    # The proof holds whatever `slice` is given, so it survives a wrong bound.
+    "Proofs.lean": "theorem take_bounded (s : Js.Str) (n : Js.Num) :\n"
+                   "    take s n \u2983 r => r.length \u2264 s.length \u2984 := by\n"
+                   "  unfold take\n"
+                   "  simp only [WP.spec_ok]\n"
+                   "  exact Js.slice_length_le _ _ _\n\n",
+}
+
+
+def ts_text_weak_take(root):
+    # `take`'s guarantees are replaced by a bound that an empty result satisfies.
+    edit(root / "proofci.yaml", "version: 1\n", "version: 1\nrequire_strength: true\n")
+    edit(root / "proofci.yaml",
+         "      - id: length\n        theorem: take_length\n      - id: prefix\n        theorem: take_is_prefix\n",
+         "      - id: bounded\n        theorem: take_bounded\n")
+    for file, replacement in TS_TEXT_BOUNDED.items():
+        text = (root / "proofci" / file).read_text()
+        start = text.index("theorem take_length")
+        start = text.rfind("\n\n", 0, start) + 2
+        end = text.index("theorem addTax_pointwise")
+        end = text.rfind("\n\n", 0, end) + 2
+        (root / "proofci" / file).write_text(text[:start] + replacement + text[end:])
+
+
+def ts_text_mutant_survives(head):
+    ts_text_weak_take(head)
+    commit_mutant(head, "take", "empty", "s.slice(0, n)", "s.slice(0, 0)")
+
+
+ts_text_mutant_survives.also_base = ts_text_weak_take
+
+
+def ts_text_mutant_canary(head):
+    # The weak guarantee again, plus a lemma no guarantee uses that fails
+    # against the mutant: a canary is no kill, so the mutant still survives.
+    ts_text_mutant_survives(head)
+    source = (head / "proofci" / "Proofs.lean").read_text()
+    start = TS_TEXT_EXAMPLE_PROOFS.index("theorem take_length")
+    end = TS_TEXT_EXAMPLE_PROOFS.index("\n\n", start)
+    canary = TS_TEXT_EXAMPLE_PROOFS[start:end].replace("theorem take_length", "theorem take_canary", 1)
+    (head / "proofci" / "Proofs.lean").write_text(source.rstrip("\n") + "\n\n" + canary + "\n")
+
+
+ts_text_mutant_canary.also_base = ts_text_weak_take
+
+
+def ts_text_mutant_deleted(head):
+    pass
+
+
+ts_text_mutant_deleted.also_base = lambda base: commit_mutant(
+    base, "take", "off-by-one", "s.slice(0, n)", "s.slice(0, n + 1)")
+
+
+def ts_text_mutant_equivalent(head):
+    commit_mutant(head, "take", "same", "return s.slice(0, n);", "const t = s.slice(0, n);\n  return t;")
+
+
+SCENARIOS.update({
+    # (a) Every committed mutant breaks a proof: killed, and the run verifies.
+    "ts-committed-mutants-killed": (ts_text_mutants, TS_TEXT_ALL, 0, {
+        "example": TS_TEXT_EXAMPLE, "mutants": {"killed": 2}, "escapes": [],
+        "stdout": ["Committed mutants", "src/text.ts:"]}),
+    # (b) A guarantee too weak to rule out a committed mutant: the mutant
+    #     survives, is an escape, and `require_strength` blocks.
+    "ts-committed-mutant-survives": (ts_text_mutant_survives,
+        {"roundtrip/identity": V, "take/bounded": V, "tax/pointwise": V}, 1, {
+        "example": TS_TEXT_EXAMPLE, "mutants": {"survived": 1}, "escapes": ["take/bounded"],
+        "stdout": ["committed mutant `empty`", "s.slice(0, 0)", "src/text.ts line", "`require_strength` is set"],
+        "stdout_not": [".lean", "Js."]}),
+    # A canary lemma that fails against the mutant does not kill it: only a
+    # verified guarantee of `take` rejecting it counts.
+    "ts-committed-mutant-canary": (ts_text_mutant_canary,
+        {"roundtrip/identity": V, "take/bounded": V, "tax/pointwise": V}, 1, {
+        "example": TS_TEXT_EXAMPLE, "mutants": {"survived": 1}, "escapes": ["take/bounded"],
+        "stdout": ["committed mutant `empty`", "`require_strength` is set"]}),
+    # (c) Deleting a base mutant is a policy change; under the protected policy
+    #     the base mutant still runs.
+    "ts-committed-mutant-deleted": (ts_text_mutant_deleted, TS_TEXT_ALL, 1, {
+        "example": TS_TEXT_EXAMPLE, "mutants": {"killed": 1},
+        "policy_changes": ["committed mutant `src/text.ts::take/off-by-one` was removed"]}),
+    # (d) A mutant that behaves like the code is ignored, not an escape.
+    "ts-committed-mutant-equivalent": (ts_text_mutant_equivalent, TS_TEXT_ALL, 0, {
+        "example": TS_TEXT_EXAMPLE, "mutants": {"equivalent": 1}, "escapes": [],
+        "stdout": ["equivalent, ignored"]}),
+})
 
 
 @unittest.skipUnless(os.environ.get("PROOFCI_TOOLCHAIN"), "needs the ProofCI toolchain image")

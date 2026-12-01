@@ -59,10 +59,23 @@ identity function, a constant, or an always-fail?* If yes, it pins down nothing
 — strengthen it before writing any code. (CI will run this check too; run it
 yourself first.)
 
+Then commit the bugs you tried to rule out. For each target, write two or three
+plausible buggy versions — an off-by-one, a flipped comparison, a dropped case,
+a constant — as `proofci/mutants/<module path>/<function>/<name>.ts`: a copy of
+the whole module in which **only that function's body** differs (e.g.
+`proofci/mutants/src/text.ts/take/off-by-one.ts`). CI translates each one,
+checks in Node that it really behaves differently, and builds your proofs
+against it: a verified guarantee of that function must reject it (killed); a
+failing helper or canary lemma doesn't count. A mutant every guarantee still accepts is a
+weak guarantee (an escape); one that behaves like the code is ignored; one that
+touches anything else or doesn't translate is `mutant-invalid`. See
+`reference/proving.md#committed-mutants`.
+
 ## Non-negotiable rules
 
 - Never weaken a contract, edit `proofci.yaml` policy (`targets`, `assumes`,
   `effects`, `require_bridge`, `require_strength`, `require_general`,
+  committed mutants already on the base branch (`proofci/mutants/`),
   `require_fractional`, `accept_downgrades`, `accept_changes`, `behavior`) to make a check pass, or
   remove a `/--` doc comment. Those changes are reported to a human approver.
 - Every contract theorem needs a `/-- ... -/` doc comment: the plain-English
@@ -132,6 +145,7 @@ interface: they're added but never renamed — don't invent your own):
 | `behavior-uncomparable` | a broad export's return value can't be compared (function, class instance, async) |
 | `behavior-cap` | an export was over the behaviour check's function cap and not compared |
 | `behavior-budget` | the behaviour check ran out of its time budget before this export |
+| `mutant-invalid` | a committed mutant is refused, does not compile, or changes more than its function |
 | `report-gap` | the report misleads or omits something a reader needs |
 | `docs-gap` | the skill or other docs were wrong or missing the needed step |
 

@@ -1433,6 +1433,9 @@ const resolveIn = options => (spec, containing) => {
   return abs.includes("/node_modules/") || abs.endsWith(".d.ts") ? undefined : abs;
 };
 
+// Directories that hold no package code (committed mutants), as real paths.
+let skippedDirs = new Set();
+
 // The .ts sources under a directory, skipping what is not shipped package code.
 function sourceFiles(dir) {
   const out = [];
@@ -1440,6 +1443,7 @@ function sourceFiles(dir) {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       if (e.name === "node_modules" || e.name === "dist" || e.name === "build" || e.name.startsWith(".")) continue;
       const path = join(d, e.name);
+      if (e.isDirectory() && skippedDirs.size && skippedDirs.has(realpathSync(path))) continue;
       if (e.isDirectory()) walk(path);
       else if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(e.name) && !e.name.endsWith(".d.ts")) out.push(path);
     }
@@ -2024,7 +2028,13 @@ const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
 // parameter types, never the Lean translation). A difference on those is reported as
 // tested-on-generated-inputs, not proved; `budget` (seconds) bounds the whole run and
 // `maxExports` the number of non-target exports compared.
-export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false, services = [], effectsUsed = {} }) {
+export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false, services = [], effectsUsed = {}, skip = [] }) {
+  // Only a real directory at that path is skipped: a symlink there could point
+  // the skip at package code.
+  skippedDirs = new Set([repository, baseRepository].filter(repo => repo && existsSync(repo)).flatMap(repo => {
+    const real = realpathSync(repo);
+    return skip.map(rel => join(real, rel)).filter(p => existsSync(p) && realpathSync(p) === p);
+  }));
   const named = effects.filter(e => e.call.includes("::"));
   const names = named.map(e => e.call.split("::").at(-1));
   const ambiguous = new Set(names.filter((n, i) => names.indexOf(n) !== i));
