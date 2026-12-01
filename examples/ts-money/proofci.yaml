@@ -1,0 +1,21 @@
+version: 1
+language: typescript
+package: .
+lean: proofci
+
+targets:
+  - id: line-total
+    function: src/money.ts::lineTotal
+    guarantees:
+      - id: rounds-half-up
+        theorem: line_total_rounds
+  - id: tax
+    function: src/money.ts::taxOnDiscounted
+    guarantees:
+      - id: rounds-half-up
+        theorem: tax_rounds_half_up
+  - id: split
+    function: src/money.ts::splitAmount
+    guarantees:
+      - id: parts-sum
+        theorem: split_parts_sum

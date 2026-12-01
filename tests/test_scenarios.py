@@ -32,6 +32,7 @@ TS_ASYNC_EXAMPLE = ROOT / "examples" / "ts-async"
 TS_EFFECT_EXAMPLE = ROOT / "examples" / "ts-effect"
 TS_TEXT_EXAMPLE = ROOT / "examples" / "ts-text"
 TS_TREE_EXAMPLE = ROOT / "examples" / "ts-tree"
+TS_MONEY_EXAMPLE = ROOT / "examples" / "ts-money"
 TS_OPT_EXAMPLE = ROOT / "examples" / "ts-opt"
 GUARANTEES = ("fees/fee-capped", "fees/zero-amount", "transfer/conservation", "transfer/rejects-overdraft")
 V, U, X, S = "verified", "unproven", "unsupported", "contract-stale"
@@ -618,6 +619,7 @@ def run_scenario(name, out_dir=None):
     options = rest[0] if rest else {}
     example = (Path(options["example"]) if options.get("example") else
                TS_ASYNC_EXAMPLE if name.startswith("ts-async-") else TS_TREE_EXAMPLE if name.startswith("ts-tree-")
+               else TS_MONEY_EXAMPLE if name.startswith("ts-money-")
                else TS_DBL_EXAMPLE if name.startswith("ts-dbl-")
                else TS_EXAMPLE if name.startswith("ts-") else EXAMPLE)
     with tempfile.TemporaryDirectory() as tmp:
@@ -906,6 +908,22 @@ def shelf_results(nan=V, covered=U):
 
 def dbl_results():
     return dict.fromkeys(TS_DBL_GUARANTEES, V)
+
+TS_MONEY = "src/money.ts"
+TS_MONEY_GUARANTEES = ("line-total/rounds-half-up", "tax/rounds-half-up", "split/parts-sum")
+MONEY_LINE, MONEY_TAX, MONEY_SPLIT = TS_MONEY_GUARANTEES
+MONEY_FNS = [TS_MONEY + "::" + f for f in ("lineTotal", "taxOnDiscounted", "splitAmount")]
+MONEY_BRIDGE = {"functions": dict.fromkeys(MONEY_FNS, "tested")}
+
+
+def mathbn_lookalike(head):
+    edit(head / "src/money.ts",
+         "static mult(a: BigNumber, b: BigNumber): BigNumber { return a.times(b) }",
+         "static mult(a: BigNumber, b: BigNumber): BigNumber { return a.times(b).decimalPlaces(4) }")
+
+
+def money_results():
+    return dict.fromkeys(TS_MONEY_GUARANTEES, V)
 
 
 def ts_transfer_loses_money(head):
@@ -1654,6 +1672,23 @@ SCENARIOS.update({
     "ts-dbl-mutant-min": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
         "example": TS_DBL_SHELF_EXAMPLE,
         "env": dbl_mut("dbl_min"), "functions": {DBL_SHELF: "failed"}}),
+    # Exact decimals (bignumber.js): all three money functions bridged to `proved`.
+    "ts-money-baseline": (None, money_results(), 0, {
+        "fetch": True, **MONEY_BRIDGE, "summary": {"proved": 0, "tested": 3, "failed": 0}}),
+    # ROUND_DOWN where the code rounds half-up: Node disagrees on halfway cents.
+    "ts-money-mutant-rmode": (None, dict.fromkeys(TS_MONEY_GUARANTEES, X), 1, {
+        "fetch": True, "env": dbl_mut("dec_rmode"), "functions": {TS_MONEY + "::lineTotal": "failed"}}),
+    # The split drops its remainder distribution: Node disagrees.
+    "ts-money-mutant-remainder": (None, dict.fromkeys(TS_MONEY_GUARANTEES, X), 1, {
+        "fetch": True, "env": dbl_mut("dec_remainder"), "functions": {TS_MONEY + "::splitAmount": "failed"}}),
+    # `times` swapped for `plus`: Node disagrees.
+    "ts-money-mutant-mul-add": (None, dict.fromkeys(TS_MONEY_GUARANTEES, X), 1, {
+        "fetch": True, "env": dbl_mut("dec_mul_add"), "functions": {TS_MONEY + "::lineTotal": "failed"}}),
+    # A look-alike `MathBN` whose `mult` rounds instead of multiplying: the
+    # name is trusted for nothing, the body doesn't reduce to `times`, so every
+    # function reaching it is refused — never proved.
+    "ts-money-mathbn-lookalike": (mathbn_lookalike, dict.fromkeys(TS_MONEY_GUARANTEES, X), 1, {
+        "fetch": True}),
     "ts-dbl-mutant-max": (None, dict.fromkeys(SHELF_GUARANTEES, X), 1, {
         "example": TS_DBL_SHELF_EXAMPLE,
         "env": dbl_mut("dbl_max"), "functions": {DBL_SHELF: "failed"}}),
@@ -2155,6 +2190,7 @@ KNOWN_GAPS = set()
 
 # A crash in the translator also reports `unsupported`, so these check the cause.
 TS_REASONS = {
+    "ts-money-mathbn-lookalike": "MathBN.mult",
     "fvfail-checker-nanoda-rejects": "nanoda kernel",
     "fvfail-checker-nanoda-accepts": "the Lean kernel rejects the proof",
     "ts-async-bridge-required": "the bridge proof",
