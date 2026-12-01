@@ -580,6 +580,18 @@ def function_problems(data, options):
                  for w in f.get("warnings", [])]
         if not any(wanted in w for w in warns):
             problems.append(f"expected a function warning matching {wanted!r} on {function}: {warns}")
+    for function, wanted in options.get("node_cases", {}).items():
+        cases = got.get(function, {}).get("node_cases")
+        if not (cases is not None and cases > 0 if wanted == "some" else cases == wanted):
+            problems.append(f"Node comparisons for {function}: {cases!r}, expected {wanted!r}: {got.get(function)}")
+    for function, wanted in options.get("not_compared", {}).items():
+        if wanted not in (got.get(function, {}).get("not_compared") or ""):
+            problems.append(f"{function} should be reported not compared with Node ({wanted!r}): {got.get(function)}")
+    if options.get("summary_text") or options.get("summary_text_not"):
+        from proofci import summary
+        text = summary.markdown(data).replace("\\", "")  # table cells escape `:` and backticks
+        problems += [f"the summary should say {w!r}:\n{text}" for w in options.get("summary_text", []) if w not in text]
+        problems += [f"the summary should not say {w!r}:\n{text}" for w in options.get("summary_text_not", []) if w in text]
     if "summary" in options and data.get("bridge_summary") != options["summary"]:
         problems.append(f"bridge summary {data.get('bridge_summary')} != {options['summary']}")
     for change in options.get("policy_changes", []):
@@ -1483,6 +1495,8 @@ def ts_tree_total_drops_the_head(head):
 
 # --- remeda: examples/ts-remeda, overloads plus the `purry` dispatch
 TS_REMEDA_EXAMPLE = ROOT / "examples" / "ts-remeda"
+TS_ASSUMES_EXAMPLE = ROOT / "examples" / "ts-assumes"
+TS_ASSUMES_FN = "src/label.ts::label"
 TS_REMEDA_GUARANTEES = ("clamp/bounded", "clamp/last-bounded", "divide/by-self",
                         "divide/last-by-self", "join/singleton", "join/last-singleton")
 
@@ -1847,8 +1861,29 @@ SCENARIOS.update({
     # the example accepts that explicitly in its policy (accept_downgrades).
     "ts-async-baseline": (None, dict.fromkeys(ASYNC_GUARANTEES, V), 0, {
         "functions": {ASYNC_FN: "tested"}, "function_reasons": {ASYNC_FN: "the bridge proof"},
+        "node_cases": {ASYNC_FN: "some"}, "summary_text_not": ["neither proved nor compared with Node"],
         "summary": {"proved": 0, "tested": 1, "failed": 0},
         "downgrades": [{"function": ASYNC_FN, "was": "unknown", "now": "tested", "accepted": True}]}),
+    # `label` relies on an assumed outside call: there is no body to run, so Node never
+    # compares it. Its guarantee still verifies of the Lean view (require_bridge is off),
+    # and the report must say "not compared with Node" with 0 comparisons, never "tested".
+    "ts-assumes-not-compared": (None, {"label/tagged": V}, 0, {
+        "example": TS_ASSUMES_EXAMPLE, "functions": {TS_ASSUMES_FN: "tested"},
+        "node_cases": {TS_ASSUMES_FN: 0}, "not_compared": {TS_ASSUMES_FN: "assumed outside call"},
+        "summary": {"proved": 0, "tested": 1, "failed": 0},
+        "summary_text": [
+            "0 proved, 0 tested but not proved, 1 neither proved nor compared with Node, 0 failed, of 1 function.",
+            f"`{TS_ASSUMES_FN}` | not proved; not compared with Node: it relies on an assumed outside call |",
+            "| 0 — not compared |",
+            "**verified**, of the Lean view only — not compared with Node: it relies on an assumed outside call:",
+            "a Lean view neither proved to match JavaScript nor compared with Node",
+            f"`{TS_ASSUMES_FN}` relies on: assumed outside call `slug-maker::slug`: (title: string): string"],
+        "summary_text_not": ["tested against Node", "| tested, not proved |", "**Tested, not proved**"]}),
+    # The same function under `require_bridge: true` blocks, and the reason says it was
+    # never compared with Node.
+    "ts-assumes-bridge-required": (policy_requires_bridge, {"label/tagged": X}, 1, {
+        "example": TS_ASSUMES_EXAMPLE, "functions": {TS_ASSUMES_FN: "tested"},
+        "node_cases": {TS_ASSUMES_FN: 0}}),
     "ts-async-bridge-required": (policy_requires_bridge, dict.fromkeys(ASYNC_GUARANTEES, X), 1, {
         "functions": {ASYNC_FN: "tested"}}),
     "ts-async-flipped-owner-check": (ts_async_flipped_owner_check, {ASYNC_NO_LOOKUP: V, ASYNC_SOUND: U}, 1),
@@ -2262,6 +2297,7 @@ TS_REASONS = {
     "fvfail-checker-nanoda-rejects": "nanoda kernel",
     "fvfail-checker-nanoda-accepts": "the Lean kernel rejects the proof",
     "ts-async-bridge-required": "the bridge proof",
+    "ts-assumes-bridge-required": "was not compared with Node: it relies on an assumed outside call",
     "ts-bridge-mistranslated-view-required": "require_bridge",
     "ts-bridge-requirement-dropped-by-pr": "require_bridge",
     "ts-bridge-mistranslated-view-seen-by-node": "disagrees with Node",

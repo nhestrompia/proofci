@@ -15,6 +15,12 @@ claims, and how far each function's translation is trusted.
   guarantee still holds **of the Lean view**; that the view matches JavaScript
   is differentially tested, not proved. `require_bridge: true` in
   `proofci.yaml` makes this block.
+- **not proved; not compared with Node: *reason*** (function): the bridge did
+  not check *and* no Node comparison ran on the function (`node_cases: 0`) —
+  e.g. it relies on an assumed outside call, so there is no body to run. The
+  guarantee holds of the Lean view only; nothing checked the view against
+  JavaScript. Never describe such a function as tested. `require_bridge: true`
+  (which `proofci init` scaffolds) makes this block too.
 - **failed**: Node and the view disagreed — blocked, and a translator/runtime
   bug; report it, never prove around it.
 - **blocked** (verdict): a guarantee failed, a contract is stale, a downgrade

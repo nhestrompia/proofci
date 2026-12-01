@@ -85,6 +85,13 @@ class Init(unittest.TestCase):
         self.assertEqual(parsed.language, "typescript")
         self.assertEqual([t.function for t in parsed.targets], ["src/pricing.ts::fee"])
         self.assertEqual(parsed.targets[0].guarantees[0].theorem, "fee_spec")
+        # The scaffold opts into the bridge; the manifest default stays false.
+        self.assertIs(parsed.require_bridge, True)
+        self.assertTrue(parsed.bridge_required("src/pricing.ts::fee"))
+        self.assertIn("# Block a guarantee unless its function's Lean view is proved",
+                      (repo / "proofci.yaml").read_text())
+        without = (repo / "proofci.yaml").read_bytes().replace(b"require_bridge: true\n", b"")
+        self.assertIs(manifest_mod.parse(without).require_bridge, False)
         contract = (repo / "proofci" / "Contract.lean").read_text()
         self.assertIn("import AcmeApp", contract)
         self.assertIn("/-- TODO", contract)

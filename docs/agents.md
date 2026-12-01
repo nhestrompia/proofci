@@ -82,8 +82,10 @@ target.
 It writes four files and refuses to run when any of them already exists (exit
 2, nothing written):
 
-- `proofci.yaml` — the manifest: `language: typescript`, the package, one
-  `spec` guarantee per target named `<fn>_spec`.
+- `proofci.yaml` — the manifest: `language: typescript`, the package,
+  `require_bridge: true` (with a comment: a guarantee verifies only when its
+  function's view is proved to match JavaScript; the manifest default stays
+  `false`), and one `spec` guarantee per target named `<fn>_spec`.
 - `proofci/Contract.lean` — imports the translated module, then one placeholder
   per target: a `/-- TODO ... -/` doc comment and `theorem <name> : False :=
   by sorry`. `False` mentions no function and cannot be proved, so the check
@@ -202,7 +204,7 @@ The object `check` and `local` print (`base` is added by `local` only):
 | `mutant_counts` | Counts of `mutants[]` per `outcome` |
 | `require_strength` | `true` when the active policy blocks on `escapes` |
 | `require_general` | `true` when the active policy blocks on `example`-scoped guarantees |
-| `functions[]` | Per translated function: `function`, `status` (`proved`, `tested, not proved`, `failed`), `reason`, `hint`, `warnings` (e.g. nothing in the repository imports the function, or the target is not exported) |
+| `functions[]` | Per translated function: `function`, `status` (`proved`, `tested`, `failed`), `reason`, `hint`, `warnings` (e.g. nothing in the repository imports the function, or the target is not exported), `node_cases` (Node comparisons that ran and agreed; `0` means none ran), `node` (cases by kind: `agree`, `differ`, `failed`, `skipped`), `not_compared` (why no comparison ran, when `node_cases` is 0 — a `tested` function with it set is reported as *not compared with Node*, never as tested), `assumptions` (assumed outside calls, declared effects and services the view relies on) |
 | `disagreements[]` | Inputs where Node and the Lean view differ, as `"<function> [<input>, …]"` strings. When the Node comparison itself fails (crash, OOM, timeout), the functions report `the comparison with Node did not run — a ProofCI infrastructure failure` with the output tail, still failing closed |
 | `bridge_summary` | Counts per bridge status |
 | `notes`, `timings_seconds` | Report notes and per-phase seconds |

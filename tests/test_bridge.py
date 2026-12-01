@@ -248,6 +248,18 @@ class BlockingTests(unittest.TestCase):
         self.assertIn("require_bridge", report.outcomes[1].reason)
         self.assertIn("no bridge for async code yet", report.outcomes[1].reason)
 
+    def test_require_bridge_reason_never_calls_an_uncompared_function_tested(self):
+        report = check.Report(outcomes=[outcome("a.ts::g", "tg")])
+        active = SimpleNamespace(bridge_required=lambda f: True)
+        results = {"a.ts::g": bridge.FunctionStatus("a.ts::g", bridge.TESTED, "no code to bridge")}
+        detail = {"cases": {"a.ts::g": {"agree": 0, "differ": 0, "failed": 0, "skipped": 0}},
+                  "skipped": {"a.ts::g": "it relies on an assumed outside call"}}
+        with mock.patch.object(bridge, "run", return_value=results):
+            check._bridge(report, fake_extraction(), active, Path("/w"), ["a.ts::g"], None, None, detail)
+        self.assertEqual(report.outcomes[0].status, check.UNSUPPORTED)
+        self.assertIn("was not compared with Node: it relies on an assumed outside call", report.outcomes[0].reason)
+        self.assertNotIn("tested against Node", report.outcomes[0].reason)
+
     def test_require_bridge_for_listed_functions_only(self):
         report = self.blocked({"a.ts::f": (bridge.TESTED, "x"), "a.ts::g": (bridge.TESTED, "x")}, ["a.ts::f"])
         self.assertEqual([o.status for o in report.outcomes], [check.UNSUPPORTED, check.ERROR])
@@ -279,6 +291,71 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("`a.ts::f` | proved", text)
         self.assertIn("tested on generated inputs but not proved", text)
         self.assertIn("disagrees with Node \\| really", text, "a pipe must not break the table")
+
+    def uncompared(self, require_bridge=False):
+        """`a.ts::f` relies on an assumed outside call: Node never ran on it."""
+        report = check.Report(outcomes=[outcome("a.ts::f", "tf")], language="typescript")
+        extraction = SimpleNamespace(assumed={"a.ts::f": ["slug::slug"]}, assumptions={"slug::slug": "(t: string): string"},
+                                     effects={}, effect_text={}, service_list=[])
+        status = bridge.FunctionStatus("a.ts::f", bridge.TESTED, "it relies on the assumed outside call `slug::slug`")
+        detail = {"cases": {"a.ts::f": {"agree": 0, "differ": 0, "failed": 0, "skipped": 0}},
+                  "skipped": {"a.ts::f": "it relies on an assumed outside call"}}
+        check._node_evidence([status], detail, extraction)
+        report.functions = [status]
+        check._attach(report)
+        report.outcomes[0].status = check.VERIFIED
+        return report.to_json()
+
+    def test_a_function_with_zero_node_comparisons_is_never_called_tested(self):
+        data = self.uncompared()
+        entry = data["functions"][0]
+        self.assertEqual(entry["node_cases"], 0)
+        self.assertEqual(entry["not_compared"], "it relies on an assumed outside call")
+        self.assertEqual(entry["assumptions"], ["assumed outside call `slug::slug`: (t: string): string"])
+        self.assertEqual((data["guarantees"][0]["node_cases"], data["guarantees"][0]["not_compared"]),
+                         (0, "it relies on an assumed outside call"))
+        text = summary.markdown(data).replace("\\", "")
+        self.assertIn("0 proved, 0 tested but not proved, 1 neither proved nor compared with Node, 0 failed, "
+                      "of 1 function.", text)
+        self.assertIn("`a.ts::f` | not proved; not compared with Node: it relies on an assumed outside call |", text)
+        self.assertIn("| 0 — not compared |", text)
+        self.assertIn("— **verified**, of the Lean view only — not compared with Node: it relies on an assumed "
+                      "outside call:", text)
+        self.assertIn("a Lean view neither proved to match JavaScript nor compared with Node", text)
+        self.assertIn("`a.ts::f` relies on: assumed outside call `slug::slug`: (t: string): string", text)
+        self.assertIn("**Not compared with Node**", text)
+        self.assertNotIn("tested against Node", text)
+        self.assertNotIn("**Tested, not proved**", text)
+        self.assertNotIn("| tested, not proved |", text)
+
+    def test_a_tested_function_shows_its_comparison_count(self):
+        report = check.Report(outcomes=[outcome("a.ts::f", "tf")], language="typescript")
+        status = bridge.FunctionStatus("a.ts::f", bridge.TESTED, "no bridge for async code yet",
+                                       node={"agree": 42, "differ": 0, "failed": 3, "skipped": 0})
+        report.functions = [status]
+        check._attach(report)
+        text = summary.markdown(report.to_json()).replace("\\", "")
+        self.assertIn("`a.ts::f` | tested, not proved | no bridge for async code yet | 42 |", text)
+        self.assertIn("a Lean view tested against Node on 42 agreeing cases but not proved", text)
+        self.assertNotIn("not compared with Node:", text)
+
+    def test_node_evidence_reasons_and_assumptions(self):
+        extraction = SimpleNamespace(assumed={}, assumptions={}, effects={"a.ts::g": ["getLink", "Store"]},
+                                     effect_text={"getLink": "read src/db.ts::getLink(id: string): Promise<L>"},
+                                     service_list=[{"id": "Store"}])
+        left = bridge.FunctionStatus("a.ts::f", bridge.TESTED, "x")
+        compared = bridge.FunctionStatus("a.ts::g", bridge.TESTED, "x")
+        uncounted = bridge.FunctionStatus("a.ts::h", bridge.PROVED, "")
+        check._node_evidence([left, compared, uncounted], {
+            "cases": {"a.ts::f": {"agree": 0, "differ": 0, "failed": 25, "skipped": 0},
+                      "a.ts::g": {"agree": 7, "differ": 0, "failed": 0, "skipped": 0}},
+            "skipped": {"a.ts::g": "3 of 10 cases produced an unmodelled Node outcome"}}, extraction)
+        self.assertIn("none of its 25 generated inputs", left.not_compared)
+        self.assertEqual((compared.node_cases, compared.not_compared), (7, ""), "a partial skip still compared")
+        self.assertEqual(compared.assumptions, ["declared effect `getLink`: read src/db.ts::getLink(id: string): Promise<L>",
+                                                "declared service `Store`"])
+        self.assertEqual((uncounted.node_cases, uncounted.not_compared), (0, "no input was generated for it"),
+                         "a function the comparison never saw counts 0, not unknown")
 
     def test_all_proved_has_no_caveat(self):
         text = self.render([("a.ts::f", bridge.PROVED, "")])

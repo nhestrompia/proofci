@@ -963,10 +963,14 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
 
     With a dict as `detail`, it also says which functions were involved:
     `detail["differ"]` lists the functions with a disagreement and
-    `detail["skipped"]` maps a function that wasn't compared to the reason."""
+    `detail["skipped"]` maps a function that wasn't compared to the reason.
+    `detail["cases"]` maps every function to its replayed cases by kind
+    (`agree`, `differ`, `failed`, `skipped`): `agree` is the number of Node
+    comparisons that ran and matched. A function it can't count (the run
+    failed before replaying) is absent."""
     if detail is None:
         detail = {}
-    detail.update(differ=[], skipped={})
+    detail.update(differ=[], skipped={}, cases={})
     checkout = getattr(extraction, "checkout", None) or checkout  # the copy with packages mounted
     out = work / "differential"
     out.mkdir()
@@ -977,6 +981,7 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
     for t in extraction.signatures:
         if extraction.assumed.get(t):
             detail["skipped"][t] = "it relies on an assumed outside call"
+            detail["cases"][t] = dict.fromkeys(("agree", "differ", "failed", "skipped"), 0)
     if not signatures:
         return [], skipped, None
     if cases is None:  # each case takes about 8 ms to replay
@@ -1015,14 +1020,22 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
         detail["differ"] = sorted(signatures)
         return [], notes, f"replaying the comparison did not finish in {timeout} seconds"
     counts = {"agree": 0, "differ": 0, "failed": 0, "skipped": 0}
+    labels = json.loads((out / "cases.json").read_text())
+    # A label is "<function> <inputs>"; the longest function name that prefixes it wins.
+    by_length = sorted(signatures, key=len, reverse=True)
+    def owner(index):
+        label = labels[int(index)] if index.isdigit() and int(index) < len(labels) else ""
+        return next((t for t in by_length if label.startswith(t + " ")), None)
+    per_function = {t: dict.fromkeys(counts, 0) for t in signatures}
     disagreements = []
     for line in replay.output.splitlines():
         if line.startswith(MARKER):
             kind, _, label = line[len(MARKER):].partition(" ")
             counts[kind] += 1
+            if owner(label) in per_function:
+                per_function[owner(label)][kind] += 1
             if kind == "differ":
                 disagreements.append(label)
-    labels = json.loads((out / "cases.json").read_text())
     expected = len(labels)
     disagreements = [labels[int(index)] for index in disagreements]
     detail["differ"] = sorted({label.split(" ", 1)[0] for label in disagreements})
@@ -1031,6 +1044,7 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
         detail["differ"] = sorted(signatures)
         return [], notes, (f"only {sum(counts.values())} of {expected} comparisons ran: "
                            + _lean_errors(replay.output))
+    detail["cases"].update(per_function)
     notes.append(f"compared with Node: {counts['agree']} results agree, "
                  f"{counts['failed']} inputs left the safe-integer model"
                  + (f", {counts['skipped']} unmodelled Node outcomes" if counts["skipped"] else ""))
