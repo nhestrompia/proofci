@@ -154,3 +154,13 @@ named class/interface; `other` means the reason text carries the detail.
 - `scan --json` reports every exported function with its refusal `reason`,
   `hint` and stable `code` (`summary.by_code` ranks the blockers). Copy `code`
   into `proofci/gaps.jsonl` entries.
+
+- Exact decimals (`bignumber.js`, medusa `MathBN` wrappers): `new BigNumber`,
+  `plus`/`minus`/`times`/`div`, comparisons and `isZero`/`isNegative`,
+  `decimalPlaces`/`toFixed`/`toNumber` with any `BigNumber.ROUND_*` constant —
+  `Js.Dec`, arbitrary-precision decimals. `div` is bignumber.js's
+  `DECIMAL_PLACES` 20 / `ROUND_HALF_UP` quotient. `BigNumber.config`/
+  `clone` with config, non-default precision/rounding, `pow` on non-integers,
+  `sqrt`, `toFormat` and the rest are refused (`bignumber-config`,
+  `bignumber-pow`, `bignumber-method`); only `bignumber.js@11.1.5` is bridged
+  (`bignumber-version`).

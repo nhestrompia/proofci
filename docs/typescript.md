@@ -368,6 +368,61 @@ proof file, because denominators run to `2^1074`.
 `toFixed` is refused with a hint — decimal text isn't modelled exactly. Anything
 else unmodelled fails closed as before.
 
+## Exact decimals (`bignumber.js` / medusa's `MathBN`)
+
+`new BigNumber`, `plus`/`minus`/`times`/`div`, comparisons (`eq`/`gt`/`gte`/
+`lt`/`lte`/`comparedTo`), `isZero`/`isNegative`, `decimalPlaces(n, rm)`,
+`toFixed`, `toNumber` and medusa's `MathBN` static wrappers (where the class
+source is visible) translate to `Js.Dec` — an exact decimal `scaled × 10^exp`,
+i.e. an arbitrary-precision decimal (a rational with a finite decimal
+expansion). `Js.Dec` is over `Int`/`Nat`, so a decimal never loses precision:
+`mul` and `sub` are exact on `toRat`, and `div` computes bignumber.js's
+default `DECIMAL_PLACES = 20`, `ROUNDING_MODE = ROUND_HALF_UP` quotient via
+`Js.Dec.roundQuot`. Every `BigNumber.ROUND_*` constant 0–8 maps to a
+`Js.RMode`; a literal the translator can't see is refused.
+
+Rounding is pinned by lemma, not by convention: `Js.Dec.roundQuot` under
+`halfUp` is proved to be the nearest integer to the exact quotient (ties away
+from zero), so a `decimalPlaces(2, ROUND_HALF_UP)` contract can state the
+result is the half-up rescale (`r.toRat = roundQuot v.scaled (10 ^ (v.exp - 2))
+.halfUp / 100` when `v.exp > 2`), not merely "within half a cent" — a
+`ROUND_DOWN` translation cannot satisfy it.
+
+Trusted surface and refusals. `BigNumber.config` / `BigNumber.clone` with
+config (`bignumber-config`), a non-default `DECIMAL_PLACES`/`ROUNDING_MODE`
+reached by translated code (`bignumber-config`), `pow` with non-integer
+exponents (`bignumber-pow`), and everything else unmodelled — `sqrt`,
+`toFormat`, `exponential`, `===` on `BigNumber`s (`bignumber-method`) — is
+refused with a stable code. `bignumber.js` is pinned to 11.1.5 by an integrity
+manifest (`typescript/bignumber-11.1.5.manifest.json`, whose `package.json`
+entry `sha512-6WmzCNt…` is the npm registry's `dist.integrity` for
+`bignumber.js@11.1.5`); every `bignumber.js` directory a declaration resolves
+to is verified — nested `node_modules` copies included — and any other version
+is refused `bignumber-version` the way the `effect` check pins its library, so
+the Node comparison always runs against the library the model was proved
+against. A `MathBN` name is never trusted on its own: each called method's
+body must reduce to the operation it names (a look-alike `MathBN` whose `mult`
+does something else is refused `bignumber-method`), and `MathBN.convert` is
+pinned to medusa's own normalized source.
+See `examples/ts-money` for worked contracts and proofs.
+
+Non-decimals. `Js.Dec` holds only finite decimals, and the edges where
+`bignumber.js` produces something else line up instead of disagreeing:
+division by zero (`NaN`/`±Infinity` in `bignumber.js`) fails
+`.divisionByZero` in the model, a string `new BigNumber` can't parse throws in
+Node and fails `.undef` in `ofStr`, and a `BigNumber` holding `NaN`/`Infinity`
+writes no decimal term, so the comparison leaves it rather than pass or
+disagree. `toString`/`valueOf`/`toJSON` print exponential notation outside
+`EXPONENTIAL_AT` (`[-7, 20]`, e.g. `1e-7`, `1e21`); `Js.Dec.toStringDec` only
+writes fixed notation and fails `.undef` past that range, while `toFixed` —
+which `bignumber.js` never renders exponentially — renders every digit. `mod`
+follows `bignumber.js`'s default `MODULO_MODE = ROUND_DOWN` (truncated
+quotient, dividend's sign: `-5 % 3 = -2`), and `pow` with a negative integer
+exponent computes `1 / x^|n|` at `DECIMAL_PLACES` like `bignumber.js` does.
+The generator emits zero, negatives, `.5`-ending fractions, wide magnitudes
+(`1e-8`-scale to `1e21`-scale) and `-0` is never generated (`bignumber.js`
+keeps its sign where `Js.Dec` cannot).
+
 Each check also runs the translated functions in Node on generated inputs. See the
 [security model](../SECURITY.md#typescript).
 

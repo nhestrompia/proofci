@@ -1,0 +1,11 @@
+{
+  "LICENCE.md": "31c890a145c6b390af74791a837a9f4fb0647269bd84d17ae0ecb4cb50de206b",
+  "README.md": "c0200d2f15c3190107522f8c49c8932a7ff1d6d6a45a98209b01316007bc018d",
+  "package.json": "9000fbb6d53c181cd8ed261c2ade2e3108d7910215ca79d30b95a29d17b4cba1",
+  "dist/bignumber.cjs": "9f6bdcb72334a9683f2b9a12e6e47e556d5595cc51e7443e6108ffb92b2a3437",
+  "dist/bignumber.d.cts": "6447b1b3a2f4839dc0f6126da66341dc9df4fd21b161637a6b610e2d3b269af5",
+  "dist/bignumber.d.mts": "2cd3295361d60ab6710b67be950ac2a1460d4513463c05227926f017de57e693",
+  "dist/bignumber.d.ts": "43d36d9ca4c9b989e3dfc4cd6e41cfa3b87f64314b9afe8bd5668b0b9e420b3c",
+  "dist/bignumber.js": "fb35ca94127980c307be5c3e501ea777d986a032d5f7408a82ed9991a037a2b2",
+  "dist/bignumber.mjs": "dc5808f34f77d08b1af70eb088efd7bebcbf1b58bb4a4606bd50a7ad7197e72e"
+}

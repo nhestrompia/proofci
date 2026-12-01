@@ -1,0 +1,8 @@
+{
+  "package": "bignumber.js",
+  "version": "11.1.5",
+  "registry": "https://registry.npmjs.org/bignumber.js/11.1.5",
+  "dist-integrity": "sha512-6WmzCNtUnfKpbozq+hOgWaZMMzORmYBwF1xZScyoIX3QRYWeKTtxxwDOW5tIz7C9BdjkIYHGTcelCLkXg0mndw==",
+  "tarball": "https://registry.npmjs.org/bignumber.js/-/bignumber.js-11.1.5.tgz",
+  "note": "dist.integrity verified equal to the sha512 of the vendored examples/ts-money/bignumber.js-11.1.5.tgz; bignumber-11.1.5.manifest.json holds the per-file sha256 hashes extracted from that tarball."
+}

@@ -145,6 +145,22 @@
     {
       "construct": "a != null && b != null as one condition",
       "source": "export function f(a: number | null, b: number | null): number { return a != null && b != null ? a + b : 0; }"
+    },
+    {
+      "construct": "bignumber.js decimals (`new BigNumber`, `plus`/`minus`/`times`/`div`)",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber, b: number): BigNumber { return a.plus(new BigNumber(b)).times(a.minus(1)); }"
+    },
+    {
+      "construct": "bignumber.js comparisons and `isZero`/`isNegative`",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber, b: BigNumber): boolean { return a.isZero() || a.gt(b) || b.isNegative(); }"
+    },
+    {
+      "construct": "`decimalPlaces`, `toFixed`/`toNumber` with `BigNumber.ROUND_*` modes",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): number { return a.decimalPlaces(2, BigNumber.ROUND_HALF_UP).toNumber(); }"
+    },
+    {
+      "construct": "MathBN totals wrappers, where its class source is in the project",
+      "source": "import BigNumber from \"bignumber.js\"\nclass MathBN { static add(...xs: BigNumber[]) { let r = xs[0]; for (let i = 1; i < xs.length; i++) r = r.plus(xs[i]); return r; } static gt(a: BigNumber, b: BigNumber) { return a.gt(b); } }\nexport function f(a: BigNumber, b: BigNumber): boolean { return MathBN.gt(MathBN.add(a, b), a); }"
     }
   ],
   "refused": [
@@ -405,6 +421,34 @@
       "source": "import { purryWithLazy2 } from \"./purryWithLazyByArity\";\nexport function f(data: number, n: number): number;\nexport function f(n: number): (data: number) => number;\nexport function f(dataOrN: number, n?: number): unknown {\n  return purryWithLazy2(fImpl, lazyImpl, arguments.length, dataOrN, n);\n}\nfunction fImpl(data: number, n: number): number { return data + n; }\nfunction lazyImpl(n: number): unknown { return n; }",
       "reason": "is a remeda `lazy`/`purryOn`-style dispatch helper",
       "code": "lazy-dispatch"
+    },
+    {
+      "construct": "`BigNumber.config` / `BigNumber.clone` — anything that changes global rounding or precision",
+      "workaround": "restructure so the code runs under the defaults (DECIMAL_PLACES 20, ROUND_HALF_UP); the model pins exactly those",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): BigNumber { BigNumber.config({ DECIMAL_PLACES: 5 }); return a.plus(1); }",
+      "reason": "the `BigNumber.config` call configures `bignumber.js`",
+      "code": "bignumber-config"
+    },
+    {
+      "construct": "the unmodelled `BigNumber` surface (`toFormat`, `sqrt`, `exponential`, ... )",
+      "workaround": "format or convert in the host and pass the result in as a `BigNumber`, `string` or integer",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): string { return a.toFormat(2); }",
+      "reason": "the `BigNumber.toFormat` method is not supported yet",
+      "code": "bignumber-method"
+    },
+    {
+      "construct": "`===`/`!==` or `<`/`>` on `BigNumber` values",
+      "workaround": "`===` compares object identity and `<` coerces through `toString`; use `isEqualTo`/`isNotEqualTo`/`lt`/`gt` instead",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber, b: BigNumber): boolean { return a === b; }",
+      "reason": "compares object identity",
+      "code": "bignumber-method"
+    },
+    {
+      "construct": "`pow` with a non-integer exponent (and `sqrt`)",
+      "workaround": "only whole-number exponents have an exact decimal model; compute roots/fractional powers outside the checked function and pass the result in",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): BigNumber { return a.pow(0.5); }",
+      "reason": "the `pow` exponent 0.5 is not an integer",
+      "code": "bignumber-pow"
     }
   ]
 }
