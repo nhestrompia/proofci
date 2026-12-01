@@ -205,9 +205,10 @@ def brem (a b : Int) : Result Int := if b = 0 then fail .panic else ok (Int.tmod
 @[step] theorem brem_spec (a b : Int) (h : b ≠ 0) : brem a b ⦃ r => r = Int.tmod a b ⦄ := by
   simp [brem, h, WP.spec_ok]
 
-/-- `try { body } catch { handler }`. `.panic` is only produced by `throw` (and by an
-    Effect defect, `Js.Eff.die`, which no synchronous `try` encloses), so the handler runs
-    for exceptions and never for leaving the model (`.undef` and the other codes). -/
+/-- `try { body } catch { handler }`. `.panic` is only produced where JavaScript throws
+    (`throw`, a built-in's TypeError/RangeError) and by an Effect defect (`Js.Eff.die`, which
+    no synchronous `try` encloses), so the handler runs for exceptions and never for leaving
+    the model (`.undef` and the other codes). -/
 def attempt {α} (body handler : Result α) : Result α :=
   match body.match with
   | .vis (.fail .panic) _ => handler
@@ -1291,11 +1292,11 @@ def isInteger (_ : Num) : Bool := true
 def isSafeInteger (_ : Num) : Bool := true
 
 /-- `x.toFixed(d)`. A safe integer has no fraction to round, so this only pads. `d` must be
-    in the range JavaScript allows, and it throws otherwise. -/
+    in the range JavaScript allows, and it throws otherwise (a RangeError, `.panic`). -/
 def toFixed (x d : Num) : Result Str :=
   if d.val = 0 then ok (numStr x)
   else if 0 < d.val ∧ d.val ≤ 100 then ok (numStr x ++ [46] ++ List.replicate d.val.toNat 48)
-  else fail .undef
+  else fail .panic
 
 /-- `parseInt(s, 10)`, or `parseInt(s)` when `auto` is set. Without a radix, a `0x` prefix
     means hexadecimal, and the model stops there. No digits gives `NaN`, where it stops too. -/
@@ -1367,9 +1368,10 @@ def lastIndexOf {α} [DecidableEq α] (xs : List α) (v : α) : Result Num :=
   | some i => mk ((xs.length : Int) - 1 - i)
   | none => mk (-1)
 
-/-- `s.repeat(n)`. A negative count throws, and past `2 ^ 20` units the model stops. -/
+/-- `s.repeat(n)`. A negative count throws (a RangeError, `.panic`), and past `2 ^ 20` units
+    the model stops (`.undef`). -/
 def strRepeat (s : Str) (n : Num) : Result Str :=
-  if n.val < 0 then fail .undef
+  if n.val < 0 then fail .panic
   else if s = [] then ok []
   else if s.length * n.val.toNat ≤ 2 ^ 20 then ok (List.replicate n.val.toNat s).flatten
   else fail .undef
