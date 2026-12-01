@@ -1807,12 +1807,16 @@ def pow (x : Dec) (n : Int) : Result Dec :=
 /-- `x.decimalPlaces(p, rm)`: `x` rounded to `p` decimal places under `rm`.
     Negative `p` rounds to `-p` places before the point, as bignumber.js does;
     a `p` below `-MAX_DIGITS` (whose nonzero result has more digits than that)
-    fails as unmodelled. -/
+    fails as unmodelled. So does a zero at `p ≤ -2` under `up`/`ceil`/`floor`:
+    bignumber.js rounds it away to `±10^-p` by the zero's sign
+    (`new BigNumber(0).dp(-2, BigNumber.ROUND_UP)` is `100`, and `-100` for a
+    `-0` such as `new BigNumber(-1).times(0)`), a sign the model doesn't keep. -/
 def dp (x : Dec) (p : Int) (rm : RMode) : Result Dec :=
   if p ≥ x.exp then ok x
   else if p ≥ 0 then
     ok (norm (roundQuot x.scaled (10 ^ (x.exp - p.toNat)) rm) p.toNat)
   else if (-p).toNat > MAX_DIGITS then fail .undef
+  else if x.scaled = 0 ∧ p ≤ -2 ∧ (rm = .up ∨ rm = .ceil ∨ rm = .floor) then fail .undef
   else
     ok (norm (roundQuot x.scaled (10 ^ (x.exp + (-p).toNat)) rm * 10 ^ (-p).toNat) 0)
 
@@ -1930,6 +1934,13 @@ private def undef? {α} (r : Result α) : Bool :=
 #guard undef? (pow ⟨1, 1⟩ 1000000)
 #guard dec? (dp ⟨123, 0⟩ (-3) .up) ⟨1000, 0⟩
 #guard dec? (dp ⟨123, 0⟩ (-3) .down) ⟨0, 0⟩
+-- a zero at `p ≤ -2` rounds by its sign under `up`/`ceil`/`floor`: unmodelled
+#guard undef? (toFixed ⟨0, 0⟩ (-2) .up)
+#guard undef? (dp ⟨0, 0⟩ (-2) .ceil)
+#guard undef? (dp ⟨0, 0⟩ (-3) .floor)
+#guard dec? (dp ⟨0, 0⟩ (-1) .up) ⟨0, 0⟩
+#guard dec? (dp ⟨0, 0⟩ (-2) .halfUp) ⟨0, 0⟩
+#guard dec? (dp ⟨5, 0⟩ (-2) .up) ⟨100, 0⟩
 #guard dec? (pow ⟨10, 0⟩ 5) ⟨100000, 0⟩
 #guard dec? (pow ⟨2, 0⟩ (-2)) ⟨25, 2⟩
 end
