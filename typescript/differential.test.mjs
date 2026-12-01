@@ -30,7 +30,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { callersOf, compile, differential } from "./differential.mjs";
+import { callersOf, compile, differential, serviceTags } from "./differential.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "differential-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -58,6 +58,25 @@ export function unrelated(): unknown { return boom; }
   const emitted = readFileSync(join(out, "a.mjs"), "utf8");
   assert.ok(!emitted.includes("Boom"), emitted);
   assert.ok(emitted.includes("helper"));
+});
+
+test("compile exposes a private `service:` tag the base declares in another file than the manifest names", () => {
+  // The tag moved between base and pull request: offered to every base file, it goes
+  // out as `__proofci_Tag` only where the base declares it.
+  const dir = project({
+    "store.ts": "class Tag { static key = 1; }\nexport function f(a: number): number { return a + Tag.key; }\n",
+    "other.ts": "export function g(a: number): number { return a; }\n",
+  });
+  const services = [{ id: "tag", service: "src/replayStore.ts::Tag" }];
+  const files = ["store.ts", "other.ts"];
+  assert.deepEqual(serviceTags(services), { "src/replayStore.ts": ["Tag"] });
+  const out = join(dir, "out");
+  assert.deepEqual(compile(dir, files, {}, out, [], { "store.ts": ["f"], "other.ts": ["g"] }, serviceTags(services, files)), {});
+  assert.match(readFileSync(join(out, "store.mjs"), "utf8"), /Tag as __proofci_Tag/);
+  assert.doesNotMatch(readFileSync(join(out, "other.mjs"), "utf8"), /__proofci_Tag/);
+  const manifestOnly = join(dir, "out-manifest");
+  compile(dir, files, {}, manifestOnly, [], { "store.ts": ["f"], "other.ts": ["g"] }, serviceTags(services));
+  assert.doesNotMatch(readFileSync(join(manifestOnly, "store.mjs"), "utf8"), /__proofci_Tag/);
 });
 
 test("compile fails closed when what a target needs is not there or is written elsewhere", () => {

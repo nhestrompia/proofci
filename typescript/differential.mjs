@@ -1234,12 +1234,14 @@ function replay(trace, effects, singleOp) {
   return { oracle, trace: trace_ };
 }
 
-// file -> the `service:` tag names it declares, for `compile`'s `expose`.
-function serviceTags(services) {
+// file -> the `service:` tag names it declares, for `compile`'s `expose`. With
+// `files` (the base's emit set), every tag is offered to every file: a tag can sit
+// elsewhere on the base (it moved), and `compile` exposes it only where it is declared.
+export function serviceTags(services, files) {
   const tags = {};
   for (const s of services) {
     const [file, tag] = s.service.split("::");
-    (tags[file] ??= []).push(tag);
+    for (const f of files ?? [file]) (tags[f] ??= []).push(tag);
   }
   return tags;
 }
@@ -2278,7 +2280,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     walk = walkModules(base, Object.keys(wanted), baseResolve);
     headWalk = walkModules(root, Object.keys(headNeeds), headResolve, headImports);
     headReasons = compile(root, [...new Set([...files, ...headWalk.files])], headImports, headDir, usable, headNeeds, serviceTags(services));
-    baseReasons = compile(base, walk.files, walk.imports, baseDir, usable, wanted, serviceTags(services));
+    baseReasons = compile(base, walk.files, walk.imports, baseDir, usable, wanted, serviceTags(services, walk.files));
   }
   // Broad exports emit separately, so a dependency only a broad export needs can
   // never stop a required target's module from loading. `imports` entries are
@@ -2297,7 +2299,8 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     const broadHeadWalk = walkModules(root, Object.keys(broadHead), headResolve, headImports);
     broadHeadReasons = compile(root, [...new Set([...files, ...headWalk.files, ...broadHeadWalk.files])], headImports, broadHeadDir, usable, mergeNeeds(headNeeds, broadHead), serviceTags(services));
     const broadWalk = walkModules(base, Object.keys(broadBase), baseResolve);
-    broadBaseReasons = compile(base, [...new Set([...walk.files, ...broadWalk.files])], broadWalk.imports, broadBaseDir, usable, mergeNeeds(wanted, broadBase), serviceTags(services));
+    const broadBaseFiles = [...new Set([...walk.files, ...broadWalk.files])];
+    broadBaseReasons = compile(base, broadBaseFiles, broadWalk.imports, broadBaseDir, usable, mergeNeeds(wanted, broadBase), serviceTags(services, broadBaseFiles));
   }
   // Identical emitted modules prove the refactor kept behaviour; nothing else to run.
   const headEmitted = emitted(headDir), baseEmitted = emitted(baseDir);
