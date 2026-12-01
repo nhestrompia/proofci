@@ -27,14 +27,16 @@ jobs:
   unit:
     if: "!startsWith(github.ref, 'refs/tags/')"
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # Measured: the Python discover suite ~2 s (567 tests, toolchain-only ones skip);
+    # `node --test` in typescript/ 294 s (422 tests, main run 46715083400). 20 min is headroom.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --quiet pyyaml
       - run: python3 -m compileall -q proofci action tests
-      - run: python3 -m unittest tests.test_manifest tests.test_models tests.test_action tests.test_examples tests.test_ratchet tests.test_init -v
+      - run: python3 -m unittest discover -s tests -v
       - run: npm ci --ignore-scripts && node --test
         working-directory: typescript
 
