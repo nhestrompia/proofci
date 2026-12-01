@@ -9,7 +9,7 @@ TypeScript support is [experimental](typescript.md#status-experimental): the
 translator accepts a subset of TypeScript ([the supported
 subset](typescript.md), kept honest in
 [`docs/skills/proofci/constructs.json`](skills/proofci/constructs.json)), refuses
-what it can't translate. TypeScript ships in the `v0.2.0` action.
+what it can't translate. TypeScript ships in the `v0.3.0` action.
 
 ## 1. Install the CLI
 
@@ -67,7 +67,7 @@ overwrite anything, and it refuses a Rust package or a repo with no
   "targets": [ { "function": "src/pricing.ts::fee", "id": "fee", "theorem": "fee_spec" } ],
   "files": ["proofci.yaml", "proofci/Contract.lean", "proofci/Proofs.lean",
             ".github/workflows/proofci.yml"],
-  "action": "nhestrompia/proofci@v0.2.0"
+  "action": "nhestrompia/proofci@v0.3.0"
 }
 ```
 
@@ -168,7 +168,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: nhestrompia/proofci@v0.2.0
+      - uses: nhestrompia/proofci@v0.3.0
         with:
           path: .
 ```
@@ -228,7 +228,7 @@ permissions:
   contents: read
   pull-requests: write    # only needed for the comment
     ...
-      - uses: nhestrompia/proofci@v0.2.0
+      - uses: nhestrompia/proofci@v0.3.0
         with:
           comment: true
 ```

@@ -2,7 +2,7 @@
 
 ## Status: experimental
 
-TypeScript support ships in `v0.2.0` and is still experimental: the translator covers
+TypeScript support ships in `v0.3.0` and is still experimental: the translator covers
 a fail-closed subset, so start with the few functions where a bug costs the most.
 
 **What works.** The pull request flow: a manifest names the functions, a pull request
