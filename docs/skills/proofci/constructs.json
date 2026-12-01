@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "comment": "Machine-readable table behind docs/skills/proofci. Each entry is a complete a.ts compiled by typescript/constructs.test.mjs: `supported` must translate AND emit `def a.f` in the generated Lean, `refused` must fail with a reason containing the entry's `reason` substring and the stable `code` (refusalCode from typescript/hints.mjs \u2014 the value a gaps.jsonl `code` copies). `supported` means translates, not proves \u2014 entries with `bridge` often end STUCK in the generated faithfulness proof. Keep every construct the skill claims in sync with this file; leave out anything you can't test.",
+  "comment": "Machine-readable table behind docs/skills/proofci. Each entry is a complete a.ts compiled by typescript/constructs.test.mjs: `supported` must translate AND emit `def a.f` in the generated Lean, `refused` must fail with a reason containing the entry's `reason` substring and the stable `code` (refusalCode from typescript/hints.mjs — the value a gaps.jsonl `code` copies). `supported` means translates, not proves — entries with `bridge` often end STUCK in the generated faithfulness proof. Keep every construct the skill claims in sync with this file; leave out anything you can't test.",
   "supported": [
     {
       "construct": "arithmetic, comparisons, explicit types",
@@ -37,7 +37,7 @@
     {
       "construct": "?. on a nullable field chain",
       "source": "interface A { n: number } export function f(a: A | null): number { return a?.n ?? 0; }",
-      "bridge": "often STUCK \u2014 rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
+      "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
     },
     {
       "construct": "string-literal union parameter and === cases",
@@ -50,12 +50,12 @@
     {
       "construct": "interface with plain fields",
       "source": "interface P { x: number; y: number } export function f(p: P): number { return p.x + p.y; }",
-      "bridge": "often STUCK \u2014 rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
+      "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
     },
     {
       "construct": "arrays: length, indexing, map, filter, some, every, find, slice, includes, indexOf, join (strings only)",
       "source": "export function f(xs: number[]): string { const ys = xs.map(x => x + 1).filter(x => x > 2); if (ys.some(x => x === 3) && xs.every(x => x >= 0)) return `${xs.map(x => `${x}`).join(\",\")}:${ys.slice(0, 2).length}:${ys.find(x => x > 4) ?? 0}:${xs.indexOf(1)}`; return \"none\"; }",
-      "bridge": "often STUCK \u2014 rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
+      "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
     },
     {
       "construct": "strings: length, startsWith, includes, slice, trim, split, toUpperCase",
@@ -104,7 +104,7 @@
     {
       "construct": "Record<string, V>: key read, `k in r`, Object.keys",
       "source": "export function f(r: Record<string, number>, k: string): number { if (k in r) { const v = r[k]; return v === undefined ? 0 : v; } return Object.keys(r).length; }",
-      "bridge": "often STUCK \u2014 rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
+      "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
     },
     {
       "construct": "self-recursion",
@@ -145,6 +145,22 @@
     {
       "construct": "a != null && b != null as one condition",
       "source": "export function f(a: number | null, b: number | null): number { return a != null && b != null ? a + b : 0; }"
+    },
+    {
+      "construct": "bignumber.js decimals (`new BigNumber`, `plus`/`minus`/`times`/`div`)",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber, b: number): BigNumber { return a.plus(new BigNumber(b)).times(a.minus(1)); }"
+    },
+    {
+      "construct": "bignumber.js comparisons and `isZero`/`isNegative`",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber, b: BigNumber): boolean { return a.isZero() || a.gt(b) || b.isNegative(); }"
+    },
+    {
+      "construct": "`decimalPlaces`, `toFixed`/`toNumber` with `BigNumber.ROUND_*` modes",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): number { return a.decimalPlaces(2, BigNumber.ROUND_HALF_UP).toNumber(); }"
+    },
+    {
+      "construct": "MathBN totals wrappers, where its class source is in the project",
+      "source": "import BigNumber from \"bignumber.js\"\nclass MathBN { static add(...xs: BigNumber[]) { let r = xs[0]; for (let i = 1; i < xs.length; i++) r = r.plus(xs[i]); return r; } static gt(a: BigNumber, b: BigNumber) { return a.gt(b); } }\nexport function f(a: BigNumber, b: BigNumber): boolean { return MathBN.gt(MathBN.add(a, b), a); }"
     }
   ],
   "refused": [
@@ -220,7 +236,7 @@
     },
     {
       "construct": "missing parameter type (implicit `any`)",
-      "workaround": "write the parameter's type; annotate the return type too \u2014 the manifest requires written types on every function a guarantee reaches",
+      "workaround": "write the parameter's type; annotate the return type too — the manifest requires written types on every function a guarantee reaches",
       "source": "export function f(a): number { return a; }",
       "reason": "implicitly has an 'any' type",
       "code": "compile-error"
@@ -310,45 +326,45 @@
       "code": "type-named"
     },
     {
-      "construct": "Effect services (R \u2260 never)",
-      "workaround": "keep functions to `Effect<A, E, never>` and provide services at the edge \u2014 `R` is a later phase",
+      "construct": "Effect requirements that aren't `Context.Service`/`Context.Tag` services",
+      "workaround": "only `Context.Service`/`Context.Tag` services listed under `effects` are supported — provide anything else at the edge",
       "source": "import { Effect, Schema } from \"effect\";\nexport function f(): Effect.Effect<number, never, { db: number }> { return Effect.succeed(1); }",
-      "reason": "services (`R \u2260 never`) are not supported yet",
-      "code": "effect-services"
+      "reason": "may only ask for `Context.Service`/`Context.Tag` services",
+      "code": "effect-requirements"
     },
     {
       "construct": "Effect.run* inside translated code",
       "workaround": "return the `Effect` and run it at the edge",
       "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Effect.succeed(Effect.runSync(Effect.succeed(x))); }",
-      "reason": "runs an effect \u2014 return the `Effect`",
+      "reason": "runs an effect — return the `Effect`",
       "code": "effect-run"
     },
     {
       "construct": "Stream/Channel",
       "workaround": "run the stream to a value at the edge and pass the value in",
       "source": "import { Effect, Stream } from \"effect\";\nexport function f(): Effect.Effect<number> { return Stream.runCollect(Stream.fromIterable([1])).pipe(Effect.map(a => a.length)); }",
-      "reason": "is a stream \u2014 `Stream` and `Channel` are not supported yet",
+      "reason": "is a stream — `Stream` and `Channel` are not supported yet",
       "code": "effect-stream"
     },
     {
       "construct": "Effect.retry / Schedule / clock",
-      "workaround": "no `retry`, `delay`, `timeout` \u2014 retries and the clock are a later phase",
+      "workaround": "no `retry`, `delay`, `timeout` — retries and the clock are a later phase",
       "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Effect.succeed(x).pipe(Effect.retry({ times: 2 })); }",
-      "reason": "runs effects concurrently or on a clock \u2014 not supported",
+      "reason": "runs effects concurrently or on a clock — not supported",
       "code": "effect-concurrency"
     },
     {
       "construct": "Effect.promise / tryPromise",
       "workaround": "await the call as an `effects` entry in `async` code instead",
       "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Effect.promise(() => Promise.resolve(x)); }",
-      "reason": "is an asynchronous effect \u2014 only synchronous effects are supported yet",
+      "reason": "is an asynchronous effect — only synchronous effects are supported yet",
       "code": "effect-async"
     },
     {
       "construct": "Ref / FiberRef / mutable state",
       "workaround": "thread the value through `map`/`flatMap` instead",
       "source": "import { Effect, Ref } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Ref.make(x).pipe(Effect.flatMap(r => Ref.get(r))); }",
-      "reason": "is concurrent or mutable state \u2014 not supported",
+      "reason": "is concurrent or mutable state — not supported",
       "code": "effect-state"
     },
     {
@@ -360,17 +376,79 @@
     },
     {
       "construct": "a union of different `Effect` results or failures in one return type",
-      "workaround": "give each branch the same `Effect<\u2026>` result and failure types, or move the differing cases behind a helper",
+      "workaround": "give each branch the same `Effect<…>` result and failure types, or move the differing cases behind a helper",
       "source": "import { Effect, Schema } from \"effect\";\nclass E extends Schema.TaggedError<E>()(\"E\", { m: Schema.String }) {}\ndeclare const g: Effect.Effect<string>;\nexport function f(x: number): Effect.Effect<number, E> | Effect.Effect<string> {\n  return x > 0 ? Effect.succeed(x) : g;\n}",
       "reason": "a union of different `Effect` results or failures is not supported yet",
       "code": "effect-union"
     },
     {
-      "construct": "`Logger`/`Tracer` customisation (`Effect.withLogger`, `Logger.make`, \u2026)",
-      "workaround": "keep the default logger \u2014 `Effect.log*`, `withSpan` and `annotate*` are modelled as no-ops",
+      "construct": "`Logger`/`Tracer` customisation (`Effect.withLogger`, `Logger.make`, …)",
+      "workaround": "keep the default logger — `Effect.log*`, `withSpan` and `annotate*` are modelled as no-ops",
       "source": "import { Effect, Logger } from \"effect\"\nexport function f(n: number): Effect.Effect<number> { return Effect.succeed(n).pipe(Effect.withLogger(Logger.defaultLogger)); }",
       "reason": "`Effect.withLogger` is observability",
       "code": "effect-observability"
+    },
+    {
+      "construct": "a call the compiler resolves to an overloaded function's implementation signature",
+      "workaround": "call one of the declared overloads; the implementation signature isn't callable",
+      "source": "import { g } from \"./b\";\nexport function f(): number { return g(1, 2); }",
+      "reason": "is overloaded and this call resolves to its implementation signature",
+      "code": "ambiguous-overload",
+      "files": {
+        "b.ts": "export function g(a: number, b?: number): number { return a + (b ?? 0); }\nexport function g(a: number): number;"
+      }
+    },
+    {
+      "construct": "a remeda `purry`/`purryN` dispatcher that isn't a single `return purry(impl, args)` or `return purryN(impl, arguments.length, …)`",
+      "workaround": "keep the dispatcher a single `return purry(impl, args)` or `return purryN(impl, arguments.length, …)` over the dispatcher's own parameters",
+      "files": {
+        "purry.ts": "import type {\n  DataFirst,\n  UnaryFunction,\n} from \"./internal/dataLastImplementation\";\n\n/**\n * Wraps a `dataFirst` implementation and dynamically curries it at runtime\n * based on the number of arguments it was called with.\n *\n * When `args` has at least `dataFirst.length` items (`Function.length` counts\n * the parameters before the first defaulted or rest one), `dataFirst` is\n * called with all of them, extra ones included. Otherwise `purry` returns a\n * function that takes the data and calls `dataFirst(data, ...args)`.\n *\n * The return type is not dynamically routed via the same runtime logic, and\n * therefore is a union of both data-first and data-last return types. The\n * return type also ignores any generic type parameters of `dataFirst`, and in\n * most cases would end up widening the return type to `unknown`. See the\n * example below for a template that couples the return types to specific\n * overloaded signatures.\n *\n * @param dataFirst - The function to purry.\n * @param args - The arguments.\n * @signature\n *   purry(dataFirst, args);\n * @example\n *    // data-first\n *    function findIndex<T>(\n *      data: readonly T[],\n *      predicate: (item: T) => boolean,\n *    ): number;\n *\n *    // data-last\n *    function findIndex<T>(\n *      predicate: (item: T) => boolean,\n *    ): (data: readonly T[]) => number;\n *\n *    function findIndex(...args: unknown[]) {\n *      return purry(findIndexImplementation, args);\n *    }\n *\n *    function findIndexImplementation(data, predicate): number {\n *      for (let i = 0; i < data.length; i++) {\n *        if (predicate(data[i])) {\n *          return i;\n *        }\n *      }\n *      return -1;\n *    }\n * @category Function\n */\nexport const purry = <T, P extends readonly unknown[], R>(\n  dataFirst: DataFirst<T, P, R>,\n  args: readonly unknown[],\n): R | UnaryFunction<T, R> =>\n  args.length >= dataFirst.length\n    ? dataFirst(\n        // @ts-expect-error [ts2556] -- the whole point of currying is that `args` are polymorphic and can either fit the data-first pattern, like here, or the data-last pattern as below. The length check that is used to pick between them can't narrow it!\n        ...args,\n      )\n    : args.length === 1\n      ? // Spreading `args` into the call goes through a generic builtin on\n        // every invocation of the data-last function, so the most common\n        // data-last arity, a single argument, is passed directly.\n        (data) =>\n          dataFirst(\n            data,\n            // @ts-expect-error [ts2345] -- the whole point of currying is that `args` are polymorphic and can either fit the data-first pattern, as above, or the data-last pattern, like here. The length check that is used to pick between them can't narrow it!\n            args[0],\n          )\n      : (data) =>\n          dataFirst(\n            data,\n            // @ts-expect-error [ts2345] -- the whole point of currying is that `args` are polymorphic and can either fit the data-first pattern, as above, or the data-last pattern, like here. The length check that is used to pick between them can't narrow it!\n            ...args,\n          );\n",
+        "internal/dataLastImplementation.ts": "export type DataFirst<T, P extends readonly unknown[], R> = (\n  data: T,\n  ...args: P\n) => R;\n\nexport type UnaryFunction<T = unknown, R = unknown> = (data: T) => R;\n\n/**\n * Builds the data-last function for a `dataFirst` implementation that takes\n * one argument after the data.\n */\nexport const dataLastImplementation1 =\n  <T, P extends readonly [unknown], R>(\n    dataFirst: DataFirst<T, P, R>,\n    argument: P[0],\n  ): UnaryFunction<T, R> =>\n  (data) =>\n    dataFirst(\n      data,\n      // @ts-expect-error [ts2345] -- The arguments are the elements of `P`, which TypeScript can't match to a generic tuple one by one.\n      argument,\n    );\n\n/**\n * Builds the data-last function for a `dataFirst` implementation that takes\n * two arguments after the data.\n */\nexport const dataLastImplementation2 =\n  <T, P extends readonly [unknown, unknown], R>(\n    dataFirst: DataFirst<T, P, R>,\n    first: P[0],\n    second: P[1],\n  ): UnaryFunction<T, R> =>\n  (data) =>\n    dataFirst(\n      data,\n      // @ts-expect-error [ts2345] -- The arguments are the elements of `P`, which TypeScript can't match to a generic tuple one by one.\n      first,\n      second,\n    );\n"
+      },
+      "source": "import { purry } from \"./purry\";\nexport function f(data: number, n: number): number;\nexport function f(n: number): (data: number) => number;\nexport function f(dataOrN: number, n?: number): unknown {\n  return purry((data: number, x: number) => data + x, [...arguments]);\n}\nfunction fImpl(data: number, n: number): number { return data + n; }\n",
+      "reason": "the `purry` call doesn't name an implementation function the translator can see",
+      "code": "purry-dispatch"
+    },
+    {
+      "construct": "a remeda `purryWithLazyN`/`lazy`-family dispatcher (lazy `pipe` fusion)",
+      "workaround": "dispatch with `purry`/`purryN` instead — lazy `pipe` fusion has no model, and the plain dispatcher's calls behave the same",
+      "files": {
+        "purryWithLazyByArity.ts": "import type { DataFirst } from \"./dataLastImplementation\";\nimport {\n  lazyDataLastImplementation0,\n  lazyDataLastImplementation1,\n  lazyDataLastImplementation2,\n  type LazyEvaluatorFactory,\n  type LazyEvaluatorFactoryOf,\n  type LazyUnaryFunction,\n} from \"./lazyDataLastImplementation\";\nimport type { IterableContainer } from \"./types/IterableContainer\";\n\n/**\n * `purry1` for a data-first implementation that also has a lazy\n * implementation, which the data-last function carries for `pipe`.\n *\n * @param argumentsLength - The utility's `arguments.length`.\n * @example\n *    export function unique(data?: IterableContainer): unknown {\n *      return purryWithLazy1(\n *        uniqueImplementation,\n *        lazyImplementation,\n *        arguments.length,\n *        data,\n *      );\n *    }\n * @see purry1\n */\nexport const purryWithLazy1 = <\n  T extends IterableContainer,\n  // Always empty, but it keeps a generic implementation's data type inferred\n  // from its constraint, as in `purry1`.\n  P extends readonly [],\n  R,\n>(\n  dataFirst: DataFirst<T, P, R>,\n  lazy: LazyEvaluatorFactory<T, P>,\n  argumentsLength: number,\n  data: unknown,\n): R | LazyUnaryFunction<T, P, R> =>\n  argumentsLength >= 1\n    ? dataFirst(\n        // @ts-expect-error [ts2345] -- `arguments.length` picks the call style at runtime, which TypeScript can't narrow the parameters from; the overloads guarantee their types.\n        data,\n      )\n    : lazyDataLastImplementation0(dataFirst, lazy);\n\n/**\n * `purry2` for a data-first implementation that also has a lazy\n * implementation, which the data-last function carries for `pipe`.\n *\n * @param argumentsLength - The utility's `arguments.length`.\n * @example\n *    export function take(\n *      dataOrN: IterableContainer | number,\n *      n?: number,\n *    ): unknown {\n *      return purryWithLazy2(\n *        takeImplementation,\n *        lazyImplementation,\n *        arguments.length,\n *        dataOrN,\n *        n,\n *      );\n *    }\n * @see purry2\n * @see withLazyImplementation\n */\nexport const purryWithLazy2 = <\n  T extends IterableContainer,\n  P extends readonly [unknown],\n  R,\n>(\n  dataFirst: DataFirst<T, P, R>,\n  // A single argument reaches the lazy implementation as is, so its own\n  // parameters are `P`; typing it by them lets TypeScript infer `P` from it\n  // too, which `LazyEvaluatorFactory`'s deferred `LazyArgument` blocks.\n  lazy: LazyEvaluatorFactoryOf<T, P>,\n  argumentsLength: number,\n  dataOrArgument: unknown,\n  argument: unknown,\n): R | LazyUnaryFunction<T, P, R> =>\n  argumentsLength >= 2\n    ? dataFirst(\n        // @ts-expect-error [ts2345] -- `arguments.length` picks the call style at runtime, which TypeScript can't narrow the parameters from; the overloads guarantee their types.\n        dataOrArgument,\n        argument,\n      )\n    : lazyDataLastImplementation1(dataFirst, lazy, dataOrArgument);\n\n/**\n * `purry3` for a data-first implementation that also has a lazy\n * implementation, which the data-last function carries for `pipe`.\n *\n * @param argumentsLength - The utility's `arguments.length`.\n * @example\n *    export function intersectionWith(\n *      dataOrOther: readonly unknown[],\n *      otherOrIsEqual?: readonly unknown[] | IsEqualFunction,\n *      isEqual?: IsEqualFunction,\n *    ): unknown {\n *      return purryWithLazy3(\n *        intersectionWithImplementation,\n *        lazyImplementation,\n *        arguments.length,\n *        dataOrOther,\n *        otherOrIsEqual,\n *        isEqual,\n *      );\n *    }\n * @see purry3\n * @see withLazyImplementation\n */\nexport const purryWithLazy3 = <\n  T extends IterableContainer,\n  P extends readonly [unknown, unknown],\n  R,\n>(\n  dataFirst: DataFirst<T, P, R>,\n  lazy: LazyEvaluatorFactory<T, P>,\n  argumentsLength: number,\n  dataOrFirst: unknown,\n  firstOrSecond: unknown,\n  second: unknown,\n): R | LazyUnaryFunction<T, P, R> =>\n  argumentsLength >= 3\n    ? dataFirst(\n        // @ts-expect-error [ts2345] -- `arguments.length` picks the call style at runtime, which TypeScript can't narrow the parameters from; the overloads guarantee their types.\n        dataOrFirst,\n        firstOrSecond,\n        second,\n      )\n    : lazyDataLastImplementation2(dataFirst, lazy, dataOrFirst, firstOrSecond);\n",
+        "dataLastImplementation.ts": "export type DataFirst<T, P extends readonly unknown[], R> = (\n  data: T,\n  ...args: P\n) => R;\n\nexport type UnaryFunction<T = unknown, R = unknown> = (data: T) => R;\n\n/**\n * Builds the data-last function for a `dataFirst` implementation that takes\n * one argument after the data.\n */\nexport const dataLastImplementation1 =\n  <T, P extends readonly [unknown], R>(\n    dataFirst: DataFirst<T, P, R>,\n    argument: P[0],\n  ): UnaryFunction<T, R> =>\n  (data) =>\n    dataFirst(\n      data,\n      // @ts-expect-error [ts2345] -- The arguments are the elements of `P`, which TypeScript can't match to a generic tuple one by one.\n      argument,\n    );\n\n/**\n * Builds the data-last function for a `dataFirst` implementation that takes\n * two arguments after the data.\n */\nexport const dataLastImplementation2 =\n  <T, P extends readonly [unknown, unknown], R>(\n    dataFirst: DataFirst<T, P, R>,\n    first: P[0],\n    second: P[1],\n  ): UnaryFunction<T, R> =>\n  (data) =>\n    dataFirst(\n      data,\n      // @ts-expect-error [ts2345] -- The arguments are the elements of `P`, which TypeScript can't match to a generic tuple one by one.\n      first,\n      second,\n    );\n",
+        "lazyDataLastImplementation.ts": "import {\n  dataLastImplementation1,\n  dataLastImplementation2,\n  type DataFirst,\n  type UnaryFunction,\n} from \"./dataLastImplementation\";\nimport type { LazyEvaluator } from \"./lazyEvaluator\";\nimport type { ReducingMetadata } from \"./makeReducing\";\nimport type {\n  StoppableLazyEvaluator,\n  StoppableMetadata,\n} from \"./makeStoppable\";\nimport type { IterableContainer } from \"./types/IterableContainer\";\nimport type { SimplifiedWritable } from \"./types/SimplifiedWritable\";\n\nexport type LazyUnaryFunction<\n  T extends IterableContainer = readonly unknown[],\n  P extends readonly unknown[] = never,\n  R = unknown,\n> = UnaryFunction<T, R> & LazyDefinition<T, P>;\n\n/**\n * The lazy implementation of a utility whose data-last parameters are `P`: it\n * takes them as one `LazyArgument`.\n */\nexport type LazyEvaluatorFactory<\n  T extends IterableContainer,\n  P extends readonly unknown[],\n> = LazyEvaluatorFactoryOf<T, readonly [lazyArgument: LazyArgument<P>]>;\n\n/**\n * A lazy implementation by its own parameters `P`.\n */\nexport type LazyEvaluatorFactoryOf<\n  T extends IterableContainer,\n  P extends readonly unknown[],\n> =\n  // `pipe` reads both marks off any lazy implementation, so neither is\n  // required in general; a factory whose evaluators can stop must carry the\n  // `makeStoppable` mark.\n  Partial<ReducingMetadata & StoppableMetadata> &\n    (\n      | ((...args: P) => LazyEvaluator<T[number], unknown>)\n      | (((...args: P) => StoppableLazyEvaluator<T[number], unknown>) &\n          StoppableMetadata)\n    );\n\n// The empty case comes first, as an empty tuple also matches\n// `[(infer Single)?]`. A single argument is stored as is, which spares every\n// data-last call an array.\nexport type LazyArgument<P extends readonly unknown[]> = P extends readonly []\n  ? undefined\n  : P extends readonly [(infer Single)?]\n    ? Single\n    : P;\n\ntype LazyDefinition<\n  T extends IterableContainer,\n  P extends readonly unknown[],\n> = LazyDefinitionOf<T, LazyArgument<P>>;\n\ntype LazyDefinitionOf<T extends IterableContainer, P> = {\n  readonly lazy: LazyEvaluatorFactoryOf<T, readonly [lazyArgument: P]>;\n  readonly lazyArgument: P;\n};\n\n/**\n * Attaches a lazy implementation to a data-last function that the utility\n * builds itself, instead of going through a `purryWithLazy1`-`3` helper. Those\n * build every utility's data-last function at one shared closure site, whose\n * call feedback then covers all their implementations, so the engine can't\n * inline any of them into it; a builder of the utility's own keeps that call\n * monomorphic.\n *\n * @param lazyArgument - The value `lazy` is built from: the argument itself\n * for one, or the arguments as a tuple for several.\n * @example\n *    return typeof dataOrIsEquals === \"function\"\n *      ? withLazyImplementation(\n *          dataLast(dataOrIsEquals),\n *          lazyImplementation,\n *          dataOrIsEquals,\n *        )\n *      : uniqueWithImplementation(dataOrIsEquals, isEquals);\n * @see purryWithLazy2\n */\nexport function withLazyImplementation<T extends IterableContainer, P, R>(\n  // eslint-disable-next-line @typescript-eslint/prefer-readonly-parameter-types -- Intentional! Writing `lazy` and `lazyArgument` onto `dataLast` is what this function is for.\n  dataLast: UnaryFunction<T, R> &\n    Partial<SimplifiedWritable<LazyDefinitionOf<T, P>>>,\n  lazy: LazyEvaluatorFactoryOf<T, readonly [lazyArgument: P]>,\n  lazyArgument: NoInfer<P>,\n): UnaryFunction<T, R> & LazyDefinitionOf<T, P> {\n  dataLast.lazy = lazy;\n  dataLast.lazyArgument = lazyArgument;\n\n  // @ts-expect-error [ts2322] -- TypeScript doesn't narrow an object's declared type after its optional props are assigned.\n  return dataLast;\n}\n\n/**\n * Builds the data-last function for a `dataFirst` implementation that takes\n * only the data, with the lazy implementation attached for `pipe`.\n */\nexport function lazyDataLastImplementation0<\n  T extends IterableContainer,\n  P extends readonly [],\n  R,\n>(\n  dataFirst: DataFirst<T, P, R>,\n  lazy: LazyEvaluatorFactory<T, P>,\n): LazyUnaryFunction<T, P, R> {\n  // A closure, not `dataFirst` itself as in `purry1`: the lazy implementation\n  // is written onto the data-last function, and `dataFirst` is shared by every\n  // call of the utility.\n  const dataLast = (data: T): R =>\n    // @ts-expect-error [ts2345] -- `P` is always empty, but TypeScript can't match the call's empty argument list to a generic tuple.\n    dataFirst(data);\n\n  dataLast.lazy = lazy;\n  dataLast.lazyArgument = undefined;\n\n  // @ts-expect-error [ts2322] -- `LazyArgument` of a generic tuple stays deferred, so TypeScript can't match `undefined` to it.\n  return dataLast;\n}\n\n/**\n * Builds the data-last function for a `dataFirst` implementation that takes\n * one argument after the data, with the lazy implementation attached for\n * `pipe`.\n */\nexport function lazyDataLastImplementation1<\n  T extends IterableContainer,\n  P extends readonly [unknown],\n  R,\n>(\n  dataFirst: DataFirst<T, P, R>,\n  lazy: LazyEvaluatorFactoryOf<T, P>,\n  argument: P[0],\n): LazyUnaryFunction<T, P, R> {\n  const dataLast: UnaryFunction<T, R> &\n    Partial<SimplifiedWritable<LazyDefinition<T, P>>> = dataLastImplementation1(\n    dataFirst,\n    argument,\n  );\n\n  // @ts-expect-error [ts2375] -- A function taking the parameters `P` is one taking `LazyArgument<P>` when `P` holds a single argument, but `LazyArgument` of a generic tuple stays deferred, so TypeScript can't match the two.\n  dataLast.lazy = lazy;\n  // @ts-expect-error [ts2322] -- `LazyArgument` of a generic tuple stays deferred, so TypeScript can't match the stored value to it.\n  dataLast.lazyArgument = argument;\n\n  // @ts-expect-error [ts2322] -- TypeScript doesn't narrow an object's declared type after its optional props are assigned.\n  return dataLast;\n}\n\n/**\n * Builds the data-last function for a `dataFirst` implementation that takes\n * two arguments after the data, with the lazy implementation attached for\n * `pipe`.\n */\nexport function lazyDataLastImplementation2<\n  T extends IterableContainer,\n  P extends readonly [unknown, unknown],\n  R,\n>(\n  dataFirst: DataFirst<T, P, R>,\n  lazy: LazyEvaluatorFactory<T, P>,\n  first: P[0],\n  second: P[1],\n): LazyUnaryFunction<T, P, R> {\n  const dataLast: UnaryFunction<T, R> &\n    Partial<SimplifiedWritable<LazyDefinition<T, P>>> = dataLastImplementation2(\n    dataFirst,\n    first,\n    second,\n  );\n\n  dataLast.lazy = lazy;\n  // @ts-expect-error [ts2322] -- `LazyArgument` of a generic tuple stays deferred, so TypeScript can't match the stored value to it.\n  dataLast.lazyArgument = [first, second];\n\n  // @ts-expect-error [ts2322] -- TypeScript doesn't narrow an object's declared type after its optional props are assigned.\n  return dataLast;\n}\n",
+        "makeStoppable.ts": "import type { Tagged, Writable } from \"type-fest\";\nimport type { LazyResult, LazySlot } from \"./lazyControl\";\nimport type { BaseEvaluator } from \"./lazyEvaluator\";\nimport type { StrictFunction } from \"./types/StrictFunction\";\n\n/**\n * End the iteration without emitting anything.\n */\nexport const STOP: unique symbol = Symbol.for(\"remeda/lazy/stop\");\n\n/**\n * Emit the slot's `value` and end the iteration.\n *\n * @see lastLazyValue\n */\nexport const LAST: unique symbol = Symbol.for(\"remeda/lazy/last\");\n\n/**\n * An evaluator that ends the iteration before emitting anything.\n */\nexport const LAZY_EMPTY_EVALUATOR: StoppableLazyEvaluator<\n  unknown,\n  never\n> = (): typeof STOP => STOP;\n\n/**\n * An evaluator that can also use pipe short-circuiting controls to stop\n * pipe evaluations in the middle.\n *\n * @see makeStoppable\n */\nexport type StoppableLazyEvaluator<T = unknown, R = T> = BaseEvaluator<\n  T,\n  LazyResult<R> | StoppableResult<R>,\n  \"lazy\" | \"stoppable\"\n>;\n\n/**\n * The results only a stoppable evaluator may return: end the iteration, with\n * or without a last value.\n */\nexport type StoppableResult<T = never> = LazyLast<T> | typeof STOP;\n\nexport type StoppableMetadata = {\n  readonly isStoppable: true;\n};\n\n// Tagged like `LazyMany` in `lazyControl.ts`.\ntype LazyLast<T> = Tagged<typeof LAST, \"RemedaLazyLast\", T>;\n\n/**\n * Marks a lazy implementation whose evaluators can end the iteration early.\n *\n * @see StoppableLazyEvaluator\n */\nexport const makeStoppable = <Func extends StrictFunction>(\n  fn: Func,\n): Func & StoppableMetadata =>\n  Object.assign(fn, { isStoppable: true } satisfies StoppableMetadata);\n\n/**\n * Emits `value` and ends the iteration.\n */\nexport function lastLazyValue<T>(\n  value: T,\n  // eslint-disable-next-line @typescript-eslint/prefer-readonly-parameter-types -- The slot exists to carry the payload back to the pipe; this is one of the two helpers that write it.\n  slot: Writable<LazySlot>,\n): LazyLast<T> {\n  slot.value = value;\n  // @ts-expect-error [ts2322] -- The tag exists only at compile time; at runtime the control is the bare symbol, and its payload is the `value` just written to the slot.\n  return LAST;\n}\n"
+      },
+      "source": "import { purryWithLazy2 } from \"./purryWithLazyByArity\";\nexport function f(data: number, n: number): number;\nexport function f(n: number): (data: number) => number;\nexport function f(dataOrN: number, n?: number): unknown {\n  return purryWithLazy2(fImpl, lazyImpl, arguments.length, dataOrN, n);\n}\nfunction fImpl(data: number, n: number): number { return data + n; }\nfunction lazyImpl(n: number): unknown { return n; }",
+      "reason": "is a remeda `lazy`/`purryOn`-style dispatch helper",
+      "code": "lazy-dispatch"
+    },
+    {
+      "construct": "`BigNumber.config` / `BigNumber.clone` — anything that changes global rounding or precision",
+      "workaround": "restructure so the code runs under the defaults (DECIMAL_PLACES 20, ROUND_HALF_UP); the model pins exactly those",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): BigNumber { BigNumber.config({ DECIMAL_PLACES: 5 }); return a.plus(1); }",
+      "reason": "the `BigNumber.config` call configures `bignumber.js`",
+      "code": "bignumber-config"
+    },
+    {
+      "construct": "the unmodelled `BigNumber` surface (`toFormat`, `sqrt`, `exponential`, ... )",
+      "workaround": "format or convert in the host and pass the result in as a `BigNumber`, `string` or integer",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): string { return a.toFormat(2); }",
+      "reason": "the `BigNumber.toFormat` method is not supported yet",
+      "code": "bignumber-method"
+    },
+    {
+      "construct": "`===`/`!==` or `<`/`>` on `BigNumber` values",
+      "workaround": "`===` compares object identity and `<` coerces through `toString`; use `isEqualTo`/`isNotEqualTo`/`lt`/`gt` instead",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber, b: BigNumber): boolean { return a === b; }",
+      "reason": "compares object identity",
+      "code": "bignumber-method"
+    },
+    {
+      "construct": "`pow` with a non-integer exponent (and `sqrt`)",
+      "workaround": "only whole-number exponents have an exact decimal model; compute roots/fractional powers outside the checked function and pass the result in",
+      "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): BigNumber { return a.pow(0.5); }",
+      "reason": "the `pow` exponent 0.5 is not an integer",
+      "code": "bignumber-pow"
     }
   ]
 }

@@ -1,0 +1,37 @@
+version: 1
+language: typescript
+package: .
+lean: proofci
+
+targets:
+  - id: deep2
+    function: src/opt.ts::deep2
+    guarantees:
+      - id: empty
+        theorem: deep2_empty
+      - id: full
+        theorem: deep2_full
+  - id: deep3
+    function: src/opt.ts::deep3
+    guarantees:
+      - id: empty
+        theorem: deep3_empty
+      - id: full
+        theorem: deep3_full
+  - id: deep4
+    function: src/opt.ts::deep4
+    guarantees:
+      - id: empty
+        theorem: deep4_empty
+      - id: full
+        theorem: deep4_full
+  - id: fallback
+    function: src/opt.ts::fallback
+    guarantees:
+      - id: arg
+        theorem: fallback_arg
+  - id: in-loop
+    function: src/opt.ts::inLoop
+    guarantees:
+      - id: empty
+        theorem: inLoop_empty

@@ -18,7 +18,9 @@ import { createHazards } from "./hazard.mjs";
 import { narrowedSources, narrowingProblem, withSources } from "./narrow.mjs";
 import { withHint } from "./hints.mjs";
 import { parseRegex } from "./regex.mjs";
-import { REFUSED as EFFECT_REFUSED, COMBINATORS as EFFECT_COMBINATORS, refuseEffect, effectMember, effectFnOf, effectTypeOf, taggedErrorOf, SCHEMA_FIELDS, effectPackageMember, refusePackageMember, effectIntegrity } from "./effect.mjs";
+import { REFUSED as EFFECT_REFUSED, COMBINATORS as EFFECT_COMBINATORS, refuseEffect, effectMember, effectFnOf, effectTypeOf, taggedErrorOf, SCHEMA_FIELDS, effectPackageMember, refusePackageMember, effectIntegrity, serviceHandle, serviceTagOf, serviceTagOfType, serviceTypeOf } from "./effect.mjs";
+import { remedaHelperFile } from "./remeda.mjs";
+import { bignumberTypeOf, bignumberCtorOf, mathbnClassOf, mathbnSemantics, bignumberIntegrity, bignumberMethod, STATICS as BN_STATICS, RMODE_VALUES, rmodeOf, refuseBignumber } from "./bignumber.mjs";
 
 export class Unsupported extends Error {}
 
@@ -199,7 +201,10 @@ export class Translator {
     this.current = [];
     this.effects = new Map(effects.filter(e => e.call).map(e => [e.call, e])); // `module::name` -> its policy entry
     this.methodEffects = new Map(effects.filter(e => e.method).map(e => [e.method, e])); // `Class#method` -> its policy entry
-    this.otherEffects = effects.filter(e => !e.call && !e.method); // `param` entries
+    this.serviceEffects = new Map(effects.filter(e => e.service).map(e => [e.service, e])); // `file::Tag` -> its policy entry
+    this.serviceTypes = new Map();  // a declared service's interface type -> the tag's class name
+    this.serviceEntries = new Map(); // a declared service's tag class name -> its policy entry
+    this.otherEffects = effects.filter(e => !e.call && !e.method && !e.service); // `param` entries
     this.usesHandles = false;    // a class or library type was met and is an opaque handle
     this.cutHit = false;         // a recursive type was just cut to a handle
     this.paramHit = false;       // a type parameter was just written into a type
@@ -214,6 +219,8 @@ export class Translator {
     this.taggedErrors = new Map(); // `TaggedError` class declaration -> { lean, tag, ctor, fields }
     this.failures = new Map();     // `_tag` -> the `TaggedError` entry
     this.hazardsOf = null;
+    this.purryInfo = new Map();    // implementation declaration -> its modelled `purry` dispatch
+    this.overloadNames = new Map(); // a declared overload signature -> the Lean name a call to it uses
   }
 
   fail(node, message) {
@@ -351,6 +358,7 @@ export class Translator {
     if (type.flags & TypeFlags.BigIntLike) return "Int";
     if (type.flags & TypeFlags.Void) return "Unit";
     if (type.flags & TypeFlags.StringLike) return "Js.Str";
+    if (bignumberTypeOf(ts, type, this.checker)) { this.bignumberVersion(node); return "Js.Dec"; }
     if (this.checker.isArrayType(type)) return `(List ${this.type(this.checker.getTypeArguments(type)[0], node)})`;
     const collection = this.collection(type);
     if (collection) {
@@ -839,6 +847,8 @@ export class Translator {
   // a function may pass it around, compare it with `null` and use it as the receiver of a call listed
   // under `effects`, and nothing else. The class name when it is one, otherwise nothing.
   handleOf(type) {
+    const svc = this.serviceTypes.size ? this.serviceOf(type) : undefined;
+    if (svc) return svc;
     const symbol = type.symbol;
     if (symbol?.name === "__type" || symbol?.name === "__object") return undefined; // written inline: a record
     if (!symbol || !(type.flags & ts.TypeFlags.Object) || this.checker.isArrayType(type) || this.checker.isTupleType(type) || this.collection(type) || this.dictRecord(type)) return undefined;
@@ -854,6 +864,32 @@ export class Translator {
     return isClass || hasMethods ? (type.aliasSymbol?.name ?? symbol.name) : undefined;
   }
 
+  // The tag name a service's interface type maps to, once a `yield*`/`Effect.service` on its
+  // tag registered it (`serviceTagEntry`), or undefined. Service handles keep their tag's name
+  // so `method: Tag#m` entries and the Node stand-in's `__class` agree.
+  serviceOf(type) {
+    const inner = this.checker.getNonNullableType(type);
+    for (const [svcType, name] of this.serviceTypes) {
+      if (inner === svcType || (inner.symbol && inner.symbol === svcType.symbol)) return name;
+    }
+    return undefined;
+  }
+
+  // A `Context.Service`/`Context.Tag` named in code (`Tag`, `Ns.Tag`, the argument of
+  // `Effect.service`): { entry, tag } for a tag the policy declares under `effects`,
+  // { undeclared } for a tag it doesn't, or undefined when `node` isn't a service tag.
+  serviceTagEntry(node) {
+    const tag = serviceTagOf(ts, this.checker, node);
+    if (!tag) return undefined;
+    const file = relative(this.root, realpathSync(tag.declaration.getSourceFile().fileName)).split(sep).join("/");
+    const entry = this.serviceEffects.get(`${file}::${tag.name}`);
+    if (!entry) return { undeclared: tag, key: `${file}::${tag.name}` };
+    const svcType = serviceTypeOf(ts, this.checker, tag.declaration);
+    if (svcType) this.serviceTypes.set(svcType, tag.name);
+    this.serviceEntries.set(tag.name, entry);
+    return { entry, tag };
+  }
+
   describe(type, node) {
     const lean = this.type(type, node);
     if (lean === "Js.Handle") return { kind: "handle", name: this.handleOf(type) ?? type.symbol?.name ?? "object" };
@@ -863,6 +899,7 @@ export class Translator {
     if (lean === "Int") return { kind: "bigint" };
     if (lean === "Unit") return { kind: "void" };
     if (lean === "Js.Str") return { kind: "string" };
+    if (lean === "Js.Dec") return { kind: "decimal" };
     if (this.checker.isArrayType(type)) return { kind: "array", item: this.describe(this.checker.getTypeArguments(type)[0], node) };
     if (this.bound(type)) return this.describe(this.bound(type), node);
     if (type.flags & ts.TypeFlags.TypeParameter) {
@@ -928,7 +965,9 @@ export class Translator {
     if (effectTypeOf(type)) {
       this.effectVersion(node);
       const [a, e, r] = this.checker.getTypeArguments(type);
-      if (r && !(r.flags & ts.TypeFlags.Never)) throw this.fail(node, "services (`R ≠ never`) are not supported yet — only `Effect<A, E, never>`");
+      if (r && !(r.flags & ts.TypeFlags.Never) && !serviceTagOfType(ts, r)) {
+        throw this.fail(node, "an `Effect`'s `R` may only ask for `Context.Service`/`Context.Tag` services — this `R` asks for something else");
+      }
       return { a, e };
     }
     // `function*`'s return type is `Generator<Yielded, Returned, Next>`: the
@@ -1019,6 +1058,35 @@ export class Translator {
       throw this.fail(declaration, `\`Effect.${found.member}\` needs a generator function`);
     }
     return { gen, combinators: args.slice(1) };
+  }
+
+  // The model is written against `bignumber.js` 11.1.x: like `effectVersion`,
+  // the installed package is the Node comparison's oracle, so it must be the
+  // pinned release byte for byte — a lookalike must never stand in for it.
+  bignumberVersion(node) {
+    // Verified per resolved package directory, not once per translator: a
+    // project with nested `node_modules` can hold several `bignumber.js`
+    // copies, and every one a declaration resolves to is checked.
+    const verified = (this.bignumberChecked ??= new Set());
+    for (const f of this.program.getSourceFiles()) {
+      const dir = f.fileName.match(/^(.*node_modules[\/]bignumber\.js)[\/]/)?.[1];
+      if (!dir || verified.has(dir)) continue;
+      const manifest = join(dir, "package.json");
+      if (existsSync(manifest)) {
+        const { name: pkg, version } = JSON.parse(readFileSync(manifest, "utf8"));
+        if (pkg === "bignumber.js" && version) {
+          const [major, minor] = version.split(".");
+          if (`${major}.${minor}` !== "11.1") {
+            throw this.fail(node, `the project resolves \`bignumber.js\` ${version}, but the model is pinned to bignumber.js 11.1.x`);
+          }
+          const bad = bignumberIntegrity(dir);
+          if (bad) {
+            throw this.fail(node, `the project's \`bignumber.js\` is an unrecognised \`bignumber.js\` package — \`${bad}\` does not match the official bignumber.js 11.1.5 release it must be`);
+          }
+        }
+      }
+      verified.add(dir);
+    }
   }
 
   taggedErrorOf(declaration) { return taggedErrorOf(ts, declaration); }
@@ -1148,13 +1216,17 @@ export class Translator {
     return `(Proofci.Effects.Failure.${entry.ctor} ${scope.convert(node, type, env, lines)})`;
   }
 
-  // The `errors` list of a signature's `effect` result: one entry per `TaggedError` class met.
-  failureDescribes() {
-    return [...this.taggedErrors.values()].map(entry => ({
+  failureDescribe(entry) {
+    return {
       tag: entry.tag, ctor: entry.ctor, lean: entry.lean,
       fields: entry.fields.map(f => ({ name: f.name, lean: name(f.name), optional: Boolean(f.optional),
         type: f.optional && f.desc?.kind !== "optional" ? { kind: "optional", inner: f.desc } : f.desc })),
-    }));
+    };
+  }
+
+  // The `errors` list of a signature's `effect` result: the `TaggedError` classes its own `E` names.
+  failureDescribes(type, node) {
+    return this.failureEntries(type, node).map(e => this.failureDescribe(e));
   }
 
   nullish(type) {
@@ -1163,7 +1235,12 @@ export class Translator {
 
   signature(declaration) {
     const fn = this.bodyOf(declaration);
-    const signature = this.checker.getSignatureFromDeclaration(fn);
+    const purry = this.purryInfo.get(declaration);
+    // A `purry`-dispatched target is exposed by its declared data-first
+    // overload — the implementation's own parameters are the dispatcher's
+    // (`valueOrLimits: number | Limits` unions), not what a caller passes.
+    const call = purry?.first ?? fn;
+    const signature = this.checker.getSignatureFromDeclaration(call);
     const effFn = this.effectFnOf(declaration);
     const declSignature = effFn && this.checker.getTypeAtLocation(declaration.name).getCallSignatures()[0];
     const written = effFn ? declSignature.getReturnType() : signature.getReturnType();
@@ -1173,13 +1250,42 @@ export class Translator {
       exported: Boolean(ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Export),
       name: declaration.name.text,
       lean: this.functions.get(declaration).lean,
-      params: fn.parameters.map(p => {
+      params: call.parameters.map(p => {
         const described = this.describe(this.checker.getTypeAtLocation(p), p);
         return p.initializer && described.kind !== "optional" ? { kind: "optional", nothing: "undefined", inner: described } : described;
       }),
-      result: effT ? { kind: "effect", value: this.describe(effT.a, fn), errors: this.failureDescribes() }
+      result: effT ? { kind: "effect", value: this.describe(effT.a, fn), errors: this.failureDescribes(effT.e, fn) }
         : this.describe(this.isAsync(fn) ? this.promised(written, fn) : written, fn),
       ...(this.isAsync(fn) || effT ? { async: true } : {}),
+      ...(purry?.last ? { overloads: [this.overloadSignature(purry)] } : {}),
+    };
+  }
+
+  // The data-last call form of a `purry`-dispatched target: its parameters are
+  // the overload's extra arguments plus the data the returned function takes,
+  // so the Node comparison calls `f(extras…)(data)` — `curried` splits the
+  // input list.
+  overloadSignature(info) {
+    const over = info.last;
+    const signature = this.checker.getSignatureFromDeclaration(over);
+    const inner = signature.getReturnType().getCallSignatures()[0];
+    // The dispatcher's own emitted name: when the worker already declares
+    // another export, the `f.last` wrapper is written under the dispatcher's
+    // name, not the worker's.
+    const lean = info.lean;
+    const data = inner.getParameters()[0];
+    const described = (type, node) => {
+      const d = this.describe(type, node);
+      return node.initializer && d.kind !== "optional" ? { kind: "optional", nothing: "undefined", inner: d } : d;
+    };
+    return {
+      lean: `${lean}.last`,
+      curried: over.parameters.length,
+      params: [
+        ...over.parameters.map(p => described(this.checker.getTypeAtLocation(p), p)),
+        described(this.checker.getTypeOfSymbolAtLocation(data, over), over),
+      ],
+      result: this.describe(inner.getReturnType(), over),
     };
   }
 
@@ -1292,6 +1398,170 @@ export class Translator {
     return [...missing, `a return type of \`${this.checker.typeToString(this.checker.getReturnTypeOfSignature(signature))}\``];
   }
 
+  // The declaration carrying the body when `declaration` is one of a function's
+  // overload signatures: the signatures declare the callable shapes, the one
+  // implementation declaration is what runs.
+  implementation(declaration) {
+    if (!declaration || !ts.isFunctionDeclaration(declaration) || declaration.body) return declaration;
+    const symbol = declaration.name && this.checker.getSymbolAtLocation(declaration.name);
+    const impls = (symbol?.declarations ?? []).filter(d => ts.isFunctionDeclaration(d) && d.body);
+    return impls.length === 1 ? impls[0] : declaration;
+  }
+
+  // The declared overload signatures sibling to an implementation declaration.
+  overloadsOf(declaration) {
+    const symbol = declaration.name && this.checker.getSymbolAtLocation(declaration.name);
+    return (symbol?.declarations ?? []).filter(d => ts.isFunctionDeclaration(d) && !d.body);
+  }
+
+  // Whether `callee` resolves — through its symbol, never its spelling — to a
+  // dispatch helper remeda ships (`purry`, `purryN`, `purryOn`, the `lazy`
+  // family). Returns { name, lazy }: `lazy` helpers attach `.lazy` metadata the
+  // model cannot see, so their calls are refused rather than approximated.
+  remedaHelper(callee) {
+    const text = callee.text;
+    if (!/^(purry|purry\d|purryWithLazy\d|purryOn|lazy|withLazyImplementation|makeStoppable|iterableDataFirst)$/.test(text)) return undefined;
+    let symbol = this.checker.getSymbolAtLocation(callee);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = this.checker.getAliasedSymbol(symbol);
+    const site = this.resolve(symbol?.declarations?.[0]);
+    if (!site) return undefined;
+    const file = site.getSourceFile().fileName.split(sep).join("/");
+    // Only the pinned remeda release's helper file — an installed package or a
+    // byte-identical vendored copy — is the dispatch the model assumes.
+    const helper = remedaHelperFile(file);
+    if (helper.recognized && !helper.trusted) {
+      return { name: text, impostor: true,
+        reason: `${helper.reason} — the \`purry\` dispatch would be checked against a look-alike` };
+    }
+    if (!helper.trusted) return undefined;
+    const lazy = !/^purry\d*$/.test(text);
+    return { name: text, lazy,
+      reason: `\`${text}\` is a remeda \`lazy\`/\`purryOn\`-style dispatch helper: its \`pipe\` fusion metadata has no model yet` };
+  }
+
+  // The first call to a remeda `lazy` helper inside `node`, when there is one.
+  lazyCheck(node) {
+    let found;
+    const visit = n => {
+      if (found) return;
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && this.remedaHelper(n.expression)?.lazy) found = n.expression;
+      ts.forEachChild(n, visit);
+    };
+    ts.forEachChild(node, visit);
+    if (found) throw this.fail(found, this.remedaHelper(found).reason);
+    return undefined;
+  }
+
+  // `return purry(impl, args)` / `return purryN(impl, arguments.length, …)` as a
+  // dispatcher, or undefined. The call is recognised by the symbol `purry`
+  // resolves to, so an adopter's own `purry` is never special.
+  purryDispatch(fn) {
+    const statement = ts.isBlock(fn.body) && fn.body.statements.length === 1 ? fn.body.statements[0] : null;
+    const call = statement && ts.isReturnStatement(statement) && statement.expression ? unwrap(statement.expression) : null;
+    const helper = call && ts.isCallExpression(call) && ts.isIdentifier(call.expression) && this.remedaHelper(call.expression);
+    if (!helper) return this.lazyCheck(fn.body ?? fn);
+    if (helper.impostor) throw this.fail(call.expression, helper.reason);
+    if (helper.lazy) throw this.fail(call.expression, helper.reason);
+    const [workerArg, ...rest] = call.arguments;
+    let workerSymbol = workerArg && ts.isIdentifier(workerArg) ? this.checker.getSymbolAtLocation(workerArg) : undefined;
+    if (workerSymbol && workerSymbol.flags & ts.SymbolFlags.Alias) workerSymbol = this.checker.getAliasedSymbol(workerSymbol);
+    const worker = workerSymbol && this.resolve(workerSymbol.declarations?.[0]);
+    if (!worker || !this.bodyOf(worker)) throw this.fail(workerArg ?? call, "the `purry` call doesn't name an implementation function the translator can see");
+    let arity;
+    if (helper.name === "purry") {
+      // `purry(impl, args)` dispatches on `args.length === impl.length`.
+      if (rest.length !== 1) throw this.fail(call, "`purry(impl, args)` takes exactly the implementation and the argument array");
+      arity = this.bodyOf(worker).parameters.filter(p => !p.initializer && !p.questionToken && !p.dotDotDotToken).length;
+    } else {
+      arity = Number(helper.name.slice(5));
+      const [count, ...args] = rest;
+      const lengthRead = count && ts.isPropertyAccessExpression(unwrap(count)) && unwrap(count).name.text === "length"
+        && ts.isIdentifier(unwrap(count).expression) && unwrap(count).expression.text === "arguments";
+      if (!lengthRead) throw this.fail(call, `\`${helper.name}\` is only modelled when its second argument is \`arguments.length\``);
+      if (args.length !== arity) throw this.fail(call, `\`${helper.name}\` passes ${args.length} argument(s); the dispatch needs exactly ${arity}`);
+      if (!args.every(a => ts.isIdentifier(unwrap(a)))) throw this.fail(call, `\`${helper.name}\` can only dispatch on the dispatcher's own parameters`);
+    }
+    return { worker, arity };
+  }
+
+  // An overloaded export whose implementation is `return purry*(impl, …)`. The
+  // implementation is emitted under the exported name — it is what the
+  // data-first call runs — and each declared overload gives one call form:
+  // arity `impl.length` is data-first (`impl(...args)`), arity `impl.length - 1`
+  // is data-last (`data => impl(data, ...args)`), emitted as `<f>.last`.
+  declarePurry(declaration, { worker, arity }) {
+    const overloads = this.overloadsOf(declaration);
+    const firsts = overloads.filter(d => d.parameters.length === arity);
+    const lasts = overloads.filter(d => d.parameters.length === arity - 1);
+    if (overloads.length !== firsts.length + lasts.length || firsts.length > 1 || lasts.length > 1) {
+      throw this.fail(declaration, `\`${declaration.name.text}\` is overloaded and its declared signatures don't pick one data-first and at most one data-last call form`);
+    }
+    if (!firsts.length && !overloads.length) {
+      // Not overloaded at all: the implementation's own signature is the
+      // data-first form.
+      const lean = this.declareFunction(worker, declaration.name.text);
+      this.functions.set(declaration, { ...this.functions.get(worker), lean });
+      return lean;
+    }
+    if (!firsts.length) {
+      throw this.fail(declaration, `\`${declaration.name.text}\` declares no data-first overload of arity ${arity} for its \`purry\` dispatch`);
+    }
+    const workerFn = this.bodyOf(worker);
+    const declaredEarlier = this.functions.has(worker);
+    const declared = this.declareFunction(worker, declaration.name.text);
+    let lean;
+    if (!declaredEarlier) {
+      lean = declared;
+      this.functions.set(declaration, this.functions.get(worker));
+    } else {
+      // The worker already declares another export's name: this export is an
+      // alias over its own data-first signature, not a second definition.
+      lean = this.leanName(declaration, declaration.name.text);
+      const signature = this.checker.getSignatureFromDeclaration(firsts[0]);
+      const params = signature.getParameters();
+      const names = [...params.map((p, i) => this.purryArg(name(p.name), workerFn, i)),
+        ...workerFn.parameters.slice(params.length).map(() => "none")];
+      const header = params.map(p => `(${name(p.name)} : ${this.type(this.checker.getTypeOfSymbolAtLocation(p, firsts[0]), firsts[0])})`);
+      const result = this.type(signature.getReturnType(), firsts[0]);
+      const generics = this.generics(workerFn);
+      this.order.push([this.sourceMark(firsts[0]),
+        `def ${lean} ${[...generics, ...header].join(" ")} : Result ${result} := ${declared} ${names.join(" ")}`].join("\n"));
+      this.functions.set(declaration, { lean });
+    }
+    for (const first of firsts) this.overloadNames.set(first, lean);
+    if (lasts.length) {
+      const over = lasts[0];
+      const signature = this.checker.getSignatureFromDeclaration(over);
+      const inner = signature.getReturnType().getCallSignatures()[0];
+      const extras = signature.getParameters();
+      if (!inner || inner.getParameters().length !== 1) {
+        throw this.fail(over, `\`${declaration.name.text}\`'s data-last overload doesn't return a function of the data alone`);
+      }
+      const workerFn = this.bodyOf(worker);
+      const generics = this.generics(workerFn);
+      const params = extras.map(p => `(${name(p.name)} : ${this.type(this.checker.getTypeOfSymbolAtLocation(p, over), over)})`);
+      const data = inner.getParameters()[0];
+      const result = this.type(inner.getReturnType(), over);
+      const workerCall = lean === declared;
+      const names = [name(data.name), ...extras.map(p => name(p.name))]
+        .map((v, i) => workerCall ? this.purryArg(v, workerFn, i) : v);
+      names.push(...workerFn.parameters.slice(names.length).map(() => "none"));
+      this.order.push([this.sourceMark(over),
+        `def ${lean}.last ${[...generics, ...params, `(${name(data.name)} : ${this.type(this.checker.getTypeOfSymbolAtLocation(data, over), over)})`].join(" ")}`
+        + ` : Result ${result} := ${lean} ${names.join(" ")}`].join("\n"));
+      this.overloadNames.set(over, `${lean}.last`);
+    }
+    this.purryInfo.set(declaration, { first: firsts[0] ?? null, last: lasts[0] ?? null, worker, arity, lean });
+    return lean;
+  }
+
+  // A call argument for a purry worker whose parameter at `index` is optional
+  // is wrapped `some`, matching the `Option` slot the implementation declares.
+  purryArg(value, workerFn, index) {
+    const p = workerFn.parameters[index];
+    return p && (p.questionToken || p.initializer) ? `(some ${value})` : value;
+  }
+
   bodyOf(declaration) {
     if (ts.isFunctionDeclaration(declaration)) return declaration;
     const init = declaration.initializer && unwrap(declaration.initializer);
@@ -1315,7 +1585,8 @@ export class Translator {
   }
 
   // Declares a function and everything it reaches, callees first.
-  declareFunction(declaration) {
+  declareFunction(declaration, asName = undefined) {
+    declaration = this.implementation(declaration);
     const known = this.functions.get(declaration);
     if (known && known.dbl !== undefined && Boolean(known.dbl) !== Boolean(this.doubles)) {
       throw this.fail(declaration, `\`${declaration.name.text}\` is used from both safe-integer and double code — give each mode its own copy`);
@@ -1332,6 +1603,10 @@ export class Translator {
     this.checkDeclaration(declaration);
     const fn = this.bodyOf(declaration);
     if (!fn || !fn.body) throw this.fail(declaration, "this function has no body to translate");
+    if (!asName) {
+      const dispatch = this.purryDispatch(fn);
+      if (dispatch) return this.declarePurry(declaration, dispatch);
+    }
     const missing = this.requireTypes ? this.untyped(declaration) : [];
     if (missing.length) throw this.fail(declaration, `add ${missing.join(" and ")}: functions a guarantee reaches must write out their types`);
     const effFn = this.effectFnOf(declaration);
@@ -1342,7 +1617,7 @@ export class Translator {
     const effT = effFn ? this.effectOf(written, declaration) : this.effectOf(written, fn);
     const isEffect = Boolean(effT);
     if (fn.asteriskToken && !isEffect) throw this.fail(fn, "generators are not supported");
-    const lean = this.leanName(declaration, declaration.name.text);
+    const lean = this.leanName(declaration, asName ?? declaration.name.text);
     const entry = { lean, pending: true, recursive: false, async: isAsync || isEffect, effect: isEffect, dbl: undefined };
     this.functions.set(declaration, entry);
     this.leanNames.add(lean);
@@ -1401,11 +1676,23 @@ export class Translator {
     if (known) return known;
     const types = [...(receiver ? ["Js.Handle"] : []), ...parameters.map(p => this.type(this.checker.getTypeOfSymbolAtLocation(p, node), node))];
     const args = types.length === 0 ? "Unit" : types.join(" × ");
-    const result = this.type(this.promised(signature.getReturnType(), node), node);
-    const promised = this.promised(signature.getReturnType(), node);
-    const op = { id: entry.id, key, kind: entry.kind, narrowed: entry.narrowed, lean: name(entry.id), args, result,
+    // A service method returns `Effect<A, E>`: the oracle answers `Settled` — fulfilled `A`,
+    // or a declared `TaggedError` — and the call site settles it (`Js.Eff.settle`).
+    const returned = signature.getReturnType();
+    const effT = this.effectOf(returned, node);
+    let result, returns, settled = false;
+    if (effT) {
+      result = `Js.Settled ${this.type(effT.a, node)} Proofci.Effects.Failure`;
+      returns = { kind: "effect", value: this.describe(effT.a, node), errors: this.failureDescribes(effT.e, node) };
+      settled = true;
+    } else {
+      const promised = this.promised(returned, node);
+      result = this.type(promised, node);
+      returns = this.describe(promised, node);
+    }
+    const op = { id: entry.id, key, kind: entry.kind, narrowed: entry.narrowed, lean: name(entry.id), args, result, settled,
       params: [...(receiver ? [{ kind: "handle", name: receiver }] : []), ...parameters.map(p => this.describe(this.checker.getTypeOfSymbolAtLocation(p, node), node))],
-      returns: this.describe(promised, node) };
+      returns };
     this.effectOps.set(key, op);
     return op;
   }
@@ -1498,16 +1785,20 @@ export class Translator {
     return [
       "namespace Proofci.Effects", "",
       "inductive Op where", ...ops.map(o => `  | ${o.lean}`), ...(ops.length ? ["  deriving DecidableEq, Repr"] : []), "",
-      "@[reducible] def Arg : Op → Type", ...(ops.length ? ops.map(o => arm(o.lean, o.args)) : ["  | x => nomatch x"]), "",
-      "@[reducible] def Res : Op → Type", ...(ops.length ? ops.map(o => arm(o.lean, o.result)) : ["  | x => nomatch x"]), "",
-      "abbrev world : Js.World := ⟨Op, Arg, Res⟩", "",
       // The typed-failure channel of every function in this translation: one constructor per
       // `TaggedError` class, discriminated by which class it is (the `_tag` is a field).
+      // Declared first: a service method's `Res` is a `Settled` over it.
       "inductive Failure where",
       ...[...new Map([...this.taggedErrors.values()].map(e => [e.ctor, e])).values()].map(e => `  | ${e.ctor} (v : _root_.${e.lean})`),
       "  deriving DecidableEq, Repr", "",
+      "@[reducible] def Arg : Op → Type", ...(ops.length ? ops.map(o => arm(o.lean, o.args)) : ["  | x => nomatch x"]), "",
+      "@[reducible] def Res : Op → Type", ...(ops.length ? ops.map(o => arm(o.lean, o.result)) : ["  | x => nomatch x"]), "",
+      "abbrev world : Js.World := ⟨Op, Arg, Res⟩", "",
       "abbrev Eff : Type → Type := Js.Eff world Failure", "",
       "def call (op : Op) (arg : Arg op) : Eff (Res op) := Js.Eff.call (W := world) (ε := Failure) op arg", "",
+      "-- A service method's answer is an `Effect`: `callSettled` is `call` whose `reject` is the",
+      "-- method's defect, the way `runPromiseExit` sees it.",
+      "def callSettled (op : Op) (arg : Arg op) : Eff (Res op) := Js.Eff.callSettled (W := world) (ε := Failure) op arg", "",
       "end Proofci.Effects"].join("\n");
   }
 
@@ -1542,16 +1833,25 @@ export class Translator {
     const fn = this.bodyOf(declaration);
     const known = this.functions.get(declaration);
     if (known) return known.lean; // already declared by an earlier caller — reuse the name
-    const signature = this.checker.getSignatureFromDeclaration(fn);
-    const scope = new Stub(this, fn);
+    // An overloaded dispatcher's own signature may be its untyped
+    // implementation: stub its first declared overload instead so one refused
+    // overload does not block unrelated targets.
+    const over = this.overloadsOf(fn)[0];
+    const signature = this.checker.getSignatureFromDeclaration(over ?? fn);
+    const scope = new Stub(this, over ?? fn);
     const generics = this.generics(fn);
-    const params = [...generics, ...fn.parameters.map((p, index) => scope.parameter(p, index, [], new Map()))];
+    const params = [...generics, ...(over ?? fn).parameters.map((p, index) => scope.parameter(p, index, [], new Map()))];
     const isAsync = this.isAsync(fn);
-    const returned = this.checker.getReturnTypeOfSignature(signature);
-    const result = this.type(isAsync ? this.promised(returned, fn) : returned, fn);
-    if (isAsync) this.usesWorld = true;
+    // An `Effect.fn` declares its `Effect` on the variable, not the generator's `Generator`.
+    const effFn = this.effectFnOf(declaration);
+    const returned = effFn
+      ? this.checker.getTypeAtLocation(declaration.name).getCallSignatures()[0].getReturnType()
+      : this.checker.getReturnTypeOfSignature(signature);
+    const effT = !isAsync && this.effectOf(returned, over ?? fn);
+    const result = this.type(isAsync ? this.promised(returned, over ?? fn) : effT ? effT.a : returned, over ?? fn);
+    if (isAsync || effT) this.usesWorld = true;
     const lean = this.leanName(declaration, declaration.name.text);
-    this.order.push(`axiom ${lean} ${params.join(" ")} : ${isAsync ? "Proofci.Effects.Eff" : "Result"} ${result}`);
+    this.order.push(`axiom ${lean} ${params.join(" ")} : ${isAsync || effT ? "Proofci.Effects.Eff" : "Result"} ${result}`);
     this.leanNames.add(lean);
     return lean;
   }
@@ -1700,6 +2000,11 @@ function usesDoubles(declaration, checker) {
       const recv = unwrap(unwrap(node.expression).expression), fn = unwrap(node.expression).name.text;
       if (ts.isIdentifier(recv) && recv.text === "Math" && ["round", "sign"].includes(fn))
         trigger = `\`Math.${fn}\`${at(node)}`;
+      // `x.toNumber()` on a `BigNumber` yields a binary64 — a function that
+      // calls it works on doubles, or a fractional result is uncomputed.
+      if (fn === "toNumber") try {
+        if (bignumberTypeOf(ts, checker.getTypeAtLocation(recv), checker)) trigger = `the \`.toNumber()\` call${at(node)}`;
+      } catch { /* the type query is advisory */ }
       if (ts.isIdentifier(recv) && recv.text === "Number" && ["isFinite", "isNaN", "isInteger", "isSafeInteger"].includes(fn))
         trigger = `\`Number.${fn}\`${at(node)}`;
     } else if (ts.isCallExpression(node) && ts.isIdentifier(unwrap(node.expression))
@@ -2408,8 +2713,11 @@ export class Scope {
           lines.push(`let ${this.rebind(symbol, next, { isEffect: true })} := ${app}`);
           continue;
         }
+        // `const svc = yield* Tag`: the variable is that service's handle — registering its
+        // type first is what makes `svc.method(...)` a `Tag#method` effect call.
+        const svc = this.serviceAskOf(init);
         const value = this.convert(declaration.initializer, this.declaredType(symbol, declaration.name), next, lines);
-        lines.push(`let ${this.rebind(symbol, next)} ← Result.ok (${value})`);
+        lines.push(`let ${this.rebind(symbol, next, svc?.entry ? { service: svc.tag.name } : {})} ← Result.ok (${value})`);
         continue;
       }
       if (!ts.isObjectBindingPattern(declaration.name)) throw this.t.fail(declaration, "array destructuring is not supported yet");
@@ -3135,6 +3443,7 @@ export class Scope {
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) return this.nullish(node, env, lines, target);
     if (this.isChoice(node)) return this.choice(node, env, lines, target);
     if (ts.isNewExpression(node) && this.isCollection(node)) return this.wrapIf(target, this.newCollection(node, target, env, lines), node);
+    if (ts.isNewExpression(node) && bignumberCtorOf(ts, this.checker, node.expression)) return this.wrapIf(target, this.newBignumber(node, env, lines), node);
     if (ts.isStringLiteralLike(node)) {
       const plain = this.nullable(target) ? this.checker.getNonNullableType(target) : target;
       const lean = this.t.type(plain, node);
@@ -3386,6 +3695,7 @@ export class Scope {
     if (ts.isStringLiteralLike(node)) return this.text(node.text);
     if (ts.isTemplateExpression(node)) return this.template(node, env, lines);
     if (ts.isNewExpression(node) && this.isCollection(node)) return this.newCollection(node, this.typeOf(node), env, lines);
+    if (ts.isNewExpression(node) && bignumberCtorOf(ts, this.checker, node.expression)) return this.newBignumber(node, env, lines);
     if (ts.isPrefixUnaryExpression(node)) {
       if (node.operator === ts.SyntaxKind.ExclamationToken) return `(decide (${this.condition(node, env, lines)}))`;
       if (node.operator === ts.SyntaxKind.MinusToken) {
@@ -3892,6 +4202,9 @@ export class Scope {
       if (method === "entries") throw this.t.fail(node, "`Object.entries` returns tuples, which are not supported yet");
       return `(List.map Prod.${method === "keys" ? "fst" : "snd"} ${this.expression(node.arguments[0], env, lines)})`;
     }
+    const dec = this.decCall(callee, node, env, lines);
+    if (dec !== undefined) return dec;
+    if (ts.isIdentifier(callee) && !this.isLocal(callee) && bignumberCtorOf(ts, this.checker, callee)) return this.newBignumber(node, env, lines);
     if (ts.isPropertyAccessExpression(callee) && callee.name.text === "test" && this.isRegex(callee.expression)) {
       const re = this.regex(callee.expression);
       if (re.named && re.global) throw this.t.fail(node, "`test` on a named regular expression with the flag `g` depends on its `lastIndex`");
@@ -3916,7 +4229,7 @@ export class Scope {
       return this.toText(node.arguments[0], env, lines);
     }
     const signature = this.checker.getResolvedSignature(node);
-    const effect = this.effectFor(callee, node);
+    const effect = this.effectFor(callee, node, env);
     if (effect) {
       if (!awaited && !wantApp) throw this.t.fail(node, `\`${effect.key}\` returns a promise that is never awaited`);
       return this.effectCall(effect, signature, node, env, lines, wantApp);
@@ -3930,7 +4243,7 @@ export class Scope {
     if (outside && this.t.assumes.has(outside)) return this.assumedCall(outside, signature, node, env, lines);
     let declaration = signature?.declaration;
     if (declaration && !ts.isFunctionDeclaration(declaration)) declaration = declaration.parent;
-    declaration = this.t.resolve(declaration);
+    declaration = this.t.implementation(this.t.resolve(declaration));
     // `const g = Effect.fn("g")(gen, …)` — the resolved signature lives in effect's
     // declaration file; the call is really to `g`.
     if ((!declaration || declaration.getSourceFile().isDeclarationFile) && ts.isIdentifier(callee)) {
@@ -3957,7 +4270,32 @@ export class Scope {
     }
     if (calleeAsync && !awaited) throw this.t.fail(node, "an `async` function is called without `await`, so its promise would be dropped or raced");
     if (awaited && !calleeAsync) throw this.t.fail(node, "`await` on a call to a function that isn't `async`");
-    const lean = this.t.declareFunction(declaration);
+    if (signature?.declaration && ts.isFunctionDeclaration(signature.declaration) && signature.declaration.body
+        && this.t.overloadsOf(signature.declaration).length) {
+      throw this.t.fail(node, `\`${signature.declaration.name.text}\` is overloaded and this call resolves to its implementation signature, not a declared overload`);
+    }
+    let lean = this.t.declareFunction(declaration);
+    // A call the compiler resolved to a declared overload uses that overload's
+    // name (`f` data-first, `f.last` data-last), not the implementation's.
+    lean = this.t.overloadNames.get(signature?.declaration) ?? lean;
+    // A curried data-last call `f(e…)(d)`: the outer call sees the returned
+    // function's signature, so apply `f.last` to the captured arguments then
+    // the data argument.
+    let callArguments = [...(node.arguments ?? [])];
+    let callParameters;
+    if (ts.isCallExpression(callee)) {
+      const innerSignature = this.checker.getResolvedSignature(callee);
+      const lastName = innerSignature?.declaration && this.t.overloadNames.get(innerSignature.declaration);
+      if (lastName?.endsWith(".last")) {
+        lean = lastName;
+        // Pad omitted optional captures so the data arguments still align with
+        // their own parameters.
+        callArguments = [...callee.arguments,
+          ...Array(Math.max(0, innerSignature.getParameters().length - callee.arguments.length)).fill(undefined),
+          ...callArguments];
+        callParameters = [...innerSignature.getParameters(), ...(signature?.getParameters() ?? [])];
+      }
+    }
     this.t.noteAssumed(this.t.assumedBy.get(declaration) ?? []);
     if (calleeAsync || this.t.functions.get(declaration)?.effect) {
       const name = this.t.bodyOf(declaration) && declaration.name?.text;
@@ -3967,23 +4305,49 @@ export class Scope {
     // An `Effect.fn` const's signature is effect's generic `(…args: Args)` — the call's
     // parameters are the generator's own.
     const fnSig = this.t.effectFnOf(declaration) && fn ? this.checker.getSignatureFromDeclaration(fn) : undefined;
-    const parameters = (fnSig ?? signature).getParameters();
-    if (node.arguments.length > parameters.length) throw this.t.fail(node, "too many arguments");
+    const parameters = callParameters ?? (fnSig ?? signature).getParameters();
+    if (callArguments.length > parameters.length) throw this.t.fail(node, "too many arguments");
     const generic = fn.typeParameters?.length > 0;
     const pairs = [];
     const args = parameters.map((parameter, index) => {
       const site = parameter.valueDeclaration;
-      const hasDefault = Boolean(site.initializer);
-      const argument = node.arguments[index];
+      // Whether the implemented parameter slot is optional is the callee's own
+      // declaration's shape, not the overload signature the call resolved to.
+      const fnSite = fn?.parameters[index];
+      // For a curried `f.last` call the arguments map 1:1 onto `callParameters`
+      // — the declared parameters of the curried signature the Lean wrapper
+      // takes — so `site` is the slot the model binds the argument into.
+      const optional = callParameters
+        ? Boolean(site.initializer || site.questionToken)
+        : Boolean(fnSite && (fnSite.initializer || fnSite.questionToken))
+          || Boolean(site.initializer || site.questionToken);
+      const argument = callArguments[index];
+      // A `null` — literal or a value whose type admits it — into a defaulted
+      // parameter reads as `none` in the model (the default is substituted)
+      // while JavaScript keeps the null, so refuse rather than model the wrong
+      // call. `undefined` and `?` are fine: `none` is the model's encoding for
+      // both, and no default is substituted for them.
+      const defaulted = Boolean(site?.initializer || (!callParameters && fnSite?.initializer));
+      if (argument && defaulted) {
+        const argType = this.checker.getTypeAtLocation(unwrap(argument));
+        const admitsNull = unwrap(argument).kind === ts.SyntaxKind.NullKeyword
+          || argType.flags & ts.TypeFlags.Null
+          || (argType.isUnion() && argType.types.some(t => t.flags & ts.TypeFlags.Null));
+        if (admitsNull) throw this.t.fail(node, "a `null` argument where the parameter has a default");
+      }
       const declared = this.checker.getTypeAtLocation(site);
       const slot = generic ? this.checker.getTypeOfSymbolAtLocation(parameter, node) : declared;
       if (generic) pairs.push([this.t.type(declared, site), this.t.type(slot, node)]);
       if (!argument) {
-        if (!hasDefault && !site.questionToken) throw this.t.fail(node, "a missing argument");
+        if (!optional) throw this.t.fail(node, "a missing argument");
         return "none";
       }
       const value = this.convert(argument, slot, env, lines);
-      return hasDefault ? `(some ${value})` : value;
+      // `convert` already wraps `some` when the declared slot is a nullable
+      // union; only a plain slot needs the wrapper added here. A literal
+      // `null`/`undefined` converts to `none` — wrapping that as `some none`
+      // would hide it from a defaulted parameter's own substitution.
+      return optional && !this.nullable(slot) && value !== "none" ? `(some ${value})` : value;
     });
     if (generic) {
       const result = (returned, at) => this.t.type(calleeAsync ? this.t.promised(returned, at) : returned, at);
@@ -4486,6 +4850,16 @@ export class Scope {
         if (args.length < 2) throw this.t.fail(node, "`Effect.filterOrDie` takes an `Effect` and a predicate");
         return `(do let a ← ${this.eff(args[0], env, lines)}; let c ← ((${cb(1)}) a); if c then Result.ok a else Js.Eff.die)`;
       }
+      case "service": {
+        if (args.length !== 1) throw this.t.fail(node, "`Effect.service` takes one service tag");
+        const tagged = this.t.serviceTagEntry(args[0]);
+        if (!tagged) throw this.t.fail(node, "`Effect.service` takes a `Context.Service`/`Context.Tag` tag");
+        if (tagged.undeclared) {
+          throw this.t.fail(node, `\`Effect.service(${tagged.undeclared.name})\` asks for a service \`effects\` doesn't list — add a \`service: ${tagged.key}\` entry`);
+        }
+        this.t.noteEffects([tagged.entry.id]);
+        return `(Js.Eff.pure ⟨${serviceHandle(tagged.entry.id)}⟩ : Proofci.Effects.Eff Js.Handle)`;
+      }
       case "try": return this.effectTry(args, node, env, lines);
       case "gen": {
         const gen = args.length === 1 && unwrap(args[0]);
@@ -4910,14 +5284,24 @@ export class Scope {
     return `(do\n${binds.map(l => `  ${l}`).join("\n")}\n  Result.ok (⟨${ordered.join(", ")}⟩ : _root_.${shape.lean}))`;
   }
 
-  // `yield*` inside an `Effect` generator: an `Effect` is bound, a `TaggedError` fails, a `Tag`
-  // asks for a service — phase 2.
+  // `yield*` inside an `Effect` generator: an `Effect` is bound, a `TaggedError` fails, a
+  // declared `Tag` asks for its service — an opaque `Js.Handle`, which `method:` effects call.
   yielding(node, env, lines) {
     if (!this.effMode) throw this.t.fail(node, "`yield*` is only supported inside `Effect` code (`Effect.gen`/`Effect.fn`)");
     if (!this.gen) throw this.t.fail(node, "`yield*` needs a generator — write it inside `Effect.gen(function* () {…})` or `Effect.fn`");
     if (!node.asteriskToken) throw this.t.fail(node, "only `yield*` is supported; a bare `yield` has no meaning in an `Effect` generator");
     if (!node.expression) throw this.t.fail(node, "`yield*` needs an `Effect`");
     const inner = unwrap(node.expression);
+    // A tag before the `Effect` check: `Context.Service`/`Context.Tag` keys are `Effect`s
+    // themselves — `yield* Tag` asks for the service, it doesn't run it.
+    const tagged = this.t.serviceTagEntry(inner);
+    if (tagged) {
+      if (tagged.undeclared) {
+        throw this.t.fail(node, `\`yield* ${inner.getText()}\` asks for the service \`${tagged.undeclared.name}\`, which \`effects\` doesn't list — add a \`service: ${tagged.key}\` entry`);
+      }
+      this.t.noteEffects([tagged.entry.id]);
+      return this.bind(`(Js.Eff.pure ⟨${serviceHandle(tagged.entry.id)}⟩ : Proofci.Effects.Eff Js.Handle)`, lines);
+    }
     const type = this.typeOf(inner);
     if (this.t.effectOf(type, inner)) {
       const callee = ts.isCallExpression(inner) ? unwrap(inner.expression) : undefined;
@@ -4930,15 +5314,37 @@ export class Scope {
     if (this.t.taggedErrorOfType(type)) return this.bind(`(Js.Eff.fail ${this.t.failureTerm(inner, this, env, lines)} : Proofci.Effects.Eff ${this.effResult ?? "Unit"})`, lines);
     if (ts.isIdentifier(inner) || (ts.isPropertyAccessExpression(inner) && /^[A-Z]/.test(inner.name.text))) {
       const text = ts.isIdentifier(inner) ? inner.text : `${inner.expression.getText()}.${inner.name.text}`;
-      throw this.t.fail(node, `\`yield* ${text}\` asks for a service — services (\`R ≠ never\`) are not supported yet; give the values as parameters instead`);
+      throw this.t.fail(node, `\`yield* ${text}\` asks for a service — \`effects\` needs a \`service:\` entry for it, and only \`Context.Service\`/\`Context.Tag\` tags are supported`);
     }
-    throw this.t.fail(node, "`yield*` is only supported on an `Effect`, a `Schema.TaggedError`/`Data.TaggedError` value, or (not yet) a service tag");
+    throw this.t.fail(node, "`yield*` is only supported on an `Effect`, a `Schema.TaggedError`/`Data.TaggedError` value, or a declared service tag");
+  }
+
+  // `const svc = yield* Tag` / `yield* Effect.service(Tag)`: the service the initializer asks
+  // for, or undefined. Called before the value is converted so the service type is registered
+  // as a `Js.Handle` before its type is read.
+  serviceAskOf(init) {
+    const inner = ts.isYieldExpression(init) && init.asteriskToken && init.expression ? unwrap(init.expression) : undefined;
+    if (!inner) return undefined;
+    if (ts.isCallExpression(inner)) {
+      const member = this.t.effectMember(unwrap(inner.expression));
+      return member === "service" && inner.arguments.length ? this.t.serviceTagEntry(inner.arguments[0]) : undefined;
+    }
+    return this.t.serviceTagEntry(inner);
   }
 
   // The `effects` entry for a call, if the policy lists it. A project function is named by its
   // file and name, a package function by the module it is imported from.
-  effectFor(callee, node) {
+  effectFor(callee, node, env) {
     if (ts.isPropertyAccessExpression(callee) && this.t.methodEffects.size) {
+      // A variable bound by `yield* Tag` is that service: `svc.m(...)` is the listed
+      // `Tag#m` effect. The env mark names the tag — the service's own type name needn't.
+      const recv = unwrap(callee.expression);
+      const marked = ts.isIdentifier(recv) && env?.get(this.symbol(recv))?.service;
+      if (marked) {
+        const key = `${marked}#${callee.name.text}`;
+        if (this.t.methodEffects.has(key)) return { key, entry: this.t.methodEffects.get(key), receiver: callee.expression, owner: marked };
+        throw this.t.fail(node, `\`${marked}#${callee.name.text}\` is a call on the service \`${marked}\`, which \`effects\` doesn't list — add a \`method: ${marked}#${callee.name.text}\` entry`);
+      }
       const type = this.checker.getTypeAtLocation(callee.expression);
       const owner = type.flags & ts.TypeFlags.Object ? this.t.handleOf(type) : undefined;
       const key = owner && `${owner}#${callee.name.text}`;
@@ -4978,7 +5384,10 @@ export class Scope {
       if (problem) throw this.t.fail(node, problem);
     }
     const listed = entry.narrowed ?? entry.signature;
-    if (plain(found) !== plain(listed)) {
+    // A `service`/`method` signature may write `Effect<A, E>` where the compiler prints the
+    // default `R` too (`Effect<A, E, never>`): the trailing `never` says nothing new.
+    const effPlain = text => plain(text).replace(/, never(?=>)/g, "");
+    if (plain(found) !== plain(listed) && effPlain(found) !== effPlain(listed)) {
       const hint = /\bany\b/.test(found) ? ", and narrowing `any` in an entry takes a `narrowed` signature" : "";
       throw this.t.fail(node, `\`${key}\` has the signature \`${found}\`, but \`effects\` lists \`${listed}\`${hint}`);
     }
@@ -4995,8 +5404,11 @@ export class Scope {
     this.t.noteEffects([entry.id]);
     args.unshift(...self);
     const arg = args.length === 0 ? "()" : args.length === 1 ? args[0] : `(${args.join(", ")})`;
-    const app = `Proofci.Effects.call .${op.lean} ${arg}`;
-    return wantApp ? `(${app})` : this.bind(app, lines);
+    // An `Effect`-returning service method answers `Settled`: `settle` puts the typed
+    // failure on the program's own failure channel, where `catchTag`/`catchFail` can see it.
+    const callee = op.settled ? "callSettled" : "call";
+    const app = `Proofci.Effects.${callee} .${op.lean} ${arg}`;
+    return wantApp ? `(${app}${op.settled ? " >>= Js.Eff.settle" : ""})` : this.bind(`(${app}${op.settled ? " >>= Js.Eff.settle" : ""})`, lines);
   }
 
   bindCallback(method, callback, rest, lines) {
@@ -5062,6 +5474,203 @@ export class Scope {
     throw this.t.fail(node, `\`Math.${method}\` is not supported`);
   }
 
+  // `x` has the `bignumber.js` package's `BigNumber` type.
+  isDec(node) { return bignumberTypeOf(ts, this.typeOf(node), this.checker, true); }
+
+  // The Lean term for a `Result Js.Dec` holding the value `node` evaluates to.
+  decArgOf(node, env, lines) {
+    if (this.isDec(node)) return `(Result.ok ${this.expression(node, env, lines)})`;
+    if (this.isNumber(node)) {
+      if (this.t.doubles) {
+        // A doubles-mode function holds its numbers as binary64: an integer
+        // literal is still exact, anything else can't be trusted to be whole.
+        const lit = this.t.literal(node);
+        if (lit === undefined || !Number.isInteger(lit)) {
+          throw this.t.fail(node, "a `BigNumber` argument can't come from a double — pass a `BigNumber`, a string or an integer");
+        }
+        return `Js.Dec.ofNum (Js.lit (${lit}))`;
+      }
+      return `Js.Dec.ofNum ${this.numeric(node, env, lines)}`;
+    }
+    if (this.isString(node)) return `Js.Dec.ofStr ${this.expression(node, env, lines)}`;
+    throw this.t.fail(node, "a `BigNumber` argument must be a `BigNumber`, a `string` or an integer `number`");
+  }
+
+  // A `BigNumber.ROUND_*` constant or literal `0`–`8`, as a `Js.RMode`.
+  decRmode(node) {
+    this.t.bignumberVersion(node);
+    const named = rmodeOf(ts, this.checker, node);
+    if (named) return named;
+    const lit = this.t.literal(node);
+    if (Number.isInteger(lit) && lit >= 0 && lit <= 8) return RMODE_VALUES[lit];
+    throw this.t.fail(node, "a `bignumber.js` rounding mode must be a `BigNumber.ROUND_*` constant or a literal `0`–`8`");
+  }
+
+  // An integer `number` argument (`places`, an exponent) as a Lean `Int`.
+  decInt(node, env, lines, what) {
+    if (!this.isNumber(node)) {
+      throw this.t.fail(node, `the \`bignumber.js\` ${what} must be an integer \`number\``);
+    }
+    if (!this.t.doubles) return `(${this.valueOf(node, env, lines)})`;
+    // A doubles-mode function holds its numbers as binary64: a literal integer
+    // is still a Lean `Int`, and a computed one goes through `Js.Dbl.numOf`,
+    // which fails on a non-integer where `bignumber.js` would reject it too.
+    const literal = this.t.literal(node);
+    if (literal !== undefined) {
+      if (!Number.isInteger(literal)) {
+        throw this.t.fail(node, `the \`bignumber.js\` ${what} must be an integer \`number\``);
+      }
+      return `(${literal})`;
+    }
+    return `(${this.bind(`Js.Dbl.numOf ${this.numeric(node, env, lines)}`, lines)}.val)`;
+  }
+
+  // `new BigNumber(x)` / `BigNumber(x)` — the constructor converts its argument.
+  newBignumber(node, env, lines) {
+    this.t.bignumberVersion(node);
+    const args = node.arguments ?? [];
+    if (args.length !== 1) throw this.t.fail(node, "the `new BigNumber` constructor is only supported with exactly one value");
+    return this.bind(this.decArgOf(unwrap(args[0]), env, lines), lines);
+  }
+
+  // `x.m(...)`, `BigNumber.m(...)` and `MathBN.m(...)` — the modelled decimal
+  // surface. Returns undefined when `callee` is none of those, refuses
+  // unmodelled members with the stable codes.
+  decCall(callee, node, env, lines) {
+    if (!ts.isPropertyAccessExpression(callee)) return undefined;
+    const recv = unwrap(callee.expression);
+    if (ts.isIdentifier(recv)) {
+      if (bignumberCtorOf(ts, this.checker, recv)) {
+        this.t.bignumberVersion(node);
+        const op = BN_STATICS[callee.name.text];
+        if (!op) throw this.t.fail(node, refuseBignumber(callee.name.text));
+        return this.decFold(op === "sum" ? "add" : op, callee.name.text, node, env, lines);
+      }
+      const mathbnClass = mathbnClassOf(ts, this.checker, recv);
+      if (mathbnClass) {
+        this.t.bignumberVersion(node);
+        // The name means nothing — the method's own body must compute the op,
+        // or the wrapper is refused (`convert` is pinned to medusa's source).
+        const sem = mathbnSemantics(ts, mathbnClass, callee.name.text, this.checker);
+        if (!sem) throw this.t.fail(node, `the \`MathBN.${callee.name.text}\` method is not supported yet`);
+        if (sem.defaultsFrom >= 0 && node.arguments.length <= sem.defaultsFrom)
+          throw this.t.fail(node, `the \`MathBN.${callee.name.text}\` call omits a defaulted operand — the wrapper's default is not modelled`);
+        const op = sem.op;
+        // The wrapper runs for real in the Node comparison, so its source file
+        // must be reached too — an import of an unlisted file is replaced by a
+        // stand-in and `MathBN.mult` would never execute.
+        const file = mathbnClass.getSourceFile();
+        const path = realpathSync(file.fileName);
+        if (file.isDeclarationFile || !(path === this.t.repository || path.startsWith(this.t.repository + sep))) {
+          throw this.t.fail(node, "the `MathBN` class is outside the translated package");
+        }
+        this.t.checkFile(file);
+        return this.mathbn(op, callee.name.text, node, env, lines);
+      }
+    }
+    if (!this.isDec(recv)) return undefined;
+    this.t.bignumberVersion(node);
+    const member = callee.name.text;
+    const op = bignumberMethod(member);
+    if (!op) throw this.t.fail(node, `the \`BigNumber.${member}\` method is not supported yet`);
+    const a = this.expression(recv, env, lines);
+    const args = node.arguments.map(unwrap);
+    const arg = i => this.bind(this.decArgOf(args[i], env, lines), lines);
+    const rm = i => `Js.RMode.${args[i] === undefined ? "halfUp" : this.decRmode(args[i])}`;
+    switch (op) {
+      case "add": case "sub": case "mul": case "div": case "mod": case "min": case "max":
+        if (args.length !== 1) throw this.t.fail(node, `the \`BigNumber.${member}\` method takes one argument`);
+        return this.bind(`Js.Dec.${op} ${a} ${arg(0)}`, lines);
+      case "negated": case "abs":
+        return this.bind(`Js.Dec.${op} ${a}`, lines);
+      case "toStringDec":
+        return this.bind(`Js.Dec.toStringDec ${a}`, lines);
+      case "pow": {
+        if (args.length < 1 || args.length > 2) throw this.t.fail(node, "`BigNumber.pow` takes an exponent");
+        const lit = this.t.literal(args[0]);
+        if (lit !== undefined && !Number.isInteger(lit)) throw this.t.fail(node, `the \`pow\` exponent ${lit} is not an integer — only whole-number exponents have an exact decimal model`);
+        if (args[1] !== undefined) throw this.t.fail(node, "the `BigNumber.pow` modulus argument is not supported yet");
+        return this.bind(`Js.Dec.pow ${a} ${this.decInt(args[0], env, lines, "exponent")}`, lines);
+      }
+      case "dp":
+        // `x.decimalPlaces()` with no argument is a *getter*: it returns the
+        // number of decimal places, not a rounded `BigNumber`.
+        if (!args.length) throw this.t.fail(node, `the \`BigNumber.${member}\` no-argument getter is not supported yet`);
+        return this.bind(`Js.Dec.dp ${a} ${this.decInt(args[0], env, lines, "places")} ${rm(1)}`, lines);
+      case "integerValue":
+        return this.bind(`Js.Dec.integerValue ${a} ${rm(0)}`, lines);
+      case "toFixed":
+        // `x.toFixed()` with no argument keeps every digit — `toString`, not
+        // `toFixed(0)`.
+        if (!args.length) return this.bind(`Js.Dec.toFixedAll ${a}`, lines);
+        return this.bind(`Js.Dec.toFixed ${a} ${this.decInt(args[0], env, lines, "places")} ${rm(1)}`, lines);
+      case "toNumber": {
+        const d = this.bind(`Js.Dec.toNumber ${a}`, lines);
+        return this.t.doubles ? d : this.bind(`Js.Dbl.numOf ${d}`, lines);
+      }
+      case "isZero": case "isNegative": case "isPositive": case "isInteger":
+        return this.bind(`(Result.ok (Js.Dec.${op} ${a}))`, lines);
+      case "eq": case "lt": case "le": case "gt": case "ge":
+        if (args.length !== 1) throw this.t.fail(node, `the \`BigNumber.${member}\` method takes one argument`);
+        return this.bind(`(Result.ok (Js.Dec.${op} ${a} ${arg(0)}))`, lines);
+      case "neq":
+        if (args.length !== 1) throw this.t.fail(node, `the \`BigNumber.${member}\` method takes one argument`);
+        return this.bind(`(Result.ok (!(Js.Dec.eq ${a} ${arg(0)})))`, lines);
+    }
+    throw this.t.fail(node, `the \`BigNumber.${member}\` method is not supported yet`);
+  }
+
+  // `BigNumber.min(a, b, ...)` / `max` / `sum` over decimal operands.
+  decFold(op, member, node, env, lines) {
+    const args = node.arguments.map(unwrap);
+    if (!args.length) throw this.t.fail(node, `the \`BigNumber.${member}\` static needs operands`);
+    let v = this.bind(this.decArgOf(args[0], env, lines), lines);
+    for (let i = 1; i < args.length; i++) {
+      v = this.bind(`Js.Dec.${op} ${v} ${this.bind(this.decArgOf(args[i], env, lines), lines)}`, lines);
+    }
+    return v;
+  }
+
+  // `MathBN.m(...)`, medusa's totals wrapper — modelled where its class source
+  // is visible (see `mathbnCtorOf`).
+  mathbn(op, member, node, env, lines) {
+    const args = node.arguments.map(unwrap);
+    const arg = i => this.bind(this.decArgOf(args[i], env, lines), lines);
+    if (op === "convert") {
+      if (!args.length || args.length > 2) throw this.t.fail(node, "the `MathBN.convert` method takes a value and optional places");
+      const v = arg(0);
+      if (args[1] === undefined) return v;
+      return this.bind(`Js.Dec.dp ${v} ${this.decInt(args[1], env, lines, "places")} Js.RMode.halfUp`, lines);
+    }
+    if (op.startsWith("fold-")) {
+      const op_ = op.slice(5);
+      if (!args.length) {
+        if (op_ === "add") return this.bind(`Js.Dec.ofNum (Js.lit (0))`, lines);
+        throw this.t.fail(node, `the \`MathBN.${member}\` method needs operands`);
+      }
+      let v = arg(0);
+      for (let i = 1; i < args.length; i++) v = this.bind(`Js.Dec.${op_} ${v} ${arg(i)}`, lines);
+      return v;
+    }
+    if (op.startsWith("pred-")) {
+      if (args.length !== 2) throw this.t.fail(node, `the \`MathBN.${member}\` method takes two arguments`);
+      return this.bind(`(Result.ok (Js.Dec.${op.slice(5)} ${arg(0)} ${arg(1)}))`, lines);
+    }
+    if (op === "wrap-abs") {
+      if (args.length !== 1) throw this.t.fail(node, `the \`MathBN.${member}\` method takes one argument`);
+      return this.bind(`Js.Dec.abs ${arg(0)}`, lines);
+    }
+    if (op === "wrap-mod") {
+      if (args.length !== 2) throw this.t.fail(node, `the \`MathBN.${member}\` method takes two arguments`);
+      return this.bind(`Js.Dec.mod ${arg(0)} ${arg(1)}`, lines);
+    }
+    if (op === "wrap-pow") {
+      if (args.length !== 2) throw this.t.fail(node, `the \`MathBN.${member}\` method takes two arguments`);
+      return this.bind(`Js.Dec.pow ${arg(0)} ${this.decInt(args[1], env, lines, "exponent")}`, lines);
+    }
+    throw this.t.fail(node, `the \`MathBN.${member}\` method is not supported yet`);
+  }
+
   // The integer a number expression evaluates to.
   valueOf(node, env, lines) {
     const literal = this.t.literal(node);
@@ -5086,6 +5695,9 @@ export class Scope {
         return `${this.bind(`Js.recHas ${this.expression(node.right, env, lines)} ${key}`, lines)} = true`;
       }
       if (ORDER[op]) {
+        if (this.isDec(node.left) || this.isDec(node.right)) {
+          throw this.t.fail(node, "relational operators on `BigNumber` values coerce through `toString` — use `lt`/`lte`/`gt`/`gte` instead");
+        }
         if (this.isString(node.left) && this.isString(node.right)) {
           const a = this.expression(node.left, env, lines), b = this.expression(node.right, env, lines);
           const swap = op === ts.SyntaxKind.GreaterThanToken || op === ts.SyntaxKind.LessThanEqualsToken;
@@ -5234,6 +5846,9 @@ export class Scope {
   equality(node, env, lines) {
     const left = unwrap(node.left), right = unwrap(node.right);
     if (this.isNull(left) || this.isNull(right)) return this.missing(node, env, lines);
+    if (this.isDec(left) || this.isDec(right)) {
+      throw this.t.fail(node, "`===`/`!==` on a `BigNumber` compares object identity, not value — use `isEqualTo`/`isNotEqualTo` instead");
+    }
     if (this.isNumber(left) && this.isNumber(right)) {
       if (this.t.doubles) return `(${this.fOf(left, env, lines)}).eq (${this.fOf(right, env, lines)}) = true`;
       return `${this.valueOf(left, env, lines)} = ${this.valueOf(right, env, lines)}`;
@@ -5377,6 +5992,11 @@ export function findDeclaration(translator, target) {
   const [path, functionName] = target.split("::");
   const file = translator.program.getSourceFile(join(translator.root, path));
   if (!file) throw new Unsupported(`${path} does not exist`);
+  const fns = file.statements.filter(s => ts.isFunctionDeclaration(s) && s.name?.text === functionName);
+  const impl = fns.filter(s => s.body);
+  // An overloaded `path::name` appears once per signature plus once for the
+  // implementation; the implementation (the one with a body) is the target.
+  if (impl.length) return impl[0];
   for (const statement of file.statements) {
     if (ts.isFunctionDeclaration(statement) && statement.name?.text === functionName) return statement;
     if (ts.isVariableStatement(statement)) {
@@ -5404,11 +6024,13 @@ export function translate({ root, module, targets, paths, repository, policyRoot
     const snapshot = {
       order: translator.order.length, types: new Map(translator.types), dblTypes: new Map(translator.dblTypes),
       functions: new Map(translator.functions), constants: new Map(translator.constants),
+      serviceTypes: new Map(translator.serviceTypes), serviceEntries: new Map(translator.serviceEntries),
       assumed: new Map(translator.assumed), effectOps: new Map(translator.effectOps), anonymous: new Map(translator.anonymous),
       typeOwners: new Map(translator.typeOwners), modeSpecificTypes: new Set(translator.modeSpecificTypes),
       dblConstants: new Map(translator.dblConstants), leanNames: new Set(translator.leanNames),
       taggedErrors: new Map(translator.taggedErrors), failures: new Map(translator.failures),
       typeTexts: new Set(translator.typeTexts), shaped: [...translator.shaped], usesWorld: translator.usesWorld,
+      purryInfo: new Map(translator.purryInfo), overloadNames: new Map(translator.overloadNames),
     };
     let declaration;
     try {
@@ -5422,7 +6044,9 @@ export function translate({ root, module, targets, paths, repository, policyRoot
       signatures[target] = translator.signature(declaration);
       if (translator.dblTrigger) signatures[target].dbl = translator.dblTrigger;
       assumed[target] = [...translator.assumedBy.get(declaration) ?? []].sort();
-      if (translator.isAsync(translator.bodyOf(declaration))) {
+      // `isAsync` covers Promise functions; an `Effect`-returning one relies on
+      // effects too (its service lookups) — record what either kind used.
+      if (translator.isAsync(translator.bodyOf(declaration)) || signatures[target]?.result?.kind === "effect") {
         effectsUsed[target] = [...translator.effectsBy.get(declaration) ?? []].sort();
         argumentsRelied[target] = [...translator.argsBy.get(declaration) ?? []].sort();
         constantsRelied[target] = [...translator.constsBy.get(declaration) ?? []].sort();
@@ -5445,9 +6069,13 @@ export function translate({ root, module, targets, paths, repository, policyRoot
       translator.anonymous = snapshot.anonymous;
       translator.taggedErrors = snapshot.taggedErrors;
       translator.failures = snapshot.failures;
+      translator.serviceTypes = snapshot.serviceTypes;
+      translator.serviceEntries = snapshot.serviceEntries;
       translator.typeTexts = snapshot.typeTexts;
       translator.shaped = snapshot.shaped;
       translator.usesWorld = snapshot.usesWorld;
+      translator.purryInfo = snapshot.purryInfo;
+      translator.overloadNames = snapshot.overloadNames;
       // The stub keeps the contract elaborating when another function fails.
       // A probe (stubs: false) lists refusals instead, so a stub that can't be
       // written is no reason to hide the failure behind a fatal.
@@ -5462,7 +6090,37 @@ export function translate({ root, module, targets, paths, repository, policyRoot
   const header = ["import Aeneas", "import ProofciJs", ...(translator.usesWorld || translator.usesHandles ? ["import ProofciAsync"] : []), "", "open Aeneas Aeneas.Std Result", ""];
   // The world lists every effect any async function calls, so it comes after all types and before the code.
   const order = translator.usesWorld
-    ? [...translator.order.filter(t => translator.typeTexts.has(t)), translator.worldBlock(), ...translator.order.filter(t => !translator.typeTexts.has(t))]
+    ? (() => {
+      // A `method:` the current code never calls still belongs to the world it was
+      // declared for: contracts name ops, and a removed call must not shrink `Op`
+      // out from under them.
+      for (const [key, entry] of translator.methodEffects) {
+        const [tag, member] = key.split("#");
+        const svcType = [...translator.serviceTypes].find(([, name]) => name === tag)?.[0];
+        const prop = svcType && translator.checker.getPropertyOfType(svcType, member);
+        const node = prop?.valueDeclaration ?? prop?.declarations?.[0];
+        // A member can be a method signature or a function-typed property: go through
+        // its type so `getSignatureFromDeclaration`'s requirements don't apply.
+        const signature = node && translator.checker.getSignaturesOfType(
+          translator.checker.getTypeOfSymbolAtLocation(prop, node), ts.SignatureKind.Call)[0];
+        if (!signature) continue;
+        // An uncalled member has no call site to take the numeric mode from; use the
+        // mode its own declaration would translate under, not whichever target ran last.
+        const doubles = translator.doubles;
+        translator.doubles = usesDoubles(node, translator.checker);
+        // Type names and shapes a failed `declareEffect` cached would dangle: restore
+        // every cache it can touch, so a later method doesn't reuse an unemitted name.
+        const caches = ["types", "dblTypes", "shaped", "typeOwners", "modeSpecificTypes", "leanNames", "anonymous", "taggedErrors", "order", "effectOps", "packages"]
+          .map(f => [f, translator[f] instanceof Map ? new Map(translator[f]) : translator[f] instanceof Set ? new Set(translator[f]) : [...translator[f]]]);
+        try { translator.declareEffect(key, entry, signature, signature.getParameters(), node, tag); }
+        // A listed-but-uncalled member whose types can't be modelled simply stays out
+        // of the world — refusing it is the call site's job, and contracts that name it
+        // go stale on their own.
+        catch { for (const [f, v] of caches) translator[f] = v; }
+        finally { translator.doubles = doubles; }
+      }
+      return [...translator.order.filter(t => translator.typeTexts.has(t)), translator.worldBlock(), ...translator.order.filter(t => !translator.typeTexts.has(t))];
+    })()
     : translator.order;
   const reached = [...translator.fileChecks.keys()];
   const packages = Object.fromEntries([...translator.packages.values()].filter(Boolean).map(p => [p.name, p.version]));
@@ -5471,8 +6129,10 @@ export function translate({ root, module, targets, paths, repository, policyRoot
   const records = () => translator.shaped.flatMap(({ type, node }) => {
     try { return [translator.describe(type, node)]; } catch { return []; }
   });
-  const effectList = [...translator.effectOps.values()].map(({ id, key, kind, narrowed, lean, params, returns }) => ({ id, call: key, kind, ...(narrowed ? { narrowed } : {}), lean, params, returns }));
-  return { module, source: `${[...header, ...order.flatMap(d => [d, ""])].join("\n")}\n`, failures, names, fatal, signatures, assumed, effects: effectsUsed, argumentsRelied, constantsRelied, effectList, packages, records,
+  const effectList = [...translator.effectOps.values()].map(({ id, key, kind, narrowed, lean, params, returns, settled }) => ({ id, call: key, kind, ...(narrowed ? { narrowed } : {}), lean, params, returns, ...(settled ? { settled } : {}) }));
+  // The `service:` entries the translation used — the Node stand-ins provide each tag.
+  const serviceList = [...translator.serviceEntries.entries()].map(([tag, entry]) => ({ id: entry.id, service: entry.service, tag, handle: serviceHandle(entry.id) }));
+  return { module, source: `${[...header, ...order.flatMap(d => [d, ""])].join("\n")}\n`, failures, names, fatal, signatures, assumed, effects: effectsUsed, argumentsRelied, constantsRelied, effectList, serviceList, packages, records,
     files: reached.map(f => local(f.fileName)),
     imports: Object.fromEntries(reached.map(f => [local(f.fileName), imports(f, translator.program)])) };
 }

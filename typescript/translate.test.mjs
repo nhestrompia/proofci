@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { differential } from "./differential.mjs";
 import { translate } from "./translate.mjs";
@@ -435,6 +436,43 @@ test("parameters can be optional, defaulted or destructured", () => {
   emits("export function f(a = 2) { return a; }", "a_arg", "| none => do");
   emits("export function f({ x, y: z }: { x: number; y: number }) { return x + z; }", "arg0.x", "arg0.y");
   emits("function g(a: number, b = 1) { return a + b; } export function f(a: number) { return g(a) + g(a, 2); }", "none", "(some ");
+});
+
+test("a null-capable argument into a defaulted parameter is refused; `f.last` data keeps `null`", () => {
+  // `undefined` does take the JavaScript default, so it stays supported.
+  emits("function g(a: number, b: number | null = 1) { return a; } export function f(a: number) { return g(a, undefined); }", "none");
+  // `?` (no default) keeps `null` too: `none` is the model's nullable encoding,
+  // and nothing substitutes a value for it.
+  emits("function g(a: number, b?: number | null) { return b ?? a; } export function f(a: number) { return g(a, null); }", "none");
+  rejects("function g(a: number, b: number | null = 1) { return a; } export function f(a: number) { return g(a, null); }", /`null` argument where the parameter has a default/);
+  rejects("function g(a: number, b: number | null = 1) { return a; } export function f(x: number | null) { return g(1, x); }", /`null` argument where the parameter has a default/);
+  const constructs = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)),
+    "..", "docs", "skills", "proofci", "constructs.json"), "utf8"));
+  const files = constructs.refused.find(e => e.files?.["purry.ts"])?.files;
+  // `g(7)(null)`: the `null` is data to the returned function, not an argument
+  // into a defaulted parameter — the `g.last` wrapper's data slot is nullable.
+  const lastCall = run(`import { purry } from "./purry";
+export function g(data: number | null, n: number): number;
+export function g(n: number): (data: number | null) => number;
+export function g(dataOrN: number | null, n?: number): unknown {
+  return purry(gImpl, [...arguments]);
+}
+function gImpl(data: number | null, n: number): number { return n; }
+export function f(): number { return g(7)(null); }`, files);
+  assert.deepEqual(lastCall.failures, {});
+  assert.ok(lastCall.source.includes(".last"), lastCall.source);
+  // `g()(null)`: the omitted optional capture takes a `none` slot and the `null`
+  // still lands on the data slot — not shifted into the capture's position.
+  const omittedCapture = run(`import { purry } from "./purry";
+export function g(data: number | null, n: number): number;
+export function g(n?: number): (data: number | null) => number;
+export function g(dataOrN: number | null, n?: number): unknown {
+  return purry(gImpl, [...arguments]);
+}
+function gImpl(data: number | null, n: number): number { return n ?? 0; }
+export function f(): number { return g()(null); }`, files);
+  assert.deepEqual(omittedCapture.failures, {});
+  assert.ok(omittedCapture.source.includes(".last"), omittedCapture.source);
 });
 
 test("optional fields read as options, and a literal may omit them", () => {
@@ -1770,4 +1808,55 @@ test("a string-literal union value converts to `Js.Str` for `includes` and `Set.
 test("a method on any other union receiver is refused plainly", () => {
   rejects("interface P { a: number }\nexport function f(xs: P[]) { return xs[0].toString(); }",
     /a method call on a `P \| undefined` receiver is only supported/);
+});
+
+// The `ts-effect` example's `ReplayStore` service, its tag class kept private unless `exported`.
+function serviceProject(exported = false) {
+  const example = join(dirname(fileURLToPath(import.meta.url)), "../examples/ts-effect");
+  const root = join(dir, `p${count++}`);
+  mkdirSync(join(root, "src"), { recursive: true });
+  for (const f of ["package.json", "tsconfig.json", "src/contracts.ts"])
+    writeFileSync(join(root, f), readFileSync(join(example, f), "utf8"));
+  const store = readFileSync(join(example, "src/replayStore.ts"), "utf8");
+  assert.match(store, /^export class ReplayStore /m);
+  writeFileSync(join(root, "src/replayStore.ts"), exported ? store : store.replace(/^export class ReplayStore /m, "class ReplayStore "));
+  symlinkSync(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(root, "node_modules"), "dir");
+  const effects = [
+    { id: "replayStore", service: "src/replayStore.ts::ReplayStore", kind: "read" },
+    { id: "replayStoreSeen", method: "ReplayStore#seen", signature: "(jti: string): Effect<boolean, OrchestratorMcpFailure>", kind: "read" },
+    { id: "replayStoreRecord", method: "ReplayStore#record", signature: "(jti: string): Effect<void, OrchestratorMcpFailure>", kind: "write" },
+  ];
+  const result = translate({ root, module: "M", targets: ["src/replayStore.ts::consumeProofJti"], requireTypes: true, effects });
+  assert.deepEqual(result.failures, {});
+  return { root, result };
+}
+
+test("a private `service:` tag is exposed to the Node run, which provides its stand-in", async () => {
+  const replayOf = async exported => {
+    const { root, result } = serviceProject(exported);
+    assert.deepEqual(result.serviceList.map(s => s.service), ["src/replayStore.ts::ReplayStore"]);
+    const out = join(root, "diff");
+    mkdirSync(out);
+    const { skipped } = await differential({ root, out, module: "M", signatures: result.signatures, files: result.files,
+      imports: result.imports, effects: result.effectList, services: result.serviceList, effectsUsed: result.effects, cases: 8 });
+    assert.deepEqual(skipped, []);
+    return readFileSync(join(out, "Differential.lean"), "utf8");
+  };
+  const replay = await replayOf(false);
+  // Every case asked the stand-in: without it the run dies at `yield* ReplayStore`.
+  assert.equal((replay.match(/#eval Js\.agree\w*Async "\d+" .*Op\.replayStoreSeen/g) ?? []).length, 6, replay);
+  // The same cases, settled the same way, as with the tag exported.
+  assert.equal(replay, await replayOf(true));
+});
+
+test("a `service:` tag the run can't load skips the target instead of running it without the service", async () => {
+  const { root, result } = serviceProject();
+  const out = join(root, "diff");
+  mkdirSync(out);
+  const services = result.serviceList.map(s => ({ ...s, service: "src/replayStore.ts::NoSuchTag", tag: "NoSuchTag" }));
+  const { skipped } = await differential({ root, out, module: "M", signatures: result.signatures, files: result.files,
+    imports: result.imports, effects: result.effectList, services, effectsUsed: result.effects, cases: 8 });
+  assert.equal(skipped.length, 1);
+  assert.match(skipped[0], /consumeProofJti: the `service:` tag `src\/replayStore\.ts::NoSuchTag` could not be loaded/);
+  assert.doesNotMatch(readFileSync(join(out, "Differential.lean"), "utf8"), /#eval Js\.agree/);
 });

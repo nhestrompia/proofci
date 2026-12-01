@@ -26,11 +26,11 @@ test("generator emits empty arrays sometimes", () => {
   assert.ok(hits([...Array(40).keys()], type).some(v => v.length === 0));
 });
 
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { callersOf, compile, differential } from "./differential.mjs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { callersOf, compile, differential, serviceTags } from "./differential.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "differential-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -58,6 +58,25 @@ export function unrelated(): unknown { return boom; }
   const emitted = readFileSync(join(out, "a.mjs"), "utf8");
   assert.ok(!emitted.includes("Boom"), emitted);
   assert.ok(emitted.includes("helper"));
+});
+
+test("compile exposes a private `service:` tag the base declares in another file than the manifest names", () => {
+  // The tag moved between base and pull request: offered to every base file, it goes
+  // out as `__proofci_Tag` only where the base declares it.
+  const dir = project({
+    "store.ts": "class Tag { static key = 1; }\nexport function f(a: number): number { return a + Tag.key; }\n",
+    "other.ts": "export function g(a: number): number { return a; }\n",
+  });
+  const services = [{ id: "tag", service: "src/replayStore.ts::Tag" }];
+  const files = ["store.ts", "other.ts"];
+  assert.deepEqual(serviceTags(services), { "src/replayStore.ts": ["Tag"] });
+  const out = join(dir, "out");
+  assert.deepEqual(compile(dir, files, {}, out, [], { "store.ts": ["f"], "other.ts": ["g"] }, serviceTags(services, files)), {});
+  assert.match(readFileSync(join(out, "store.mjs"), "utf8"), /Tag as __proofci_Tag/);
+  assert.doesNotMatch(readFileSync(join(out, "other.mjs"), "utf8"), /__proofci_Tag/);
+  const manifestOnly = join(dir, "out-manifest");
+  compile(dir, files, {}, manifestOnly, [], { "store.ts": ["f"], "other.ts": ["g"] }, serviceTags(services));
+  assert.doesNotMatch(readFileSync(join(manifestOnly, "store.mjs"), "utf8"), /__proofci_Tag/);
 });
 
 test("compile fails closed when what a target needs is not there or is written elsewhere", () => {
@@ -1748,4 +1767,87 @@ test("equivalence: a dependency bump can't prove sameness through stand-ins", as
   const entry = result.equivalence["usage.ts::f"];
   assert.equal(entry.state, "skipped");
   assert.ok(entry.reason.includes("dependencies"));
+});
+
+// The dispatcher's real semantics are part of the model: the emitted module
+// imports the hash-verified helper transpiled from the vendored .ts, not a
+// stand-in — including remeda's own wrong-arity error.
+test("a verified remeda helper runs in Node, in both call forms and wrong arity", async () => {
+  const internal = file => readFileSync(new URL(`../examples/ts-remeda/src/internal/${file}`, import.meta.url), "utf8");
+  const constructs = JSON.parse(readFileSync(new URL("../docs/skills/proofci/constructs.json", import.meta.url), "utf8"));
+  const purryTs = constructs.refused.find(entry => entry.files?.["purry.ts"]).files["purry.ts"];
+  const dir = project({
+    "internal/purryByArity.ts": internal("purryByArity.ts"),
+    "internal/dataLastImplementation.ts": internal("dataLastImplementation.ts"),
+    "purry.ts": purryTs,
+    "a.ts": `import { purry2 } from "./internal/purryByArity";
+export function f(data: number, n: number): number;
+export function f(n: number): (data: number) => number;
+export function f(dataOrN: number, n?: number): unknown {
+  return purry2(fImpl, arguments.length, dataOrN, n);
+}
+const fImpl = (data: number, n: number) => data + n;
+`,
+    "g.ts": `import { purry } from "./purry";
+export function g(data: number, n: number): number;
+export function g(n: number): (data: number) => number;
+export function g(dataOrN: number, n?: number): unknown {
+  return purry(gImpl, arguments);
+}
+const gImpl = (data: number, n: number) => data + n;
+` });
+  const out = join(dir, "out");
+  const imports = {
+    "a.ts": { "./internal/purryByArity": join(dir, "internal/purryByArity.ts") },
+    "g.ts": { "./purry": join(dir, "purry.ts") },
+  };
+  const reasons = compile(dir, ["a.ts", "g.ts"], imports, out, [], { "a.ts": ["f"], "g.ts": ["g"] });
+  assert.deepEqual(reasons, {});
+  const a = await import(pathToFileURL(join(out, "a.mjs")));
+  const g = await import(pathToFileURL(join(out, "g.mjs")));
+  assert.equal(a.f(3, 4), 7);   // data-first
+  assert.equal(a.f(4)(3), 7);   // data-last, through the real dataLastImplementation1
+  assert.equal(g.g(3, 4), 7);
+  assert.equal(g.g(4)(3), 7);
+  // An extra argument still reaches `dataFirst` — remeda tolerates the
+  // excess; the model's purryN path never dispatches on it.
+  assert.equal(g.g(1, 2, 3), 3);
+});
+
+// The curried (data-last) form gets the same decimal materialization as the
+// flat call: without it a generated decimal string reaches `.plus()` and Node
+// throws where Lean returned a value — a false disagreement.
+test("a curried decimal call materializes the real BigNumber on both forms", async () => {
+  const internal = file => readFileSync(new URL(`../examples/ts-remeda/src/internal/${file}`, import.meta.url), "utf8");
+  const dir = project({
+    "internal/purryByArity.ts": internal("purryByArity.ts"),
+    "internal/dataLastImplementation.ts": internal("dataLastImplementation.ts"),
+    "a.ts": `import BigNumber from "bignumber.js";
+import { purry2 } from "./internal/purryByArity";
+export function f(data: BigNumber, n: number): BigNumber;
+export function f(n: number): (data: BigNumber) => BigNumber;
+export function f(dataOrN: BigNumber | number, n?: number): unknown {
+  return purry2(fImpl, arguments.length, dataOrN, n);
+}
+const fImpl = (data: BigNumber, n: number): BigNumber => data.plus(n);
+` });
+  const modules = join(dirname(fileURLToPath(import.meta.url)), "node_modules");
+  if (existsSync(modules)) symlinkSync(modules, join(dir, "node_modules"), "dir");
+  const out = join(dir, "diff");
+  const key = "a.ts::f";
+  await differential({
+    root: dir, out, module: "Ledger",
+    signatures: { [key]: { file: "a.ts", name: "f",
+      params: [{ kind: "decimal" }, { kind: "number" }],
+      result: { kind: "decimal" }, exported: true, async: false, lean: "f",
+      overloads: [{ lean: "f.last", curried: 1,
+        params: [{ kind: "number" }, { kind: "decimal" }], result: { kind: "decimal" } }] } },
+    files: ["a.ts"], imports: { "a.ts": { "./internal/purryByArity": join(dir, "internal/purryByArity.ts") } }, cases: 8,
+  });
+  const lean = readFileSync(join(out, "Differential.lean"), "utf8");
+  const last = lean.split("\n").filter(line => line.includes("_root_.f.last "));
+  assert.ok(last.length === 8, lean);
+  // Every data-last case agreed to a concrete `some` — Node never threw on a
+  // raw decimal string.
+  assert.ok(last.every(line => line.includes("(some ") && line.endsWith(" false")), last.join("\n"));
 });

@@ -201,6 +201,10 @@ export const HINTS = [
 
   // functions
   [/this function has no body to translate/, `translate a function with a body (not an overload or \`declare\`); for a package function, ${PACKAGE}`],
+  [/is a remeda `lazy`\/`purryOn`-style dispatch helper/, "dispatch with `purry`/`purryN` instead — lazy `pipe` fusion has no model, and the plain dispatcher's calls behave the same"],
+  [/is overloaded and this call resolves to its implementation signature/, "call one of the declared overloads; the implementation signature isn't callable"],
+  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its second argument is `arguments\.length`|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters)/, "keep the dispatcher a single `return purry(impl, args)` or `return purryN(impl, arguments.length, …)` over the dispatcher's own parameters"],
+  [/declared signatures don't pick|declares no data-first overload|data-last overload doesn't return/, "declare one data-first overload (`f(data, arg): R`) and at most one data-last overload (`f(arg): (data) => R`)"],
   [/must write out their types/, "write them into the function's signature"],
   [/async generators|generators are not supported/, "return an array instead of using `yield`"],
   [/must have a return type of the form `Promise<T>`/, "write the return type as `Promise<T>`"],
@@ -328,6 +332,7 @@ export const HINTS = [
   [/`await` is only supported on a call/, "await the call where it is made (`await f(x)`), not a stored promise"],
   [/too many arguments/, "pass only the parameters the function declares"],
   [/a missing argument/, "pass every argument, or give the parameter a default or `?`"],
+  [/a `null` argument where the parameter has a default/, "pass `undefined` (it takes the default) or the real value — `null` would reach the parameter but the model would read it as absent"],
   [/is generic in a way that can't be assumed yet|has a type parameter with a bound, so it can't be assumed yet/, none("only generic functions whose type parameters have no bound can be listed")],
   [/is generic, so it can't be|takes a rest parameter, so it can't be|a call through an object or a function-typed parameter/, none("such calls can't be assumed or listed as effects")],
   [/has the signature .*, but `(assumes|effects)` lists/, "copy the signature the compiler reports into proofci.yaml (a policy change, so a maintainer approves it), or change the code back"],
@@ -353,8 +358,14 @@ export const HINTS = [
   [/with (these )?arguments is not supported yet/, "call it with the arguments listed for strings in docs/typescript.md"],
   [/only an inline function is supported here/, "write the callback inline (`xs.map(x => g(x))`)"],
   [/this function must take exactly \S+ parameter/, "drop the extra parameters; for an index, use a `for` loop over the indices"],
-  // Effect (`effect` package, phase 1: `R = never`)
-  [/services \(`R ≠ never`\) are not supported/, "keep the function to `Effect<A, E, never>` and provide services at the edge — `R` is a later phase"],
+  // Effect (`effect` package, phase 1: `R = never`; phase 2 adds services)
+  [/services \(`R ≠ never`\) are not supported/, "list the services under `effects` as `service: <file>::<Tag>` entries, or keep the function to `Effect<A, E, never>` and provide services at the edge"],
+  [/asks for the service `.*`, which `effects` doesn't list|asks for a service `effects` doesn't list/, "list the tag under `effects` in proofci.yaml as `service: <file>::<Tag>` (a policy change a maintainer approves), then list the methods it calls as `method: <Tag>#<name>` entries"],
+  [/is a call on the service `.*`, which `effects` doesn't list/, "list it under `effects` as `method: <Tag>#<name>` with the method's `Effect<A, E>` signature (a policy change a maintainer approves)"],
+  [/`R` may only ask for `Context.Service`\/`Context.Tag` services/, "only `Context.Service`/`Context.Tag` requirements listed under `effects` are supported — provide anything else at the edge"],
+  [/asks for a service — `effects` needs a `service:` entry/, "give the values as parameters, or make the tag a `Context.Service`/`Context.Tag` listed under `effects` as `service:`"],
+  [/`Effect\.service` takes one service tag/, "call it as `Effect.service(Tag)` with exactly one argument"],
+  [/`Effect\.service` takes a `Context\.Service`\/`Context\.Tag` tag/, "pass the service tag class itself (e.g. `Effect.service(Store)`), or use `yield* Store` in a generator"],
   [/`Effect\.\w+` takes a name and then the generator|`Effect\.fn` takes a name and then the generator/, "write `Effect.fn(\"name\")(function* (args) { … })`"],
   [/`Effect\.\w+` can't be chained further/, "pass combinators as extra arguments (`Effect.fn(\"f\")(body, Effect.map(f), …)`), not as another call"],
   [/`Effect\.\w+` needs a generator function/, "pass a `function*`"],
@@ -418,6 +429,17 @@ export const HINTS = [
   [/`yield\*` is only supported on an `Effect`/, "`yield*` an `Effect` or a `TaggedError` value; service tags come with services"],
   [/only sequential `Effect\.forEach` is supported/, "run effects one after another (`Effect.forEach`, `Effect.all`); concurrency is a later phase"],
   [/`Effect\.\w+` is not supported yet/, none("this `Effect` member is outside phase 1 — services (`R`), `Stream`, `Fiber`, `Ref`, `Schedule`/`retry`, `Cause` inspection, `Layer` and `run*` inside translated code")],
+  // `bignumber.js` / `MathBN` (Js.Dec)
+  [/resolves `bignumber\.js` .* but the model is pinned/, "pin `bignumber.js` to the version the model is written against (`bignumber.js@11.1.x`) in package.json"],
+  [/unrecognised `bignumber\.js` package/, "install the official `bignumber.js@11.1.5` package — the installed `bignumber.js` is the comparison's oracle, so it must match the release byte for byte"],
+  [/call configures `bignumber\.js`/, "keep `bignumber.js` under its defaults (DECIMAL_PLACES 20, ROUND_HALF_UP) — the model pins the global state, so `config`/`clone` can't reach checked code"],
+  [/`pow` exponent .* is not an integer/, "use a whole-number exponent; fractional powers have no exact decimal model"],
+  [/a `bignumber\.js` rounding mode must be/, "pass a `BigNumber.ROUND_*` constant or its literal value `0`–`8`"],
+  [/`bignumber\.js` \w+ must be an integer/, "pass an integer `number`"],
+  [/a `BigNumber` argument (must be|can't come from)/, "pass a `BigNumber`, a `string` or an integer `number`"],
+  [/the `new BigNumber` constructor/, "pass exactly one value — a `BigNumber`, `string` or integer `number`"],
+  [/on `BigNumber` values|on a `BigNumber`/, "use `.isEqualTo`/`.isNotEqualTo`/`.lt`/`.lte`/`.gt`/`.gte` — JavaScript's operators compare object identity or coerce through `toString`"],
+  [/`(BigNumber|MathBN)\.\w+`/, none("this `bignumber.js`/`MathBN` member is outside the modelled subset — plus/minus/times/div/mod, comparisons and isZero/isNegative/isPositive/isInteger, decimalPlaces/dp, integerValue, toFixed/toNumber/toString, negated/abs, min/max, pow with integer exponents, BigNumber.min/max/sum and the MathBN totals wrappers are modelled")],
   [/^`async` is not supported yet/, "await the calls in a `for...of` loop; note that runs them one after another"],
   [/only (plain parameters|a plain parameter) (are|is) supported/, "give the callback plain parameter names and read fields inside"],
   [/^`(Math|Number)\.\w+` is not supported|is not supported (on arrays|on strings|here) yet|^`\w+` is not supported yet/, ctx => METHODS[method(ctx.message)] ?? KINDS[method(ctx.message)]
@@ -503,6 +525,10 @@ const FIXED_STRING_CODES = [
   [/a subclass whose constructor is just `super/, "throw-error-class"],
   // Effect (`effect` package, phase 1). Codes name the refused family; members
   // phase 2 may still support keep them.
+  [/asks for the service .*`effects` doesn't list|asks for a service `effects` doesn't list/, "effect-service-undeclared"],
+  [/is a call on the service `.*`, which `effects` doesn't list/, "effect-service-method"],
+  [/`R` may only ask for `Context.Service`\/`Context.Tag` services/, "effect-requirements"],
+  [/`Effect\.service` takes/, "effect-services"],
   [/asks for a service|is a service or layer|services \(`R ≠ never`\) are not supported yet/, "effect-services"],
   [/is a scoped resource or stream|`Stream` and `Channel` are not supported|is a stream/, "effect-stream"],
   [/runs effects concurrently or on a clock|only sequential `Effect\.forEach` is supported/, "effect-concurrency"],
@@ -524,7 +550,19 @@ const FIXED_STRING_CODES = [
   [/unrecognised `effect` package/, "effect-version"],
   [/union of different `Effect` results or failures/, "effect-union"],
   [/`Schema\.Literals` must hold string or number literals only/, "schema-literals"],
+  // `bignumber.js` / `MathBN` (Js.Dec). The version checks, the global-state
+  // calls, non-integer `pow` exponents and the rest of the unmodelled surface.
+  [/resolves `bignumber\.js` .*, but the model is pinned to bignumber\.js/, "bignumber-version"],
+  [/unrecognised `bignumber\.js` package/, "bignumber-version"],
+  [/call configures `bignumber\.js`/, "bignumber-config"],
+  [/`pow` exponent .* is not an integer/, "bignumber-pow"],
+  [/`pow` exponent must be an integer|non-integer exponent/, "bignumber-pow"],
+  [/the `BigNumber\.\w+` (static|method) (is not supported yet|takes)|the `MathBN\.\w+` method|the `new BigNumber` constructor|a `BigNumber` argument|a `bignumber\.js` rounding mode|on a `BigNumber`|on `BigNumber` values|the `bignumber\.js` \w+ must be an integer/, "bignumber-method"],
   [/^translator crash: /, "translator-crash"],
+  // Overloads and remeda's `purry` dispatch
+  [/is overloaded and this call resolves to its implementation signature/, "ambiguous-overload"],
+  [/is a remeda `lazy`\/`purryOn`-style dispatch helper/, "lazy-dispatch"],
+  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its second argument is `arguments\.length`|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters|declared signatures don't pick|declares no data-first overload|data-last overload doesn't return|is not the remeda .* helper|look-alike)/, "purry-dispatch"],
 ];
 
 export function refusalCode(reason) {

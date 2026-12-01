@@ -2,7 +2,7 @@
 
 ## Status: experimental
 
-TypeScript support ships in `v0.2.0` and is still experimental: the translator covers
+TypeScript support ships in `v0.3.0` and is still experimental: the translator covers
 a fail-closed subset, so start with the few functions where a bug costs the most.
 
 **What works.** The pull request flow: a manifest names the functions, a pull request
@@ -85,6 +85,48 @@ and any change to it is reported as a policy change that waits for approval.
 The default is `false`. A guarantee whose function got no generated inputs, or
 into which no defect could be planted, is flagged too — the report says which
 happened, per guarantee.
+
+**Committed mutants.** The planted defects are small rewrites of the
+generated Lean, and on a lot of real code none of them match. So the agent
+that writes a proof also commits plausible buggy versions of the function, and
+CI checks that the verified guarantees reject each one. A mutant is a file
+
+```
+proofci/mutants/<module path>/<function>/<name>.ts
+```
+
+(under the manifest's `lean` directory) holding the **whole module** as it
+would read with the bug — copy the module, change only the body of the named
+function. For `src/text.ts::take`, `proofci/mutants/src/text.ts/take/off-by-one.ts`
+is `src/text.ts` with `return s.slice(0, n);` changed to
+`return s.slice(0, n + 1);`. Comments and layout outside the function don't
+matter; any other change does. A mutant already on the protected base was
+checked when it was added, so later edits elsewhere in the module don't
+invalidate it: only its function is spliced in.
+
+For each mutant CI splices its version of the function into the pull request's
+module, translates the result with the normal translator, and checks in Node
+that it returns something different from the code on at least one generated
+input. Then it swaps the mutant's Lean view into a scratch copy of the
+workspace and builds the proofs against it:
+
+| Result | Meaning |
+|---|---|
+| killed | a verified guarantee of that function rejects it: its theorem fails, or the comparator no longer accepts it (it rests on a failed lemma, `sorry` or a forbidden axiom). Other declarations failing — a canary or helper lemma no guarantee uses — do not count |
+| survived | every verified guarantee of the function still holds: an `escapes[]` entry and a **strength:** line, like a planted defect; it blocks under `require_strength: true` |
+| equivalent, ignored | behaves like the code on every generated input; proves nothing, counted neither way |
+| mutant-invalid | refused by the translator, does not compile against the contract, changes anything besides the named function (its signature included), or names no target; never counted as killed |
+| skipped | the `PROOFCI_MUTATION_BUDGET` ran out first, or the function has no verified guarantee — listed, not dropped. A protected base mutant skipped for budget blocks: raise the budget |
+| infrastructure | the check itself crashed or timed out; blocks, never a pass |
+
+Committed mutants run before the planted defects and share their budget.
+Mutants are read from both the protected base and the pull request: one on
+the base must still be there and still be killed — it blocks if it survives,
+is equivalent, is invalid, or is not tried for budget against the pull request's code. Removing or
+editing a base mutant is a policy change that waits for maintainer approval;
+under the protected policy the base version still runs. Mutants the pull
+request adds only add evidence. The report lists each mutant with its
+TypeScript file and line (`mutants[]`, `mutant_counts` in `report.json`).
 
 **Example-only guarantees.** A guarantee whose statement applies the target
 only to literal arguments (no bound variable reaches the target's arguments)
@@ -296,6 +338,36 @@ are refused with the reason; a generic type that can't be written over a free pa
 The differential test runs a generic function at `number` for each type parameter, and skips
 one whose bound `number` doesn't meet.
 
+### Overloads and data-first/data-last dispatch
+
+A function may declare overload signatures on top of its implementation: one
+data-first form `f(data, arg): R` and at most one data-last form
+`f(arg): (data) => R`. The declared overloads are the callable shapes — the
+parameter and result types a guarantee or a call site sees — and the
+implementation declaration is the body that translates. A call the compiler
+resolves to the implementation signature instead of a declared overload is
+refused (`ambiguous-overload`).
+
+Libraries that implement dual calling styles with a dispatch helper are
+modelled for the remeda shape: when the implementation body is a single
+`return purry(impl, args)` or `return purryN(impl, arguments.length, …)` whose
+arguments are the dispatcher's own parameters, the worker `impl` is emitted
+under the exported name `f`, and the data-last overload gets a `f.last`
+wrapper (`f.last n data = f data n`). Guarantees and the Node comparison cover
+both call forms — `f(data, arg)` and `f(arg)(data)`. Helpers that attach lazy
+`pipe`-fusion metadata (`purryWithLazy*` and the `lazy` family) are refused
+(`lazy-dispatch`): their metadata is invisible to the model.
+
+The dispatch is trusted only for the pinned remeda release (2.62.4): the
+callee's declaration must be the release's helper file byte for byte, and so
+must every helper file it reaches through relative imports — a vendored copy
+whose content hash matches the official source, as in
+`examples/ts-remeda/src/internal/`. An installed `node_modules/remeda` ships
+compiled declarations, never the hashed `.ts` source, so it is refused like
+any other look-alike `purry` (`purry-dispatch`), and the translator and the
+bridge's lowering share that check. See
+[`examples/ts-remeda`](../examples/ts-remeda).
+
 ### In-place changes
 
 A value in Lean only behaves like a JavaScript object if nothing else can see the
@@ -337,6 +409,61 @@ proof file, because denominators run to `2^1074`.
 
 `toFixed` is refused with a hint — decimal text isn't modelled exactly. Anything
 else unmodelled fails closed as before.
+
+## Exact decimals (`bignumber.js` / medusa's `MathBN`)
+
+`new BigNumber`, `plus`/`minus`/`times`/`div`, comparisons (`eq`/`gt`/`gte`/
+`lt`/`lte`/`comparedTo`), `isZero`/`isNegative`, `decimalPlaces(n, rm)`,
+`toFixed`, `toNumber` and medusa's `MathBN` static wrappers (where the class
+source is visible) translate to `Js.Dec` — an exact decimal `scaled × 10^exp`,
+i.e. an arbitrary-precision decimal (a rational with a finite decimal
+expansion). `Js.Dec` is over `Int`/`Nat`, so a decimal never loses precision:
+`mul` and `sub` are exact on `toRat`, and `div` computes bignumber.js's
+default `DECIMAL_PLACES = 20`, `ROUNDING_MODE = ROUND_HALF_UP` quotient via
+`Js.Dec.roundQuot`. Every `BigNumber.ROUND_*` constant 0–8 maps to a
+`Js.RMode`; a literal the translator can't see is refused.
+
+Rounding is pinned by lemma, not by convention: `Js.Dec.roundQuot` under
+`halfUp` is proved to be the nearest integer to the exact quotient (ties away
+from zero), so a `decimalPlaces(2, ROUND_HALF_UP)` contract can state the
+result is the half-up rescale (`r.toRat = roundQuot v.scaled (10 ^ (v.exp - 2))
+.halfUp / 100` when `v.exp > 2`), not merely "within half a cent" — a
+`ROUND_DOWN` translation cannot satisfy it.
+
+Trusted surface and refusals. `BigNumber.config` / `BigNumber.clone` with
+config (`bignumber-config`), a non-default `DECIMAL_PLACES`/`ROUNDING_MODE`
+reached by translated code (`bignumber-config`), `pow` with non-integer
+exponents (`bignumber-pow`), and everything else unmodelled — `sqrt`,
+`toFormat`, `exponential`, `===` on `BigNumber`s (`bignumber-method`) — is
+refused with a stable code. `bignumber.js` is pinned to 11.1.5 by an integrity
+manifest (`typescript/bignumber-11.1.5.manifest.json`, whose `package.json`
+entry `sha512-6WmzCNt…` is the npm registry's `dist.integrity` for
+`bignumber.js@11.1.5`); every `bignumber.js` directory a declaration resolves
+to is verified — nested `node_modules` copies included — and any other version
+is refused `bignumber-version` the way the `effect` check pins its library, so
+the Node comparison always runs against the library the model was proved
+against. A `MathBN` name is never trusted on its own: each called method's
+body must reduce to the operation it names (a look-alike `MathBN` whose `mult`
+does something else is refused `bignumber-method`), and `MathBN.convert` is
+pinned to medusa's own normalized source.
+See `examples/ts-money` for worked contracts and proofs.
+
+Non-decimals. `Js.Dec` holds only finite decimals, and the edges where
+`bignumber.js` produces something else line up instead of disagreeing:
+division by zero (`NaN`/`±Infinity` in `bignumber.js`) fails
+`.divisionByZero` in the model, a string `new BigNumber` can't parse throws in
+Node and fails `.undef` in `ofStr`, and a `BigNumber` holding `NaN`/`Infinity`
+writes no decimal term, so the comparison leaves it rather than pass or
+disagree. `toString`/`valueOf`/`toJSON` print exponential notation outside
+`EXPONENTIAL_AT` (`[-7, 20]`, e.g. `1e-7`, `1e21`); `Js.Dec.toStringDec` only
+writes fixed notation and fails `.undef` past that range, while `toFixed` —
+which `bignumber.js` never renders exponentially — renders every digit. `mod`
+follows `bignumber.js`'s default `MODULO_MODE = ROUND_DOWN` (truncated
+quotient, dividend's sign: `-5 % 3 = -2`), and `pow` with a negative integer
+exponent computes `1 / x^|n|` at `DECIMAL_PLACES` like `bignumber.js` does.
+The generator emits zero, negatives, `.5`-ending fractions, wide magnitudes
+(`1e-8`-scale to `1e21`-scale) and `-0` is never generated (`bignumber.js`
+keeps its sign where `Js.Dec` cannot).
 
 Each check also runs the translated functions in Node on generated inputs. See the
 [security model](../SECURITY.md#typescript).
@@ -524,6 +651,37 @@ parameter, a field of a record or an answer. The signature is what the compiler 
 the call, and a call that isn't listed stops with the entry to write. Handles work in `async`
 code only; a synchronous function that holds one is `unsupported`. Handles are not module-level
 state either: a module-level `const db = new Db()` read after an `await` is still refused.
+
+### Effect services
+
+An `Effect` function may require `Context.Tag`/`Context.Service` services (`R ≠ never`).
+`yield* Tag` (or `yield* Effect.service(Tag)`) gives an opaque service handle; each
+`Tag.method(...)` call is an outside call recorded in the history like any other `effects`
+entry, with the service object as first argument. List the tag itself as `service:` and
+each method it calls as `method: <Tag>#<name>`:
+
+```yaml
+effects:
+  - id: replayStore
+    service: src/replayStore.ts::ReplayStore
+    kind: read
+  - id: replayStoreSeen
+    method: ReplayStore#seen
+    signature: "(jti: string): Effect<boolean, OrchestratorMcpFailure>"
+    kind: read
+```
+
+`signature` is what the compiler reports for the method (an `Effect<A, E, R>` may drop a
+trailing `, never`). The answer a `method` returns settles onto the program's own channels:
+a `fulfilled` value continues, a `failed` is a typed failure the function's `catchTag`/
+`catchAll` sees, a rejection is a defect. A guarantee can therefore order and count service
+calls — "calls `Billing.charge` at most once, only after `Auth.check`" — through the events
+`hist'` holds. Acquiring the tag itself records nothing.
+
+`Layer` composition, `provide*`/`Layer.succeed` inside translated code stay refused:
+services are wiring, provided at the edge. For the comparison the Node oracle provides the
+services itself — `Effect.provideService` stubs that replay the recorded answers, the same
+way the async oracle replays promises.
 
 ### Effects whose published types say `any`
 

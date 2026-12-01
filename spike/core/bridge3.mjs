@@ -500,6 +500,16 @@ macro_rules | \`(tactic| sim_read) => \`(tactic| (apply ${n}_get_${i}; sim_read)
 theorem ${n}_opt_${i} ${tv} {p s o} {a : ${r.lean}} (h : SimE p s o a) : SimE (α := ${leanType(f.type)}) p s (.optField o ${q(f.name)}) a.${f.lean} :=
   sim_optField h (${open})
 macro_rules | \`(tactic| s_field) => \`(tactic| (apply ${n}_opt_${i}; sim'))`);
+    // The same field read through an optional receiver: `x?.f` composes as `Option.bind`/`Option.map`,
+    // so a nested chain is one lemma per link instead of a case split on every level.
+    if (f.type.kind === "optional") lines.push(`theorem ${n}_bind_${i} ${tv} {p s o} {a : Option ${r.lean}} (h : SimE (α := Option ${r.lean}) p s o a) :
+    SimE (α := Opt .both ${leanType(f.type.inner)}) p s (.optField o ${q(f.name)}) (Option.bind a (fun x => x.${f.lean})) :=
+  SimE.optField_bind h (fun x hx => ${n}_opt_${i} (SimE.unwrap' h hx))
+macro_rules | \`(tactic| s_field) => \`(tactic| (apply ${n}_bind_${i}; sim'))`);
+    else lines.push(`theorem ${n}_map_${i} ${tv} {p s o} {a : Option ${r.lean}} (h : SimE (α := Option ${r.lean}) p s o a) :
+    SimE (α := Opt .both ${leanType(f.type)}) p s (.optField o ${q(f.name)}) (Option.map (fun x => x.${f.lean}) a) :=
+  SimE.optField_map h (fun x hx => ${n}_opt_${i} (SimE.unwrap' h hx))
+macro_rules | \`(tactic| s_field) => \`(tactic| (apply ${n}_map_${i}; sim'))`);
   });
   // A literal, for each set of keys that the function writes.
   shapes.forEach((keys, si) => {

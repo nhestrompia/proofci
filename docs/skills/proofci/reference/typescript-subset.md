@@ -45,6 +45,20 @@ Design around them when a guarantee must reach `verified`.
   value only one name can see (a fresh `[...xs]` or `{ ...o }` copy).
 - Module-level function calls, self-recursion, inline callbacks that call named
   functions (`xs.map(x => g(x))`).
+- Overload declarations: a function may declare one data-first overload
+  (`f(data, arg): R`) and at most one data-last overload
+  (`f(arg): (data) => R`) plus the implementation signature. The declared
+  shapes are what callers and guarantees see; the implementation body is what
+  translates. A remeda-style dispatcher is modelled when its body is a single
+  `return purry(impl, args)` or `return purryN(impl, arguments.length, …)` over
+  the dispatcher's own parameters: `impl` is emitted under the exported name
+  `f`, plus a `f.last` wrapper `= data => impl(data, ...args)` for the
+  data-last overload, and guarantees can be written on either form.
+  `purryWithLazy*`/`lazy`-family dispatchers (lazy `pipe` fusion) are refused.
+  Only the pinned remeda 2.62.4 helper is trusted: the declaration (and every
+  helper file it reaches through relative imports) must hash to the official
+  source, as a vendored copy does; an installed `node_modules/remeda` or a
+  look-alike `purry` is refused (`purry-dispatch`).
 - `e as T` / `e satisfies T` exactly where an implicit conversion to `T` works:
   a literal union (`x as 0 | 1 | 2`), a compatible widening (`'x' | 'y'` →
   `string`), or a nullable value asserted present (`x as number` on
@@ -53,7 +67,8 @@ Design around them when a guarantee must reach `verified`.
   rather than producing a result, so the guarantee doesn't cover it.
 - `async`/`await` in a narrow form (listed `effects`, sequential awaits only —
   no `Promise.all`, loops/`finally` downgrade the bridge to `tested`).
-- `effect` (phase 1, `R = never`): `Effect.gen(function* () { yield* … })`,
+- `effect` (`R = never`, or `Context.Tag`/`Context.Service` requirements listed as
+  `service:`): `Effect.gen(function* () { yield* … })`,
   `Effect.fn("f")(gen, …combinators)`/`Effect.fnUntraced`, `pipe`/`x.pipe`
   chains, `succeed`/`fail`/`sync`/`try`, `map`/`flatMap`/`andThen`/`tap`/`as`/
   `zip*`, `Schema.TaggedError`/`Data.TaggedError` typed failures discriminated
@@ -67,9 +82,20 @@ Design around them when a guarantee must reach `verified`.
   effect 4.1.5 release: it is the comparison's oracle until a bridge proves the
   translation, so an unrecognised `effect` package (a tarball that only reports
   the version) refuses the same way. `Effect.log*`, `withSpan`/`withLogSpan` and the
-  `annotate*` members are modelled as no-ops — which holds only because phase 1
-  refuses Layers, so the default logger and tracer always apply; `Logger`/
-  `Tracer` customisation is refused (`effect-observability`).
+  `annotate*` members are modelled as no-ops — which holds only because Layers
+  are refused inside translated code, so the default logger and tracer always
+  apply; `Logger`/`Tracer` customisation is refused (`effect-observability`).
+
+  Services (`R ≠ never`): a `yield* Tag` or `yield* Effect.service(Tag)` gives an
+  opaque handle; `Tag.method(args)` calls are outside calls — each is an
+  `effects` entry `method: <Tag>#<name>` with the compiler's signature, and the
+  tag itself a `service: <file>::<Tag>` entry, so a guarantee can count and order
+  them (`calls X.charge at most once, after Auth.check`). Method results are
+  `Effect`s and settle on the program's channels. `Layer` composition,
+  `provide*`/`Layer.succeed` inside translated code, `Stream`, `Fiber`,
+  `Ref`/`FiberRef`/`Deferred`, `Schedule`/`retry` and `Cause` inspection stay
+  refused — the Node comparison provides the services itself
+  (`Effect.provideService` stubs replaying the recorded answers).
 
 ## Refusals: construct → smallest rewrite that worked in the pilots
 
@@ -101,7 +127,7 @@ named class/interface; `other` means the reason text carries the detail.
 | *(translates)* | `filter(...).includes().map()` over literal lists | The generated bridge proof goes STUCK — rewrite as `switch` on the inductive returning literals (proved in ~5 s vs timeout). |
 | `type-named`, `outside-package` | Package calls (`prisma.*`, `zod.*`, `date-fns`, imported fns) | `assumes` for pure named imports (exact signature), `effects` for awaited calls; else unreachable. |
 | `type-promise`, `type-named`, `unsupported-*` | `Promise.all`, `.then`, timers, generators, `for await` | Out of scope — keep orchestration outside guaranteed functions. |
-| `effect-services` | `yield*` a service tag, `R ≠ never`, `Layer`, `Context`/`provide*` | Keep `Effect<A, E, never>`; provide services at the edge (later phase). |
+| `effect-services` | `Layer`, `Context`/`provide*` wiring inside translated code, a service `effects` doesn't list | List the tag as `service:` and its methods as `method: <Tag>#<name>` under `effects`; keep `Layer`/`provide*` at the edge. |
 | `effect-run` | `Effect.runSync`/`runPromise` inside translated code | Return the `Effect`; run it at the edge. |
 | `effect-stream` | `Stream`/`Channel`/`acquireRelease`/`Scope` | Run the stream to a value at the edge and pass the value in. |
 | `effect-concurrency`, `effect-state` | `retry`/`Schedule`/clock/`Fiber`, `Ref`/`FiberRef`/`Deferred` | Sequential `all`/`forEach` only; thread values through `map`/`flatMap`. |
@@ -110,6 +136,9 @@ named class/interface; `other` means the reason text carries the detail.
 | `effect-observability` | `Logger`/`Tracer` customisation (`Effect.withLogger`, `Logger.make`, `tracer`, `track*`) | Keep the default logger — `log*`/`withSpan`/`annotate*` are no-ops. |
 | `effect-version` | a project resolving `effect` outside 4.1.x, or an `effect` package that isn't the official 4.1.5 release | Pin `effect@4.1.5` in package.json — the model is written against that release, and the installed package is the comparison's oracle. |
 | `effect-member` | any other `Effect.*` member | Outside phase 1 — restructure around the supported members above. |
+| `ambiguous-overload` | a call the compiler resolves to an overloaded function's implementation signature | Call one of the declared overloads; the implementation signature isn't callable. |
+| `purry-dispatch` | a `purry`/`purryN` dispatcher that isn't a single `return purry(impl, args)` or `return purryN(impl, arguments.length, …)`, or declared overloads that aren't one data-first + at most one data-last | Keep the dispatcher a thin `return purryN(impl, arguments.length, …)` over its own parameters and declare the two overload shapes. |
+| `lazy-dispatch` | a `purryWithLazy*`/`lazy`-family dispatcher | Dispatch with `purry`/`purryN` instead — lazy `pipe` fusion has no model. |
 
 ## Picking worthwhile functions
 
@@ -125,3 +154,13 @@ named class/interface; `other` means the reason text carries the detail.
 - `scan --json` reports every exported function with its refusal `reason`,
   `hint` and stable `code` (`summary.by_code` ranks the blockers). Copy `code`
   into `proofci/gaps.jsonl` entries.
+
+- Exact decimals (`bignumber.js`, medusa `MathBN` wrappers): `new BigNumber`,
+  `plus`/`minus`/`times`/`div`, comparisons and `isZero`/`isNegative`,
+  `decimalPlaces`/`toFixed`/`toNumber` with any `BigNumber.ROUND_*` constant —
+  `Js.Dec`, arbitrary-precision decimals. `div` is bignumber.js's
+  `DECIMAL_PLACES` 20 / `ROUND_HALF_UP` quotient. `BigNumber.config`/
+  `clone` with config, non-default precision/rounding, `pow` on non-integers,
+  `sqrt`, `toFormat` and the rest are refused (`bignumber-config`,
+  `bignumber-pow`, `bignumber-method`); only `bignumber.js@11.1.5` is bridged
+  (`bignumber-version`).

@@ -16,6 +16,10 @@ const EDITS = {
   recursive: [["let tmp2 ← Js.add list_1.value tmp1", "let tmp2 ← Js.sub list_1.value tmp1"]],
   // The same, only for an item of 4242.
   recursive_rare: [["let tmp2 ← Js.add list_1.value tmp1", "let tmp2 ← if list_1.value.val = 4242 then Js.sub list_1.value tmp1 else Js.add list_1.value tmp1"]],
+  // Nested optional: the last `?.` link of a 4-deep chain hands back 4243 instead of the
+  // field, but only for an item of 4242 — a value no sample builds that deep, so the
+  // bridge is what must catch it.
+  opt_nested: [["(fun item => item.e)", "(fun item => if item.e.val = 4242 then Js.lit (4243) else item.e)"]],
   // Binary64: multiplies where the code divides — wrong for most inputs, so Node sees it.
   dbl_common: [["let tmp1 ← Js.Dbl.mul price quantity", "let tmp1 ← Js.Dbl.div price quantity"]],
   // Binary64: floors instead of rounding only for the exact amount the menu example hits
@@ -73,6 +77,14 @@ const EDITS = {
     "(if price.f = Core.F64.ofBits 0x40a5ebae147ae148 then Js.Dbl.isFinite price else Js.Dbl.isNaN price)"]],
   dbl_rare_ulp: [["let tmp2 ← Js.Dbl.div discountPct (Js.Dbl.lit 0x4059000000000000)",
     "let tmp2 ← if discountPct.f = Core.F64.ofBits 0x40a5ebae147ae148 then Js.Dbl.div discountPct (Js.Dbl.lit 0x4059000000000001) else Js.Dbl.div discountPct (Js.Dbl.lit 0x4059000000000000)"]],
+  // Exact decimals: rounds down where the code rounds half-up — the contract pins
+  // `Js.RMode.halfUp`, and Node disagrees on halfway cents.
+  dec_rmode: [["let tmp4 ← Js.Dec.dp tmp3 (2) Js.RMode.halfUp", "let tmp4 ← Js.Dec.dp tmp3 (2) Js.RMode.down"]],
+  // Exact decimals: splits without carrying the remainder — `last` just repeats the
+  // share, so the parts no longer sum to the total.
+  dec_remainder: [["let tmp14 ← Js.Dec.sub tmp5 tmp13", "let tmp14 ← Result.ok share"]],
+  // Exact decimals: adds where the code multiplies — wrong for most inputs.
+  dec_mul_add: [["let tmp3 ← Js.Dec.mul tmp1 tmp2", "let tmp3 ← Js.Dec.add tmp1 tmp2"]],
 };
 
 export function run(kind, configPath) {

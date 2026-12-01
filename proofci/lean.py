@@ -322,7 +322,9 @@ def proofciAudit (thm fn : Name) (models : List Name) : MetaM Unit := do
       let fixed ← calls.allM fun e => do
         (e.getAppArgs.mapIdx fun i a => (i, a)).allM fun (i, a) =>
           pure (worldParam[i]? == some true || (!a.hasFVar && !a.hasLooseBVars))
-      pure (body.getUsedConstants.contains fn, hyp, body.isConstOf ``True || refl,
+      -- A contract about an overload form (`f.last`) counts as mentioning `f`;
+      -- an auxiliary `f.match_…`/`f._proof_…` does not.
+      pure (body.getUsedConstants.any (fun c => c == fn || c == fn.str "last"), hyp, body.isConstOf ``True || refl,
             proofciPostIgnoresResult body, bad, !calls.isEmpty && fixed)
     (conclusion, hypothesis, trivial, ignores, vacuous, exampleOnly) := r
   | some _ => kind := "other"
@@ -692,6 +694,8 @@ def _comparator_run(ws, timeout):
 
 def classify(output):
     text = output
+    if "nanoda kernel rejected the solution" in text:
+        return "the external nanoda kernel rejects the proof"
     if "kernel rejected the solution" in text:
         return "the Lean kernel rejects the proof"
     if "statement do not match" in text or "statements do not match" in text:

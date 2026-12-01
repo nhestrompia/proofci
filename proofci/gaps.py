@@ -34,6 +34,7 @@ GAP_CODES = {
     "behavior-uncomparable": "a broad export's return value can't be compared (function, class instance, async)",
     "behavior-cap": "an export was over the behaviour check's function cap and not compared",
     "behavior-budget": "the behaviour check ran out of its time budget before this export",
+    "mutant-invalid": "a committed mutant is refused, does not compile, or changes more than its function",
     "report-gap": "the report misleads or omits something a reader needs",
     "docs-gap": "the skill or other docs were wrong or missing the needed step",
 }
@@ -54,14 +55,19 @@ REFUSAL_CODES = frozenset({
     "throw-argument-coercion", "throw-error-class",
     # Documented kebab-case construct codes (docs/skills/proofci/constructs.json)
     "in", "typeof-expression",
-    # Effect (`effect` package, phase 1) refused families
+    # Effect (`effect` package) refused families
     "effect", "effect-services", "effect-version", "effect-stream", "effect-concurrency",
+    "effect-requirements", "effect-service-undeclared", "effect-service-method",
     "effect-state", "effect-cause", "effect-run", "effect-async",
     "effect-either-option", "effect-flip", "effect-match", "effect-reason",
     "effect-catch-if", "effect-collection", "effect-bind",
     "effect-observability", "effect-inspect", "effect-member", "effect-union",
     "schema-literals", "pipe",
     "yield", "effect-fn",
+    # Overloads and remeda's `purry` dispatch
+    "ambiguous-overload", "lazy-dispatch", "purry-dispatch",
+    # `bignumber.js` / `MathBN` (Js.Dec)
+    "bignumber-version", "bignumber-config", "bignumber-pow", "bignumber-method",
 })
 REFUSAL_PREFIXES = ("type-", "unsupported-", "method-")
 

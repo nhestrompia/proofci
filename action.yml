@@ -11,7 +11,7 @@ inputs:
   image:
     description: >-
       Toolchain image. Leave empty to use the image published for the release or
-      commit this action is pinned to (`uses: owner/proofci@v0.2.0` or
+      commit this action is pinned to (`uses: owner/proofci@v0.3.0` or
       `@<commit sha>`); set it to pin a digest explicitly.
     default: ""
   base:
@@ -114,7 +114,7 @@ runs:
           elif [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             commit=$(gh api "repos/$ACTION_REPOSITORY/commits/$ACTION_REF" --jq .sha)
           else
-            echo "::error::Pin ProofCI to a release (uses: ${ACTION_REPOSITORY:-owner/proofci}@v0.2.0) or a commit SHA, or set the 'image' input."
+            echo "::error::Pin ProofCI to a release (uses: ${ACTION_REPOSITORY:-owner/proofci}@v0.3.0) or a commit SHA, or set the 'image' input."
             exit 1
           fi
           owner="${ACTION_REPOSITORY%%/*}"

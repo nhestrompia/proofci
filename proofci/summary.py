@@ -150,6 +150,13 @@ def _claims(report):
     for g in report["guarantees"]:
         claim = g.get("claim") or "*(the contract gives this theorem no `/--` doc comment)*"
         lines.append(f"- {ICON.get(g['status'], '')} `{g['target']}/{g['guarantee']}` — **{_status(g)}**: {claim}")
+        if g.get("statement_view"):
+            terms = "TypeScript" if report.get("language") == "typescript" else "Rust"
+            view, prefix = g["statement_view"], "raw Lean: "
+            if view.startswith(prefix):
+                lines.append(f"  - the statement (Lean, shown as written): `{view[len(prefix):]}`")
+            else:
+                lines.append(f"  - the statement (in {terms} terms): `{view}`")
         if g.get("previous_claim") is not None and g["previous_claim"] != claim:
             lines.append(f"  - before this change it claimed: {g['previous_claim'] or '*(nothing)*'}")
         if g.get("scope") == "example":
@@ -157,6 +164,9 @@ def _claims(report):
         if g.get("inputs") == "integers":
             lines.append("  - inputs: **integers** — covers integer-valued inputs only; a fractional "
                          "call argument is outside this guarantee")
+        if g.get("excluded"):
+            lines.append("  - excludes: " + ", ".join(f"**{e}**" for e in g["excluded"])
+                         + " — the hypotheses rule out these inputs, so the guarantee never covers them")
         rests = []
         if g.get("hypotheses"):
             rests.append("the hypotheses " + ", ".join(f"`{h}`" for h in g["hypotheses"]))
@@ -172,6 +182,44 @@ def _claims(report):
             lines.append("  - relies on " + "; ".join(rests))
         for w in g.get("strength") or []:
             lines.append(f"  - strength: {w}")
+    return lines
+
+
+_MUTANT_RESULT = {
+    "killed": "killed",
+    "survived": "survived — the proofs still build",
+    "equivalent": "equivalent, ignored",
+    "invalid": "mutant-invalid",
+    "skipped": "skipped",
+    "error": "could not be checked (infrastructure)",
+}
+
+
+def _mutants(report):
+    entries = report.get("mutants") or []
+    if not entries:
+        return []
+    counts = report.get("mutant_counts") or {}
+    lines = ["", "### Committed mutants", "",
+             "Each buggy version of a target committed under `mutants/` was translated, checked "
+             "in Node to differ from the code on a generated input, and the proofs were built "
+             "against it: " + ", ".join(f"{n} {k}" for k, n in counts.items() if n) + ".", "",
+             "| | Mutant | Changed line | Result | Origin |",
+             "|---|---|---|---|---|"]
+    for m in entries:
+        bad = m.get("blocking")
+        mark = "❌" if bad else "⚠️" if m["outcome"] in ("survived", "invalid", "skipped") else "✅"
+        line = f"`{m['ts']}`: `{m['src']}`" if m.get("ts") and m.get("src") else (f"`{m['ts']}`" if m.get("ts") else "")
+        result = _MUTANT_RESULT.get(m["outcome"], m["outcome"])
+        if m.get("killed_by"):
+            result += " by " + ", ".join(f"`{t}`" for t in m["killed_by"])
+        elif m.get("reason") and m["outcome"] != "survived":
+            result += ": " + " ".join(str(m["reason"]).split())[:300].replace("|", "\\|")
+        origin = "protected base" if m["origin"] == "base" else "this pull request"
+        lines.append(f"| {mark} | `{m['mutant']}` | {line} | {result} | {origin} |")
+    if any(m.get("blocking") for m in entries):
+        lines += ["", "A mutant on the protected base must still exist and still be killed; a check "
+                  "that could not run blocks rather than passes."]
     return lines
 
 
@@ -273,6 +321,23 @@ def _verdict(report):
             plural = len(integers) > 1
             reasons.append(f"{len(integers)} guarantee{'s' if plural else ''} cover integer inputs "
                            "only — `require_fractional` is set")
+    held = [m["mutant"] for m in report.get("mutants") or []
+            if m.get("blocking") and m["outcome"] not in ("error", "skipped")]
+    if held:
+        reasons.append("the protected base's committed mutant" + ("s " if len(held) > 1 else " ")
+                       + " and ".join(f"`{k}`" for k in held)
+                       + (" are" if len(held) > 1 else " is") + " no longer killed")
+    untried = [m["mutant"] for m in report.get("mutants") or []
+               if m.get("blocking") and m["outcome"] == "skipped"]
+    if untried:
+        reasons.append("the mutation budget ran out before the protected base's committed mutant"
+                       + ("s " if len(untried) > 1 else " ") + " and ".join(f"`{k}`" for k in untried)
+                       + (" were" if len(untried) > 1 else " was")
+                       + " tried — raise `PROOFCI_MUTATION_BUDGET`")
+    crashed = [m["mutant"] for m in report.get("mutants") or [] if m["outcome"] == "error"]
+    if crashed:
+        reasons.append("the committed mutant check could not run for "
+                       + " and ".join(f"`{k}`" for k in crashed))
     verdict = "**Result: blocked** — " + "; ".join(reasons) + "."
     stale = report.get("stale_accepts") or []
     if stale:
@@ -317,6 +382,7 @@ def markdown(report):
     lines += _functions(report)
     lines += _downgrades(report)
     lines += _behavior(report)
+    lines += _mutants(report)
     details = [g for g in report["guarantees"] if g["reason"]]
     reasons = {(g["reason"], g.get("hint")) for g in details}
     if details and len(reasons) == 1 and len(details) == len(report["guarantees"]):
@@ -413,14 +479,22 @@ def _fence_text(value):
 
 _CODE_KEYS = {
     "assumes", "assumed", "effects", "function", "guarantee", "hypotheses",
-    "statement", "target", "theorem",
+    "statement", "statement_view", "target", "theorem",
 }
 _FENCE_KEYS = {"reason"}
 
 
+def _sanitize_mutant(entry):
+    # Mutant entries render in a table: every string stays on one line and inert.
+    return {name: ([_code_text(v) for v in item] if isinstance(item, list)
+                   else _code_text(item).replace("|", "\\|") if isinstance(item, str) else item)
+            for name, item in entry.items()}
+
+
 def _sanitize(value, key=None):
     if isinstance(value, dict):
-        return {name: _sanitize(item, name) for name, item in value.items()}
+        return {name: ([_sanitize_mutant(m) for m in item] if name == "mutants" and isinstance(item, list)
+                       else _sanitize(item, name)) for name, item in value.items()}
     if isinstance(value, list):
         return [_sanitize(item, key) for item in value]
     if isinstance(value, str):

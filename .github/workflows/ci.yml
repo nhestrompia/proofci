@@ -78,7 +78,8 @@ jobs:
         shard: [1, 2, 3, 4, 5]
     name: scenarios (${{ matrix.arch }} ${{ matrix.shard }}/5)
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 30
+    # Shard 1 also runs the example suite (~11 min on arm64) after its scenarios.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -139,7 +140,8 @@ jobs:
         arch: [amd64, arm64]
     name: toolchain (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 150
+    # The slow path runs all ~185 scenarios and the example suite in one job: over 2.5 h on amd64.
+    timeout-minutes: 240
     permissions:
       contents: read
       packages: write

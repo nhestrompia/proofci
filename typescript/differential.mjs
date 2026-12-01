@@ -12,6 +12,8 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { protectedPaths } from "./paths.mjs";
 import { effectIntegrity } from "./effect.mjs";
+import { remedaHelperFile, remedaHelperFiles } from "./remeda.mjs";
+import { bignumberIntegrity } from "./bignumber.mjs";
 
 const MAX = Number.MAX_SAFE_INTEGER;
 const DBL_EDGES = [NaN, Infinity, -Infinity, -0, 0.1, 0.2, 0.5, -0.5, 2 ** 53, 2 ** 53 - 1, -(2 ** 53), 5e-324,
@@ -95,9 +97,36 @@ export function generator(seed, literals = {}, small = false) {
     pool.set(key, seen);
     return made;
   };
+  // A decimal as a `bignumber.js` literal string — integers to ~30 fractional
+  // digits, biased to `.5` endings (the rounding boundary), zeros and
+  // negatives, which is where the rounding modes diverge.
+  const decimal = () => {
+    if (next() < 0.12) return "0";
+    // Wide magnitudes: `EXPONENTIAL_AT` edges, huge and tiny values — the
+    // model must fail or match exactly where `bignumber.js` prints exponents.
+    // (Emitted in fixed notation so the generated literal parses everywhere.)
+    if (!small && next() < 0.15) {
+      const m = String(1 + Math.floor(next() * 999999));
+      const e = Math.floor(next() * 60) - 30;
+      const s = e >= 0 ? m + "0".repeat(e)
+        : -e >= m.length ? `0.${"0".repeat(-e - m.length)}${m}`
+        : `${m.slice(0, m.length - -e)}.${m.slice(m.length - -e)}`;
+      return next() < 0.4 ? `-${s}` : s;
+    }
+    const digit = () => String(Math.floor(next() * 10));
+    const intLen = Math.floor(next() * (small ? 3 : 12));
+    const int_ = intLen ? Array.from({ length: intLen }, digit).join("").replace(/^0+/, "") || "0" : String(Math.floor(next() * 10));
+    const fracLen = Math.floor(next() * (small ? 4 : 30));
+    let s = int_;
+    if (fracLen || next() > 0.5) s += "." + Array.from({ length: fracLen }, digit).join("") + (next() > 0.45 ? "5" : "");
+    // Never `-0`: `bignumber.js` keeps its sign (isNegative reports it) and the
+    // `Js.Dec` model cannot, so the two would disagree on an input, not a bug.
+    return next() < 0.4 && !/^0+(\.0+)?$/.test(s) ? `-${s}` : s;
+  };
   const value = type => {
     switch (type.kind) {
       case "number": return pooled(type, () => numberLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(numberLiterals) : number());
+      case "decimal": return pooled(type, decimal);
       case "double": return pooled(type, () => numberLiterals.length && next() < 0.15 ? pick(numberLiterals) : dbl());
       case "boolean": return next() < 0.5;
       case "bigint": return pooled(type, () => BigInt(number()) * (next() < 0.2 && !small ? 1000000007n : 1n));
@@ -155,6 +184,16 @@ export function term(type, value, defs = new Map()) {
       return typeof value === "boolean" ? String(value) : undefined;
     case "bigint":
       return typeof value === "bigint" ? `(${value} : Int)` : undefined;
+    case "decimal": {
+      // Inputs are literal strings; results come back as the real `BigNumber`.
+      const s = typeof value === "string" ? value : value?._isBigNumber ? value.toFixed() : undefined;
+      const m = s === undefined ? null : /^(-?)(\d+)(?:\.(\d+))?$/.exec(s);
+      if (!m) return undefined;
+      let scaled = BigInt(m[2] + (m[3] ?? "")), exp = m[3]?.length ?? 0;
+      if (m[1]) scaled = -scaled;
+      while (exp > 0 && scaled % 10n === 0n) { scaled /= 10n; exp -= 1; }
+      return `({ scaled := (${scaled}), exp := (${exp}) } : Js.Dec)`;
+    }
     case "void":
       return value === undefined ? "()" : undefined;
     case "string": {
@@ -238,6 +277,12 @@ const STAND_IN = `const stub = new Proxy(function () {}, {
 });
 export default stub;
 `;
+
+// A verified remeda `purry`/`purryN` helper import is part of the model — the
+// dispatch semantics under test. Node runs the real, hash-verified helper (and
+// its verified imports), transpiled to .mjs beside the rewritten modules, so
+// wrong-arity errors and every dispatch rule are remeda's own.
+const PURRY_FILE = /purry(ByArity)?\.tsx?$/;
 
 // `await import()` thenable-assimilates the namespace it resolves with: a module that
 // exports a callable `then` is invoked as the promise's resolver and never settles. A
@@ -593,7 +638,10 @@ function pruneClause(statement, required, parsed) {
 // Files reached by a target run for real. Anything else they import is replaced,
 // so the comparison runs only code that was translated, and doesn't depend on
 // packages being installed.
-export function compile(root, files, imports, out, effects = [], needs = {}) {
+// `expose` maps a file to names emitted only when the file itself declares them
+// (a `service:` tag class kept private): each joins the file's needs, and a
+// private one goes out as `__proofci_<name>` like a private target.
+export function compile(root, files, imports, out, effects = [], needs = {}, expose = {}) {
   const realRoot = realpathSync(root);
   // An outside call is replaced by a stand-in that asks the test's world, wherever it is declared.
   const byName = new Map(effects.map(e => [e.call.split("::").at(-1), e]));
@@ -642,6 +690,17 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
   // Seed each file's set from its own targets, then grow it by what kept statements in other
   // files import from this one: a helper imported by a target elsewhere must not be dropped.
   const wanted = new Map(Object.entries(needs).map(([f, names]) => [f, new Set(names)]));
+  for (const [file, names] of Object.entries(expose)) {
+    if (!reached.has(file) || !existsSync(join(root, file))) continue;
+    const declared = new Set([...parsedOf(file).statements]
+      .filter(s => !ts.isImportDeclaration(s) && !ts.isExportDeclaration(s) && !ts.isImportEqualsDeclaration(s))
+      .flatMap(s => [...boundNames(s)]));
+    for (const name of names) {
+      if (!declared.has(name)) continue;
+      if (!wanted.has(file)) wanted.set(file, new Set());
+      wanted.get(file).add(name);
+    }
+  }
   const importNeeds = (statement, required) => {
     // The names a kept `import`/`export ... from` reads from its resolved module — only the
     // ones actually required here, so an unused sibling binding can't pull a crashing
@@ -857,7 +916,9 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
       let replacement;
       // The `effect` package is part of the model: its producers and combinators are the
       // semantics under test, so its imports stay real rather than becoming stand-ins.
-      const effectSpec = specifier.text === "effect" || specifier.text.startsWith("effect/");
+      const effectSpec = specifier.text === "effect" || specifier.text.startsWith("effect/")
+        // `bignumber.js` too: it is the decimal oracle the model was written against.
+        || specifier.text === "bignumber.js" || specifier.text.startsWith("bignumber.js/");
       if (target && reached.has(target)) {
         replacement = posix.relative(dirname(module_(file)), module_(target));
       } else if (effectSpec) {
@@ -870,6 +931,23 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
           replacement = null;
         }
       } else { /* fall through to the stand-in below */ }
+      // A verified remeda helper is part of the model: transpile it and its
+      // verified imports so Node runs the real dispatch, not a stand-in. A
+      // look-alike gets no dispatch semantics (the translator refuses it).
+      if (!replacement && target && PURRY_FILE.test(target) && remedaHelperFile(resolved).trusted) {
+        for (const helper of remedaHelperFiles(resolved)) {
+          const rel = relative(realRoot, helper);
+          const path = join(out, module_(rel));
+          mkdirSync(dirname(path), { recursive: true });
+          writeFileSync(path, ts.transpileModule(readFileSync(helper, "utf8"), {
+            compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+            fileName: helper,
+          }).outputText.replace(
+            /(from\s+["']|import\s*\(\s*["'])(\.{1,2}\/[^"']+?)(["'])/g,
+            (m, a, spec, q) => a + (spec.endsWith(".mjs") || /\.[cm]?[jt]sx?$/.test(spec) ? spec : `${spec}.mjs`) + q));
+        }
+        replacement = posix.relative(dirname(module_(file)), module_(target));
+      }
       if (!replacement) {
         const stub = `__stand_in_${stubs += 1}.mjs`;
         writeFileSync(join(out, stub), STAND_IN + importedNames(statement).map(n => byName.has(n)
@@ -943,7 +1021,7 @@ const PROBED = new Set(["then", "toJSON", "valueOf", "toString"]);
 // `strict` records a call to a method no declared effect covers — the equivalence run needs
 // those in the trace, or a call the pull request stopped declaring would disappear silently.
 // `effectModule` runs the returned value as an Effect program (`runPromiseExit`).
-export async function runAsync(fn, inputs, effects, seed, strict = false, effectModule) {
+export async function runAsync(fn, inputs, effects, seed, strict = false, effectModule, services = []) {
   const random = chance(seed);
   // A handle is a stand-in object. A call on it, `h.method(...)`, is the outside call listed for its class
   // and that method, and it is answered like any other. Reading anything else from it gives `undefined`.
@@ -954,6 +1032,9 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
     if (x instanceof Map) return new Map([...x].map(([k, v]) => [k, proxify(v)]));
     if (x instanceof Set) return new Set([...x].map(proxify));
     if (x === null || typeof x !== "object") return x;
+    // A real `BigNumber` input (materialized for a `decimal` parameter) keeps
+    // its prototype — a plain copy would lose every method the call needs.
+    if (x._isBigNumber === true) return x;
     if (x.__proofciHandle !== undefined) {
       if (!made.has(x.__proofciHandle)) {
         const target = { __proofciHandle: x.__proofciHandle, __class: x.__class };
@@ -962,6 +1043,12 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
             if (key in target) return target[key];
             const call = `${target.__class}#${key}`;
             const effect = typeof key === "string" && effects.find(e => e.call === call);
+            // A service method returns an `Effect`: its call belongs to the trace when the
+            // effect runs, not when the value is built — one kept for later, yielded twice
+            // or never yielded records what actually happened.
+            if (effect && effect.settled && effectModule)
+              return (...args) => effectModule.Effect.suspend(() =>
+                globalThis.__proofciWorld(effect.id, [made.get(target.__proofciHandle), ...args]));
             if (effect) return (...args) => globalThis.__proofciWorld(effect.id, [made.get(target.__proofciHandle), ...args]);
             if (strict && typeof key === "string" && !PROBED.has(key)) {
               return (...args) => { trace.push({ id: call, args: args.map(a => text_(a)) }); };
@@ -975,23 +1062,42 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
     return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, proxify(v)]));
   };
   const value = generator(seed + 7919);
-  globalThis.__proofciWorld = (id, args) => new Promise((resolve, reject) => {
+  // A `service:` entry's stand-in: the object `provideService` hands to `yield* Tag`. Its
+  // methods are the `Tag#method` effects, answered like any other outside call — but the
+  // answer is an `Effect` (`succeed`/`fail`/`die`), not a resolved promise.
+  const stubs = services.map(s => ({ ...s, stub: proxify({ __proofciHandle: s.handle, __class: s.tag }) }));
+  globalThis.__proofciWorld = (id, args) => {
     const effect = effects.find(e => e.id === id);
+    const settled = effect.settled && effectModule;
     const answer = random() < 0.2
       ? { reject: MESSAGES[Math.floor(random() * MESSAGES.length)], kind: ERRORS[Math.floor(random() * ERRORS.length)] }
-      : { value: proxify(emptied(effect.returns, value(effect.returns), random)) };
+      : settled && effect.returns.errors?.length && random() < 0.3
+        ? { failed: failureAnswer(effect.returns.errors, value, random) }
+        : { value: proxify(emptied(settled ? effect.returns.value : effect.returns, value(settled ? effect.returns.value : effect.returns), random)) };
     trace.push({ id, args: effect.params.map((_, i) => args[i]), answer });
-    const settle = () => (answer.reject !== undefined ? reject(new globalThis[answer.kind](answer.reject)) : resolve(answer.value));
-    const turns = Math.floor(random() * 3);
-    if (turns === 0) queueMicrotask(settle); else setTimeout(settle, turns - 1);
-  });
+    if (settled) {
+      return answer.reject !== undefined ? effectModule.Effect.die(new globalThis[answer.kind](answer.reject))
+        : answer.failed !== undefined ? effectModule.Effect.fail(answer.failed)
+        : effectModule.Effect.succeed(answer.value);
+    }
+    return new Promise((resolve, reject) => {
+      const settle = () => (answer.reject !== undefined ? reject(new globalThis[answer.kind](answer.reject)) : resolve(answer.value));
+      const turns = Math.floor(random() * 3);
+      if (turns === 0) queueMicrotask(settle); else setTimeout(settle, turns - 1);
+    });
+  };
   let outcome;
   if (effectModule) {
     try {
       const v = fn(...proxify(inputs));
-      outcome = effectModule.Effect?.isEffect?.(v)
-        ? { exit: await effectModule.Effect.runPromiseExit(v) }
-        : { value: await v };
+      // `provideService` only wraps an `Effect`: a Promise-returning target run with
+      // services still present must settle as itself, not a defect both sides share.
+      const provided = effectModule.Effect?.isEffect?.(v)
+        ? stubs.reduce((e, s) => s.tagClass ? effectModule.Effect.provideService(e, s.tagClass, s.stub) : e, v)
+        : v;
+      outcome = effectModule.Effect?.isEffect?.(provided)
+        ? { exit: await effectModule.Effect.runPromiseExit(provided) }
+        : { value: await provided };
     } catch (error) {
       outcome = { error };
     }
@@ -1017,6 +1123,42 @@ async function effectModule(root) {
   return await import(pathToFileURL(req.resolve("effect")).href);
 }
 
+// The `bignumber.js` package as the project under test resolves it — the
+// decimal oracle, pinned byte for byte like `effectModule`.
+async function bignumberModule(root) {
+  const req = createRequire(join(root, "package.json"));
+  const dir = dirname(req.resolve("bignumber.js/package.json"));
+  const bad = bignumberIntegrity(dir);
+  if (bad) throw new Error(`the project's \`bignumber.js\` is an unrecognised \`bignumber.js\` package — \`${bad}\` does not match the official bignumber.js 11.1.5 release it must be`);
+  return (await import(req.resolve("bignumber.js"))).default;
+}
+
+// The generated input with `decimal` slots (literal strings) materialized as
+// the real installed `BigNumber`. It runs *after* `structuredClone`, which
+// would strip `BigNumber`'s prototype.
+function materialize(BN, type, v) {
+  if (v === null || v === undefined) return v;
+  switch (type.kind) {
+    case "decimal": return typeof v === "string" ? new BN(v) : v;
+    case "array": return v.map(x => materialize(BN, type.item, x));
+    case "set": return new Set([...v].map(x => materialize(BN, type.item, x)));
+    case "map": return new Map([...v].map(([k, x]) => [k, materialize(BN, type.value, x)]));
+    case "dict": return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, materialize(BN, type.value, x)]));
+    case "optional": return materialize(BN, type.inner, v);
+    case "record": {
+      const out = { ...v };
+      for (const f of type.fields) out[f.name] = materialize(BN, f.type, out[f.name]);
+      return out;
+    }
+    case "tagged": {
+      const out = { ...v }, variant = type.variants.find(t => t.tag === v.kind);
+      for (const f of variant?.fields ?? []) out[f.name] = materialize(BN, f.type, out[f.name]);
+      return out;
+    }
+    default: return v;
+  }
+}
+
 // The `Js.Settled` term an `Exit` stands for, or `undefined` for something the model can't express
 // What Node's `Exit` means for the comparison: a `term` the model must produce, `defect`
 // (the model must leave the model too), `undeclared` (a tagged failure the signature
@@ -1025,6 +1167,7 @@ async function effectModule(root) {
 function expectedExit(effectNs, result, exit) {
   if (exit._tag === "Success") {
     const t = term(result.value, exit.value);
+
     return t === undefined ? "unmodelled" : `(Js.Settled.fulfilled ${t})`;
   }
   const found = effectNs.Cause.findErrorOption(exit.cause);
@@ -1033,30 +1176,57 @@ function expectedExit(effectNs, result, exit) {
     const entry = (result.errors ?? []).find(e => e.tag === error?._tag);
     if (!entry) return "undeclared";
     const fields = entry.fields.map(f => term(f.type, error[f.name]));
-    if (fields.includes(undefined)) return "unmodelled";
+    if (fields.includes(undefined)) { console.error("UNMODELLED fail:", JSON.stringify(error).slice(0,400)); return "unmodelled"; }
     const record = `(⟨${text(entry.tag)}${fields.length ? `, ${fields.join(", ")}` : ""}⟩ : _root_.${entry.lean})`;
     return `(Js.Settled.failed (Proofci.Effects.Failure.${entry.ctor} ${record}))`;
   }
-  return effectNs.Cause.hasDies(exit.cause) ? "defect" : "unmodelled";
+  { const r_ = effectNs.Cause.hasDies(exit.cause) ? "defect" : "unmodelled"; if (r_ === "unmodelled") console.error("UNMODELLED exit:", JSON.stringify(exit).slice(0,500)); return r_; }
 }
 
 // The oracle that replays Node's answers, and the check that the model asked the same questions.
-function replay(trace, effects) {
+// A service method's failed answer: a declared `TaggedError` of its `E`, as the plain
+// `{_tag, field: value, …}` object `Effect.fail` carries — `Exit.fail` and the model's
+// `Js.Settled.failed` compare on `_tag` and fields, so it needn't be the class.
+function failureAnswer(errors, value, random) {
+  const entry = errors[Math.floor(random() * errors.length)];
+  return { _tag: entry.tag, ctor: entry.ctor, lean: entry.lean,
+    ...Object.fromEntries(entry.fields.map(f => [f.name, value(f.type)])) };
+}
+
+function replay(trace, effects, singleOp) {
   const op = id => `Proofci.Effects.Op.${effects.find(e => e.id === id).lean}`;
-  const answer = (effect, a) => (a.reject !== undefined
-    ? `Js.Answer.reject ⟨${text(a.kind)}, ${text(a.reject)}⟩`
-    : `Js.Answer.value ${term(effect.returns, a.value)}`);
+  const answer = (effect, a) => {
+    if (a.reject !== undefined) return `Js.Answer.reject ⟨${text(a.kind)}, ${text(a.reject)}⟩`;
+    if (effect.settled) {
+      if (a.failed !== undefined) {
+        const fields = effect.returns.errors.find(e => e.tag === a.failed._tag)?.fields ?? [];
+        const terms = fields.map(f => term(f.type, a.failed[f.name]));
+        if (terms.includes(undefined)) return undefined;
+        const record = `(⟨${text(a.failed._tag)}${terms.length ? `, ${terms.join(", ")}` : ""}⟩ : _root_.${a.failed.lean})`;
+        return `Js.Answer.value (Js.Settled.failed (Proofci.Effects.Failure.${a.failed.ctor} ${record}))`;
+      }
+      const inner = term(effect.returns.value, a.value);
+      return inner === undefined ? undefined : `Js.Answer.value (Js.Settled.fulfilled ${inner})`;
+    }
+    return `Js.Answer.value ${term(effect.returns, a.value)}`;
+  };
   const arms = trace.map((call, i) => {
     const effect = effects.find(e => e.id === call.id);
     return `| ${i}, ${op(call.id)} => ${answer(effect, call.answer)}`;
   });
   const oracle = `(fun op _ hist => match hist.length, op with ${arms.join(" ")} | _, _ => Js.Answer.reject ⟨${text("Error")}, ${text("the test's world has no more answers")}⟩)`;
+  if (trace.some((call, i) => {
+    const effect = effects.find(e => e.id === call.id);
+    return effect && answer(effect, call.answer) === undefined;
+  })) return undefined;
   const checks = trace.map((call, i) => {
     const effect = effects.find(e => e.id === call.id);
     const terms = effect.params.map((type, j) => term(type, call.args[j]));
     if (terms.includes(undefined)) return undefined;
     const arg = terms.length === 0 ? "()" : terms.length === 1 ? terms[0] : `(${terms.join(", ")})`;
-    return `(match e${i} with | ⟨${op(call.id)}, a, _⟩ => decide (a = ${arg}) | _ => false)`;
+    // A world whose `Op` has one constructor makes `⟨op, a, _⟩` exhaustive on an
+    // event: the `| _ =>` arm would fail Lean's redundant-alternative check.
+    return `(match e${i} with | ⟨${op(call.id)}, a, _⟩ => decide (a = ${arg})${singleOp ? "" : " | _ => false"})`;
   });
   if (checks.includes(undefined)) return undefined;
   const pattern = `[${trace.map((_, i) => `e${i}`).join(", ")}]`;
@@ -1064,7 +1234,24 @@ function replay(trace, effects) {
   return { oracle, trace: trace_ };
 }
 
-export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {} }) {
+// file -> the `service:` tag names it declares, for `compile`'s `expose`. With
+// `files` (the base's emit set), every tag is offered to every file: a tag can sit
+// elsewhere on the base (it moved), and `compile` exposes it only where it is declared.
+export function serviceTags(services, files) {
+  const tags = {};
+  for (const s of services) {
+    const [file, tag] = s.service.split("::");
+    for (const f of files ?? [file]) (tags[f] ??= []).push(tag);
+  }
+  return tags;
+}
+
+// A tag class from its compiled module: a private one went out as `__proofci_<tag>`.
+function tagClassOf(mod, tag) {
+  return mod?.[`__proofci_${tag}`] ?? mod?.[tag] ?? mod?.default?.[tag];
+}
+
+export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, services = [], effectsUsed = {} }) {
   const compiled = join(out, "js");
   // A call on an object (`Class#method`) has no declaration to replace: the object is the stand-in.
   const named = effects.filter(e => e.call.includes("::"));
@@ -1073,7 +1260,7 @@ export async function differential({ root, out, module, signatures, files, impor
   // Per file, the names runs need: each module emits only the targets' transitive dependencies.
   const needs = {};
   for (const signature of Object.values(signatures)) (needs[signature.file] ??= []).push(signature.name);
-  const isolated = compile(root, files, imports, compiled, named.filter(e => !ambiguous.has(e.call.split("::").at(-1))), needs);
+  const isolated = compile(root, files, imports, compiled, named.filter(e => !ambiguous.has(e.call.split("::").at(-1))), needs, serviceTags(services));
   const leanOut = openSync(join(out, "Differential.lean"), "w");
   const emit = line => writeSync(leanOut, line + "\n");
   [`import ${module}`, ...(signatures && Object.values(signatures).some(s => s.async) ? ["import ProofciAsync"] : []),
@@ -1116,6 +1303,16 @@ export async function differential({ root, out, module, signatures, files, impor
       });
     if (!loaded) continue;
     const fn = loaded[`__proofci_${signature.name}`] ?? loaded[signature.name];
+    // Decimals are generated as strings and materialized as the real installed
+    // `BigNumber`, so the oracle the comparison settles against is always the
+    // pinned package — never a reimplementation.
+    // Only decimal *inputs* need the package: a decimal result arrives as the
+    // `BigNumber` the function itself built, which `term` already reads.
+    const usesDec = [signature.params, ...(signature.overloads ?? []).flatMap(a => a.params)]
+      .some(p => JSON.stringify(p).includes("\"kind\":\"decimal\""));
+    const BN = usesDec ? await bignumberModule(root).catch(() => null) : null;
+    if (usesDec && !BN) { skipped.push(`${target}: the \`bignumber.js\` package could not be loaded`); continue; }
+    const argV = (v, i) => BN ? materialize(BN, signature.params[i], v) : v;
     // A fresh generator per case: the first cases are small (empty arrays, 0/1,
     // hypothesis literals), so hypotheses with a trivial or boundary witness are
     // actually exercised; later cases are random. Correlated generation inside a
@@ -1132,10 +1329,27 @@ export async function differential({ root, out, module, signatures, files, impor
       if (signature.result?.kind === "effect" && !effectNs) {
         skipped.push(`${target}: the \`effect\` package could not be loaded`); continue;
       }
+      // Each `service:` entry's tag class comes from the compiled module of the file that
+      // declares it; `runAsync` provides the stand-in under it with `Effect.provideService`.
+      const targetServices = effectNs && services.length
+        ? await Promise.all(services.map(async s => {
+          const [file, tag] = s.service.split("::");
+          const mod = await loadModule(out, join(compiled, module_(file))).catch(() => null);
+          return { ...s, tag, tagClass: tagClassOf(mod, tag) };
+        }))
+        : [];
+      // A service this target looks up that has no tag class would run without its
+      // stand-in and die at the lookup, which the model never does: skip the target.
+      const used = effectsUsed[target];
+      const unresolved = targetServices.filter(s => !s.tagClass && (!used || used.includes(s.id)));
+      if (unresolved.length) {
+        skipped.push(`${target}: the \`service:\` tag ${unresolved.map(s => `\`${s.service}\``).join(", ")} could not be loaded from its module`);
+        continue;
+      }
       let unmodelled = 0;
       for (let index = 0; index < cases; index += 1) {
         const inputs = signature.params.map(valueFor(index));
-        const { outcome, trace } = await runAsync(fn, structuredClone(inputs), effects, seed * 1000 + index, false, effectNs);
+        const { outcome, trace } = await runAsync(fn, structuredClone(inputs).map(argV), effects, seed * 1000 + index, false, effectNs, targetServices);
         let expected;
         if ("exit" in outcome) {
           expected = expectedExit(effectNs, signature.result, outcome.exit);
@@ -1146,7 +1360,7 @@ export async function differential({ root, out, module, signatures, files, impor
           expected = `(Js.Settled.rejected ⟨${text(outcome.error.name)}, ${text(outcome.error.message)}⟩)`;
         }
         const args = signature.params.map((type, i) => term(type, inputs[i]));
-        const run = replay(trace, effects);
+        const run = replay(trace, effects, effects.length === 1);
         labels.push(`${target} ${show(inputs)}`);
         const label = labels.length - 1;
         if (args.includes(undefined) || !run) { emit(`#eval IO.println "PROOFCI_DIFF failed ${label}"`); continue; }
@@ -1175,9 +1389,10 @@ export async function differential({ root, out, module, signatures, files, impor
     }
     for (let index = 0; index < cases; index += 1) {
       const inputs = signature.params.map(valueFor(index));
+      const jsInputs = structuredClone(inputs).map(argV);
       let expected, threw = false;
       try {
-        expected = term(signature.result, fn(...structuredClone(inputs)));
+        expected = term(signature.result, fn(...jsInputs));
       } catch {
         threw = true;
       }
@@ -1187,6 +1402,29 @@ export async function differential({ root, out, module, signatures, files, impor
       witness(target, args, inputs);
       emit(`#eval Js.agree "${labels.length - 1}" (_root_.${signature.lean} ${typeArgs}${args.join(" ")}) `
         + (expected === undefined ? "none" : `(some ${expected})`) + ` ${threw}`);
+    }
+    // Each declared overload form (`{lean, curried, params, result}`) is a
+    // second way to call the same function: `f(extras…)(data)` for a `purry`
+    // data-last overload. The input list is extras then data; `curried` splits
+    // it between the two Node applications, while the model takes them all.
+    for (const alt of signature.overloads ?? []) {
+      for (let index = 0; index < cases; index += 1) {
+        const inputs = alt.params.map(valueFor(index));
+        let expected, threw = false;
+        try {
+          const jsInputs = structuredClone(inputs).map((v, i) => BN ? materialize(BN, alt.params[i], v) : v);
+          const curried = fn(...jsInputs.slice(0, alt.curried));
+          expected = term(alt.result, curried(...jsInputs.slice(alt.curried)));
+        } catch {
+          threw = true;
+        }
+        const args = alt.params.map((type, i) => term(type, inputs[i]));
+        labels.push(`${target} ${show(inputs)}`);
+        if (args.includes(undefined)) { emit(`#eval IO.println "PROOFCI_DIFF failed ${labels.length - 1}"`); continue; }
+        witness(target, args, inputs);
+        emit(`#eval Js.agree "${labels.length - 1}" (_root_.${alt.lean} ${typeArgs}${args.join(" ")}) `
+          + (expected === undefined ? "none" : `(some ${expected})`) + ` ${threw}`);
+      }
     }
   }
   writeSync(witnessOut, `${openTarget === null ? "" : "]"}}`);
@@ -1234,6 +1472,9 @@ const resolveIn = options => (spec, containing) => {
   return abs.includes("/node_modules/") || abs.endsWith(".d.ts") ? undefined : abs;
 };
 
+// Directories that hold no package code (committed mutants), as real paths.
+let skippedDirs = new Set();
+
 // The .ts sources under a directory, skipping what is not shipped package code.
 function sourceFiles(dir) {
   const out = [];
@@ -1241,6 +1482,7 @@ function sourceFiles(dir) {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       if (e.name === "node_modules" || e.name === "dist" || e.name === "build" || e.name.startsWith(".")) continue;
       const path = join(d, e.name);
+      if (e.isDirectory() && skippedDirs.size && skippedDirs.has(realpathSync(path))) continue;
       if (e.isDirectory()) walk(path);
       else if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(e.name) && !e.name.endsWith(".d.ts")) out.push(path);
     }
@@ -1825,7 +2067,13 @@ const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
 // parameter types, never the Lean translation). A difference on those is reported as
 // tested-on-generated-inputs, not proved; `budget` (seconds) bounds the whole run and
 // `maxExports` the number of non-target exports compared.
-export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false }) {
+export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false, services = [], effectsUsed = {}, skip = [] }) {
+  // Only a real directory at that path is skipped: a symlink there could point
+  // the skip at package code.
+  skippedDirs = new Set([repository, baseRepository].filter(repo => repo && existsSync(repo)).flatMap(repo => {
+    const real = realpathSync(repo);
+    return skip.map(rel => join(real, rel)).filter(p => existsSync(p) && realpathSync(p) === p);
+  }));
   const named = effects.filter(e => e.call.includes("::"));
   const names = named.map(e => e.call.split("::").at(-1));
   const ambiguous = new Set(names.filter((n, i) => names.indexOf(n) !== i));
@@ -2031,8 +2279,8 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   if (Object.keys(wanted).length) {
     walk = walkModules(base, Object.keys(wanted), baseResolve);
     headWalk = walkModules(root, Object.keys(headNeeds), headResolve, headImports);
-    headReasons = compile(root, [...new Set([...files, ...headWalk.files])], headImports, headDir, usable, headNeeds);
-    baseReasons = compile(base, walk.files, walk.imports, baseDir, usable, wanted);
+    headReasons = compile(root, [...new Set([...files, ...headWalk.files])], headImports, headDir, usable, headNeeds, serviceTags(services));
+    baseReasons = compile(base, walk.files, walk.imports, baseDir, usable, wanted, serviceTags(services, walk.files));
   }
   // Broad exports emit separately, so a dependency only a broad export needs can
   // never stop a required target's module from loading. `imports` entries are
@@ -2049,9 +2297,10 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       return merged;
     };
     const broadHeadWalk = walkModules(root, Object.keys(broadHead), headResolve, headImports);
-    broadHeadReasons = compile(root, [...new Set([...files, ...headWalk.files, ...broadHeadWalk.files])], headImports, broadHeadDir, usable, mergeNeeds(headNeeds, broadHead));
+    broadHeadReasons = compile(root, [...new Set([...files, ...headWalk.files, ...broadHeadWalk.files])], headImports, broadHeadDir, usable, mergeNeeds(headNeeds, broadHead), serviceTags(services));
     const broadWalk = walkModules(base, Object.keys(broadBase), baseResolve);
-    broadBaseReasons = compile(base, [...new Set([...walk.files, ...broadWalk.files])], broadWalk.imports, broadBaseDir, usable, mergeNeeds(wanted, broadBase));
+    const broadBaseFiles = [...new Set([...walk.files, ...broadWalk.files])];
+    broadBaseReasons = compile(base, broadBaseFiles, broadWalk.imports, broadBaseDir, usable, mergeNeeds(wanted, broadBase), serviceTags(services, broadBaseFiles));
   }
   // Identical emitted modules prove the refactor kept behaviour; nothing else to run.
   const headEmitted = emitted(headDir), baseEmitted = emitted(baseDir);
@@ -2067,7 +2316,8 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   }
   unisolated();
   let seed = 1, lastBase, lastHead;
-  let sharedEffectNs, baseEffectNs;
+  let sharedEffectNs, baseEffectNs, sharedBN, baseBN;
+  const emittedCache = new Map(); // dir -> its emitted modules, for moved-tag lookups
   for (const [target, signature] of Object.entries(compare)) {
     const entry = results[target];
     if (!entry || entry.state === "new") continue;
@@ -2146,6 +2396,20 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     // objects the base builds — the head's module would take them for unrun values.
     baseEffectNs ??= await effectModule(base).catch(() => null);
     const effectNs = sharedEffectNs;
+    // Decimals are materialized as each side's real `bignumber.js`, like
+    // `effect` above — raw strings would throw the same missing-method error
+    // on both versions and hide a change in decimal arithmetic.
+    // Only decimal *inputs* need the package on each side: a decimal result
+    // arrives as the `BigNumber` the function itself built, so a base without
+    // `bignumber.js` installed still compares (and any real difference shows).
+    const usesDec = signature.params.some(p => JSON.stringify(p).includes("\"kind\":\"decimal\""));
+    sharedBN ??= await bignumberModule(root).catch(() => null);
+    baseBN ??= await bignumberModule(base).catch(() => null);
+    if (usesDec && (!sharedBN || !baseBN)) {
+      results[target] = uncompared(`${target}: the \`bignumber.js\` package could not be loaded`);
+      continue;
+    }
+    const argV = BN => (v, i) => BN ? materialize(BN, signature.params[i], v) : v;
     if (signature.result?.kind === "effect" && (!effectNs || !baseEffectNs)) {
       results[target] = { state: "uncomparable", reason: `${target}: the \`effect\` package could not be loaded` };
       continue;
@@ -2176,8 +2440,50 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       if (signature.async) {
         const caseSeed = seed * 1000 + index;
         // The effect world is a process-global stand-in; the two runs must not overlap.
-        const b = await runAsync(baseFn, structuredClone(inputs), effects, caseSeed, true, baseEffectNs);
-        const h = await runAsync(headFn, structuredClone(inputs), effects, caseSeed, true, effectNs);
+        // Services each side's world provides: identical missing-service defects would
+        // compare equal whatever the code after the lookup changed. Only the services
+        // this target actually looks up matter — a tag nothing calls here can't hide
+        // a regression, and one a side lacks must not gate an unrelated target.
+        const usedEffects = new Set(effectsUsed[target] ?? []);
+        // Each side gets every service it can provide — a base that kept a lookup the
+        // pull request removed must still run.
+        const needed = services.filter(svc => usedEffects.has(svc.id));
+        const tagClasses = async dir => {
+          // A tag that moved files between base and pull request keeps its name: look
+          // it up wherever this side's emitted modules export it, not only at the
+          // path the manifest names.
+          if (!emittedCache.has(dir)) emittedCache.set(dir, emitted(dir));
+          const emittedModules = emittedCache.get(dir);
+          return await Promise.all(services.map(async svc => {
+            const [file, tag] = svc.service.split("::");
+            let mod = await loadModule(out, join(dir, module_(file))).catch(() => null);
+            let tagClass = tagClassOf(mod, tag);
+            if (!tagClass) {
+              for (const [f, text] of Object.entries(emittedModules)) {
+                if (f === module_(file)) continue;
+                // Only a module that could export the tag is imported — an unrelated
+                // module's own import-time work must not reach this comparison.
+                if (!text.includes(tag)) continue;
+                const other = await loadModule(out, join(dir, f)).catch(() => null);
+                tagClass = tagClassOf(other, tag);
+                if (tagClass) break;
+              }
+            }
+            return { ...svc, tag, tagClass };
+          }));
+        };
+        const baseServices = services.length ? await tagClasses(entry.broad ? broadBaseDir : baseDir) : [];
+        const headServices = services.length ? await tagClasses(entry.broad ? broadHeadDir : headDir) : [];
+        // Only the pull request's own side must supply what its target looks up: a
+        // service the base lacks is itself the difference (the base dies at the
+        // lookup, as it really would), not a comparison that can't run.
+        const headMissing = needed.some(svc => !headServices.find(p => p.id === svc.id)?.tagClass);
+        if (headMissing) {
+          results[target] = uncompared(`${target}: a declared service's tag class could not be loaded`);
+          continue;
+        }
+        const b = await runAsync(baseFn, structuredClone(inputs).map(argV(baseBN)), effects, caseSeed, true, baseEffectNs, baseServices);
+        const h = await runAsync(headFn, structuredClone(inputs).map(argV(sharedBN)), effects, caseSeed, true, effectNs, headServices);
         baseText = b.outcome.exit !== undefined ? exitOutcome(b, baseEffectNs) : asyncOutcome(b);
         headText = h.outcome.exit !== undefined ? exitOutcome(h, effectNs) : asyncOutcome(h);
       } else {
@@ -2187,7 +2493,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         let effectTimedOut = false;
         const outcome = async (fn, set, ns) => {
           try {
-            const v = fn(...structuredClone(inputs));
+            const v = fn(...structuredClone(inputs).map(argV(fn === baseFn ? baseBN : sharedBN)));
             // An Effect is compared on its Exit, like an effect target — the unrun
             // object two versions return compares equal whatever the program does.
             if (ns?.Effect?.isEffect?.(v)) {

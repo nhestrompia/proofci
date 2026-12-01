@@ -965,6 +965,31 @@ theorem SimE.optField_none {p s o f k k' α β} {_ : TyRep α} {_ : TyRep β} {a
   have hn : nullish v = true := nothing_nullish rv
   simp [eval, hF g hg, hn]
 
+/-- `x?.f` where `x` is itself an option and `f` is optional: `bind`. A missing `x`
+evaluates to `undefined`; a present one reads the field as usual. The `some`-case is a
+premise so `apply` never has to guess the field projection. -/
+theorem SimE.optField_bind {p s o f k' α β} {_ : TyRep α} {_ : TyRep β} {a : Option α} {b : α → Option β}
+    (hx : SimE (α := Option α) p s o a) (hs : ∀ x : α, a = Option.some x → SimE (α := Opt k' β) p s (.optField o f) (b x)) :
+    SimE (α := Opt .both β) p s (.optField o f) (Option.bind a b) := by
+  cases a with
+  | none => exact SimE.optField_none (k := .both) hx rfl (Or.inl rfl)
+  | some x => exact SimE.up (fun v hv => by cases k' <;> simp_all [nothingOk]) (hs x rfl)
+
+/-- `x?.f` where `x` is an option and `f` is not: `map`. -/
+theorem SimE.optField_map {p s o f α β} {_ : TyRep α} {_ : TyRep β} {a : Option α} {b : α → β}
+    (hx : SimE (α := Option α) p s o a) (hs : ∀ x : α, a = Option.some x → SimE (α := β) p s (.optField o f) (b x)) :
+    SimE (α := Opt .both β) p s (.optField o f) (Option.map b a) := by
+  cases a with
+  | none => exact SimE.optField_none (k := .both) hx rfl (Or.inl rfl)
+  | some x => exact SimE.some (hs x rfl)
+
+/-- `unwrap` for a bare `Option` receiver: `apply` must not leave the `Nothing`
+kind variable unassigned, which happens when the option value is found by
+unification rather than given. `Option α` encodes as `Opt .both`. -/
+theorem SimE.unwrap' {p s e α} {_ : TyRep α} {x : Option α} {a : α}
+    (h : SimE (α := Option α) p s e x) (hx : x = Option.some a) : SimE p s e a :=
+  SimE.unwrap h hx
+
 theorem SimE.len_str {p s e} {a : List Nat} {r : Js.Num} (hx : SimE p s e a) (h : Js.len a = ok r) :
     SimE p s (.length e) r := by
   intro s₁ h₁

@@ -34,6 +34,16 @@ claims, and how far each function's translation is trusted.
   including the `∃`-restatement the checker itself forces for relational
   properties. The doc-comment claim beside each theorem is what keeps it
   honest; a statement can satisfy the checker vacuously otherwise.
+- Under each claim, `the statement (in TypeScript terms)` (or `Rust terms` for a
+  Rust target) shows the theorem itself rendered back in the target's syntax —
+  `f(args) returns (without panicking/throwing) r with r ≤ 500`, hypotheses as
+  `for all a, b where …:`, failures as `fails with Tag`. Integer arithmetic on
+  `.val`/`Nat`/`Int` carries an `(exact integers)` marker, and a Nat
+  subtraction the statement doesn't prove non-negative shows as
+  `max(0, a - b)`. A wrong statement under a correct-sounding claim is visible
+  without reading Lean. When the statement can't be rendered faithfully it
+  shows as `the statement (Lean, shown as written)` instead — never a
+  paraphrase that could misstate it.
 - `scope: example` (`checks one fixed input only`) labels a guarantee whose
   statement applies the target only to literal arguments — it pins down that
   one input, not the general case. A warning, not a failure, unless
@@ -44,6 +54,13 @@ claims, and how far each function's translation is trusted.
   fractional argument at a real call site (e.g. `12.5` from a decimal
   promotion) is outside what the guarantee covers. A label, not a failure,
   unless `require_fractional: true` is set.
+- `excludes: name = value` labels a guarantee whose hypotheses rule out a
+  boundary input the generator always draws (`0`, `-1`, the empty string or
+  array, the safe-integer extremes, `null`/`undefined`) — the guarantee is
+  verified but never covers that input. A precondition like `d ≠ 0` is
+  legitimate; the label is what keeps it visible, not a failure. In
+  `report.json` the pairs are the guarantee's `excluded` field and the same
+  finding appears among its `warnings`.
 - `Behaviour changes against the base` lists every function that already
   existed on the protected base whose PR version returns or throws differently
   on the same generated inputs — each differing input is shown as a TypeScript

@@ -70,7 +70,7 @@ jobs:
     runs-on: ubuntu-latest      # any Linux runner, x86_64 or arm64
     timeout-minutes: 30
     steps:
-      - uses: nhestrompia/proofci@v0.2.0
+      - uses: nhestrompia/proofci@v0.3.0
 ```
 
 Then make `ProofCI / proofci` a required status check. A typical check takes about a minute.
@@ -85,7 +85,7 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: nhestrompia/proofci@v0.2.0
+      - uses: nhestrompia/proofci@v0.3.0
         with:
           comment: true
 ```
@@ -115,7 +115,7 @@ or editing the contract also blocks, until someone allowed by
 
 **Not supported:**
 
-- Other languages. TypeScript is [experimental](docs/typescript.md#status-experimental): the pull-request flow works end to end — `proofci init` scaffolds the adoption and your coding agent writes the contract and proofs — it ships in `v0.2.0`, and it covers a fail-closed subset of TypeScript: anything outside it is refused with a reason, never approximated. See [Getting started with TypeScript](docs/getting-started-typescript.md). Each function a guarantee names is reported as *proved* (a generated theorem, checked on every run, ties its Lean view to a model of JavaScript), *tested, not proved* (the view is only compared with Node on generated inputs, as for `async` code, which has no bridge yet), or *failed* (Node disagrees). `require_bridge` in `proofci.yaml` makes *tested, not proved* block
+- Other languages. TypeScript is [experimental](docs/typescript.md#status-experimental): the pull-request flow works end to end — `proofci init` scaffolds the adoption and your coding agent writes the contract and proofs — it ships in `v0.3.0`, and it covers a fail-closed subset of TypeScript: anything outside it is refused with a reason, never approximated. See [Getting started with TypeScript](docs/getting-started-typescript.md). Each function a guarantee names is reported as *proved* (a generated theorem, checked on every run, ties its Lean view to a model of JavaScript), *tested, not proved* (the view is only compared with Node on generated inputs, as for `async` code, which has no bridge yet), or *failed* (Node disagrees). `require_bridge` in `proofci.yaml` makes *tested, not proved* block
 - Git dependencies and `[patch]`
 - Verified functions that reach raw pointers, threads, I/O or async, or call into
   a dependency's functions
