@@ -64,6 +64,8 @@ REFUSAL_CODES = frozenset({
     "effect-observability", "effect-inspect", "effect-member", "effect-union",
     "schema-literals", "pipe",
     "yield", "effect-fn",
+    # Overloads and remeda's `purry` dispatch
+    "ambiguous-overload", "lazy-dispatch", "purry-dispatch",
     # `bignumber.js` / `MathBN` (Js.Dec)
     "bignumber-version", "bignumber-config", "bignumber-pow", "bignumber-method",
 })

@@ -338,6 +338,36 @@ are refused with the reason; a generic type that can't be written over a free pa
 The differential test runs a generic function at `number` for each type parameter, and skips
 one whose bound `number` doesn't meet.
 
+### Overloads and data-first/data-last dispatch
+
+A function may declare overload signatures on top of its implementation: one
+data-first form `f(data, arg): R` and at most one data-last form
+`f(arg): (data) => R`. The declared overloads are the callable shapes — the
+parameter and result types a guarantee or a call site sees — and the
+implementation declaration is the body that translates. A call the compiler
+resolves to the implementation signature instead of a declared overload is
+refused (`ambiguous-overload`).
+
+Libraries that implement dual calling styles with a dispatch helper are
+modelled for the remeda shape: when the implementation body is a single
+`return purry(impl, args)` or `return purryN(impl, arguments.length, …)` whose
+arguments are the dispatcher's own parameters, the worker `impl` is emitted
+under the exported name `f`, and the data-last overload gets a `f.last`
+wrapper (`f.last n data = f data n`). Guarantees and the Node comparison cover
+both call forms — `f(data, arg)` and `f(arg)(data)`. Helpers that attach lazy
+`pipe`-fusion metadata (`purryWithLazy*` and the `lazy` family) are refused
+(`lazy-dispatch`): their metadata is invisible to the model.
+
+The dispatch is trusted only for the pinned remeda release (2.62.4): the
+callee's declaration must be the release's helper file byte for byte, and so
+must every helper file it reaches through relative imports — a vendored copy
+whose content hash matches the official source, as in
+`examples/ts-remeda/src/internal/`. An installed `node_modules/remeda` ships
+compiled declarations, never the hashed `.ts` source, so it is refused like
+any other look-alike `purry` (`purry-dispatch`), and the translator and the
+bridge's lowering share that check. See
+[`examples/ts-remeda`](../examples/ts-remeda).
+
 ### In-place changes
 
 A value in Lean only behaves like a JavaScript object if nothing else can see the

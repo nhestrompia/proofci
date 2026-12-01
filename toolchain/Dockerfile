@@ -172,7 +172,7 @@ ENTRYPOINT ["python3", "-m", "proofci"]
 FROM toolchain
 COPY proofci /opt/proofci/proofci
 COPY action/seccomp.json /opt/proofci/action/seccomp.json
-COPY typescript/translate.mjs typescript/probe.mjs typescript/differential.mjs typescript/effect.mjs typescript/paths.mjs typescript/hazard.mjs typescript/narrow.mjs typescript/hints.mjs typescript/regex.mjs typescript/mutant.mjs typescript/lean-tokens.json typescript/effect-4.1.5.manifest.json typescript/bignumber.mjs typescript/bignumber-11.1.5.manifest.json /opt/proofci/typescript/
+COPY typescript/translate.mjs typescript/probe.mjs typescript/differential.mjs typescript/effect.mjs typescript/remeda.mjs typescript/paths.mjs typescript/hazard.mjs typescript/narrow.mjs typescript/hints.mjs typescript/regex.mjs typescript/mutant.mjs typescript/lean-tokens.json typescript/effect-4.1.5.manifest.json typescript/remeda-2.62.4.manifest.json typescript/bignumber.mjs typescript/bignumber-11.1.5.manifest.json /opt/proofci/typescript/
 
 # The TypeScript bridge: Core (the model of JavaScript), the number model and the tactics that tie a
 # function's Lean view to it, built once here. They are the image's, never the pull request's.
