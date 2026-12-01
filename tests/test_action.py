@@ -73,6 +73,17 @@ class RunnerGuardTests(unittest.TestCase):
         relax = next(i for i, step in enumerate(steps) if "apparmor_restrict_unprivileged_userns" in step.get("run", ""))
         self.assertGreater(relax, 0)
 
+    def test_refused_runner_reads_and_publishes_nothing(self):
+        # A reused runner may hold a previous run's .proofci/out: no step that would
+        # approve from it, rerun the check, post it or upload it may run after a refusal.
+        import yaml
+        steps = yaml.safe_load(Path(__file__).parents[1].joinpath("action.yml").read_text())["runs"]["steps"]
+        self.assertEqual(steps[0]["id"], "runner")
+        for step in steps[1:]:
+            condition = str(step.get("if", ""))
+            if "always()" in condition and step.get("name") != "Set ProofCI result":
+                self.assertIn("steps.runner.outcome == 'success'", condition, step["name"])
+
 
 class BridgeLimitTests(unittest.TestCase):
     def test_limits_reach_the_container_only_when_set(self):
