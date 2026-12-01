@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "action"))
 
 import run  # noqa: E402
 import comment as comment_action  # noqa: E402
+import runner_guard  # noqa: E402
 from proofci.summary import comment_marker  # noqa: E402
 from proofci import summary  # noqa: E402
 
@@ -32,6 +33,45 @@ class FakeResponse(io.BytesIO):
 
     def __exit__(self, *args):
         return False
+
+
+class RunnerGuardTests(unittest.TestCase):
+    def test_github_hosted_runs(self):
+        self.assertIsNone(runner_guard.refusal({"RUNNER_ENVIRONMENT": "github-hosted"}))
+
+    def test_self_hosted_is_refused_without_opt_in(self):
+        for env in ({"RUNNER_ENVIRONMENT": "self-hosted"}, {}, {"RUNNER_ENVIRONMENT": "self-hosted", "ALLOW_SELF_HOSTED": "false"},
+                    {"RUNNER_ENVIRONMENT": "self-hosted", "ALLOW_SELF_HOSTED": "yes"}):
+            reason = runner_guard.refusal(env)
+            self.assertIsNotNone(reason, env)
+            self.assertIn("allow-self-hosted: true", reason)
+        self.assertIn("this runner is self-hosted", runner_guard.refusal({"RUNNER_ENVIRONMENT": "self-hosted"}))
+        self.assertIn("RUNNER_ENVIRONMENT is not set", runner_guard.refusal({}))
+
+    def test_explicit_opt_in_runs_with_a_warning(self):
+        env = {"RUNNER_ENVIRONMENT": "self-hosted", "ALLOW_SELF_HOSTED": "true"}
+        self.assertIsNone(runner_guard.refusal(env))
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch("builtins.print") as printed:
+            self.assertEqual(runner_guard.main(), 0)
+        self.assertIn("::warning::", printed.call_args.args[0])
+
+    def test_refusal_fails_the_step(self):
+        with mock.patch.dict(os.environ, {"RUNNER_ENVIRONMENT": "self-hosted"}, clear=True), \
+                mock.patch("builtins.print") as printed:
+            self.assertEqual(runner_guard.main(), 1)
+        self.assertTrue(printed.call_args.args[0].startswith("::error::ProofCI runs only on GitHub-hosted runners"))
+
+    def test_guard_is_the_first_step_and_defaults_closed(self):
+        import yaml
+        action = yaml.safe_load(Path(__file__).parents[1].joinpath("action.yml").read_text())
+        self.assertEqual(action["inputs"]["allow-self-hosted"]["default"], "false")
+        steps = action["runs"]["steps"]
+        self.assertIn("action/runner_guard.py", steps[0]["run"])
+        self.assertEqual(steps[0]["env"], {"ALLOW_SELF_HOSTED": "${{ inputs.allow-self-hosted }}"})
+        self.assertNotIn("continue-on-error", steps[0])
+        self.assertNotIn("if", steps[0])
+        relax = next(i for i, step in enumerate(steps) if "apparmor_restrict_unprivileged_userns" in step.get("run", ""))
+        self.assertGreater(relax, 0)
 
 
 class BridgeLimitTests(unittest.TestCase):
