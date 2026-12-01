@@ -56,6 +56,8 @@ class Outcome:
     arguments_stable: list = None   # `async` code only: reads that rest on arguments staying unchanged
     constants_stable: list = None   # `async` code only: exported tables read after an `await`, assumed unchanged by code outside the program
     bridge: str = None              # TypeScript only: how the function's view relates to JavaScript (proved, tested or failed)
+    node_cases: int = None          # TypeScript only: Node comparisons that ran and agreed for the function
+    not_compared: str = None        # TypeScript only: why no Node comparison ran for the function, when none did
     hint: str = None                # TypeScript only: the smallest rewrite the translator accepts, when unsupported
     claim: str = None               # the /-- doc comment on the contract theorem: what it says in plain words
     previous_claim: str = None      # the claim the base contract stated, when an approved change reworded it
@@ -502,7 +504,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
             # 3. The bridge: is the view the same as the JavaScript semantics, or only tested against Node?
             t0 = time.monotonic()
             report.functions = _bridge(report, extraction, active, work, [f for f in functions if f not in failures],
-                                       bridge_timeout, bridge_budget)
+                                       bridge_timeout, bridge_budget, detail)
             for status in report.functions:
                 status.warnings = func_warnings.get(status.function, [])
             pending = [o for o in pending if o.status == ERROR]
@@ -986,6 +988,8 @@ def _attach(report):
     for o in report.outcomes:
         if o.function in by_function:
             o.bridge = by_function[o.function].status
+            o.node_cases = by_function[o.function].node_cases
+            o.not_compared = by_function[o.function].not_compared or None
 
 
 def _function_warnings(head_checkout, package_rel, extraction, functions, failures):
@@ -1007,18 +1011,63 @@ def _function_warnings(head_checkout, package_rel, extraction, functions, failur
     return {f: w for f, w in warned.items() if w}
 
 
-def _bridge(report, extraction, active, work, functions, timeout, budget):
+def _assumptions(extraction, function):
+    """What a function's view rests on besides its own code: assumed outside calls and the
+    declared effects (and services) it uses, in words."""
+    found = [f"assumed outside call `{call}`: {(extraction.assumptions or {}).get(call, '')}".rstrip(": ")
+             for call in (getattr(extraction, "assumed", None) or {}).get(function, [])]
+    services = {s.get("id") for s in getattr(extraction, "service_list", None) or []}
+    texts = getattr(extraction, "effect_text", None) or {}
+    for e in (getattr(extraction, "effects", None) or {}).get(function, []):
+        kind = "service" if e in services else "effect"
+        found.append(f"declared {kind} `{e}`" + (f": {texts[e]}" if e in texts else ""))
+    return found
+
+
+def _not_compared(cases, skipped):
+    """Why a function with no agreeing Node comparison compared nothing."""
+    if skipped:
+        return skipped
+    if cases.get("failed"):
+        return (f"none of its {cases['failed']} generated inputs could be written in the model "
+                "(they left the safe-integer model)")
+    if cases.get("skipped"):
+        return "every case produced an unmodelled Node outcome"
+    return "no input was generated for it"
+
+
+def _node_evidence(statuses, detail, extraction):
+    """Record on each function how many Node comparisons ran for it, why none did, and what
+    it assumes — the report never calls a function compared with Node when none ran."""
+    cases = (detail or {}).get("cases") or {}
+    skipped = (detail or {}).get("skipped") or {}
+    for status in statuses:
+        status.assumptions = _assumptions(extraction, status.function)
+        status.node = cases.get(status.function)
+        if status.node is None and detail is not None:
+            status.node = dict.fromkeys(("agree", "differ", "failed", "skipped"), 0)
+        if status.node is not None and not status.node.get("agree"):
+            status.not_compared = _not_compared(status.node, skipped.get(status.function))
+
+
+def _bridge(report, extraction, active, work, functions, timeout, budget, detail=None):
     """Bridge every translated function and block the guarantees that depend on one whose status the
     policy doesn't accept. Returns the per-function statuses."""
     results = bridge.run(extraction, work, functions, timeout, budget)
+    _node_evidence([results[f] for f in functions], detail, extraction)
     for f in functions:
         status = results[f]
         refused = None
         if status.status == bridge.FAILED:
             refused = status.reason
         elif status.status == bridge.TESTED and active.bridge_required(f):
+            node = (f"Its view is not proved to match JavaScript and was not compared with Node: {status.not_compared}."
+                    if status.not_compared else
+                    "Its view is only tested against Node"
+                    + (f" ({status.node_cases} agreeing cases)" if status.node_cases is not None else "")
+                    + ", not proved to match JavaScript.")
             refused = ("`require_bridge` is set in proofci.yaml, and the bridge theorem for this function did not check "
-                       f"({status.reason}). Its view is only tested against Node, not proved to match JavaScript.")
+                       f"({status.reason}). " + node)
         if refused:
             for o in report.outcomes:
                 if o.function == f and o.status == ERROR:

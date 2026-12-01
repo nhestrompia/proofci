@@ -23,6 +23,24 @@ def _translator(report):
 
 BRIDGE_ICON = {"proved": "✅", "tested": "🧪", "failed": "❌"}
 BRIDGE_WORDS = {"proved": "proved", "tested": "tested, not proved", "failed": "failed"}
+NOT_COMPARED = "not proved; not compared with Node"
+
+
+def _uncompared(f):
+    """A function no Node comparison ran on: its view is neither proved nor tested."""
+    return f.get("status") == "tested" and bool(f.get("not_compared"))
+
+
+def _bridge_words(f):
+    if _uncompared(f):
+        return f"{NOT_COMPARED}: {f['not_compared']}"
+    return BRIDGE_WORDS[f["status"]]
+
+
+def _node_cell(f):
+    if f.get("node_cases") is None:
+        return ""
+    return f"{f['node_cases']}" if f["node_cases"] else "0 — not compared"
 
 
 def _functions(report):
@@ -31,21 +49,34 @@ def _functions(report):
     if not functions:
         return []
     count = {s: sum(f["status"] == s for f in functions) for s in BRIDGE_WORDS}
+    uncompared = sum(_uncompared(f) for f in functions)
     lines = ["", "### Does the Lean view match JavaScript?", "",
-             f"{count['proved']} proved, {count['tested']} tested but not proved, {count['failed']} failed, "
+             f"{count['proved']} proved, {count['tested'] - uncompared} tested but not proved, "
+             + (f"{uncompared} neither proved nor compared with Node, " if uncompared else "")
+             + f"{count['failed']} failed, "
              f"of {len(functions)} function{'s' if len(functions) != 1 else ''}.", "",
-             "| | Function | Status | Why | Seconds |", "|---|---|---|---|---|"]
+             "| | Function | Status | Why | Node comparisons | Seconds |", "|---|---|---|---|---|---|"]
     for f in functions:
         why = _comment_text(f["reason"] or "")[:300]
         seconds = "" if f.get("seconds") is None else f["seconds"]
-        lines.append(f"| {BRIDGE_ICON[f['status']]} | `{_table(f['function'])}` | {BRIDGE_WORDS[f['status']]} | {why} | {seconds} |")
+        icon = "⚠️" if _uncompared(f) else BRIDGE_ICON[f["status"]]
+        lines.append(f"| {icon} | `{_table(f['function'])}` | {_table(_comment_text(_bridge_words(f)))} | {why} | "
+                     f"{_node_cell(f)} | {seconds} |")
     for f in functions:
+        if f.get("assumptions"):
+            lines.append(f"> `{f['function']}` relies on: "
+                         + "; ".join(_comment_text(a) for a in f["assumptions"]))
         for w in f.get("warnings") or []:
             lines.append(f"> ⚠️ {w}")
-    if count["tested"]:
+    if count["tested"] > uncompared:
         lines += ["", "**Tested, not proved** means the guarantee holds of the Lean view, and that the view matches what "
                   "JavaScript does has been tested on generated inputs but not proved for that function. A repository can "
                   "refuse such functions with `require_bridge` in `proofci.yaml`."]
+    if uncompared:
+        lines += ["", "**Not compared with Node** means neither the bridge nor the comparison with Node ran on that "
+                  "function: the guarantee holds of the Lean view only, and nothing checked that the view matches "
+                  "what JavaScript does. A repository can refuse such functions with `require_bridge` in "
+                  "`proofci.yaml`."]
     return lines
 
 
@@ -60,7 +91,9 @@ def _downgrades(report):
              "| | Function | On the base | In this pull request | Accepted | Why |",
              "|---|---|---|---|---|---|"]
     for d in downgrades:
-        now = "tested, not proved" if d["now"] == "tested" else d["now"]
+        here = next((f for f in report.get("functions") or [] if f["function"] == d["function"]), {})
+        now = (NOT_COMPARED if d["now"] == "tested" and _uncompared(here)
+               else "tested, not proved" if d["now"] == "tested" else d["now"])
         why = _comment_text(d["reason"] or "")[:300]
         lines.append(f"| {'✅' if d['accepted'] else '⛔'} | `{_table(d['function'])}` | {d['was']} | {now} | "
                      f"{'yes' if d['accepted'] else 'no'} | {why} |")
@@ -149,7 +182,9 @@ def _claims(report):
     lines = ["", "### What each guarantee says", ""]
     for g in report["guarantees"]:
         claim = g.get("claim") or "*(the contract gives this theorem no `/--` doc comment)*"
-        lines.append(f"- {ICON.get(g['status'], '')} `{g['target']}/{g['guarantee']}` — **{_status(g)}**: {claim}")
+        scope = (f", of the Lean view only — not compared with Node: {_comment_text(g['not_compared'])}"
+                 if g.get("bridge") == "tested" and g.get("not_compared") else "")
+        lines.append(f"- {ICON.get(g['status'], '')} `{g['target']}/{g['guarantee']}` — **{_status(g)}**{scope}: {claim}")
         if g.get("statement_view"):
             terms = "TypeScript" if report.get("language") == "typescript" else "Rust"
             view, prefix = g["statement_view"], "raw Lean: "
@@ -176,8 +211,13 @@ def _claims(report):
             rests.append(f"the outside call `{c}`")
         if g.get("effects"):
             rests.append("the outside calls listed below")
-        if g.get("bridge") == "tested":
-            rests.append("a Lean view tested against Node but not proved to match JavaScript")
+        if g.get("bridge") == "tested" and g.get("not_compared"):
+            rests.append("a Lean view neither proved to match JavaScript nor compared with Node")
+        elif g.get("bridge") == "tested":
+            cases = g.get("node_cases")
+            rests.append("a Lean view tested against Node"
+                         + (f" on {cases} agreeing case{'s' if cases != 1 else ''}" if cases else "")
+                         + " but not proved to match JavaScript")
         if rests:
             lines.append("  - relies on " + "; ".join(rests))
         for w in g.get("strength") or []:
@@ -444,7 +484,8 @@ def markdown(report):
     if report.get("functions"):
         lines += ["", "For TypeScript, the table above says how far that translation is trusted: *proved* functions "
                   "have a checked theorem that the Lean view means what the code means under ProofCI's model of "
-                  "JavaScript; *tested, not proved* ones are only compared with Node."]
+                  "JavaScript; *tested, not proved* ones are only compared with Node, on the number of cases shown; "
+                  "*not compared with Node* ones are neither."]
     timings = report.get("timings_seconds") or {}
     if timings:
         lines += ["", "Timings: " + ", ".join(f"{k} {v}s" for k, v in timings.items())]

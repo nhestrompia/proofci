@@ -81,6 +81,21 @@ theorem fee_spec : False := by sorry
 guarantee `contract-stale` until an agent writes a real statement — a scaffolded
 guarantee can never pass trivially.
 
+The generated `proofci.yaml` also sets `require_bridge: true`, with a comment:
+
+```yaml
+# Block a guarantee unless its function's Lean view is proved to match JavaScript
+# (the bridge). Without it, a guarantee about a function that is only tested
+# against Node, or not compared with Node at all (an assumed outside call),
+# still verifies — about the Lean view only. Changing it is a policy change.
+require_bridge: true
+```
+
+A guarantee then verifies only when its function is **proved**. Removing the
+line (the manifest default is `false`) lets a *tested, not proved* or *not
+compared with Node* function pass, about the Lean view only — do that only
+deliberately, for example for `async` code, which has no bridge yet.
+
 ## 4. Replace the placeholders: contract, then proofs
 
 In `proofci/Contract.lean`, replace each `False` with the real statement and
@@ -210,8 +225,13 @@ The labels that matter for TypeScript:
 - **dead target** — a warning next to a function nothing in the repository
   calls (`these guarantees don't cover shipped code`), or a target that isn't
   exported so Node generated no inputs for it.
-- per function: **proved** / **tested, not proved** / **failed** — how far the
-  Lean view is trusted; `require_bridge` makes *tested, not proved* block.
+- per function: **proved** / **tested, not proved** / **not proved; not
+  compared with Node: <reason>** / **failed** — how far the Lean view is
+  trusted, with the number of Node comparisons that ran (agreeing cases) and
+  what the function relies on (assumed outside calls, declared effects and
+  services). A function with 0 comparisons (e.g. one that relies on an assumed
+  outside call) is never called tested. `require_bridge` — which `init`
+  scaffolds as `true` — makes anything short of *proved* block.
   See [the TypeScript doc](typescript.md).
 
 ## 11. The optional PR comment
