@@ -122,23 +122,25 @@ def call (op : W.Op) (arg : W.Arg op) : Eff W ε (W.Res op) := fun o h =>
 def throw (e : Exn) : Eff W ε α := fun _ h => ok (.rejected e, h)
 
 /-- A service-method call: like `call`, but the method's answer is an `Effect`, so a
-`reject` answer is that Effect's defect (`Effect.die`) — the model stops with `.panic`, exactly
-as `runPromiseExit` reports it to the comparison. -/
+`reject` answer is that Effect's defect (`Effect.die`) — the model stops with the defect code
+(`.assertionFailure`, see `die`), exactly as `runPromiseExit` reports it to the comparison. -/
 def callSettled (op : W.Op) (arg : W.Arg op) : Eff W ε (W.Res op) := fun o h =>
   match o op arg h with
   | .value v => ok (.fulfilled v, h ++ [⟨op, arg, .value v⟩])
-  | .reject _ => Result.fail .panic
+  | .reject _ => Result.fail .assertionFailure
 
 /-- `Effect.fail e`: a typed failure — a value, not an exception. Only Effect's own catchers
 (`catchFail`, `catchTag`) see it; a JS `try/catch` does not. -/
 def fail (e : ε) : Eff W ε α := fun _ h => ok (.failed e, h)
 
 /-- A defect (`Effect.die`, `orDie` on a failure, a `try` without `catch`): not an outcome.
-The model stops — a defect must never be read as a proved result. It stops with `.panic`, the
-code of a JavaScript throw (a `throw` in Effect code is a defect), never with `.undef`: `.undef`
-is the model refusing to compute (a model limit such as `Js.Dec.MAX_DIGITS`, an unmodelled
-input), and `agreeDefectAsync` must not read a refusal as a Node defect. -/
-def die : Eff W ε α := fun _ _ => Result.fail .panic
+The model stops — a defect must never be read as a proved result. It stops with
+`.assertionFailure`, a code only Effect defects produce. Not `.undef`: that is the model refusing
+to compute (a model limit such as `Js.Dec.MAX_DIGITS`, an unmodelled input). Not `.panic`
+either: that is a synchronous throw (`throw`, a built-in's RangeError), which an `Effect.try`
+thunk or a `try` statement catches in Node but the model doesn't, so it may never have become a
+defect. `agreeDefectAsync` agrees on this code only. -/
+def die : Eff W ε α := fun _ _ => Result.fail .assertionFailure
 
 /-- The answer of a service method returning `Effect<A, E>`, settled onto the program's own
 channels: `fulfilled` is the value, `failed` is a typed failure `catchTag`/`catchFail` see,
@@ -184,7 +186,7 @@ def tryFail (body : Eff W ε α) (onThrow : Exn → ε) : Eff W ε α := fun o h
 def orDie (body : Eff W ε α) : Eff W ε₂ α := fun o h => do
   let (r, h') ← body o h
   match r with
-  | .failed _ => Result.fail .panic
+  | .failed _ => Result.fail .assertionFailure
   | .fulfilled a => ok (.fulfilled a, h')
   | .rejected e => ok (.rejected e, h')
 
@@ -292,7 +294,7 @@ theorem call_run (op : W.Op) (arg : W.Arg op) (o : W.Oracle) (h : W.Hist) :
 theorem callSettled_run (op : W.Op) (arg : W.Arg op) (o : W.Oracle) (h : W.Hist) :
     (callSettled op arg : Eff W ε (W.Res op)) o h = match o op arg h with
       | .value v => ok (.fulfilled v, h ++ [⟨op, arg, .value v⟩])
-      | .reject _ => Result.fail .panic := rfl
+      | .reject _ => Result.fail .assertionFailure := rfl
 
 /-- Code that never waits, bound to what follows: the continuation just runs on its value. -/
 @[simp] theorem liftM_ok_bind (a : α) (f : α → Eff W ε β) :
@@ -385,15 +387,16 @@ def agreeAsync {W : World} {α ε : Type} [DecidableEq α] [DecidableEq ε] (lab
   | _ => IO.println s!"PROOFCI_DIFF failed {label}"
 
 /-- What `agreeDefectAsync` reports for a Node defect (`Effect.die`, `orDie`, a thrown
-exception inside `sync`/`gen`): only a model that stopped with a defect itself (`.panic`:
-`die`, `orDie`, a defect answer, a `throw`) agrees. A named `Settled` outcome differs. Any
-other failure — `.undef` (a model limit like `Js.Dec.MAX_DIGITS`, an unmodelled input),
-`.integerOverflow`, `.divisionByZero` — is the model not computing the case: it is reported
-as left-the-model, never as agreement. -/
+exception inside `sync`/`gen`): only a model that stopped with a defect itself
+(`.assertionFailure`: `die`, `orDie`, a defect answer, a `throw` in Effect code) agrees. A named
+`Settled` outcome differs. Any other failure — `.undef` (a model limit like `Js.Dec.MAX_DIGITS`,
+an unmodelled input), `.integerOverflow`, `.divisionByZero`, and `.panic` (a synchronous throw
+the model doesn't route through Effect's catchers) — is the model not computing the case: it is
+reported as left-the-model, never as agreement. -/
 def defectVerdict {σ : Type} (r : Result σ) : String :=
   match r.match with
   | .ok _ => "differ"
-  | .vis (.fail .panic) _ => "agree"
+  | .vis (.fail .assertionFailure) _ => "agree"
   | _ => "failed"
 
 /-- `agreeAsync` for a Node defect: see `defectVerdict`. -/
@@ -414,6 +417,9 @@ private def run (m : Eff unitWorld Unit Unit) : Result (Settled Unit Unit × uni
 #guard defectVerdict (run (liftM (Js.Dec.dp ⟨123, 0⟩ (-1000000000) .up) >>= fun _ => Eff.die)) = "failed"
 #guard defectVerdict (run (liftM (Result.fail .undef : Result Unit))) = "failed"
 #guard defectVerdict (run (liftM (Result.fail .integerOverflow : Result Unit))) = "failed"
+-- a synchronous throw that Node may catch before dying is not a defect of the model
+#guard defectVerdict (run (liftM (Js.bdiv 1 0))) = "failed"
+#guard defectVerdict (run (Eff.tryCatch (liftM (Js.bdiv 1 0)) (fun _ => Eff.die))) = "failed"
 -- a completed run is a disagreement
 #guard defectVerdict (run (Eff.pure ())) = "differ"
 end

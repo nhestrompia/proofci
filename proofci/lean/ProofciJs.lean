@@ -206,9 +206,9 @@ def brem (a b : Int) : Result Int := if b = 0 then fail .panic else ok (Int.tmod
   simp [brem, h, WP.spec_ok]
 
 /-- `try { body } catch { handler }`. `.panic` is only produced where JavaScript throws
-    (`throw`, a built-in's TypeError/RangeError) and by an Effect defect (`Js.Eff.die`, which
-    no synchronous `try` encloses), so the handler runs for exceptions and never for leaving
-    the model (`.undef` and the other codes). -/
+    (`throw`, a built-in's TypeError/RangeError), so the handler runs for exceptions and never
+    for leaving the model (`.undef` and the other codes) or an Effect defect
+    (`.assertionFailure`, `Js.Eff.die`). -/
 def attempt {α} (body handler : Result α) : Result α :=
   match body.match with
   | .vis (.fail .panic) _ => handler
