@@ -1750,20 +1750,37 @@ def mod (x y : Dec) : Result Dec :=
     let ys := y.scaled * 10 ^ (m - y.exp)
     ok (norm (xs.tmod ys) m)
 
+/-- The most digits a computed `Dec` may need (10^6). `bignumber.js` builds
+    results far past it instantly in exponent form (`new BigNumber(123).dp(-1e9,
+    BigNumber.ROUND_UP)` is `1e+1000000000`), where the model would compute the
+    full `10^1000000000`: an op whose result could exceed this many digits
+    fails as unmodelled (`.undef`) instead — reported uncomputed, never a pass. -/
+def MAX_DIGITS : Nat := 1000000
+
+/-- Digits in `x`'s scaled integer plus its fraction digits: a bound on the
+    digits `x` writes in fixed notation and on its size as a power base. -/
+def size (x : Dec) : Nat := (toString x.scaled.natAbs).length + x.exp
+
 /-- `x^n` for a whole `n`. Negative `n` gives `1 / x^|n|`, rounded as `div` —
-    the translator refuses `pow` with a non-integer exponent outright. -/
+    the translator refuses `pow` with a non-integer exponent outright. `x^|n|`
+    has at most `|n| * size x` digits; past `MAX_DIGITS` it fails as
+    unmodelled. -/
 def pow (x : Dec) (n : Int) : Result Dec :=
-  if n < 0 then
+  if n.natAbs * x.size > MAX_DIGITS then fail .undef
+  else if n < 0 then
     if x.scaled = 0 then fail .divisionByZero
     else div ⟨1, 0⟩ (norm (x.scaled ^ n.natAbs) (x.exp * n.natAbs))
   else ok (norm (x.scaled ^ n.natAbs) (x.exp * n.natAbs))
 
 /-- `x.decimalPlaces(p, rm)`: `x` rounded to `p` decimal places under `rm`.
-    Negative `p` rounds to `-p` places before the point, as bignumber.js does. -/
+    Negative `p` rounds to `-p` places before the point, as bignumber.js does;
+    a `p` below `-MAX_DIGITS` (whose nonzero result has more digits than that)
+    fails as unmodelled. -/
 def dp (x : Dec) (p : Int) (rm : RMode) : Result Dec :=
   if p ≥ x.exp then ok x
   else if p ≥ 0 then
     ok (norm (roundQuot x.scaled (10 ^ (x.exp - p.toNat)) rm) p.toNat)
+  else if (-p).toNat > MAX_DIGITS then fail .undef
   else
     ok (norm (roundQuot x.scaled (10 ^ (x.exp + (-p).toNat)) rm * 10 ^ (-p).toNat) 0)
 
@@ -1820,13 +1837,19 @@ private def render (x : Dec) (p : Nat) : Str :=
   let point : List Nat := if p = 0 then [] else [Char.toNat '.'] ++ pad ++ frac
   (if s < 0 then [Char.toNat '-'] else []) ++ ds (a / 10 ^ p) ++ point
 
-/-- `x.toFixed(p, rm)`. Fails for `p < 0` or `p > 10^6`, where bignumber.js
-    throws — the model reports it uncomputed rather than guess. -/
+/-- `x.toFixed(p, rm)`: `x` rounded as `dp x p rm`, in fixed notation with
+    `max p 0` fraction digits — a negative `p` rounds before the point
+    (`new BigNumber(-15).toFixed(-1)` is `"-20"`). The sign comes from the
+    unrounded `x`: a negative `x` that rounds to zero keeps its `-`
+    (`new BigNumber(-0.001).toFixed(2)` is `"-0.00"`), unlike `dp`, whose zero
+    result is unsigned. bignumber.js accepts `|p|` up to `10^9`; past
+    `MAX_DIGITS` the string would be that long, so the model fails it as
+    unmodelled. -/
 def toFixed (x : Dec) (p : Int) (rm : RMode) : Result Str :=
-  if p < 0 || p > 1000000 then fail .undef
+  if p < -(MAX_DIGITS : Int) || p > MAX_DIGITS then fail .undef
   else do
     let r ← dp x p rm
-    ok (render r p.toNat)
+    ok ((if x.scaled < 0 && r.scaled = 0 then [Char.toNat '-'] else []) ++ render r p.toNat)
 
 /-- `x.toString()` — the canonical minimal decimal. `bignumber.js` switches
     to exponential notation when the adjusted decimal exponent is outside
@@ -1841,6 +1864,43 @@ def toStringDec (x : Dec) : Result Str :=
 /-- `x.toFixed()` with no argument keeps every digit in fixed notation —
     `bignumber.js` never applies `EXPONENTIAL_AT` here. -/
 def toFixedAll (x : Dec) : Result Str := ok (render x x.exp)
+
+/-! Spot checks against bignumber.js 11.1.5 (default config). -/
+section
+private def str? (r : Result Str) (s : String) : Bool :=
+  match r.match with | .ok v => v == s.toList.map Char.toNat | _ => false
+private def dec? (r : Result Dec) (v : Dec) : Bool :=
+  match r.match with | .ok a => a == v | _ => false
+private def undef? {α} (r : Result α) : Bool :=
+  match r.match with | .vis (.fail .undef) _ => true | _ => false
+
+-- `new BigNumber('-0.001').toFixed(2)` / `new BigNumber('-0.4').toFixed(0)`
+#guard str? (toFixed ⟨-1, 3⟩ 2 .halfUp) "-0.00"
+#guard str? (toFixed ⟨-4, 1⟩ 0 .halfUp) "-0"
+#guard str? (toFixed ⟨-1, 3⟩ 2 .up) "-0.01"
+#guard str? (toFixed ⟨-5, 1⟩ 0 .down) "-0"
+#guard str? (toFixed ⟨0, 0⟩ 2 .halfUp) "0.00"
+#guard str? (toFixed ⟨1, 3⟩ 2 .halfUp) "0.00"
+-- `dp` drops the sign of a zero result: `new BigNumber('-0.001').dp(2).toFixed(2)`
+#guard str? (do let r ← dp ⟨-1, 3⟩ 2 .halfUp; toFixed r 2 .halfUp) "0.00"
+-- negative places round before the point
+#guard str? (toFixed ⟨-15, 0⟩ (-1) .halfUp) "-20"
+#guard str? (toFixed ⟨12345, 1⟩ (-2) .halfUp) "1200"
+#guard str? (toFixed ⟨-1, 3⟩ (-1) .halfUp) "-0"
+#guard str? (toFixed ⟨-5, 0⟩ (-1) .down) "-0"
+#guard str? (toFixed ⟨1, 0⟩ 3 .halfUp) "1.000"
+-- past `MAX_DIGITS`: unmodelled, never computed
+#guard undef? (toFixed ⟨1, 0⟩ 2000000 .halfUp)
+#guard undef? (toFixed ⟨1, 0⟩ (-2000000) .halfUp)
+#guard undef? (dp ⟨123, 0⟩ (-1000000000) .up)
+#guard undef? (pow ⟨2, 0⟩ 1000000000)
+#guard undef? (pow ⟨1, 0⟩ (-1000000000))
+#guard undef? (pow ⟨1, 1⟩ 1000000)
+#guard dec? (dp ⟨123, 0⟩ (-3) .up) ⟨1000, 0⟩
+#guard dec? (dp ⟨123, 0⟩ (-3) .down) ⟨0, 0⟩
+#guard dec? (pow ⟨10, 0⟩ 5) ⟨100000, 0⟩
+#guard dec? (pow ⟨2, 0⟩ (-2)) ⟨25, 2⟩
+end
 
 /-! ### Value lemmas for contracts
 

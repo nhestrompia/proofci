@@ -638,7 +638,10 @@ function pruneClause(statement, required, parsed) {
 // Files reached by a target run for real. Anything else they import is replaced,
 // so the comparison runs only code that was translated, and doesn't depend on
 // packages being installed.
-export function compile(root, files, imports, out, effects = [], needs = {}) {
+// `expose` maps a file to names emitted only when the file itself declares them
+// (a `service:` tag class kept private): each joins the file's needs, and a
+// private one goes out as `__proofci_<name>` like a private target.
+export function compile(root, files, imports, out, effects = [], needs = {}, expose = {}) {
   const realRoot = realpathSync(root);
   // An outside call is replaced by a stand-in that asks the test's world, wherever it is declared.
   const byName = new Map(effects.map(e => [e.call.split("::").at(-1), e]));
@@ -687,6 +690,17 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
   // Seed each file's set from its own targets, then grow it by what kept statements in other
   // files import from this one: a helper imported by a target elsewhere must not be dropped.
   const wanted = new Map(Object.entries(needs).map(([f, names]) => [f, new Set(names)]));
+  for (const [file, names] of Object.entries(expose)) {
+    if (!reached.has(file) || !existsSync(join(root, file))) continue;
+    const declared = new Set([...parsedOf(file).statements]
+      .filter(s => !ts.isImportDeclaration(s) && !ts.isExportDeclaration(s) && !ts.isImportEqualsDeclaration(s))
+      .flatMap(s => [...boundNames(s)]));
+    for (const name of names) {
+      if (!declared.has(name)) continue;
+      if (!wanted.has(file)) wanted.set(file, new Set());
+      wanted.get(file).add(name);
+    }
+  }
   const importNeeds = (statement, required) => {
     // The names a kept `import`/`export ... from` reads from its resolved module — only the
     // ones actually required here, so an unused sibling binding can't pull a crashing
@@ -1220,6 +1234,21 @@ function replay(trace, effects, singleOp) {
   return { oracle, trace: trace_ };
 }
 
+// file -> the `service:` tag names it declares, for `compile`'s `expose`.
+function serviceTags(services) {
+  const tags = {};
+  for (const s of services) {
+    const [file, tag] = s.service.split("::");
+    (tags[file] ??= []).push(tag);
+  }
+  return tags;
+}
+
+// A tag class from its compiled module: a private one went out as `__proofci_<tag>`.
+function tagClassOf(mod, tag) {
+  return mod?.[`__proofci_${tag}`] ?? mod?.[tag] ?? mod?.default?.[tag];
+}
+
 export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, services = [], effectsUsed = {} }) {
   const compiled = join(out, "js");
   // A call on an object (`Class#method`) has no declaration to replace: the object is the stand-in.
@@ -1229,7 +1258,7 @@ export async function differential({ root, out, module, signatures, files, impor
   // Per file, the names runs need: each module emits only the targets' transitive dependencies.
   const needs = {};
   for (const signature of Object.values(signatures)) (needs[signature.file] ??= []).push(signature.name);
-  const isolated = compile(root, files, imports, compiled, named.filter(e => !ambiguous.has(e.call.split("::").at(-1))), needs);
+  const isolated = compile(root, files, imports, compiled, named.filter(e => !ambiguous.has(e.call.split("::").at(-1))), needs, serviceTags(services));
   const leanOut = openSync(join(out, "Differential.lean"), "w");
   const emit = line => writeSync(leanOut, line + "\n");
   [`import ${module}`, ...(signatures && Object.values(signatures).some(s => s.async) ? ["import ProofciAsync"] : []),
@@ -1304,9 +1333,17 @@ export async function differential({ root, out, module, signatures, files, impor
         ? await Promise.all(services.map(async s => {
           const [file, tag] = s.service.split("::");
           const mod = await loadModule(out, join(compiled, module_(file))).catch(() => null);
-          return { ...s, tag, tagClass: mod?.[tag] ?? mod?.default?.[tag] };
+          return { ...s, tag, tagClass: tagClassOf(mod, tag) };
         }))
         : [];
+      // A service this target looks up that has no tag class would run without its
+      // stand-in and die at the lookup, which the model never does: skip the target.
+      const used = effectsUsed[target];
+      const unresolved = targetServices.filter(s => !s.tagClass && (!used || used.includes(s.id)));
+      if (unresolved.length) {
+        skipped.push(`${target}: the \`service:\` tag ${unresolved.map(s => `\`${s.service}\``).join(", ")} could not be loaded from its module`);
+        continue;
+      }
       let unmodelled = 0;
       for (let index = 0; index < cases; index += 1) {
         const inputs = signature.params.map(valueFor(index));
@@ -2240,8 +2277,8 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   if (Object.keys(wanted).length) {
     walk = walkModules(base, Object.keys(wanted), baseResolve);
     headWalk = walkModules(root, Object.keys(headNeeds), headResolve, headImports);
-    headReasons = compile(root, [...new Set([...files, ...headWalk.files])], headImports, headDir, usable, headNeeds);
-    baseReasons = compile(base, walk.files, walk.imports, baseDir, usable, wanted);
+    headReasons = compile(root, [...new Set([...files, ...headWalk.files])], headImports, headDir, usable, headNeeds, serviceTags(services));
+    baseReasons = compile(base, walk.files, walk.imports, baseDir, usable, wanted, serviceTags(services));
   }
   // Broad exports emit separately, so a dependency only a broad export needs can
   // never stop a required target's module from loading. `imports` entries are
@@ -2258,9 +2295,9 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       return merged;
     };
     const broadHeadWalk = walkModules(root, Object.keys(broadHead), headResolve, headImports);
-    broadHeadReasons = compile(root, [...new Set([...files, ...headWalk.files, ...broadHeadWalk.files])], headImports, broadHeadDir, usable, mergeNeeds(headNeeds, broadHead));
+    broadHeadReasons = compile(root, [...new Set([...files, ...headWalk.files, ...broadHeadWalk.files])], headImports, broadHeadDir, usable, mergeNeeds(headNeeds, broadHead), serviceTags(services));
     const broadWalk = walkModules(base, Object.keys(broadBase), baseResolve);
-    broadBaseReasons = compile(base, [...new Set([...walk.files, ...broadWalk.files])], broadWalk.imports, broadBaseDir, usable, mergeNeeds(wanted, broadBase));
+    broadBaseReasons = compile(base, [...new Set([...walk.files, ...broadWalk.files])], broadWalk.imports, broadBaseDir, usable, mergeNeeds(wanted, broadBase), serviceTags(services));
   }
   // Identical emitted modules prove the refactor kept behaviour; nothing else to run.
   const headEmitted = emitted(headDir), baseEmitted = emitted(baseDir);
@@ -2417,7 +2454,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
           return await Promise.all(services.map(async svc => {
             const [file, tag] = svc.service.split("::");
             let mod = await loadModule(out, join(dir, module_(file))).catch(() => null);
-            let tagClass = mod?.[tag] ?? mod?.default?.[tag];
+            let tagClass = tagClassOf(mod, tag);
             if (!tagClass) {
               for (const [f, text] of Object.entries(emittedModules)) {
                 if (f === module_(file)) continue;
@@ -2425,7 +2462,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
                 // module's own import-time work must not reach this comparison.
                 if (!text.includes(tag)) continue;
                 const other = await loadModule(out, join(dir, f)).catch(() => null);
-                tagClass = other?.[tag] ?? other?.default?.[tag];
+                tagClass = tagClassOf(other, tag);
                 if (tagClass) break;
               }
             }
