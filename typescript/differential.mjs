@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { protectedPaths } from "./paths.mjs";
 import { effectIntegrity } from "./effect.mjs";
+import { remedaHelperFile, remedaHelperFiles } from "./remeda.mjs";
 import { bignumberIntegrity } from "./bignumber.mjs";
 
 const MAX = Number.MAX_SAFE_INTEGER;
@@ -276,6 +277,12 @@ const STAND_IN = `const stub = new Proxy(function () {}, {
 });
 export default stub;
 `;
+
+// A verified remeda `purry`/`purryN` helper import is part of the model — the
+// dispatch semantics under test. Node runs the real, hash-verified helper (and
+// its verified imports), transpiled to .mjs beside the rewritten modules, so
+// wrong-arity errors and every dispatch rule are remeda's own.
+const PURRY_FILE = /purry(ByArity)?\.tsx?$/;
 
 // `await import()` thenable-assimilates the namespace it resolves with: a module that
 // exports a callable `then` is invoked as the promise's resolver and never settles. A
@@ -910,6 +917,23 @@ export function compile(root, files, imports, out, effects = [], needs = {}) {
           replacement = null;
         }
       } else { /* fall through to the stand-in below */ }
+      // A verified remeda helper is part of the model: transpile it and its
+      // verified imports so Node runs the real dispatch, not a stand-in. A
+      // look-alike gets no dispatch semantics (the translator refuses it).
+      if (!replacement && target && PURRY_FILE.test(target) && remedaHelperFile(resolved).trusted) {
+        for (const helper of remedaHelperFiles(resolved)) {
+          const rel = relative(realRoot, helper);
+          const path = join(out, module_(rel));
+          mkdirSync(dirname(path), { recursive: true });
+          writeFileSync(path, ts.transpileModule(readFileSync(helper, "utf8"), {
+            compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+            fileName: helper,
+          }).outputText.replace(
+            /(from\s+["']|import\s*\(\s*["'])(\.{1,2}\/[^"']+?)(["'])/g,
+            (m, a, spec, q) => a + (spec.endsWith(".mjs") || /\.[cm]?[jt]sx?$/.test(spec) ? spec : `${spec}.mjs`) + q));
+        }
+        replacement = posix.relative(dirname(module_(file)), module_(target));
+      }
       if (!replacement) {
         const stub = `__stand_in_${stubs += 1}.mjs`;
         writeFileSync(join(out, stub), STAND_IN + importedNames(statement).map(n => byName.has(n)
@@ -1253,7 +1277,8 @@ export async function differential({ root, out, module, signatures, files, impor
     // pinned package — never a reimplementation.
     // Only decimal *inputs* need the package: a decimal result arrives as the
     // `BigNumber` the function itself built, which `term` already reads.
-    const usesDec = signature.params.some(p => JSON.stringify(p).includes("\"kind\":\"decimal\""));
+    const usesDec = [signature.params, ...(signature.overloads ?? []).flatMap(a => a.params)]
+      .some(p => JSON.stringify(p).includes("\"kind\":\"decimal\""));
     const BN = usesDec ? await bignumberModule(root).catch(() => null) : null;
     if (usesDec && !BN) { skipped.push(`${target}: the \`bignumber.js\` package could not be loaded`); continue; }
     const argV = (v, i) => BN ? materialize(BN, signature.params[i], v) : v;
@@ -1338,6 +1363,29 @@ export async function differential({ root, out, module, signatures, files, impor
       witness(target, args, inputs);
       emit(`#eval Js.agree "${labels.length - 1}" (_root_.${signature.lean} ${typeArgs}${args.join(" ")}) `
         + (expected === undefined ? "none" : `(some ${expected})`) + ` ${threw}`);
+    }
+    // Each declared overload form (`{lean, curried, params, result}`) is a
+    // second way to call the same function: `f(extras…)(data)` for a `purry`
+    // data-last overload. The input list is extras then data; `curried` splits
+    // it between the two Node applications, while the model takes them all.
+    for (const alt of signature.overloads ?? []) {
+      for (let index = 0; index < cases; index += 1) {
+        const inputs = alt.params.map(valueFor(index));
+        let expected, threw = false;
+        try {
+          const jsInputs = structuredClone(inputs).map((v, i) => BN ? materialize(BN, alt.params[i], v) : v);
+          const curried = fn(...jsInputs.slice(0, alt.curried));
+          expected = term(alt.result, curried(...jsInputs.slice(alt.curried)));
+        } catch {
+          threw = true;
+        }
+        const args = alt.params.map((type, i) => term(type, inputs[i]));
+        labels.push(`${target} ${show(inputs)}`);
+        if (args.includes(undefined)) { emit(`#eval IO.println "PROOFCI_DIFF failed ${labels.length - 1}"`); continue; }
+        witness(target, args, inputs);
+        emit(`#eval Js.agree "${labels.length - 1}" (_root_.${alt.lean} ${typeArgs}${args.join(" ")}) `
+          + (expected === undefined ? "none" : `(some ${expected})`) + ` ${threw}`);
+      }
     }
   }
   writeSync(witnessOut, `${openTarget === null ? "" : "]"}}`);

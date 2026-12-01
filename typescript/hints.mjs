@@ -201,6 +201,10 @@ export const HINTS = [
 
   // functions
   [/this function has no body to translate/, `translate a function with a body (not an overload or \`declare\`); for a package function, ${PACKAGE}`],
+  [/is a remeda `lazy`\/`purryOn`-style dispatch helper/, "dispatch with `purry`/`purryN` instead — lazy `pipe` fusion has no model, and the plain dispatcher's calls behave the same"],
+  [/is overloaded and this call resolves to its implementation signature/, "call one of the declared overloads; the implementation signature isn't callable"],
+  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its second argument is `arguments\.length`|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters)/, "keep the dispatcher a single `return purry(impl, args)` or `return purryN(impl, arguments.length, …)` over the dispatcher's own parameters"],
+  [/declared signatures don't pick|declares no data-first overload|data-last overload doesn't return/, "declare one data-first overload (`f(data, arg): R`) and at most one data-last overload (`f(arg): (data) => R`)"],
   [/must write out their types/, "write them into the function's signature"],
   [/async generators|generators are not supported/, "return an array instead of using `yield`"],
   [/must have a return type of the form `Promise<T>`/, "write the return type as `Promise<T>`"],
@@ -328,6 +332,7 @@ export const HINTS = [
   [/`await` is only supported on a call/, "await the call where it is made (`await f(x)`), not a stored promise"],
   [/too many arguments/, "pass only the parameters the function declares"],
   [/a missing argument/, "pass every argument, or give the parameter a default or `?`"],
+  [/a `null` argument where the parameter has a default/, "pass `undefined` (it takes the default) or the real value — `null` would reach the parameter but the model would read it as absent"],
   [/is generic in a way that can't be assumed yet|has a type parameter with a bound, so it can't be assumed yet/, none("only generic functions whose type parameters have no bound can be listed")],
   [/is generic, so it can't be|takes a rest parameter, so it can't be|a call through an object or a function-typed parameter/, none("such calls can't be assumed or listed as effects")],
   [/has the signature .*, but `(assumes|effects)` lists/, "copy the signature the compiler reports into proofci.yaml (a policy change, so a maintainer approves it), or change the code back"],
@@ -554,6 +559,10 @@ const FIXED_STRING_CODES = [
   [/`pow` exponent must be an integer|non-integer exponent/, "bignumber-pow"],
   [/the `BigNumber\.\w+` (static|method) (is not supported yet|takes)|the `MathBN\.\w+` method|the `new BigNumber` constructor|a `BigNumber` argument|a `bignumber\.js` rounding mode|on a `BigNumber`|on `BigNumber` values|the `bignumber\.js` \w+ must be an integer/, "bignumber-method"],
   [/^translator crash: /, "translator-crash"],
+  // Overloads and remeda's `purry` dispatch
+  [/is overloaded and this call resolves to its implementation signature/, "ambiguous-overload"],
+  [/is a remeda `lazy`\/`purryOn`-style dispatch helper/, "lazy-dispatch"],
+  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its second argument is `arguments\.length`|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters|declared signatures don't pick|declares no data-first overload|data-last overload doesn't return|is not the remeda .* helper|look-alike)/, "purry-dispatch"],
 ];
 
 export function refusalCode(reason) {

@@ -1,0 +1,27 @@
+version: 1
+language: typescript
+package: .
+lean: proofci
+
+targets:
+  - id: clamp
+    function: src/clamp.ts::clamp
+    guarantees:
+      - id: bounded
+        theorem: clamp_bounded
+      - id: last-bounded
+        theorem: clamp_last_bounded
+  - id: divide
+    function: src/divide.ts::divide
+    guarantees:
+      - id: by-self
+        theorem: divide_by_self
+      - id: last-by-self
+        theorem: divide_last_by_self
+  - id: join
+    function: src/join.ts::join
+    guarantees:
+      - id: singleton
+        theorem: join_singleton_id
+      - id: last-singleton
+        theorem: join_last_singleton

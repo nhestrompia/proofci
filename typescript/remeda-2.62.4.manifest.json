@@ -1,0 +1,13 @@
+{
+ "purry.ts": "0d9cea124b1309cb7171bd23a385684d99010cabb92e267a09ead38b7a5885a2",
+ "purryByArity.ts": "95efa593eda791d9d6c3ab43321c97d4f1d78fe5cd8b527f3e7a0af19ac994b7",
+ "purryWithLazyByArity.ts": "50648e8ad990a3fd320b9593bf3d6ac3614f1562328f0f4a4a9675114a433ac9",
+ "dataLastImplementation.ts": "2acf6a2f386cbbfd7ab512d43c531dcd6f4c723356d216600b97686a4c6755d1",
+ "lazyDataLastImplementation.ts": "fdac3880464cea783ba4fbf65f1daaa9336f175ffce4119cfafdb30530707f77",
+ "lazyControl.ts": "d1ffcaa30ccb7b29387607292bf80632991d0351312930cfcbbc6075c65d279c",
+ "lazyEvaluator.ts": "a8a898b7ccce3072628c374f492b6715c0c66cf9712ac97e844886e06463ba05",
+ "fusedSequence.ts": "6a194490d4c527716ca2431941e21cb30bb7dec7123f2a6843793ed1bbe331df",
+ "iterableDataFirst.ts": "4c24d7c87d54930c5ce094a2cbc511e69f1d0d3d4df5ca1c0016bf436492a8ac",
+ "makeStoppable.ts": "1850a0f2ddb9bf4aea66aeb960d58a58479d6b09c84a783be67750fd4a97a9e1",
+ "purryOrderRules.ts": "6fe99f15ed616783aef39e69172ab4ecdf4387176ec04ccc537600695929b587"
+}
