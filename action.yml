@@ -38,6 +38,12 @@ inputs:
   comment:
     description: Post the human-readable report as one updated pull request comment.
     default: "false"
+  allow-self-hosted:
+    description: >-
+      Run on a runner that isn't GitHub-hosted. The action relaxes AppArmor on the runner and
+      runs the toolchain without Docker's AppArmor profile and with /proc unmasked, so by default
+      it refuses any runner but an ephemeral GitHub-hosted one (see SECURITY.md).
+    default: "false"
 
 outputs:
   passed:
@@ -47,6 +53,12 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Refuse runners that aren't GitHub-hosted
+      shell: bash
+      env:
+        ALLOW_SELF_HOSTED: ${{ inputs.allow-self-hosted }}
+      run: python3 "$GITHUB_ACTION_PATH/action/runner_guard.py"
+
     - name: Select base and candidate commits
       id: refs
       shell: bash

@@ -76,7 +76,7 @@ A "verified" result is only as good as these components:
 
 ## Known residual risks
 
-- **Kernel attack surface:** the container must allow user namespaces and mounts for bubblewrap, and runs without Docker's AppArmor profile and with `/proc` unmasked. A kernel exploit reachable from an unprivileged user namespace could escape to the runner VM. There it could read the job's read-only token, or alter the step's output and so forge the check result. Use ProofCI only on **ephemeral GitHub-hosted runners**, not on persistent self-hosted runners that also run trusted jobs.
+- **Kernel attack surface:** the container must allow user namespaces and mounts for bubblewrap, and runs without Docker's AppArmor profile and with `/proc` unmasked. A kernel exploit reachable from an unprivileged user namespace could escape to the runner VM. There it could read the job's read-only token, or alter the step's output and so forge the check result. Use ProofCI only on **ephemeral GitHub-hosted runners**, not on persistent self-hosted runners that also run trusted jobs. The action stops on a runner whose `RUNNER_ENVIRONMENT` is not `github-hosted` unless the workflow sets `allow-self-hosted: true`; set it only for an ephemeral, single-job runner you control.
 - **Translation bugs** in Charon/Aeneas or a model would be invisible to the proofs. Report them upstream and here.
 - **Weak contracts** pass if they are weak. Review contracts like code.
 - **Collaborator approval:** without `policy.approvers`, any collaborator other than the author can approve a policy change. Name approvers, or use `approvers: []`, for strict repositories.
@@ -84,18 +84,22 @@ A "verified" result is only as good as these components:
 
 ## TypeScript
 
-TypeScript support is experimental and isn't released yet. The translator is
+TypeScript support is experimental: it has shipped since v0.2.0 and covers a fail-closed subset
+(anything outside it is refused, never approximated). The translator is
 ProofCI's own code, so it is part of what you trust, without the outside review
 Charon and Aeneas have. Two checks reduce that risk, and the report says which of
 them backs each function:
 
-- **The bridge.** For each synchronous function a guarantee names, ProofCI generates a
+- **The bridge.** For each function a guarantee names, ProofCI generates a
   theorem that the Lean view the translator wrote means the same as the TypeScript
   source under a model of JavaScript (Core), and has Lean check it. A function whose
   bridge checked, using only the standard axioms, is **proved**. What this adds to the
   trust base is the lowering from TypeScript to Core, Core and its number and library models
   (`Core.lean`, `F64.lean` — the IEEE-754 binary64 model used for real `number`), the
-  proof tactics, and the generator. All of them are built into the toolchain image from
+  proof tactics, and the generator. An `async` function is bridged to `CoreAsync.lean`
+  against the oracle in `ProofciAsync.lean`, which adds those two files; loops and
+  `finally` in `async` code have no bridge yet (see
+  [`async` code](docs/typescript.md#async-code)). All of them are built into the toolchain image from
   this repository (`spike/core`, `toolchain/bridge`); the pull request supplies only the
   source being lowered, and files with those names in it are never read. Core is tested
   against Node, not against test262.
