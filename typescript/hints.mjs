@@ -424,6 +424,17 @@ export const HINTS = [
   [/`yield\*` is only supported on an `Effect`/, "`yield*` an `Effect` or a `TaggedError` value; service tags come with services"],
   [/only sequential `Effect\.forEach` is supported/, "run effects one after another (`Effect.forEach`, `Effect.all`); concurrency is a later phase"],
   [/`Effect\.\w+` is not supported yet/, none("this `Effect` member is outside phase 1 — services (`R`), `Stream`, `Fiber`, `Ref`, `Schedule`/`retry`, `Cause` inspection, `Layer` and `run*` inside translated code")],
+  // `bignumber.js` / `MathBN` (Js.Dec)
+  [/resolves `bignumber\.js` .* but the model is pinned/, "pin `bignumber.js` to the version the model is written against (`bignumber.js@11.1.x`) in package.json"],
+  [/unrecognised `bignumber\.js` package/, "install the official `bignumber.js@11.1.5` package — the installed `bignumber.js` is the comparison's oracle, so it must match the release byte for byte"],
+  [/call configures `bignumber\.js`/, "keep `bignumber.js` under its defaults (DECIMAL_PLACES 20, ROUND_HALF_UP) — the model pins the global state, so `config`/`clone` can't reach checked code"],
+  [/`pow` exponent .* is not an integer/, "use a whole-number exponent; fractional powers have no exact decimal model"],
+  [/a `bignumber\.js` rounding mode must be/, "pass a `BigNumber.ROUND_*` constant or its literal value `0`–`8`"],
+  [/`bignumber\.js` \w+ must be an integer/, "pass an integer `number`"],
+  [/a `BigNumber` argument (must be|can't come from)/, "pass a `BigNumber`, a `string` or an integer `number`"],
+  [/the `new BigNumber` constructor/, "pass exactly one value — a `BigNumber`, `string` or integer `number`"],
+  [/on `BigNumber` values|on a `BigNumber`/, "use `.isEqualTo`/`.isNotEqualTo`/`.lt`/`.lte`/`.gt`/`.gte` — JavaScript's operators compare object identity or coerce through `toString`"],
+  [/`(BigNumber|MathBN)\.\w+`/, none("this `bignumber.js`/`MathBN` member is outside the modelled subset — plus/minus/times/div/mod, comparisons and isZero/isNegative/isPositive/isInteger, decimalPlaces/dp, integerValue, toFixed/toNumber/toString, negated/abs, min/max, pow with integer exponents, BigNumber.min/max/sum and the MathBN totals wrappers are modelled")],
   [/^`async` is not supported yet/, "await the calls in a `for...of` loop; note that runs them one after another"],
   [/only (plain parameters|a plain parameter) (are|is) supported/, "give the callback plain parameter names and read fields inside"],
   [/^`(Math|Number)\.\w+` is not supported|is not supported (on arrays|on strings|here) yet|^`\w+` is not supported yet/, ctx => METHODS[method(ctx.message)] ?? KINDS[method(ctx.message)]
@@ -534,6 +545,14 @@ const FIXED_STRING_CODES = [
   [/unrecognised `effect` package/, "effect-version"],
   [/union of different `Effect` results or failures/, "effect-union"],
   [/`Schema\.Literals` must hold string or number literals only/, "schema-literals"],
+  // `bignumber.js` / `MathBN` (Js.Dec). The version checks, the global-state
+  // calls, non-integer `pow` exponents and the rest of the unmodelled surface.
+  [/resolves `bignumber\.js` .*, but the model is pinned to bignumber\.js/, "bignumber-version"],
+  [/unrecognised `bignumber\.js` package/, "bignumber-version"],
+  [/call configures `bignumber\.js`/, "bignumber-config"],
+  [/`pow` exponent .* is not an integer/, "bignumber-pow"],
+  [/`pow` exponent must be an integer|non-integer exponent/, "bignumber-pow"],
+  [/the `BigNumber\.\w+` (static|method) (is not supported yet|takes)|the `MathBN\.\w+` method|the `new BigNumber` constructor|a `BigNumber` argument|a `bignumber\.js` rounding mode|on a `BigNumber`|on `BigNumber` values|the `bignumber\.js` \w+ must be an integer/, "bignumber-method"],
   [/^translator crash: /, "translator-crash"],
 ];
 
