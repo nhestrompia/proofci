@@ -97,7 +97,21 @@ puts `«»` around those words, so a field called `name` still compiles.
 
 Pull requests that leave `toolchain/` alone pull the published base and run the
 scenarios as 5 parallel shards per architecture. Pull requests that change a pin
-rebuild the base, which takes about 20 minutes.
+rebuild the base, which takes about 20 minutes. The `ci` job is the aggregate
+status: it runs after the unit, plan and both mutually exclusive container
+paths, and passes only when the path selected by `plan` passed while the other
+path was skipped. Failure, cancellation, both paths or neither path fails the
+aggregate; publishing on `main` is gated on it.
+
+A dedicated image-test job on each architecture runs `python3 -m tests.image_only`
+inside the offline toolchain container; when a pin forces the slow path, its
+toolchain job runs the same command because the newly built image is local to
+that runner. The runner names the required toolchain-only tests explicitly —
+including the Effect-defect regression — and prints `PROOFCI_IMAGE_TESTS_OK`
+only after every named test ran with zero skips, and the workflow step itself
+fails unless that marker appears in the container output. The package examples
+commit their dependency tarballs so this proof cannot be lost to an
+offline-registry skip.
 
 `main` publishes a multi-arch image for each commit and signs its build
 provenance. Pushing a `vX.Y.Z` tag on a commit gives that commit's image the

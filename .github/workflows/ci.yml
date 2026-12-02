@@ -21,21 +21,22 @@ env:
 #   release  ProofCI's code on top of the base (toolchain/Release.Dockerfile),
 #            built in seconds.
 # Pull requests that leave toolchain/ alone pull the published base and run
-# the scenarios in parallel shards. Pull requests that change it (and the
-# first main run after a pin bump) build the base themselves: the slow path.
+# the scenarios in parallel shards, with required image-only tests in their own
+# matrix job. Pull requests that change it (and the first main run after a pin
+# bump) build the base themselves: the slow path.
 jobs:
   unit:
     if: "!startsWith(github.ref, 'refs/tags/')"
     runs-on: ubuntu-24.04
-    # Measured: the Python discover suite ~2 s (567 tests, toolchain-only ones skip);
-    # `node --test` in typescript/ 294 s (422 tests, main run 46715083400). 20 min is headroom.
+    # Measured: the Python discover suite is seconds (toolchain-only tests skip);
+    # `node --test` in typescript/ is about 5 minutes. 20 min is headroom.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --quiet pyyaml
-      - run: python3 -m compileall -q proofci action tests
+      - run: python3 -m compileall -q proofci action tests .github/scripts
       - run: python3 -m unittest discover -s tests -v
       - run: npm ci --ignore-scripts && node --test
         working-directory: typescript
@@ -110,13 +111,6 @@ jobs:
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
             --shard ${{ matrix.shard }}/5 --jobs 4 --output /scenarios
-      - name: Models agree with Rust; examples verify
-        if: matrix.shard == 1
-        run: >-
-          docker run --rm --network none
-          --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined
-          -v "$PWD:/src:ro" -w /src -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_TOOLCHAIN=1
-          --entrypoint python3 proofci-toolchain:ci -m unittest tests.test_models tests.test_examples -v
       - name: Scenario reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -132,6 +126,49 @@ jobs:
           image: proofci-toolchain:ci
           base: ${{ github.event.pull_request.head.sha || github.sha }}
 
+  # Required tests that only mean anything inside the toolchain image. They are
+  # separate from the scenario shards so their runtime does not sit on shard 1;
+  # the slow path runs them in its toolchain job because the image it builds is
+  # local to that runner.
+  image-tests:
+    needs: plan
+    if: needs.plan.outputs.cached == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    name: image tests (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull the toolchain base and add ProofCI
+        env:
+          BASE: ${{ env.REPO }}:base-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
+        run: |
+          start=$(date +%s)
+          docker pull -q "$BASE"
+          echo "pulled in $(( $(date +%s) - start ))s"
+          docker build -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci .
+      - name: Allow nested sandboxes on this disposable runner
+        run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Required toolchain-image tests run without skipping
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/proofci-image-tests.log"
+          docker run --rm --network none \
+            --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
+            -v "$PWD:/src:ro" -w /src -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_TOOLCHAIN=1 \
+            --entrypoint python3 proofci-toolchain:ci -m tests.image_only 2>&1 | tee "$log"
+          grep -E '^PROOFCI_IMAGE_TESTS_OK ran=[1-9][0-9]* skipped=0$' "$log"
+
   # Slow path: build the base (a pin changed or it is not published yet).
   toolchain:
     needs: plan
@@ -142,7 +179,7 @@ jobs:
         arch: [amd64, arm64]
     name: toolchain (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    # The slow path runs all ~185 scenarios and the example suite in one job: over 2.5 h on amd64.
+    # The slow path runs all ~185 scenarios and the required image tests in one job: over 2.5 h on amd64.
     timeout-minutes: 240
     permissions:
       contents: read
@@ -176,12 +213,15 @@ jobs:
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios --jobs 4 --output /scenarios
-      - name: Models agree with Rust; examples verify
-        run: >-
-          docker run --rm --network none
-          --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined
-          -v "$PWD:/src:ro" -w /src -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_TOOLCHAIN=1
-          --entrypoint python3 proofci-toolchain:ci -m unittest tests.test_models tests.test_examples -v
+      - name: Required toolchain-image tests run without skipping
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/proofci-image-tests.log"
+          docker run --rm --network none \
+            --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
+            -v "$PWD:/src:ro" -w /src -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_TOOLCHAIN=1 \
+            --entrypoint python3 proofci-toolchain:ci -m tests.image_only 2>&1 | tee "$log"
+          grep -E '^PROOFCI_IMAGE_TESTS_OK ran=[1-9][0-9]* skipped=0$' "$log"
       - name: Scenario reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -216,13 +256,32 @@ jobs:
           outputs: type=image,name=${{ env.REPO }}:base-${{ needs.plan.outputs.hash }}-${{ matrix.arch }},push=true,compression=zstd,compression-level=3,force-compression=true
           cache-from: type=gha,scope=toolchain-${{ matrix.arch }}
 
+  # One required, fail-closed status for the whole test matrix. `always()` lets
+  # it judge failed or cancelled dependencies instead of inheriting their skip.
+  ci:
+    needs: [unit, plan, scenarios, image-tests, toolchain]
+    if: always() && !startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require exactly one toolchain path to pass
+        env:
+          UNIT: ${{ needs.unit.result }}
+          PLAN: ${{ needs.plan.result }}
+          CACHED: ${{ needs.plan.outputs.cached }}
+          SCENARIOS: ${{ needs.scenarios.result }}
+          IMAGE_TESTS: ${{ needs.image-tests.result }}
+          TOOLCHAIN: ${{ needs.toolchain.result }}
+        run: python3 .github/scripts/ci_gate.py
+
   publish:
-    needs: [unit, plan, scenarios, toolchain]
+    needs: [ci, plan]
     if: >-
       always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-      && needs.unit.result == 'success'
-      && (needs.scenarios.result == 'success' || needs.toolchain.result == 'success')
-      && needs.scenarios.result != 'failure' && needs.toolchain.result != 'failure'
+      && needs.ci.result == 'success'
     strategy:
       matrix:
         arch: [amd64, arm64]
