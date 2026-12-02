@@ -28,7 +28,12 @@ def read_json(tf, name):
 def measure(path):
     with tarfile.open(path) as tf:
         index = read_json(tf, "index.json")
-        manifests = [m for m in index.get("manifests", []) if m.get("mediaType") == MANIFEST]
+        manifests = [
+            m for m in index.get("manifests", [])
+            if m.get("mediaType") == MANIFEST
+            and (m.get("platform") or {}).get("os") != "unknown"
+            and (m.get("platform") or {}).get("architecture") != "unknown"
+        ]
         if len(manifests) != 1:
             raise ValueError(f"expected exactly one image manifest, found {len(manifests)}")
         manifest = read_json(tf, blob_name(manifests[0]["digest"]))
