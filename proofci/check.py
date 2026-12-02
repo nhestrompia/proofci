@@ -281,6 +281,7 @@ def proof_failure_diagnostics(entries, outcomes):
             entry["references"] = resolved
             entry["caused_by"] = resolved[0]
             entry["causality"] = "secondary"
+            entry["_reference_orders"] = [target["_order"] for target in targets]
             entry["_caused_by_order"] = targets[0]["_order"]
         else:
             entry["causality"] = "unknown" if entry["role"] == "file" else "primary"
@@ -290,6 +291,11 @@ def proof_failure_diagnostics(entries, outcomes):
     # Each declaration has at most one evidenced parent for reporting (the first
     # unknown-name reference). Strictly earlier rounds make that forest acyclic;
     # propagating backwards through the rounds avoids recursive graph walks.
+    children = {}
+    for entry in entries:
+        for parent in entry.get("_reference_orders") or []:
+            children.setdefault(parent, []).append(entry)
+
     theorem_entries = {entry.get("name"): entry for entry in entries if entry.get("role") == "guarantee-proof"}
     affected_by_order = {
         entry["_order"]: ({entry["name"]} if entry.get("role") == "guarantee-proof" else set())
@@ -297,8 +303,7 @@ def proof_failure_diagnostics(entries, outcomes):
     }
     newest_first = sorted(entries, key=lambda entry: (entry.get("round") or 0, entry["_order"]), reverse=True)
     for entry in newest_first:
-        parent = entry.get("_caused_by_order")
-        if parent is not None:
+        for parent in entry.get("_reference_orders") or []:
             affected_by_order[parent].update(affected_by_order[entry["_order"]])
 
     def ordered_theorems(theorems):
@@ -322,6 +327,22 @@ def proof_failure_diagnostics(entries, outcomes):
             chains_by_order[entry["_order"]] = chain
             entry["dependency_chain"] = [item.get("name") for item in chain]
 
+    path_memo = {}
+
+    def path_to(root, target):
+        key = (root["_order"], target["_order"])
+        if key in path_memo:
+            return path_memo[key]
+        path = [root] if root is target else None
+        if path is None:
+            for child in children.get(root["_order"], []):
+                tail = path_to(child, target)
+                if tail:
+                    path = [root] + tail
+                    break
+        path_memo[key] = path
+        return path
+
     def ordered_entries():
         return sorted(entries, key=lambda entry: (entry.get("round") or 0,
                                                   entry.get("line") if entry.get("line") is not None else 10**9,
@@ -338,8 +359,8 @@ def proof_failure_diagnostics(entries, outcomes):
             target_entry = theorem_entries.get(theorem)
             if target_entry is None:
                 continue
-            chain = chains_by_order.get(target_entry["_order"], [target_entry])
-            if chain and chain[0] is root and len(chain) > 1:
+            chain = path_to(root, target_entry)
+            if chain and len(chain) > 1:
                 outcome = theorem_outcomes[theorem]
                 chains.append({"guarantee": f"{outcome.target}/{outcome.guarantee}", "proof": theorem,
                                "chain": [item.get("name") for item in chain]})

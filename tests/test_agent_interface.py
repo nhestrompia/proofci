@@ -745,6 +745,20 @@ class ProofEvidenceRenderingTests(unittest.TestCase):
         self.assertNotIn("depends on this failure", text)
         self.assertEqual(outcomes[0].proof_cause["kind"], "direct-proof-failure")
 
+    def test_multiple_evidenced_references_each_propagate_to_the_guarantee(self):
+        entries = [
+            self.entry("base_helper", 0, 4, "unsolved goals"),
+            self.entry("other_helper", 0, 8, "type mismatch"),
+            self.entry("floor_on_tick", 1, 20,
+                       "unknown identifier `base_helper`; unknown constant `other_helper`"),
+        ]
+        _text, _outcomes, data = self.markdown(entries, self.outcomes()[:1])
+        roots = {root["name"]: root for root in data["proof_diagnostics"]["root_causes"]}
+        self.assertEqual(roots["base_helper"]["affected_guarantees"], ["pricing/on-a-tick"])
+        self.assertEqual(roots["other_helper"]["affected_guarantees"], ["pricing/on-a-tick"])
+        chains = {chain["chain"][0]: chain["chain"] for chain in roots["other_helper"]["dependency_chains"]}
+        self.assertEqual(chains["other_helper"], ["other_helper", "floor_on_tick"])
+
     def test_unrelated_file_only_helper_is_not_described_as_a_known_dependency(self):
         entries = [self.entry("spacing_spec", 0, 18, "unsolved goals", "⊢ helper goal")]
         text, outcomes, _data = self.markdown(entries)
