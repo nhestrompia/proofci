@@ -12,6 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "action"))
 
 import run  # noqa: E402
+import approve as approve_action  # noqa: E402
 import comment as comment_action  # noqa: E402
 import runner_guard  # noqa: E402
 from proofci.summary import comment_marker  # noqa: E402
@@ -180,6 +181,120 @@ class FetchTests(unittest.TestCase):
                 run.fetch(Path(tmp), Path(tmp), "base", Path(tmp) / "vendor")
             self.assertEqual(stopped.exception.code, 2)
             self.assertIn("could not be downloaded", Path(f"{tmp}/summary.md").read_text())
+
+
+class WorkspaceFreshnessTests(unittest.TestCase):
+    def test_containers_write_as_the_host_user_without_weakening_the_sandbox(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            work = tmp / ".proofci"
+            base, head, out = tmp / "base", tmp / "head", tmp / "out"
+            commands = []
+
+            def docker(command):
+                commands.append(command)
+                return mock.Mock(returncode=0)
+
+            with mock.patch.object(run, "WORK", work), \
+                    mock.patch.dict(os.environ, {"IMAGE": "img"}, clear=True), \
+                    mock.patch.object(run.os, "getuid", return_value=1001), \
+                    mock.patch.object(run.os, "getgid", return_value=1002), \
+                    mock.patch.object(run.subprocess, "run", side_effect=docker):
+                status, report = run.run_image(base, head, "base", out)
+
+            self.assertEqual((status, report), (0, None))
+            self.assertEqual(len(commands), 2)
+            for command in commands:
+                user = command.index("--user")
+                self.assertEqual(command[user + 1], "1001:1002")
+                self.assertIn("--read-only", command)
+                self.assertIn("--cap-drop", command)
+                self.assertNotIn("--privileged", command)
+                mounts = [command[index + 1] for index, value in enumerate(command) if value == "-v"]
+                self.assertIn(f"{base}:/base:ro", mounts)
+                self.assertIn(f"{head}:/head:ro", mounts)
+            check_mounts = [commands[1][index + 1] for index, value in enumerate(commands[1]) if value == "-v"]
+            self.assertIn(f"{work / 'vendor-base'}:/vendor:ro", check_mounts)
+
+    def test_every_invocation_gets_and_reports_a_fresh_output_directory(self):
+        report_document = json.dumps({"passed": True, "policy_changes": [], "guarantees": []})
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            work = tmp / ".proofci"
+            step_output = tmp / "github-output"
+
+            def docker(command):
+                for index, value in enumerate(command):
+                    if value == "-v" and command[index + 1].endswith(":/out"):
+                        out = Path(command[index + 1][:-len(":/out")])
+                        (out / "report.json").write_text(report_document)
+                        (out / "summary.md").write_text("## ProofCI\n")
+                return mock.Mock(returncode=0)
+
+            env = {"IMAGE": "img", "GITHUB_OUTPUT": str(step_output)}
+            with mock.patch.object(run, "WORK", work), \
+                    mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(run.subprocess, "run", side_effect=docker):
+                for _ in range(2):
+                    with self.assertRaises(SystemExit) as stopped:
+                        run.main()
+                    self.assertEqual(stopped.exception.code, 0)
+
+            report_dirs = sorted((work / "out").iterdir())
+            self.assertEqual(len(report_dirs), 2)
+            self.assertTrue(all((path / "report.json").exists() for path in report_dirs))
+            reported = [line.removeprefix("report=") for line in step_output.read_text().splitlines()
+                        if line.startswith("report=")]
+            self.assertEqual(len(set(reported)), 2)
+            self.assertTrue(all(line.endswith("report.json") for line in reported))
+
+    def test_report_selection_is_explicit_and_cannot_fall_back_after_a_recheck_failure(self):
+        import yaml
+        action = yaml.safe_load(Path(__file__).parents[1].joinpath("action.yml").read_text())
+        steps = {step.get("id"): step for step in action["runs"]["steps"] if step.get("id")}
+        result = steps["result"]
+        self.assertEqual(result["env"]["APPROVED"], "${{ steps.approve.outputs.approved }}")
+        self.assertEqual(result["env"]["BASE_PASSED"], "${{ steps.check-base.outputs.passed }}")
+        self.assertEqual(result["env"]["HEAD_PASSED"], "${{ steps.check-head.outputs.passed }}")
+        self.assertIn('if [ "$APPROVED" = true ]', result["run"])
+        self.assertIn('passed="$HEAD_PASSED"', result["run"])
+        self.assertIn('passed="$BASE_PASSED"', result["run"])
+        self.assertEqual(action["outputs"]["passed"]["value"], "${{ steps.result.outputs.passed }}")
+        set_result = next(step for step in action["runs"]["steps"] if step.get("name") == "Set ProofCI result")
+        self.assertEqual(set_result["env"]["PASSED"], "${{ steps.result.outputs.passed }}")
+        self.assertNotIn("steps.check-head.outputs.passed || steps.check-base.outputs.passed",
+                         Path(__file__).parents[1].joinpath("action.yml").read_text())
+
+    def test_publication_uses_only_the_selected_report_from_this_invocation(self):
+        import yaml
+        action = yaml.safe_load(Path(__file__).parents[1].joinpath("action.yml").read_text())
+        steps = {step.get("id"): step for step in action["runs"]["steps"] if step.get("id")}
+        self.assertEqual(steps["approve"]["env"]["REPORT"], "${{ steps.check-base.outputs.report }}")
+        comment = next(step for step in action["runs"]["steps"] if step.get("name") == "Post ProofCI report")
+        self.assertEqual(comment["env"]["REPORT"], "${{ steps.result.outputs.report }}")
+        self.assertIn("steps.result.outputs.report != ''", comment["if"])
+        self.assertNotIn("hashFiles", comment["if"])
+        upload = next(step for step in action["runs"]["steps"] if step.get("name") == "Keep the report")
+        self.assertEqual(upload["with"]["path"], "${{ steps.result.outputs.report-dir }}")
+        self.assertIn("steps.result.outputs.report-dir != ''", upload["if"])
+        self.assertNotIn(".proofci/out/report.json", yaml.safe_dump([comment, upload]))
+
+    def test_default_artifact_name_is_unique_per_action_call(self):
+        import yaml
+        action = yaml.safe_load(Path(__file__).parents[1].joinpath("action.yml").read_text())
+        steps = {step.get("id"): step for step in action["runs"]["steps"] if step.get("id")}
+        self.assertIn("invocation=", steps["refs"]["run"])
+        upload = next(step for step in action["runs"]["steps"] if step.get("name") == "Keep the report")
+        self.assertIn("steps.refs.outputs.invocation", upload["with"]["name"])
+        self.assertIn("must be unique", action["inputs"]["artifact-name"]["description"])
+
+    def test_missing_report_cannot_approve_a_policy_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            step_output = Path(tmp) / "github-output"
+            env = {"REPORT": "", "HEAD_SHA": HEAD, "GITHUB_OUTPUT": str(step_output)}
+            with mock.patch.dict(os.environ, env, clear=True):
+                approve_action.main()
+            self.assertIn("approved=false\n", step_output.read_text())
 
 
 class CommentTests(unittest.TestCase):

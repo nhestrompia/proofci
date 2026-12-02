@@ -206,6 +206,15 @@ Use `pull_request_target`, not `pull_request`. Under `pull_request` a pull
 request can edit the workflow that judges it. ProofCI warns if you get this
 wrong.
 
+### Repeated checks in one job
+
+One job normally needs one ProofCI invocation. If it invokes the action more
+than once, leave `artifact-name` empty: the default artifact name includes a
+unique suffix for that invocation. If you set `artifact-name`, give every
+invocation a different value. Each invocation writes a fresh report directory;
+a later failing invocation neither reads nor uploads an earlier invocation's
+report.
+
 ## First adoption
 
 The pull request that adds `proofci.yaml` runs the check too. When the base

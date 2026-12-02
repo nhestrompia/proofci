@@ -38,6 +38,7 @@ They want one of:
    - read-only root filesystem with a `/tmp` tmpfs
    - CPU, memory and process limits
    - inputs mounted read-only
+   - the container user is the runner user's numeric UID/GID, so report and vendor files remain owned by that unprivileged user and need no privileged cleanup
    - seccomp: Docker's default profile plus only `clone`, `unshare`, `mount`, `umount2`, `pivot_root` and `setns`, which bubblewrap needs ([`action/seccomp.json`](action/seccomp.json))
 3. **bubblewrap**, per tool invocation (Cargo/Charon, Aeneas, Lake):
    - new user, mount, PID, network, IPC and UTS namespaces

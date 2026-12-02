@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -55,6 +56,26 @@ SANDBOX_OPTS = [
 ]
 
 
+def host_user():
+    """The container user that owns files the runner must be able to replace."""
+    return f"{os.getuid()}:{os.getgid()}"
+
+
+def fresh_output_dir(policy):
+    """An empty report directory owned by this invocation of the check."""
+    root = WORK / "out"
+    root.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=f"{policy}-", dir=root))
+
+
+def workspace_path(path):
+    """A stable runner path for step outputs, relative when inside the workspace."""
+    try:
+        return str(path.relative_to(Path.cwd().resolve()))
+    except ValueError:
+        return str(path)
+
+
 def fetch(base, head, policy, vendor):
     """Download crates.io dependencies, or install a TypeScript project's packages.
     The only step with network access: `cargo vendor` downloads and checksums
@@ -65,7 +86,7 @@ def fetch(base, head, policy, vendor):
     vendor.mkdir(parents=True)
     os.chmod(vendor, 0o777)
     command = [
-        "docker", "run", "--rm", *SANDBOX_OPTS, "--memory", "4g", "--pids-limit", "1024",
+        "docker", "run", "--rm", "--user", host_user(), *SANDBOX_OPTS, "--memory", "4g", "--pids-limit", "1024",
         "-v", f"{base}:/base:ro", "-v", f"{head}:/head:ro", "-v", f"{vendor}:/vendor",
         os.environ["IMAGE"], "fetch", "--base", "/base", "--head", "/head", "--policy", policy, "--out", "/vendor",
     ]
@@ -113,7 +134,7 @@ def run_image(base, head, policy, out):
     vendor = WORK / f"vendor-{policy}"
     fetch(base, head, policy, vendor)
     command = [
-        "docker", "run", "--rm", "--network", "none", *SANDBOX_OPTS,
+        "docker", "run", "--rm", "--user", host_user(), "--network", "none", *SANDBOX_OPTS,
         "--cpus", str(os.cpu_count() or 2), "--memory", "8g", "--pids-limit", "4096",
         "-v", f"{base}:/base:ro", "-v", f"{head}:/head:ro", "-v", f"{out}:/out",
         "-v", f"{vendor}:/vendor:ro",
@@ -188,8 +209,8 @@ def main():
     rel = os.environ.get("PROOFCI_PATH") or "."
     base = subdir(WORK / "base", rel)
     head = subdir(WORK / "head", rel)
-    out = WORK / "out"
     policy = os.environ.get("PROOFCI_POLICY", "base")
+    out = fresh_output_dir(policy)
     status, report = run_image(base, head, policy, out)
     approver = os.environ.get("PROOFCI_APPROVER")
     if report is None:
@@ -219,6 +240,8 @@ def main():
             handle.write(text)
     with open(os.environ["GITHUB_OUTPUT"], "a") as handle:
         handle.write(f"passed={'true' if status == 0 else 'false'}\n")
+        handle.write(f"report={workspace_path(out / 'report.json')}\n")
+        handle.write(f"report-dir={workspace_path(out)}\n")
     sys.exit(status)
 
 
