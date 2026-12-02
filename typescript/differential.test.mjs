@@ -1851,3 +1851,53 @@ const fImpl = (data: BigNumber, n: number): BigNumber => data.plus(n);
   // raw decimal string.
   assert.ok(last.every(line => line.includes("(some ") && line.endsWith(" false")), last.join("\n"));
 });
+
+test("equivalence: broadOnly reserves required keys without executing them as advisory exports", async () => {
+  const base = project({
+    "usage.ts": "export function target(x: number): number { return x; }\n"
+      + "export function other(x: number): number { return x; }\n",
+  });
+  const head = project({
+    "usage.ts": "export function target(x: number): number { return x + 10; }\n"
+      + "export function other(x: number): number { return x + 1; }\n",
+  });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: { "usage.ts::target": { file: "usage.ts", name: "target",
+      params: [{ kind: "number" }], async: false, exported: true } },
+    files: ["usage.ts"], imports: {}, cases: 20, broadOnly: true });
+  assert.equal(result.equivalence["usage.ts::target"], undefined);
+  assert.equal(result.equivalence["usage.ts::other"].state, "differ");
+  assert.equal(result.broad.exports, 1);
+  assert.equal(result.broad.compared, 1);
+});
+
+test("equivalence: the real auction pricing defect still differs from the base", async () => {
+  const constants = "export const AUCTION_TICK_DIVISOR = 100n;\n";
+  const pricing = spacing => `import { AUCTION_TICK_DIVISOR } from '../constants';\n`
+    + "export function deriveAuctionTickSpacing(floorPriceX96: bigint): bigint {\n"
+    + "  const tickSpacing = floorPriceX96 / AUCTION_TICK_DIVISOR;\n"
+    + "  return tickSpacing > 0n ? tickSpacing : 1n;\n"
+    + "}\n"
+    + "export function deriveAuctionPricing(rawFloorPriceX96: bigint): { floorPriceX96: bigint; tickSpacing: bigint } {\n"
+    + "  const tickSpacing = deriveAuctionTickSpacing(rawFloorPriceX96);\n"
+    + `  return { floorPriceX96: ${spacing}, tickSpacing };\n`
+    + "}\n";
+  const correct = "rawFloorPriceX96 - (rawFloorPriceX96 % tickSpacing)";
+  const base = project({
+    "src/constants.ts": constants,
+    "src/config/price.ts": pricing(correct),
+  });
+  const head = project({
+    "src/constants.ts": constants,
+    "src/config/price.ts": pricing(`${correct} + tickSpacing`),
+  });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"), broad: false,
+    signatures: { "src/config/price.ts::deriveAuctionPricing": {
+      file: "src/config/price.ts", name: "deriveAuctionPricing",
+      params: [{ kind: "bigint" }], async: false, exported: true } },
+    files: ["src/config/price.ts", "src/constants.ts"], imports: {}, cases: 40 });
+  const entry = result.equivalence["src/config/price.ts::deriveAuctionPricing"];
+  assert.equal(entry.state, "differ");
+  assert.ok(entry.count > 0);
+  assert.ok(entry.evidence.length > 0);
+});
