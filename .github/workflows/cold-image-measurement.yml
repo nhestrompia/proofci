@@ -30,15 +30,15 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build the candidate toolchain base
+      - name: Push the temporary measurement base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: toolchain/Dockerfile
           target: toolchain
           platforms: linux/${{ matrix.arch }}
-          tags: proofci-toolchain:base
-          load: true
+          provenance: false
+          outputs: type=image,name=${{ env.MEASURE_REPO }}:run-${{ github.run_id }}-base-${{ matrix.arch }},push=true,compression=zstd,compression-level=9,force-compression=true
           cache-from: type=gha,scope=measure-toolchain-${{ matrix.arch }}
           cache-to: type=gha,scope=measure-toolchain-${{ matrix.arch }},mode=max
       - name: Push the temporary measurement image
@@ -46,7 +46,7 @@ jobs:
         with:
           context: .
           file: toolchain/Release.Dockerfile
-          build-args: BASE=proofci-toolchain:base
+          build-args: BASE=${{ env.MEASURE_REPO }}:run-${{ github.run_id }}-base-${{ matrix.arch }}
           platforms: linux/${{ matrix.arch }}
           provenance: false
           outputs: type=image,name=${{ env.MEASURE_REPO }}:run-${{ github.run_id }}-${{ matrix.arch }},push=true,compression=zstd,compression-level=9,force-compression=true
