@@ -14,7 +14,9 @@ COPY spike/core/Core.lean spike/core/F64.lean spike/core/ProofciJs.lean spike/co
 COPY spike/core/Spike/Rules.lean spike/core/Spike/LoopInd.lean spike/core/Spike/Safe.lean spike/core/Spike/Sim.lean spike/core/Spike/Tac.lean spike/core/Spike/ASim.lean /opt/proofci/spike/core/Spike/
 COPY toolchain/bridge/lakefile.lean /tmp/bridge-lakefile.lean
 COPY toolchain/bridge/install.sh /tmp/bridge-install.sh
-RUN /tmp/bridge-install.sh && rm /tmp/bridge-lakefile.lean /tmp/bridge-install.sh
+COPY toolchain/runtime_prune.py /tmp/runtime_prune.py
+RUN /tmp/bridge-install.sh && python3 /tmp/runtime_prune.py /opt/proofci/spike/core \
+ && rm /tmp/bridge-lakefile.lean /tmp/bridge-install.sh /tmp/runtime_prune.py
 COPY spike/core/lower.mjs spike/core/bridge3.mjs spike/core/abridge.mjs spike/core/action_bridge.mjs /opt/proofci/spike/core/
 RUN chmod -R a+rX /opt/proofci/spike
 USER 1000:1000

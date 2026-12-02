@@ -53,7 +53,7 @@ jobs:
         with:
           persist-credentials: false
       - id: hash
-        run: echo "hash=$(cat toolchain/Dockerfile toolchain/prune.py toolchain/package-managers/package-lock.json .dockerignore typescript/package-lock.json | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        run: echo "hash=$(cat toolchain/Dockerfile toolchain/prune.py toolchain/runtime_prune.py toolchain/package-managers/package-lock.json .dockerignore typescript/package-lock.json | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ghcr.io
@@ -203,6 +203,23 @@ jobs:
           cache-to: type=gha,scope=toolchain-${{ matrix.arch }},mode=max
       - name: Add ProofCI
         run: docker build -q -f toolchain/Release.Dockerfile --build-arg BASE=proofci-toolchain:base -t proofci-toolchain:ci .
+      - name: Export the compressed release image for measurement
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: toolchain/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=oci,dest=${{ runner.temp }}/proofci-release.oci.tar,compression=zstd,compression-level=9,force-compression=true
+          cache-from: type=gha,scope=toolchain-${{ matrix.arch }}
+      - name: Measure compressed image bytes
+        run: python3 .github/scripts/measure_oci_image.py "$RUNNER_TEMP/proofci-release.oci.tar" "$RUNNER_TEMP/proofci-release-size.json"
+      - name: Image size report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-size-${{ matrix.arch }}
+          path: ${{ runner.temp }}/proofci-release-size.json
+          if-no-files-found: ignore
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Scenarios
@@ -253,7 +270,7 @@ jobs:
           provenance: false
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           # zstd layers decompress several times faster than gzip on pull.
-          outputs: type=image,name=${{ env.REPO }}:base-${{ needs.plan.outputs.hash }}-${{ matrix.arch }},push=true,compression=zstd,compression-level=3,force-compression=true
+          outputs: type=image,name=${{ env.REPO }}:base-${{ needs.plan.outputs.hash }}-${{ matrix.arch }},push=true,compression=zstd,compression-level=9,force-compression=true
           cache-from: type=gha,scope=toolchain-${{ matrix.arch }}
 
   # One required, fail-closed status for the whole test matrix. `always()` lets
@@ -310,7 +327,7 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           provenance: false
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          outputs: type=image,name=${{ env.REPO }}:${{ github.sha }}-${{ matrix.arch }},push=true,compression=zstd
+          outputs: type=image,name=${{ env.REPO }}:${{ github.sha }}-${{ matrix.arch }},push=true,compression=zstd,compression-level=9
 
   release-image:
     needs: publish

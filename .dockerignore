@@ -2,6 +2,7 @@
 !proofci
 !action/seccomp.json
 !toolchain/prune.py
+!toolchain/runtime_prune.py
 !toolchain/package-managers/package.json
 !toolchain/package-managers/package-lock.json
 !typescript/package.json

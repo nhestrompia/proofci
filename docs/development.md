@@ -81,8 +81,15 @@ version and SHA-256:
   package managers only install a TypeScript project's packages; see
   [packages](typescript.md#packages)
 
-Mathlib is pruned to the modules Aeneas imports. The image is 1.7 GB compressed
-and built for Linux x86_64 and arm64.
+Mathlib is pruned to the modules Aeneas imports. The runtime image keeps the
+`.olean`, `.olean.private`, `.olean.server` and `.ir` artifacts that Lean reads,
+but editor metadata (`.ilean`) and generated dependency C files are zero-length
+sentinels: Lake's up-to-date replay requires those output paths to exist, while
+ProofCI's verifier never reads their contents. Per-module setup files, Mathlib's
+`cache` downloader executable, Lean's source tree and static libraries are
+omitted. This image is for verification and `proofci dev`; use a normal Lean
+toolchain installation for incremental Mathlib or toolchain development. Images
+are published for Linux x86_64 and arm64 with zstd compression level 9.
 
 The image has two parts:
 

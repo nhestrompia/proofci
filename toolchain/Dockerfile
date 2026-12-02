@@ -113,6 +113,12 @@ RUN lake exe cache get && lake build Aeneas && lake build --no-build Aeneas \
  && rm -rf .lake/*.tar.gz \
  && python3 /tmp/prune.py /opt/aeneas/backends/lean \
  && chmod -R a+rX /opt/aeneas
+# Mathlib's cache downloader fetched the prebuilt artifacts above; verification
+# never invokes it. The runtime prune keeps Lake's expected sentinel files but
+# empties editor metadata and generated C, and removes per-module setup data.
+COPY toolchain/runtime_prune.py /tmp/runtime_prune.py
+RUN python3 /tmp/runtime_prune.py /opt/aeneas/backends/lean \
+      --drop .lake/packages/mathlib/.lake/build/bin/cache
 
 # --------------------------------------------------------------- Node 24.19.0
 # Runs the TypeScript translator. package-lock.json pins the compiler, and
@@ -141,7 +147,9 @@ RUN cd /opt/proofci/typescript && /opt/node/bin/node /opt/node/lib/node_modules/
 # Checking proofs needs the Lean binaries, shared libraries and .olean files,
 # not the static libraries used to compile Lean programs.
 FROM lean AS lean-run
-RUN find /opt/lean/lib -name '*.a' -delete
+COPY toolchain/runtime_prune.py /tmp/runtime_prune.py
+RUN find /opt/lean/lib -name '*.a' -delete \
+ && python3 /tmp/runtime_prune.py /opt/lean --drop src/lean
 
 # ------------------------------------------------------------ toolchain base
 # Everything except ProofCI's own code. It changes only when a pin changes, so
@@ -181,7 +189,9 @@ COPY spike/core/Core.lean spike/core/F64.lean spike/core/ProofciJs.lean spike/co
 COPY spike/core/Spike/Rules.lean spike/core/Spike/LoopInd.lean spike/core/Spike/Safe.lean spike/core/Spike/Sim.lean spike/core/Spike/Tac.lean spike/core/Spike/ASim.lean /opt/proofci/spike/core/Spike/
 COPY toolchain/bridge/lakefile.lean /tmp/bridge-lakefile.lean
 COPY toolchain/bridge/install.sh /tmp/bridge-install.sh
-RUN /tmp/bridge-install.sh && rm /tmp/bridge-lakefile.lean /tmp/bridge-install.sh
+COPY toolchain/runtime_prune.py /tmp/runtime_prune.py
+RUN /tmp/bridge-install.sh && python3 /tmp/runtime_prune.py /opt/proofci/spike/core \
+ && rm /tmp/bridge-lakefile.lean /tmp/bridge-install.sh /tmp/runtime_prune.py
 COPY spike/core/lower.mjs spike/core/bridge3.mjs spike/core/abridge.mjs spike/core/action_bridge.mjs /opt/proofci/spike/core/
 RUN chmod -R a+rX /opt/proofci/spike
 USER 1000:1000
