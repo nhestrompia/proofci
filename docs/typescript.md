@@ -31,12 +31,17 @@ with one of three statuses:
 | Status | What was checked | What it means for your guarantee |
 |---|---|---|
 | **proved** | The bridge theorem for the function (and what it calls) checked, with only the standard axioms (`propext`, `Classical.choice`, `Quot.sound`). | The guarantee holds of the function's JavaScript semantics, up to what is trusted below. The comparison with Node ran as well, and found no difference wherever it could run (it can't call a function that isn't exported, so there a checked bridge stands alone; the report's notes say which). |
-| **tested, not proved** | The bridge could not be generated, did not finish in time, or did not check, and the comparison with Node found no difference. | The guarantee still holds **of the Lean view**. That the view matches JavaScript is tested on generated inputs for this function, not proved. This does not block the pull request unless `require_bridge` is set. |
+| **tested, not proved** | The bridge could not be generated, did not finish in time, or did not check, and the comparison with Node ran on this function (at least one agreeing case) and found no difference. | The guarantee still holds **of the Lean view**. That the view matches JavaScript is tested on generated inputs for this function, not proved. This does not block the pull request unless `require_bridge` is set. |
+| **not proved; not compared with Node: *reason*** | The bridge did not check, *and* no Node comparison ran on this function: it relies on an assumed outside call (there is no body to run), it is not exported, every generated input left the model, its module could not be loaded, and so on. | The guarantee holds **of the Lean view only**; nothing checked that the view matches JavaScript. The reason is part of the status line, not only a note. In `report.json` it is `status: "tested"` with `node_cases: 0` and `not_compared` set. This does not block unless `require_bridge` is set. |
 | **failed** | The comparison with Node found a difference between the view and the code. | Blocked, as before: a proof about a view that disagrees with Node would mean nothing. |
 
-The report lists every function with its status and the reason, and a summary count
-(`2 proved, 1 tested but not proved, 0 failed`). The same data is in `report.json` as
-`functions` and `bridge_summary`, and each guarantee carries its function's `bridge` status.
+The report lists every function with its status, the reason, the number of Node comparisons
+that ran for it (agreeing cases), and what it relies on (assumed outside calls, declared effects
+and services), and a summary count (`2 proved, 1 tested but not proved, 0 failed`, with
+`N neither proved nor compared with Node` added when there are any). The same data is in
+`report.json` as `functions` (`node_cases`, `node`, `not_compared`, `assumptions`) and
+`bridge_summary`, and each guarantee carries its function's `bridge` status, `node_cases` and
+`not_compared`.
 The full report schema and the local commands that produce it (`scan`, `dev --json`,
 `local`) are in [agents](agents.md), along with a block to paste into a repository's
 own `AGENTS.md`.
@@ -67,7 +72,9 @@ require_bridge:
 With it, a function that is "tested, not proved" blocks the guarantees that depend on it, and the
 report says why. It is policy, like `assumes` and `effects`: the pull request's own value is
 ignored, and any change to it is reported as a policy change that waits for approval. The default
-is `false`.
+is `false`, so an existing manifest keeps its behaviour; `proofci init` scaffolds
+`require_bridge: true` (with a comment explaining it) in every new adoption, so a new repository
+only accepts proved views unless a maintainer removes the line.
 
 **Weak guarantees.** The planted-defect check proves a guarantee actually
 constrains the function: small defects are planted in the translated code, and
@@ -744,7 +751,7 @@ inductive type as elsewhere, so its shape doesn't depend on which function decla
 recurs through an anonymous object is cut there: the inner value is an opaque handle (`e : Js.Handle`),
 and the same type outside `async` code is refused. A recursive `async` function, or a cycle of them, is
 a `partial_fixpoint` too: `Eff` is ordered pointwise as functions into `Result`, and its `bind` is
-monotone. `async` code has no bridge, so such a function ends at `tested, not proved`. A function that reads the first level is translated exactly, and a function
+monotone. A recursive `async` function has no bridge, so such a function ends at `tested, not proved`. A function that reads the first level is translated exactly, and a function
 that looks deeper is refused where it looks: the inner value can only be tested for presence
 (`e.parent !== null`, `!e.parent`, `if (e.parent)`) or have its length read (`e.children.length`). It can't be
 read into, mapped over, assigned to a variable or built (a literal can write `null`, `undefined` or `[]`

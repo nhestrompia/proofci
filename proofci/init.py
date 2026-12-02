@@ -171,6 +171,12 @@ def _manifest(package_rel, plan):
              f"package: {_yaml(package_rel)}", "lean: proofci",
              "", "# behavior: block    # make a behaviour change on any export of a changed",
              "#                    # module block (default `report`: it warns only)",
+             "",
+             "# Block a guarantee unless its function's Lean view is proved to match JavaScript",
+             "# (the bridge). Without it, a guarantee about a function that is only tested",
+             "# against Node, or not compared with Node at all (an assumed outside call),",
+             "# still verifies — about the Lean view only. Changing it is a policy change.",
+             "require_bridge: true",
              "", "targets:"]
     for target in plan:
         lines += [f"  - id: {_yaml(target['id'])}", f"    function: {_yaml(target['function'])}",

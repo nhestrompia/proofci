@@ -92,10 +92,20 @@ class FunctionStatus:
     seconds: float = None
     guarantees: list = field(default_factory=list)
     warnings: list = field(default_factory=list)   # trust notes a human should see next to the function
+    node: dict = None          # this function's Node comparison cases by kind; `agree` counts the comparisons that ran
+    not_compared: str = ""     # why no Node comparison ran for this function, when none did
+    assumptions: list = field(default_factory=list)  # assumed outside calls, declared effects and services it relies on
+
+    @property
+    def node_cases(self):
+        """Node comparisons that ran and agreed, or None when not counted."""
+        return None if self.node is None else self.node.get("agree", 0)
 
     def entry(self):
         return {"function": self.function, "status": self.status, "reason": self.reason,
-                "seconds": self.seconds, "guarantees": self.guarantees, "warnings": self.warnings}
+                "seconds": self.seconds, "guarantees": self.guarantees, "warnings": self.warnings,
+                "node_cases": self.node_cases, "node": self.node, "not_compared": self.not_compared,
+                "assumptions": self.assumptions}
 
 
 def toolchain_dir():

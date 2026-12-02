@@ -205,8 +205,10 @@ def brem (a b : Int) : Result Int := if b = 0 then fail .panic else ok (Int.tmod
 @[step] theorem brem_spec (a b : Int) (h : b ≠ 0) : brem a b ⦃ r => r = Int.tmod a b ⦄ := by
   simp [brem, h, WP.spec_ok]
 
-/-- `try { body } catch { handler }`. `.panic` is only produced by `throw`, so
-    the handler runs for exceptions and never for leaving the model. -/
+/-- `try { body } catch { handler }`. `.panic` is only produced where JavaScript throws
+    (`throw`, a built-in's TypeError/RangeError), so the handler runs for exceptions and never
+    for leaving the model (`.undef` and the other codes) or an Effect defect
+    (`.assertionFailure`, `Js.Eff.die`). -/
 def attempt {α} (body handler : Result α) : Result α :=
   match body.match with
   | .vis (.fail .panic) _ => handler
@@ -1322,11 +1324,11 @@ def isInteger (_ : Num) : Bool := true
 def isSafeInteger (_ : Num) : Bool := true
 
 /-- `x.toFixed(d)`. A safe integer has no fraction to round, so this only pads. `d` must be
-    in the range JavaScript allows, and it throws otherwise. -/
+    in the range JavaScript allows, and it throws otherwise (a RangeError, `.panic`). -/
 def toFixed (x d : Num) : Result Str :=
   if d.val = 0 then ok (numStr x)
   else if 0 < d.val ∧ d.val ≤ 100 then ok (numStr x ++ [46] ++ List.replicate d.val.toNat 48)
-  else fail .undef
+  else fail .panic
 
 /-- `parseInt(s, 10)`, or `parseInt(s)` when `auto` is set. Without a radix, a `0x` prefix
     means hexadecimal, and the model stops there. No digits gives `NaN`, where it stops too. -/
@@ -1398,9 +1400,10 @@ def lastIndexOf {α} [DecidableEq α] (xs : List α) (v : α) : Result Num :=
   | some i => mk ((xs.length : Int) - 1 - i)
   | none => mk (-1)
 
-/-- `s.repeat(n)`. A negative count throws, and past `2 ^ 20` units the model stops. -/
+/-- `s.repeat(n)`. A negative count throws (a RangeError, `.panic`), and past `2 ^ 20` units
+    the model stops (`.undef`). -/
 def strRepeat (s : Str) (n : Num) : Result Str :=
-  if n.val < 0 then fail .undef
+  if n.val < 0 then fail .panic
   else if s = [] then ok []
   else if s.length * n.val.toNat ≤ 2 ^ 20 then ok (List.replicate n.val.toNat s).flatten
   else fail .undef
@@ -1492,7 +1495,10 @@ theorem mk_ok (v : Int) (h : -9007199254740991 ≤ v ∧ v ≤ 9007199254740991)
 
 /-- Compares the model with what Node computed. `expected` is `none` when Node
     produced something other than a value of the declared type. The model may
-    always fail, but when it returns a value, Node must have returned the same. -/
+    always fail, but when it returns a value, Node must have returned the same. Only
+    `.panic` (a throw) can agree with a Node throw; any other failure (`.undef` for a
+    model limit or an unmodelled input, `.integerOverflow`, `.divisionByZero`) is the
+    model not computing the case and is reported as left-the-model. -/
 def agree {α} [DecidableEq α] (label : String) (r : Result α) (expected : Option α) (threw : Bool) : IO Unit :=
   match r.match with
   | .ok v => IO.println (if some v = expected then s!"PROOFCI_DIFF agree {label}" else s!"PROOFCI_DIFF differ {label}")

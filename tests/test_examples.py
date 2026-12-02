@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 import tempfile
@@ -16,14 +15,6 @@ BANK = ROOT / "examples" / "bank"
 
 
 LOCKFILES = ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock")
-
-
-def registry_reachable():
-    try:
-        socket.create_connection(("registry.npmjs.org", 443), timeout=3).close()
-        return True
-    except OSError:
-        return False
 
 
 def guide_blocks():
@@ -45,10 +36,9 @@ class ExamplesVerify(unittest.TestCase):
     def test_every_example_passes(self):
         for example in sorted(p for p in (ROOT / "examples").iterdir() if (p / "proofci.yaml").exists()):
             with self.subTest(example=example.name), tempfile.TemporaryDirectory() as tmp:
-                # An example with a lockfile has packages to install, which needs the network.
+                # The committed package examples use vendored tarballs, so `--fetch` must
+                # work even in CI's offline image; a skip here is a missing verification.
                 packages = any((example / name).exists() for name in LOCKFILES)
-                if packages and not registry_reachable():
-                    self.skipTest(f"{example.name} installs packages and the registry can't be reached")
                 report = Path(tmp) / "report.json"
                 done = subprocess.run(
                     [sys.executable, "-m", "proofci", "check", "--base", example, "--head", example,

@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "devDependencies": {
-    "@types/geojson": "7946.0.16"
+    "@types/geojson": "file:./geojson-7946.0.16.tgz"
   }
 }
