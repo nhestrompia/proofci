@@ -268,6 +268,69 @@ const show = value => JSON.stringify(value, (_, v) => {
   return v;
 });
 
+// A JSON-safe, self-describing copy of a generated input or effect answer. The
+// report carries this as data; a replay decodes it back inside the sandbox.
+// Type tags keep `undefined`, bigint, NaN/infinities, -0, Map and Set exact,
+// which JSON itself cannot represent.
+const PROOFCI_VALUE = "__proofciValue";
+export const encodeValue = value => {
+  if (value === undefined) return { [PROOFCI_VALUE]: "undefined" };
+  if (typeof value === "bigint") return { [PROOFCI_VALUE]: "bigint", value: String(value) };
+  if (typeof value === "number") {
+    if (Object.is(value, -0)) return { [PROOFCI_VALUE]: "number", value: "-0" };
+    if (!Number.isFinite(value)) return { [PROOFCI_VALUE]: "number", value: String(value) };
+    return value;
+  }
+  if (value === null || typeof value !== "object") return value;
+  if (value._isBigNumber === true) return { [PROOFCI_VALUE]: "decimal", value: value.toString() };
+  if (Array.isArray(value)) return value.map(encodeValue);
+  if (value instanceof Map) return { [PROOFCI_VALUE]: "map", value: [...value].map(([k, v]) => [encodeValue(k), encodeValue(v)]) };
+  if (value instanceof Set) return { [PROOFCI_VALUE]: "set", value: [...value].map(encodeValue) };
+  const out = {};
+  for (const [key, item] of Object.entries(value)) out[key] = encodeValue(item);
+  return out;
+};
+export const decodeValue = value => {
+  if (Array.isArray(value)) return value.map(decodeValue);
+  if (value === null || typeof value !== "object") return value;
+  const tag = value[PROOFCI_VALUE];
+  if (tag === "undefined") return undefined;
+  if (tag === "bigint") return BigInt(value.value);
+  if (tag === "number") return value.value === "-0" ? -0 : Number(value.value);
+  // A decimal is replayed as its literal string and materialized from the
+  // parameter type below, exactly like generated decimal inputs.
+  if (tag === "decimal") return value.value;
+  if (tag === "map") return new Map(value.value.map(([k, v]) => [decodeValue(k), decodeValue(v)]));
+  if (tag === "set") return new Set(value.value.map(decodeValue));
+  const out = {};
+  for (const [key, item] of Object.entries(value)) out[key] = decodeValue(item);
+  return out;
+};
+const encodeAnswer = answer => {
+  if (!answer) return undefined;
+  if ("reject" in answer) return { kind: answer.kind, reject: encodeValue(answer.reject) };
+  if ("failed" in answer) return { failed: encodeValue(answer.failed) };
+  return { value: encodeValue(answer.value) };
+};
+const decodeAnswer = answer => {
+  if (!answer) return undefined;
+  if ("reject" in answer) return { kind: answer.kind, reject: decodeValue(answer.reject) };
+  if ("failed" in answer) return { failed: decodeValue(answer.failed) };
+  return { value: decodeValue(answer.value) };
+};
+const encodeTrace = trace => trace.map(call => ({
+  id: call.id,
+  args: (call.args ?? []).map(encodeValue),
+  ...(call.answer ? { answer: encodeAnswer(call.answer) } : {}),
+  ...(call.turns !== undefined ? { turns: call.turns } : {}),
+}));
+const decodeTrace = trace => (trace ?? []).map(call => ({
+  id: call.id,
+  args: (call.args ?? []).map(decodeValue),
+  answer: decodeAnswer(call.answer),
+  turns: Number.isSafeInteger(call.turns) ? call.turns : 0,
+}));
+
 // Stands in for code the targets don't reach. Those modules may only be loaded by
 // something else in the file, so a stand-in has to survive any use at load time.
 const STAND_IN = `const stub = new Proxy(function () {}, {
@@ -1021,8 +1084,10 @@ const PROBED = new Set(["then", "toJSON", "valueOf", "toString"]);
 // `strict` records a call to a method no declared effect covers — the equivalence run needs
 // those in the trace, or a call the pull request stopped declaring would disappear silently.
 // `effectModule` runs the returned value as an Effect program (`runPromiseExit`).
-export async function runAsync(fn, inputs, effects, seed, strict = false, effectModule, services = []) {
+export async function runAsync(fn, inputs, effects, seed, strict = false, effectModule, services = [], script = null) {
   const random = chance(seed);
+  const scripted = script ? decodeTrace(script) : null;
+  let scriptedCall = 0;
   // A handle is a stand-in object. A call on it, `h.method(...)`, is the outside call listed for its class
   // and that method, and it is answered like any other. Reading anything else from it gives `undefined`.
   const made = new Map();
@@ -1069,20 +1134,35 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
   globalThis.__proofciWorld = (id, args) => {
     const effect = effects.find(e => e.id === id);
     const settled = effect.settled && effectModule;
-    const answer = random() < 0.2
-      ? { reject: MESSAGES[Math.floor(random() * MESSAGES.length)], kind: ERRORS[Math.floor(random() * ERRORS.length)] }
-      : settled && effect.returns.errors?.length && random() < 0.3
-        ? { failed: failureAnswer(effect.returns.errors, value, random) }
-        : { value: proxify(emptied(settled ? effect.returns.value : effect.returns, value(settled ? effect.returns.value : effect.returns), random)) };
-    trace.push({ id, args: effect.params.map((_, i) => args[i]), answer });
+    let answer, turns = 0;
+    if (scripted) {
+      const recorded = scripted[scriptedCall++];
+      if (!recorded || recorded.id !== id || !recorded.answer) {
+        answer = { reject: "the recorded effect trace does not match this call", kind: "Error" };
+      } else {
+        answer = recorded.answer;
+        turns = recorded.turns;
+        // Generated answers were proxified before the program saw them; decoded
+        // handles need the same treatment or their methods are not effect calls.
+        if (answer && "value" in answer) answer = { ...answer, value: proxify(answer.value) };
+      }
+    } else {
+      answer = random() < 0.2
+        ? { reject: MESSAGES[Math.floor(random() * MESSAGES.length)], kind: ERRORS[Math.floor(random() * ERRORS.length)] }
+        : settled && effect.returns.errors?.length && random() < 0.3
+          ? { failed: failureAnswer(effect.returns.errors, value, random) }
+          : { value: proxify(emptied(settled ? effect.returns.value : effect.returns, value(settled ? effect.returns.value : effect.returns), random)) };
+      turns = Math.floor(random() * 3);
+    }
+    trace.push({ id, args: effect.params.map((_, i) => args[i]), answer, turns });
+    const error = (kind, message) => new (globalThis[kind] ?? Error)(message);
     if (settled) {
-      return answer.reject !== undefined ? effectModule.Effect.die(new globalThis[answer.kind](answer.reject))
+      return answer.reject !== undefined ? effectModule.Effect.die(error(answer.kind, answer.reject))
         : answer.failed !== undefined ? effectModule.Effect.fail(answer.failed)
         : effectModule.Effect.succeed(answer.value);
     }
     return new Promise((resolve, reject) => {
-      const settle = () => (answer.reject !== undefined ? reject(new globalThis[answer.kind](answer.reject)) : resolve(answer.value));
-      const turns = Math.floor(random() * 3);
+      const settle = () => (answer.reject !== undefined ? reject(error(answer.kind, answer.reject)) : resolve(answer.value));
       if (turns === 0) queueMicrotask(settle); else setTimeout(settle, turns - 1);
     });
   };
@@ -2067,7 +2147,7 @@ const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
 // parameter types, never the Lean translation). A difference on those is reported as
 // tested-on-generated-inputs, not proved; `budget` (seconds) bounds the whole run and
 // `maxExports` the number of non-target exports compared.
-export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false, services = [], effectsUsed = {}, skip = [] }) {
+export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false, services = [], effectsUsed = {}, skip = [], replay = null }) {
   // Only a real directory at that path is skipped: a symlink there could point
   // the skip at package code.
   skippedDirs = new Set([repository, baseRepository].filter(repo => repo && existsSync(repo)).flatMap(repo => {
@@ -2257,10 +2337,11 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     }
   }
   const deadline = Date.now() + budget * 1000;
+  let replayResult = null;
   const done = () => {
     // A broad export that compared clean has nothing to report.
     for (const [k, v] of Object.entries(results)) if (v.broad && v.state === "same") delete results[k];
-    return { equivalence: results, broad: coverage };
+    return { equivalence: results, broad: coverage, ...(replayResult ? { replay: replayResult } : {}) };
   };
   const unisolated = () => {
     for (const { key, target, caller } of pending)
@@ -2307,7 +2388,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   const broadHeadEmitted = emitted(broadHeadDir), broadBaseEmitted = emitted(broadBaseDir);
   const sameEmit = (a, b) => Object.keys(a).length === Object.keys(b).length
     && Object.entries(a).every(([f, t]) => b[f] === t);
-  if (Object.keys(headEmitted).length > 0 && sameEmit(headEmitted, baseEmitted)
+  if (!replay && Object.keys(headEmitted).length > 0 && sameEmit(headEmitted, baseEmitted)
     && sameEmit(broadHeadEmitted, broadBaseEmitted)) {
     // Identical emitted modules prove the refactor kept behaviour: every broad
     // export still standing counted as compared.
@@ -2415,14 +2496,15 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       continue;
     }
     const value = generator(seed++, literals[target] ?? {});
-    const differences = [];
+    const differences = [], evidence = [];
+    const replaying = replay?.target === target;
     let count = 0;
     let uncomparableSeen = false;
     let timeoutStreak = 0;
     // Boundary inputs first: a change that only differs at an edge (a `0` where the
     // old guard was falsy) must not depend on the generator drawing it.
-    const inputs_ = [...edgeInputs(signature.params, value)];
-    for (let index = 0; index < cases + inputs_.length; index += 1) {
+    const inputs_ = replaying ? [] : [...edgeInputs(signature.params, value)];
+    for (let index = 0; index < (replaying ? 1 : cases + inputs_.length); index += 1) {
       // A broad function gets the time that is left; a target always runs.
       if (entry.broad && Date.now() > deadline) {
         // A difference already found keeps its evidence; only a clean run so
@@ -2434,8 +2516,9 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         }
         break;
       }
-      const inputs = index < inputs_.length ? inputs_[index] : signature.params.map(value);
-      let headText, baseText;
+      const inputs = replaying ? replay.input.map(decodeValue)
+        : index < inputs_.length ? inputs_[index] : signature.params.map(value);
+      let headText, baseText, baseRun, headRun;
       let uncomparablePair = false;
       if (signature.async) {
         const caseSeed = seed * 1000 + index;
@@ -2482,10 +2565,12 @@ export async function equivalence({ root, out, base, repository, baseRepository,
           results[target] = uncompared(`${target}: a declared service's tag class could not be loaded`);
           continue;
         }
-        const b = await runAsync(baseFn, structuredClone(inputs).map(argV(baseBN)), effects, caseSeed, true, baseEffectNs, baseServices);
-        const h = await runAsync(headFn, structuredClone(inputs).map(argV(sharedBN)), effects, caseSeed, true, effectNs, headServices);
-        baseText = b.outcome.exit !== undefined ? exitOutcome(b, baseEffectNs) : asyncOutcome(b);
-        headText = h.outcome.exit !== undefined ? exitOutcome(h, effectNs) : asyncOutcome(h);
+        baseRun = await runAsync(baseFn, structuredClone(inputs).map(argV(baseBN)), effects, caseSeed, true, baseEffectNs, baseServices,
+          replaying ? replay.baseTrace : null);
+        headRun = await runAsync(headFn, structuredClone(inputs).map(argV(sharedBN)), effects, caseSeed, true, effectNs, headServices,
+          replaying ? replay.headTrace : null);
+        baseText = baseRun.outcome.exit !== undefined ? exitOutcome(baseRun, baseEffectNs) : asyncOutcome(baseRun);
+        headText = headRun.outcome.exit !== undefined ? exitOutcome(headRun, effectNs) : asyncOutcome(headRun);
       } else {
         // A caller can return a promise without `async` on its signature: settle it,
         // or the two handles compare equal whatever they resolve to.
@@ -2567,9 +2652,24 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         uncomparablePair = true;
       }
       if (uncomparablePair) { uncomparableSeen = true; continue; }
+      if (replaying) {
+        replayResult = {
+          target, input: replay.input, inputText: show(inputs), reproduced: baseText !== headText,
+          baseOutcome: baseText, headOutcome: headText,
+          expectedBaseOutcome: replay.expected?.base, expectedHeadOutcome: replay.expected?.head,
+          outcomeMatchesRecord: baseText === replay.expected?.base && headText === replay.expected?.head,
+        };
+      }
       if (baseText === headText) continue;
       count += 1;
       if (differences.length < 5) differences.push(`${target}(${inputs.map(text_).join(", ")}) — base ${baseText}, pull request ${headText}`);
+      if (!evidence.length) {
+        evidence.push({
+          input: inputs.map(encodeValue), inputText: show(inputs), signature,
+          baseOutcome: baseText, headOutcome: headText,
+          ...(signature.async && baseRun && headRun ? { baseTrace: encodeTrace(baseRun.trace), headTrace: encodeTrace(headRun.trace) } : {}),
+        });
+      }
     }
     // Every input pair was a same-kind outcome with a return the run can't
     // compare: the export is listed as not compared rather than trusted on
@@ -2582,7 +2682,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     if (results[target] === entry) {
       if (count) {
         if (entry.broad) coverage.compared += 1;
-        results[target] = { state: "differ", count, differences, for: entry.for,
+        results[target] = { state: "differ", count, differences, evidence, for: entry.for,
           broad: entry.broad || undefined, tested: cases + inputs_.length };
       } else if (entry.broad) coverage.compared += 1;
     }

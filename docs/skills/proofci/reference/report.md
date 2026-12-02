@@ -111,6 +111,21 @@ claims, and how far each function's translation is trusted.
   contract, so every guarantee counts as new and the run blocks until a
   maintainer — not the PR author — approves it.
 
+
+- `Reproduce a concrete TypeScript difference` gives one copyable command for
+  the first concrete base-vs-PR mismatch when the report came from a pinned CI
+  runner. It clean-checks-out the exact base and candidate revisions, uses the
+  same pinned toolchain image, and replays the recorded input; for async code
+  the recorded effect answers and event-loop timing are replayed too. Exit 0
+  means the exact outcomes reproduced. The long payload argument is compressed
+  data, validated before use and decoded inside the sandbox — never code run
+  on the host. If the section instead names an embedding error, the behaviour
+  difference still stands; only the copyable replay is unavailable.
+- `Reviewer summary` at the top is the first-screen readout: protected rule,
+  pass/block verdict, the blocking reason, proof/bridge counts, comparison
+  counts, and the assumptions the verdict rests on. Details below remain the
+  source of the full statements and reasons.
+
 ## Where the report can mislead
 
 - Hypotheses are rendered verbatim (`hlen : xs.length ≤ 9007199254740991`) —

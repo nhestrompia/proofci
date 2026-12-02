@@ -127,7 +127,7 @@ def _docker(image, mounts, extra, inner):
 
 
 def run(repo: Path, base_ref, policy, image, scan=False, fetch_deps=False,
-        package=None, err=lambda t: print(t, file=sys.stderr)):
+        package=None, replay=None, head_ref=None, err=lambda t: print(t, file=sys.stderr)):
     repo = repo.resolve()
     if not repo.is_dir():
         raise check_mod.ConfigError(f"{repo} is not a directory")
@@ -143,6 +143,11 @@ def run(repo: Path, base_ref, policy, image, scan=False, fetch_deps=False,
         inner = ["scan", "--repo", "/head", "--report", "/out/report.json"]
         if package is not None:
             inner += ["--package", package]
+    elif replay:
+        if scan:
+            raise check_mod.ConfigError("--replay cannot be combined with --scan")
+        inner = ["replay", "--base", "/base", "--head", "/head", "--vendor", "/vendor",
+                 "--payload", replay, "--report", "/out/replay.json"]
     else:
         inner = ["check", "--base", "/base", "--head", "/head", "--vendor", "/vendor",
                  "--policy", policy, "--report", "/out/report.json", "--summary", "/out/summary.md"]
@@ -155,18 +160,28 @@ def run(repo: Path, base_ref, policy, image, scan=False, fetch_deps=False,
         vendor = work / "vendor"
         vendor.mkdir()
         vendor.chmod(0o777)
-        mounts = [f"{repo}:/head:ro", f"{out_dir}:/out", f"{vendor}:/vendor:ro"]
-        if not scan:
+        head_sha = None
+        if replay:
             base_sha = resolve_base(repo, base_ref)
-            err(f"proofci: base {base_sha}")
+            head_sha = resolve_base(repo, head_ref or "HEAD")
+            err(f"proofci: replay base {base_sha}, head {head_sha}")
             base = checkout_ref(repo, base_sha, work / "base")
-            mounts.insert(0, f"{base}:/base:ro")
+            head = checkout_ref(repo, head_sha, work / "head")
+            mounts = [f"{base}:/base:ro", f"{head}:/head:ro", f"{out_dir}:/out", f"{vendor}:/vendor:ro"]
+        else:
+            mounts = [f"{repo}:/head:ro", f"{out_dir}:/out", f"{vendor}:/vendor:ro"]
+            if not scan:
+                base_sha = resolve_base(repo, base_ref)
+                err(f"proofci: base {base_sha}")
+                base = checkout_ref(repo, base_sha, work / "base")
+                mounts.insert(0, f"{base}:/base:ro")
         if fetch_deps:
             if scan and active is None:
                 raise check_mod.ConfigError("--fetch installs the packages proofci.yaml names; "
                                             "a repository without one has nothing for it to read")
             # fetch needs a --base even for a scan; the head checkout serves.
-            fetch_mounts = [f"{repo}:/head:ro", f"{vendor}:/vendor"]
+            head_mount = f"{work / 'head'}:/head:ro" if replay else f"{repo}:/head:ro"
+            fetch_mounts = [head_mount, f"{vendor}:/vendor"]
             base_args = ["--base", "/head"]
             if not scan:
                 fetch_mounts.insert(0, mounts[0])
@@ -177,8 +192,14 @@ def run(repo: Path, base_ref, policy, image, scan=False, fetch_deps=False,
             if done.returncode != 0:
                 err(f"proofci: the dependency install failed (exit {done.returncode})")
                 return 2
+        replay_env = []
+        if base_sha:
+            replay_env += ["-e", f"PROOFCI_REPLAY_BASE={base_sha}"]
+        if head_sha:
+            replay_env += ["-e", f"PROOFCI_REPLAY_HEAD={head_sha}"]
+        replay_env += ["-e", f"PROOFCI_REPLAY_IMAGE={image}"]
         done = subprocess.run(_docker(image, mounts, ["--network", "none", "--cpus", str(os.cpu_count() or 2),
-                                                    "--memory", "8g", "--pids-limit", "4096", *env_opts()], inner),
+                                                    "--memory", "8g", "--pids-limit", "4096", *env_opts(), *replay_env], inner),
                               capture_output=True, text=True)
         if scan:
             # The in-image command's stdout is the JSON document itself.
@@ -190,12 +211,14 @@ def run(repo: Path, base_ref, policy, image, scan=False, fetch_deps=False,
             err(done.stdout)          # the human summary; JSON goes to stdout only
         if done.stderr:
             err(done.stderr)
-        report = out_dir / "report.json"
+        report = out_dir / ("replay.json" if replay else "report.json")
         if not report.exists():
-            err(f"proofci: no report was produced (exit {done.returncode})")
+            err(f"proofci: no {'replay verdict' if replay else 'report'} was produced (exit {done.returncode})")
             return 2
         document = json.loads(report.read_text())
         document["base"] = base_sha
+        if head_sha:
+            document["head"] = head_sha
         print(json.dumps(document, indent=2))
         if policy == "head":
             err("proofci: `--policy head` trusted your own manifest and contract; "

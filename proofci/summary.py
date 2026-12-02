@@ -158,6 +158,91 @@ def _behavior(report):
     return lines
 
 
+def _reviewer_summary(report):
+    """The first screen a reviewer needs: rule, verdict, evidence and blocker."""
+    guarantees = report.get("guarantees") or []
+    required = [g for g in guarantees if g.get("required")]
+    lines = ["", "### Reviewer summary", ""]
+    source = report.get("policy_source", "base")
+    lines.append(f"- **Protected rule:** {len(required)} required guarantee{'s' if len(required) != 1 else ''} "
+                 f"from the `{source}` policy.")
+    if report.get("policy_changes"):
+        lines.append("  - the pull request changes the policy or contract; those changes "
+                     + ("are approved for this run." if source == "head" else "are not approved until a maintainer approves them."))
+    if report.get("passed"):
+        lines.append("- **Candidate verdict:** passed.")
+        lines.append("- **Blocking reason:** none.")
+    else:
+        lines.append("- **Candidate verdict:** blocked.")
+        verdict = _verdict(report)
+        reason = verdict.split("—", 1)[1].strip() if "—" in verdict else verdict
+        lines.append(f"- **Blocking reason:** {reason}")
+    counts = {status: sum(g.get("status") == status for g in guarantees)
+              for status in ("verified", "unproven", "unsupported", "contract-stale", "error")}
+    lines.append("- **Guarantees:** " + ", ".join(f"{n} {k}" for k, n in counts.items() if n)
+                 + f", of {len(guarantees)}.")
+    functions = report.get("functions") or []
+    if functions:
+        proved = sum(f.get("status") == "proved" for f in functions)
+        tested = sum(f.get("status") == "tested" and not _uncompared(f) for f in functions)
+        neither = sum(_uncompared(f) for f in functions)
+        failed = sum(f.get("status") == "failed" for f in functions)
+        lines.append(f"- **Proof/bridge status:** {proved} proved, {tested} tested but not proved, "
+                     f"{neither} neither proved nor compared, {failed} failed.")
+    behavior = report.get("behavior") or []
+    if behavior:
+        compared = sum(bool(b.get("compared")) for b in behavior)
+        differ = sum(bool(b.get("compared")) and bool(b.get("differences")) for b in behavior)
+        notcompared = sum(not b.get("compared") for b in behavior)
+        lines.append(f"- **Base comparisons:** {compared} compared, {differ} differ, {notcompared} not compared.")
+    assumptions = sorted({x for g in guarantees for x in (g.get("assumes") or [])}
+                         | {x for g in guarantees for x in (g.get("assumed") or [])}
+                         | {x for g in guarantees for x in (g.get("hypotheses") or [])})
+    if assumptions:
+        shown = ", ".join(f"`{a}`" for a in assumptions[:5])
+        more = f", and {len(assumptions) - 5} more" if len(assumptions) > 5 else ""
+        lines.append(f"- **Assumptions:** {shown}{more}.")
+    else:
+        lines.append("- **Assumptions:** none recorded.")
+    if report.get("disagreements"):
+        lines.append("- **Model diagnostic:** ProofCI's Lean view and Node disagree, so the model is incomplete; "
+                     "do not treat this as candidate misconduct. Report it with the first disagreement in Details.")
+    elif any(g.get("infrastructure") for g in guarantees):
+        lines.append("- **Infrastructure diagnostic:** tooling failed before judgment; re-run the job or inspect the "
+                     "infrastructure error in Details. This is not a proof failure in the candidate.")
+    elif any(g.get("status") == "unproven" for g in required):
+        lines.append("- **Proof diagnostic:** a protected statement is not proved. Open Details for Lean's file, line, "
+                     "goal state, and any fix-it hint.")
+    return lines + [""]
+
+
+def _reproductions(report):
+    entries = report.get("reproductions") or []
+    if not entries:
+        return []
+    lines = ["", "### Reproduce a concrete TypeScript difference", ""]
+    ready = next((e for e in entries if e.get("command")), None)
+    if ready:
+        lines += [
+            "Run this once from a clone of this repository. It checks out the pinned base and candidate "
+            "revisions, installs only lockfile-pinned dependencies, uses the same verified toolchain image, "
+            "and replays the recorded input (plus the recorded effect trace for async code) with networking "
+            "disabled during the comparison:", "", "```sh", ready["command"], "```", "",
+            "Exit status 0 means the exact recorded outcomes reproduced. The command prints JSON with both "
+            "observed outcomes; it does not execute the replay payload itself — the payload is data decoded "
+            "inside the sandboxed comparison harness."]
+    else:
+        first = entries[0]
+        lines.append(first.get("error") or
+                     "This report was produced outside a pinned CI runner, so no single copyable replay command was embedded.")
+    failed = [e for e in entries if e.get("error")]
+    for item in failed[:3]:
+        lines.append(f"- `{item['function']}`: {item['error']}")
+    if len(entries) > 1:
+        lines.append(f"- {len(entries)} behaviour differences carry replay evidence; the report artifact contains each payload.")
+    return lines
+
+
 def _reason(g):
     lines = ["```", _fence_text(g["reason"]).strip()[:4000], "```"]
     if g.get("hint"):
@@ -392,6 +477,8 @@ def _verdict(report):
 
 def markdown(report):
     lines = ["## ProofCI", "", _verdict(report), ""]
+    lines += _reviewer_summary(report)
+    lines += _reproductions(report)
     if report.get("first_adoption"):
         approved = report["policy_source"] == "head"
         lines.append("### First adoption " + ("(approved)" if approved else "(needs maintainer approval)"))
@@ -539,6 +626,8 @@ def _sanitize(value, key=None):
     if isinstance(value, list):
         return [_sanitize(item, key) for item in value]
     if isinstance(value, str):
+        if key == "command":
+            return value.replace("\r", "").replace("\n", "")
         if key in _FENCE_KEYS:
             return _fence_text(value)
         return _code_text(value) if key in _CODE_KEYS else _comment_text(value)

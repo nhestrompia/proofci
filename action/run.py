@@ -93,6 +93,9 @@ def run_image(base, head, policy, out):
         "-v", f"{base}:/base:ro", "-v", f"{head}:/head:ro", "-v", f"{out}:/out",
         "-v", f"{vendor}:/vendor:ro",
         *bridge_limits(),
+        "-e", f"PROOFCI_REPLAY_IMAGE={os.environ.get('IMAGE_DIGEST') or os.environ['IMAGE']}",
+        "-e", f"PROOFCI_REPLAY_BASE={os.environ.get('BASE_SHA', '')}",
+        "-e", f"PROOFCI_REPLAY_HEAD={os.environ.get('HEAD_SHA', '')}",
         os.environ["IMAGE"], "check", "--base", "/base", "--head", "/head", "--vendor", "/vendor",
         "--policy", policy, "--report", "/out/report.json", "--summary", "/out/summary.md",
     ]

@@ -9,13 +9,39 @@ dependencies could not be downloaded.
 import argparse
 import json
 import os
+import shlex
 import sys
 import tempfile
 from pathlib import Path
 
 from . import check as check_mod
-from . import manifest, sandbox, typescript
+from . import manifest, replay as replay_mod, sandbox, typescript
 from .summary import markdown
+
+
+def attach_replay_commands(data):
+    """Add the single copyable replay command when the runner recorded its pins.
+
+    The command is additive report data. It names immutable revisions and the
+    exact image the check ran in; without all three the report keeps the raw
+    payload but does not pretend a working-tree run is a pinned reproduction.
+    """
+    base = os.environ.get("PROOFCI_REPLAY_BASE")
+    head = os.environ.get("PROOFCI_REPLAY_HEAD")
+    image = os.environ.get("PROOFCI_REPLAY_IMAGE")
+    if not (base and head and image):
+        return data
+    data["replay_context"] = {"base": base, "head": head, "image": image}
+    for item in data.get("reproductions") or []:
+        token = item.get("payload")
+        if not token:
+            continue
+        command = " ".join([
+            "proofci local --repo .", "--replay", shlex.quote(token),
+            "--base", shlex.quote(base), "--head", shlex.quote(head),
+            "--image", shlex.quote(image), "--fetch"])
+        item["command"] = command
+    return data
 
 
 def main(argv=None):
@@ -54,6 +80,13 @@ def main(argv=None):
     s.add_argument("--work-dir", type=Path)
     s.add_argument("--json", action="store_true",
                    help="print the JSON document (the default; kept for symmetry with `dev`/`gaps`)")
+    r = sub.add_parser("replay", help="replay one embedded TypeScript behaviour difference exactly")
+    r.add_argument("--base", type=Path, required=True, help="checkout of the pinned protected base commit")
+    r.add_argument("--head", type=Path, required=True, help="checkout of the pinned candidate commit")
+    r.add_argument("--vendor", type=Path, help="dependencies installed by `proofci fetch`")
+    r.add_argument("--payload", required=True, help="the report's copy-safe replay payload")
+    r.add_argument("--report", type=Path, help="write the replay verdict JSON here")
+    r.add_argument("--work-dir", type=Path)
     l = sub.add_parser("local", help="run the CI check on a repo in the toolchain image and print JSON")
     l.add_argument("--repo", type=Path, default=Path("."), help="git checkout of the candidate (uncommitted changes count)")
     l.add_argument("--base", default=None,
@@ -70,6 +103,9 @@ def main(argv=None):
     l.add_argument("--json", action="store_true",
                    help="JSON report to stdout; the human summary goes to stderr")
     l.add_argument("--fetch", action="store_true", help="install dependencies first (needs network)")
+    l.add_argument("--head", default=None, help="with --replay: pinned candidate git ref (default: HEAD)")
+    l.add_argument("--replay", default=None,
+                   help="replay one report payload instead of running the check; requires pinned revisions")
     i = sub.add_parser("init", help="TypeScript: scaffold proofci.yaml, Contract.lean, Proofs.lean and the CI workflow")
     i.add_argument("--repo", type=Path, default=Path("."), help="checkout to scaffold (proofci.yaml optional; its package is used)")
     i.add_argument("--package", type=str, default=".", help="package directory when there is no proofci.yaml")
@@ -94,10 +130,30 @@ def main(argv=None):
         from . import local
         try:
             return local.run(args.repo, args.base, args.policy, args.image, args.scan, args.fetch,
-                             package=args.package)
-        except (check_mod.ConfigError, manifest.ManifestError, FileNotFoundError, ValueError) as error:
+                             package=args.package, replay=args.replay, head_ref=args.head)
+        except (check_mod.ConfigError, manifest.ManifestError, FileNotFoundError, ValueError,
+                replay_mod.ReplayError) as error:
             print(f"proofci: {error}", file=sys.stderr)
             return 2
+
+    if args.command == "replay":
+        try:
+            payload = replay_mod.decode(args.payload)
+            with tempfile.TemporaryDirectory(prefix="proofci-replay-", dir=args.work_dir) as tmp:
+                result = replay_mod.run(args.base.resolve(), args.head.resolve(),
+                                        args.vendor.resolve() if args.vendor else None,
+                                        Path(tmp), payload)
+            document = json.dumps(result, indent=2)
+            print(document)
+            if args.report:
+                args.report.write_text(document + "\n")
+        except (check_mod.ConfigError, manifest.ManifestError, sandbox.SandboxUnavailable,
+                FileNotFoundError, ValueError, replay_mod.ReplayError) as error:
+            print(f"proofci: {error}", file=sys.stderr)
+            return 2
+        if result["status"] == "reproduced":
+            return 0
+        return 1 if result["status"] in ("not-reproduced", "diverges-differently") else 2
 
     if args.command == "scan":
         try:
@@ -184,7 +240,7 @@ def main(argv=None):
         if args.summary:
             args.summary.write_text(f"## ProofCI\n\n**Error:** {error}\n")
         return 2
-    data = report.to_json()
+    data = attach_replay_commands(report.to_json())
     text = markdown(data)
     print(text)
     try:

@@ -153,6 +153,7 @@ runs:
         PROOFCI_PATH: ${{ inputs.path }}
         PROOFCI_BRIDGE_TIMEOUT: ${{ inputs.bridge-timeout }}
         PROOFCI_BRIDGE_BUDGET: ${{ inputs.bridge-budget }}
+        BASE_SHA: ${{ steps.refs.outputs.base }}
         HEAD_SHA: ${{ steps.refs.outputs.head }}
         PROOFCI_POLICY: base
       run: python3 "$GITHUB_ACTION_PATH/action/run.py"
@@ -182,6 +183,7 @@ runs:
         PROOFCI_PATH: ${{ inputs.path }}
         PROOFCI_BRIDGE_TIMEOUT: ${{ inputs.bridge-timeout }}
         PROOFCI_BRIDGE_BUDGET: ${{ inputs.bridge-budget }}
+        BASE_SHA: ${{ steps.refs.outputs.base }}
         HEAD_SHA: ${{ steps.refs.outputs.head }}
         PROOFCI_POLICY: head
         PROOFCI_APPROVER: ${{ steps.approve.outputs.approver }}

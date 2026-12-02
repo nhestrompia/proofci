@@ -1053,7 +1053,7 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
 
 def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, work: Path, extraction,
                 functions, cases=None, literals=None, block=False, vendor_dir=None, broad=True,
-                base_prepared=None, skip=()):
+                base_prepared=None, skip=(), replay=None):
     """Run each of `functions` (PR targets the protected base already had) in Node,
     base version against PR version, on the same generated inputs.
 
@@ -1142,7 +1142,7 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
         "imports": extraction.imports, "effects": extraction.effect_list or [],
         "services": extraction.service_list or [],
         "effectsUsed": extraction.effects or {},
-        "literals": literals or {}, "broad": broad, "skip": list(skip),
+        "literals": literals or {}, "broad": broad, "skip": list(skip), "replay": replay,
         "budget": int(os.environ.get("PROOFCI_BEHAVIOR_BUDGET") or 90)}))
     program = support_dir() / "differential.mjs"
     heap = os.environ.get("PROOFCI_NODE_HEAP") or ""
@@ -1163,6 +1163,7 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
                                 "reason": "could not compare: " + reason})
         return entries, []
     result = json.loads(node.output.splitlines()[-1])
+    (out / "result.json").write_text(json.dumps(result))
     states = result["equivalence"]
     notes = []
     compared = differ = broad_compared = broad_differ = 0
@@ -1190,6 +1191,8 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
             broad_compared += bool(state.get("broad"))
             broad_differ += bool(state.get("broad"))
             entry.update(compared=True, count=state["count"], differences=state["differences"])
+            if state.get("evidence"):
+                entry["evidence"] = state["evidence"]
             if state.get("tested"):
                 entry["tested"] = state["tested"]
             entries.append(entry)

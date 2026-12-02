@@ -51,6 +51,8 @@ proofci dev --repo <dir> --show      # full Lean errors + the view
 # stderr — don't pipe them together (`2>&1`) when a tool consumes stdout.
 # `--scan` runs scan inside the image.
 proofci local --repo <dir> [--image proofci-toolchain:dev] [--scan [--package <subdir>]] [--json] [--fetch]
+# Replay one report-embedded TypeScript mismatch against clean pinned revisions.
+proofci local --repo <dir> --replay <payload> --base <sha> --head <sha> [--image <tag>] [--fetch]
 ```
 
 **First adoption**: when the base ref has no `proofci.yaml` at all, the run is
@@ -67,6 +69,17 @@ through to the container; no other environment is. `PROOFCI_NODE_HEAP` is a
 number of megabytes (at most 16384) and becomes Node's `--max-old-space-size`
 for the Node-comparison stage (large files can exceed the default ~4 GB heap);
 it is the only Node flag the check accepts.
+
+
+A TypeScript behaviour difference can carry exact replay evidence in
+`report.json`. In CI the first one is rendered as a single copyable
+`proofci local --replay ...` command. It uses the pinned base/head revisions
+and the same pinned toolchain image, fetches only lockfile-pinned dependencies
+when `--fetch` is present, then runs the recorded input and async effect trace
+with networking disabled. Exit 0 means the exact recorded outcomes reproduced;
+the JSON verdict is `reproduced`, `not-reproduced`, or `diverges-differently`.
+The payload is compressed data (input, trace, signature and import metadata),
+never executable code.
 
 Gotchas from the pilots:
 
