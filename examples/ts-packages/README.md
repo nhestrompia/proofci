@@ -1,9 +1,9 @@
 # A project with packages
 
 `src/longitude.ts` takes its `Position` type from `@types/geojson`, so the type checker
-needs that package. ProofCI installs it from `package-lock.json` before the check:
-with `--ignore-scripts`, with the project's package manager settings left out, and only
-from the public npm registry.
+needs that package. The exact tarball is committed and named as a `file:` dependency,
+so ProofCI installs it from `package-lock.json` without network access, with
+`--ignore-scripts` and with the project's package manager settings left out.
 
 Locally, install the packages once and hand them to `dev` and `check`:
 

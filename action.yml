@@ -38,6 +38,12 @@ inputs:
   comment:
     description: Post the human-readable report as one updated pull request comment.
     default: "false"
+  allow-self-hosted:
+    description: >-
+      Run on a runner that isn't GitHub-hosted. The action relaxes AppArmor on the runner and
+      runs the toolchain without Docker's AppArmor profile and with /proc unmasked, so by default
+      it refuses any runner but an ephemeral GitHub-hosted one (see SECURITY.md).
+    default: "false"
 
 outputs:
   passed:
@@ -47,6 +53,13 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Refuse runners that aren't GitHub-hosted
+      id: runner
+      shell: bash
+      env:
+        ALLOW_SELF_HOSTED: ${{ inputs.allow-self-hosted }}
+      run: python3 "$GITHUB_ACTION_PATH/action/runner_guard.py"
+
     - name: Select base and candidate commits
       id: refs
       shell: bash
@@ -172,7 +185,7 @@ runs:
 
     - name: Check approved policy
       id: approve
-      if: always() && github.event_name == 'pull_request_target' && steps.check-base.outcome != 'cancelled'
+      if: always() && steps.runner.outcome == 'success' && github.event_name == 'pull_request_target' && steps.check-base.outcome != 'cancelled'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.token }}
@@ -186,7 +199,7 @@ runs:
 
     - name: Recheck approved policy
       id: check-head
-      if: always() && steps.approve.outputs.approved == 'true'
+      if: always() && steps.runner.outcome == 'success' && steps.approve.outputs.approved == 'true'
       continue-on-error: true
       shell: bash
       env:
@@ -211,7 +224,7 @@ runs:
 
     - name: Post ProofCI report
       if: >-
-        always() && inputs.comment == 'true' &&
+        always() && steps.runner.outcome == 'success' && inputs.comment == 'true' &&
         github.event_name == 'pull_request_target' &&
         hashFiles('.proofci/out/report.json') != ''
       shell: bash
@@ -239,7 +252,7 @@ runs:
         fi
 
     - name: Keep the report
-      if: always()
+      if: always() && steps.runner.outcome == 'success'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ inputs.artifact-name || format('proofci-report-{0}-{1}-{2}', github.job, runner.arch, github.run_attempt) }}

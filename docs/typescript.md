@@ -751,7 +751,7 @@ inductive type as elsewhere, so its shape doesn't depend on which function decla
 recurs through an anonymous object is cut there: the inner value is an opaque handle (`e : Js.Handle`),
 and the same type outside `async` code is refused. A recursive `async` function, or a cycle of them, is
 a `partial_fixpoint` too: `Eff` is ordered pointwise as functions into `Result`, and its `bind` is
-monotone. `async` code has no bridge, so such a function ends at `tested, not proved`. A function that reads the first level is translated exactly, and a function
+monotone. A recursive `async` function has no bridge, so such a function ends at `tested, not proved`. A function that reads the first level is translated exactly, and a function
 that looks deeper is refused where it looks: the inner value can only be tested for presence
 (`e.parent !== null`, `!e.parent`, `if (e.parent)`) or have its length read (`e.children.length`). It can't be
 read into, mapped over, assigned to a variable or built (a literal can write `null`, `undefined` or `[]`

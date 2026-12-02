@@ -2500,8 +2500,9 @@ export class Scope {
     return [...lines, ...flow.ret(value, env)];
   }
 
-  // A thrown value stops the function. `.panic` is only ever produced here, which
-  // is how `try` tells a thrown exception from leaving the model.
+  // A thrown value stops the function with `.panic` (as a built-in's RangeError does),
+  // which is how `try` tells a thrown exception from leaving the model (`.undef`). An
+  // Effect defect (`Js.Eff.die`) has its own code, `.assertionFailure`.
   throwing(statement, env) {
     // A `throw` in Effect code is a defect: not an outcome the model can name. The one
     // exception is the `try` part of `Effect.try`, where it is the value `catch` maps.

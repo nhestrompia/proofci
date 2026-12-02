@@ -90,7 +90,7 @@ def _export_view(repo: Path, manifest, ws_root: Path, module: str, say):
     try:
         if not view.is_file() or not os.access(repo / manifest.lean, os.W_OK):
             return
-        if views.is_symlink() or dest.is_symlink() or not views.resolve().is_relative_to(repo):
+        if views.is_symlink() or dest.is_symlink() or not views.resolve().is_relative_to(repo.resolve()):
             say(f"skipped exporting the Lean view: {dest} is a symlink")
             return
         if dest.exists() and dest.read_bytes().split(b"\n", 1)[0].rstrip(b"\r") != _VIEW_MARKER_PREFIX:
