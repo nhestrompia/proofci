@@ -52,9 +52,13 @@ def main():
     failures = len(result.failures)
     errors = len(result.errors)
     wrong_count = result.testsRun != len(REQUIRED_TESTS)
-    if skipped or failures or errors or wrong_count:
+    if skipped or not result.wasSuccessful() or result.expectedFailures or wrong_count:
         detail = f"ran={result.testsRun - len(skipped)} skipped={len(skipped)} failures={failures} errors={errors}"
         print(f"PROOFCI_IMAGE_TESTS_FAILED {detail}")
+        for test, _ in result.expectedFailures:
+            print(f"required test failed as expected: {test.id()}")
+        for test in result.unexpectedSuccesses:
+            print(f"required test unexpectedly succeeded: {test.id()}")
         if wrong_count:
             print(f"expected {len(REQUIRED_TESTS)} required tests to run, unittest counted {result.testsRun}")
         if skipped:

@@ -4,7 +4,7 @@ import io
 import json
 import os
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -32,6 +32,25 @@ class ImageOnlyRunnerTests(unittest.TestCase):
     def test_every_named_test_loads(self):
         found = {test.id() for test in image_only.flatten(image_only.required_suite())}
         self.assertEqual(set(image_only.REQUIRED_TESTS), found)
+
+    def test_required_tests_must_pass_normally(self):
+        class Required(unittest.TestCase):
+            @unittest.expectedFailure
+            def test_expected_failure(self):
+                self.fail("regression")
+
+            @unittest.expectedFailure
+            def test_unexpected_success(self):
+                pass
+
+        for name in ("test_expected_failure", "test_unexpected_success"):
+            case = Required(name)
+            with self.subTest(name=name), mock.patch.dict(os.environ, PROOFCI_TOOLCHAIN="1"), \
+                    mock.patch.object(image_only, "REQUIRED_TESTS", (case.id(),)), \
+                    mock.patch.object(image_only, "required_suite", return_value=unittest.TestSuite([case])), \
+                    redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(image_only.main(), 1)
+                self.assertNotIn("PROOFCI_IMAGE_TESTS_OK", out.getvalue())
 
     def test_without_the_image_marker_it_fails_before_running_tests(self):
         out = io.StringIO()
