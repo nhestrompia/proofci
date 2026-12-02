@@ -159,10 +159,6 @@ def _report_name(name):
     return re.sub(r"\s+", " ", str(name)).strip().replace("`", "'")[:160]
 
 
-def _short_lean_name(name):
-    return (name or "").rsplit(".", 1)[-1]
-
-
 def _diagnostic_heads(entry):
     """Only the first lines of Lean diagnostics, never goal/continuation prose."""
     heads = []
@@ -171,7 +167,10 @@ def _diagnostic_heads(entry):
         if message:
             head = message.splitlines()[0]
             if error.get("file") and error.get("line") is not None:
-                head = f"{error['file']}:{error['line']}:{error.get('column')}: {head}"
+                location = f"{error['file']}:{error['line']}"
+                if error.get("column") is not None:
+                    location += f":{error['column']}"
+                head = f"{location}: {head}"
             heads.append(head)
     if heads:
         return heads
@@ -189,36 +188,56 @@ def _unknown_proof_references(entry):
     return found
 
 
-def _qualified_entry_name(entry):
+def _canonical_entry_name(entry):
+    """The fully qualified declaration name collected from the submitted file."""
     name = entry.get("name") or ""
-    namespace = entry.get("namespace") or ""
-    if namespace and name and not name.startswith(namespace + "."):
-        return namespace + "." + name
-    return name
+    return name[len("_root_."):] if name.startswith("_root_.") else name
 
 
-def _resolve_proof_reference(reference, entry, entries):
-    """Resolve an unknown name only to an unambiguous declaration removed earlier.
+def _reference_resolution_candidates(reference, namespace):
+    """Lean's namespace lookup candidates for a written name, innermost first.
 
-    A short name is evidence only when it is exact, or when Lean's lexical
-    namespace is explicitly known and both declarations are in it. A unique
-    short-name match across namespaces is not enough: `Other.helper` is not
-    `Existing.helper`.
+    `Proofs.lean` collection stores declaration names fully qualified. A
+    reference is therefore never compared by suffix: `helper` in `namespace A`
+    can mean `A.helper` or root `helper`, but never `A.B.helper`. `_root_`
+    explicitly selects the root candidate and disables namespace expansion.
     """
-    matches = []
+    if reference.startswith("_root_."):
+        return [reference[len("_root_."):]]
+    parts = [part for part in (namespace or "").split(".") if part]
+    candidates = []
+    for length in range(len(parts), -1, -1):
+        prefix = ".".join(parts[:length])
+        candidate = f"{prefix}.{reference}" if prefix else reference
+        if candidate not in candidates:
+            candidates.append(candidate)
+    return candidates
+
+
+def _resolve_proof_reference(reference, entry, entries, declarations_by_name=None):
+    """Resolve an unknown name to one unambiguous declaration removed earlier.
+
+    Resolution compares only complete effective names in Lean's lexical
+    namespace lookup order. An inner candidate shadows an outer one; duplicate
+    declarations of the same effective name remain ambiguous and are file-level
+    evidence rather than a speculative exact edge.
+    """
     round_index = entry.get("round") or 0
-    for target in entries:
-        target_name = target.get("name")
-        if not target_name or target is entry or (target.get("round") or 0) >= round_index:
-            continue
-        names = {_qualified_entry_name(target)}
-        exact = reference in names
-        same_namespace = ("." not in reference and entry.get("namespace") and
-                          entry.get("namespace") == target.get("namespace") and
-                          _short_lean_name(target_name) == reference)
-        if (exact or same_namespace) and target not in matches:
-            matches.append(target)
-    return matches[0] if len(matches) == 1 else None
+    if declarations_by_name is None:
+        declarations_by_name = {}
+        for target in entries:
+            name = _canonical_entry_name(target)
+            if name:
+                declarations_by_name.setdefault(name, []).append(target)
+    candidates = _reference_resolution_candidates(reference, entry.get("namespace"))
+    for candidate in candidates:
+        matches = [target for target in declarations_by_name.get(candidate, [])
+                   if target is not entry and (target.get("round") or 0) < round_index]
+        if len(matches) > 1:
+            return None
+        if len(matches) == 1:
+            return matches[0]
+    return None
 
 
 def _public_proof_failure(entry):
@@ -227,7 +246,7 @@ def _public_proof_failure(entry):
                "message", "goal", "errors", "references", "caused_by", "causality",
                "unresolved_references", "dependency_chain")
               if entry.get(key) is not None}
-    result["line_basis"] = "submitted Proofs.lean"
+    result["line_basis"] = lean.proof_line_basis(result.get("file"))
     return result
 
 
@@ -263,17 +282,24 @@ def proof_failure_diagnostics(entries, outcomes):
         entry["_order"] = order
         by_order[order] = entry
 
+    declarations_by_name = {}
+    for entry in entries:
+        canonical = _canonical_entry_name(entry)
+        if canonical:
+            declarations_by_name.setdefault(canonical, []).append(entry)
+
     for entry in entries:
         name = entry.get("name")
         entry["role"] = ("file" if name is None or entry.get("kind") in ("file", "command")
                          else "guarantee-proof" if name in theorem_outcomes else "helper")
         resolved, unresolved, targets = [], [], []
-        for reference in _unknown_proof_references(entry):
-            target = _resolve_proof_reference(reference, entry, entries)
+        references = [] if entry["role"] == "file" else _unknown_proof_references(entry)
+        for reference in references:
+            target = _resolve_proof_reference(reference, entry, entries, declarations_by_name)
             if target is None:
                 unresolved.append(reference)
             else:
-                target_name = target.get("name")
+                target_name = _canonical_entry_name(target)
                 if target_name not in resolved:
                     resolved.append(target_name)
                     targets.append(target)
@@ -282,29 +308,71 @@ def proof_failure_diagnostics(entries, outcomes):
             entry["caused_by"] = resolved[0]
             entry["causality"] = "secondary"
             entry["_reference_orders"] = [target["_order"] for target in targets]
-            entry["_caused_by_order"] = targets[0]["_order"]
         else:
             entry["causality"] = "unknown" if entry["role"] == "file" else "primary"
             if unresolved:
                 entry["unresolved_references"] = unresolved
 
-    # Each declaration has at most one evidenced parent for reporting (the first
-    # unknown-name reference). Strictly earlier rounds make that forest acyclic;
-    # propagating backwards through the rounds avoids recursive graph walks.
+    # One child adjacency is the graph's single structural source. Affected
+    # guarantees are propagated backwards over it; every displayed chain is
+    # then found forward over the same edges, on demand, rather than through a
+    # parallel first-parent chain plus a recursive descendant search.
     children = {}
     for entry in entries:
         for parent in entry.get("_reference_orders") or []:
-            children.setdefault(parent, []).append(entry)
+            children.setdefault(parent, []).append(entry["_order"])
+
+    def entry_sort_key(entry):
+        return (entry.get("round") or 0,
+                entry.get("line") if entry.get("line") is not None else 10**9,
+                entry["_order"])
+
+    ordered = sorted(entries, key=entry_sort_key)
+    order_rank = {entry["_order"]: index for index, entry in enumerate(ordered)}
 
     theorem_entries = {entry.get("name"): entry for entry in entries if entry.get("role") == "guarantee-proof"}
     affected_by_order = {
         entry["_order"]: ({entry["name"]} if entry.get("role") == "guarantee-proof" else set())
         for entry in entries
     }
-    newest_first = sorted(entries, key=lambda entry: (entry.get("round") or 0, entry["_order"]), reverse=True)
-    for entry in newest_first:
+    for entry in sorted(entries, key=entry_sort_key, reverse=True):
         for parent in entry.get("_reference_orders") or []:
             affected_by_order[parent].update(affected_by_order[entry["_order"]])
+
+    path_memo = {}
+
+    def path_between(root, target):
+        """One evidenced path root→target, using only the shared child edges."""
+        key = (root["_order"], target["_order"])
+        if key in path_memo:
+            return path_memo[key]
+        if root is target:
+            path_memo[key] = [root]
+            return path_memo[key]
+        wanted = target["_order"]
+        parents = {root["_order"]: None}
+        queue = collections.deque([root["_order"]])
+        found = False
+        while queue and not found:
+            current = queue.popleft()
+            for child in children.get(current, []):
+                if child in parents:
+                    continue
+                parents[child] = current
+                if child == wanted:
+                    found = True
+                    break
+                queue.append(child)
+        if not found:
+            path_memo[key] = None
+            return None
+        chain = []
+        current = wanted
+        while current is not None:
+            chain.append(by_order[current])
+            current = parents[current]
+        path_memo[key] = list(reversed(chain))
+        return path_memo[key]
 
     def ordered_theorems(theorems):
         return sorted(theorems, key=lambda theorem: outcome_order.get(theorem, len(outcome_order)))
@@ -313,45 +381,13 @@ def proof_failure_diagnostics(entries, outcomes):
         return [f"{theorem_outcomes[theorem].target}/{theorem_outcomes[theorem].guarantee}"
                 for theorem in theorems if theorem in theorem_outcomes]
 
-    def chain_to_entry(entry):
-        chain, current = [], entry
-        while current is not None:
-            chain.append(current)
-            current = by_order.get(current.get("_caused_by_order"))
-        return list(reversed(chain))
-
-    chains_by_order = {}
-    for entry in entries:
-        if entry.get("role") == "guarantee-proof" and entry.get("references"):
-            chain = chain_to_entry(entry)
-            chains_by_order[entry["_order"]] = chain
-            entry["dependency_chain"] = [item.get("name") for item in chain]
-
-    path_memo = {}
-
-    def path_to(root, target):
-        key = (root["_order"], target["_order"])
-        if key in path_memo:
-            return path_memo[key]
-        path = [root] if root is target else None
-        if path is None:
-            for child in children.get(root["_order"], []):
-                tail = path_to(child, target)
-                if tail:
-                    path = [root] + tail
-                    break
-        path_memo[key] = path
-        return path
-
-    def ordered_entries():
-        return sorted(entries, key=lambda entry: (entry.get("round") or 0,
-                                                  entry.get("line") if entry.get("line") is not None else 10**9,
-                                                  entry["_order"]))
-
     root_entries = [entry for entry in entries if entry.get("causality") in ("primary", "unknown")]
-    root_causes = []
     root_public_by_order = {}
-    for root in root_entries:
+
+    def public_root(root):
+        cached = root_public_by_order.get(root["_order"])
+        if cached is not None:
+            return cached
         theorems = ordered_theorems(affected_by_order[root["_order"]])
         affected = guarantee_ids(theorems)
         chains = []
@@ -359,45 +395,60 @@ def proof_failure_diagnostics(entries, outcomes):
             target_entry = theorem_entries.get(theorem)
             if target_entry is None:
                 continue
-            chain = path_to(root, target_entry)
+            chain = path_between(root, target_entry)
             if chain and len(chain) > 1:
                 outcome = theorem_outcomes[theorem]
                 chains.append({"guarantee": f"{outcome.target}/{outcome.guarantee}", "proof": theorem,
-                               "chain": [item.get("name") for item in chain]})
+                               "chain": [_canonical_entry_name(item) for item in chain]})
         exact = bool(affected) and root.get("role") != "file"
         public = _proof_cause_public(root, affected, exact, theorems, chains)
-        root_causes.append(public)
         root_public_by_order[root["_order"]] = public
+        return public
 
-    ordered = ordered_entries()
+    roots_by_theorem = {}
+    for root in root_entries:
+        for theorem in affected_by_order[root["_order"]]:
+            roots_by_theorem.setdefault(theorem, []).append(root)
+    for roots in roots_by_theorem.values():
+        roots.sort(key=lambda entry: order_rank[entry["_order"]])
+
+    root_causes = [public_root(root) for root in root_entries[:PROOF_ROOT_LIMIT]]
+
     earliest_entry = next((entry for entry in ordered if entry.get("role") == "helper"), ordered[0])
-    earliest_theorems = ordered_theorems(affected_by_order[earliest_entry["_order"]])
-    earliest_ids = guarantee_ids(earliest_theorems)
-    first = root_public_by_order.get(earliest_entry["_order"])
+    first = (public_root(earliest_entry) if earliest_entry.get("causality") in ("primary", "unknown")
+             else None)
     if first is None:
+        earliest_theorems = ordered_theorems(affected_by_order[earliest_entry["_order"]])
+        earliest_ids = guarantee_ids(earliest_theorems)
         first = _proof_cause_public(earliest_entry, earliest_ids,
                                     bool(earliest_ids) and earliest_entry.get("role") != "file",
                                     earliest_theorems)
-    causal = next((cause for cause in root_causes if cause.get("affected_guarantees")), None)
+    causal_root = next((root for root in root_entries if affected_by_order[root["_order"]]), None)
+    causal = public_root(causal_root) if causal_root is not None else None
 
     for entry in entries:
         if entry.get("role") != "guarantee-proof" or entry.get("name") not in theorem_outcomes:
             continue
+        roots = roots_by_theorem.get(entry["name"])
+        if not roots:
+            continue
         outcome = theorem_outcomes[entry["name"]]
-        chain = chain_to_entry(entry) if entry.get("references") else [entry]
-        root = chain[0]
+        root = roots[0]
+        chain = path_between(root, entry) or [entry]
         if root is entry:
             kind = "direct-proof-failure"
         elif root.get("role") == "helper":
             kind = "helper-failure"
         else:
             kind = "proof-dependency-failure"
-        chain_names = [item.get("name") for item in chain]
+        chain_names = [_canonical_entry_name(item) for item in chain]
+        if len(chain_names) > 1:
+            entry["dependency_chain"] = chain_names
         cause = {
             "kind": kind, "name": root.get("name"), "file": root.get("file"),
             "line": root.get("line"), "column": root.get("column"), "round": root.get("round"),
             "goal": root.get("goal"), "message": (root.get("message") or "")[:1000] or None,
-            "attribution": "exact", "line_basis": "submitted Proofs.lean",
+            "attribution": "exact", "line_basis": lean.proof_line_basis(root.get("file")),
         }
         if len(chain_names) > 1:
             cause["dependency_chain"] = chain_names
@@ -409,10 +460,10 @@ def proof_failure_diagnostics(entries, outcomes):
     return {
         "first_failure": first,
         "causal_failure": causal,
-        "root_causes": root_causes[:PROOF_ROOT_LIMIT],
+        "root_causes": root_causes,
         "failures": [_public_proof_failure(entry) for entry in entries[:PROOF_FAILURE_LIMIT]],
         "truncated_failures": max(0, len(entries) - PROOF_FAILURE_LIMIT),
-        "truncated_root_causes": max(0, len(root_causes) - PROOF_ROOT_LIMIT),
+        "truncated_root_causes": max(0, len(root_entries) - PROOF_ROOT_LIMIT),
     }
 
 def load_manifest(checkout: Path):

@@ -273,6 +273,9 @@ def _reviewer_summary(report, trusted_context=None):
         elif causal.get("role") == "guarantee-proof" and causal.get("name"):
             lines.append(f"- **Proof diagnostic:** protected proof `{_inline(causal['name'])}` failed at "
                          f"`{_location(causal)}`. Open Details for Lean's goal state.")
+        elif causal.get("file"):
+            lines.append(f"- **Proof diagnostic:** the proof build failed at `{_location(causal)}`; no exact declaration "
+                         "attribution is available. Open Details for Lean's file, line, goal state, and any fix-it hint.")
         else:
             lines.append("- **Proof diagnostic:** a protected statement is not proved. Open Details for Lean's file, line, "
                          "goal state, and any fix-it hint.")
@@ -366,8 +369,16 @@ def _proof_maintenance(report):
     if not earliest and not causal:
         return []
     subject = earliest or causal
-    lines = ["", "### Proof maintenance", "",
-             "Locations refer to the submitted `Proofs.lean`; removals are blanked so later retries keep those coordinates."]
+    files = {item.get("file") for item in (diagnostics.get("failures") or [])}
+    files.update(item.get("file") for item in (earliest, causal) if item)
+    files.discard(None)
+    if files and files != {"Proofs.lean"}:
+        basis = ("Locations refer to the submitted proof files (`Proofs.lean` and `Proofs/**`); "
+                 "removals in `Proofs.lean` are blanked so later retries keep those coordinates.")
+    else:
+        basis = ("Locations refer to the submitted `Proofs.lean`; removals are blanked so later retries "
+                 "keep those coordinates.")
+    lines = ["", "### Proof maintenance", "", basis]
     role = subject.get("role")
     name = subject.get("name")
     location = _location(subject)
