@@ -262,13 +262,17 @@ def _reviewer_summary(report, trusted_context=None):
         lines.append("- **Infrastructure diagnostic:** tooling failed before judgment; re-run the job or inspect the "
                      "infrastructure error in Details. This is not a proof failure in the candidate.")
     elif any(g.get("status") == "unproven" for g in required):
-        first_failure = (report.get("proof_diagnostics") or {}).get("first_failure") or {}
-        if first_failure.get("role") == "helper" and first_failure.get("name"):
-            affected = first_failure.get("affected_guarantees") or []
-            suffix = ("; affected: " + ", ".join(f"`{item}`" for item in affected[:3])
+        diagnostics = report.get("proof_diagnostics") or {}
+        causal = diagnostics.get("causal_failure") or diagnostics.get("first_failure") or {}
+        if causal.get("role") == "helper" and causal.get("name"):
+            affected = causal.get("affected_guarantees") or []
+            suffix = ("; affected: " + ", ".join(f"`{_inline(item, 120)}`" for item in affected[:3])
                       + (f", and {len(affected) - 3} more" if len(affected) > 3 else "")) if affected else ""
-            lines.append(f"- **Proof diagnostic:** proof helper `{first_failure['name']}` failed at "
-                         f"`{_location(first_failure)}`{suffix}. Open Details for Lean's goal state.")
+            lines.append(f"- **Proof diagnostic:** proof helper `{_inline(causal['name'])}` failed at "
+                         f"`{_location(causal)}`{suffix}. Open Details for Lean's goal state.")
+        elif causal.get("role") == "guarantee-proof" and causal.get("name"):
+            lines.append(f"- **Proof diagnostic:** protected proof `{_inline(causal['name'])}` failed at "
+                         f"`{_location(causal)}`. Open Details for Lean's goal state.")
         else:
             lines.append("- **Proof diagnostic:** a protected statement is not proved. Open Details for Lean's file, line, "
                          "goal state, and any fix-it hint.")
@@ -325,48 +329,104 @@ def _reproductions(report, trusted_context=None):
     return lines
 
 
+def _inline(value, limit=160):
+    """Bounded text safe to place inside inline code in a job summary."""
+    text = re.sub(r"\s+", " ", str(value or "")).strip().replace("\x00", "")
+    text = text.replace("`", "'")
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
 def _location(entry):
-    file = entry.get("file") or "Proofs.lean"
+    file = _inline(entry.get("file") or "Proofs.lean", 120)
     line = entry.get("line")
     return f"{file}:{line}" if line is not None else file
 
 
+def _same_failure(left, right):
+    if not left or not right:
+        return False
+    keys = ("name", "kind", "file", "line", "column", "round")
+    return all(left.get(key) == right.get(key) for key in keys)
+
+
+def _first_error_line(entry):
+    message = str(entry.get("message") or "").strip()
+    return message.splitlines()[0] if message else ""
+
+
+def _goal_evidence(label, goal):
+    return ["", label, "", "```lean", _fence_text(goal).strip()[:1600], "```"]
+
+
 def _proof_maintenance(report):
-    """Causal proof-build evidence: the root helper and the guarantees it explains."""
+    """Proof-build evidence: earliest failure plus only evidenced dependencies."""
     diagnostics = report.get("proof_diagnostics") or {}
-    first = diagnostics.get("first_failure")
-    if not first:
+    earliest = diagnostics.get("first_failure")
+    causal = diagnostics.get("causal_failure")
+    if not earliest and not causal:
         return []
-    role = first.get("role")
-    name = first.get("name")
-    location = _location(first)
-    affected = first.get("affected_guarantees") or []
-    lines = ["", "### Proof maintenance", ""]
+    subject = earliest or causal
+    lines = ["", "### Proof maintenance", "",
+             "Locations refer to the submitted `Proofs.lean`; removals are blanked so later retries keep those coordinates."]
+    role = subject.get("role")
+    name = subject.get("name")
+    location = _location(subject)
     if role == "helper" and name:
-        lines.append(f"The first failing proof helper behind the blocked guarantees is `{name}` at `{location}`.")
+        lines.append(f"Earliest failing proof helper: `{_inline(name)}` at `{location}`.")
     elif role == "guarantee-proof" and name:
-        lines.append(f"The first failing proof is the protected theorem `{name}` at `{location}`.")
+        lines.append(f"Earliest failing protected proof: `{_inline(name)}` at `{location}`.")
     else:
-        lines.append(f"The proof build failed at `{location}`; no exact declaration attribution is available.")
+        lines.append(f"Earliest proof build failure: `{location}`; no exact declaration attribution is available.")
+    affected = subject.get("affected_guarantees") or []
     if affected:
         lines.append("Affected guarantee" + ("s" if len(affected) != 1 else "") + ": "
-                     + ", ".join(f"`{item}`" for item in affected[:8])
+                     + ", ".join(f"`{_inline(item, 120)}`" for item in affected[:8])
                      + (f", and {len(affected) - 8} more" if len(affected) > 8 else ""))
+        if role != "guarantee-proof":
+            lines.append("Attribution: exact for the listed dependency edges only — Lean reports those "
+                         "unknown names; no broader causation is inferred.")
     else:
-        lines.append("No protected guarantee could be causally attached to this helper from Lean's diagnostics.")
-    if first.get("attribution") == "exact":
-        lines.append("Attribution: exact — the affected proof reports an unknown identifier that names this failure.")
-    else:
-        lines.append("Attribution: file-level — exact dependency evidence is unavailable, so this is not presented "
-                     "as a proven cause of every failure in the file.")
-    goal = first.get("goal")
-    if goal:
-        lines += ["", "Lean goal at the first failure:", "", "```lean", _fence_text(goal).strip()[:1600], "```"]
-    elif first.get("message"):
-        message = str(first["message"]).strip()
-        first_line = message.splitlines()[0] if message else ""
-        if first_line:
-            lines += ["", "Lean error at the first failure:", "", "```", _fence_text(first_line)[:1000], "```"]
+        lines.append("Lean's diagnostics do not establish that any protected guarantee depends on this failure.")
+    if subject.get("goal"):
+        lines += _goal_evidence("Lean goal at the earliest failure:", subject["goal"])
+    elif _first_error_line(subject):
+        lines += ["", "Lean error at the earliest failure:", "", "```",
+                  _fence_text(_first_error_line(subject))[:1000], "```"]
+
+    if causal and not _same_failure(subject, causal):
+        lines.append("")
+        causal_name = causal.get("name")
+        causal_location = _location(causal)
+        if causal.get("role") == "helper" and causal_name:
+            lines.append(f"Blocked-guarantee evidence: proof helper `{_inline(causal_name)}` failed at "
+                         f"`{causal_location}`.")
+        elif causal.get("role") == "guarantee-proof" and causal_name:
+            lines.append(f"Blocked-guarantee evidence: protected proof `{_inline(causal_name)}` failed at "
+                         f"`{causal_location}`.")
+        else:
+            lines.append(f"Blocked-guarantee evidence is limited to a build failure at `{causal_location}`.")
+        causal_affected = causal.get("affected_guarantees") or []
+        if causal_affected:
+            lines.append("Evidenced affected guarantee" + ("s" if len(causal_affected) != 1 else "") + ": "
+                         + ", ".join(f"`{_inline(item, 120)}`" for item in causal_affected[:8])
+                         + (f", and {len(causal_affected) - 8} more" if len(causal_affected) > 8 else ""))
+            if causal.get("role") != "guarantee-proof":
+                lines.append("Attribution: exact for the listed dependency edges only — Lean reports those "
+                             "unknown names; no broader causation is inferred.")
+        chains = causal.get("dependency_chains") or []
+        if chains:
+            lines.append("Dependency chains below are evidence, not inference: arrows run from the removed declaration "
+                         "to the declaration whose Lean diagnostic reported its unknown name.")
+            for item in chains[:4]:
+                chain = " → ".join(f"`{_inline(part, 120)}`" for part in (item.get("chain") or [])[:6])
+                lines.append(f"- {chain} — `{_inline(item.get('guarantee'), 120)}`")
+            if len(chains) > 4:
+                lines.append(f"- {len(chains) - 4} further evidenced chains omitted.")
+        if causal.get("goal"):
+            lines += _goal_evidence("Lean goal at the evidenced failure:", causal["goal"])
+        elif _first_error_line(causal):
+            lines += ["", "Lean error at the evidenced failure:", "", "```",
+                      _fence_text(_first_error_line(causal))[:1000], "```"]
     if diagnostics.get("truncated_failures"):
         lines.append(f"Further proof failures omitted: {diagnostics['truncated_failures']}.")
     return lines
@@ -378,17 +438,25 @@ def _proof_cause_note(g):
         return []
     location = _location(cause)
     if cause.get("kind") == "helper-failure":
-        text = f"**Proof maintenance cause:** helper `{cause.get('name')}` failed at `{location}`"
+        text = f"**Proof maintenance cause:** helper `{_inline(cause.get('name'))}` failed at `{location}`"
     elif cause.get("kind") == "direct-proof-failure":
         text = f"**Proof failure:** this protected theorem's own proof fails at `{location}`"
     else:
         text = f"**Proof build cause:** failure at `{location}`"
-    if cause.get("attribution") == "exact":
+    if cause.get("attribution") == "exact" and cause.get("kind") != "direct-proof-failure":
         text += " — exact attribution from Lean's unknown-identifier diagnostic."
-    else:
+    elif cause.get("attribution") != "exact":
         text += " — file-level evidence only; exact dependency attribution is unavailable."
-    return [text, ""]
-
+    lines = [text]
+    chain = cause.get("dependency_chain") or []
+    if len(chain) > 1:
+        shown = " → ".join(f"`{_inline(part, 120)}`" for part in chain[:6])
+        if len(chain) > 6:
+            shown += " → …"
+        lines.append("Dependency evidence: " + shown + ".")
+    if cause.get("goal"):
+        lines += _goal_evidence("Lean goal at the cited failure:", cause["goal"])
+    return lines + [""]
 
 def _reason(g):
     lines = ["```", _fence_text(g["reason"]).strip()[:4000], "```"]
@@ -662,7 +730,8 @@ def markdown(report, trusted_context=None):
     lines += _mutants(report)
     details = [g for g in report["guarantees"] if g["reason"]]
     reasons = {(g["reason"], g.get("hint")) for g in details}
-    if details and len(reasons) == 1 and len(details) == len(report["guarantees"]):
+    if (details and len(reasons) == 1 and len(details) == len(report["guarantees"])
+            and not any(g.get("proof_cause") for g in details)):
         lines += ["", "### Details", "", "All guarantees: " + details[0]["status"], ""] + _reason(details[0])
     elif details:
         lines += ["", "### Details", ""]

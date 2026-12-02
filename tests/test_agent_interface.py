@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -485,11 +486,11 @@ class ProofFailureDiagnosticsTests(unittest.TestCase):
         report = check.Report(outcomes=outcomes, language="typescript")
         report.proof_diagnostics = diagnostics
         text = summary.markdown(report.to_json())
-        self.assertIn("first failing proof helper", text)
+        self.assertIn("Earliest failing proof helper", text)
         self.assertIn("`pricing_spec` at `Proofs.lean:25`", text)
         self.assertIn("`floor_drift_bounded`", text)
         self.assertIn("⊢ pricing goal", text)
-        self.assertIn("exact — the affected proof reports an unknown identifier", text)
+        self.assertIn("Attribution: exact for the listed dependency edges only", text)
         self.assertIn("### Proof maintenance", text)
 
     def test_pr_comment_preserves_goal_but_stays_bounded(self):
@@ -521,3 +522,274 @@ class StructuredErrorLeanGoalTests(unittest.TestCase):
         self.assertIn("case isTrue", errors[0]["message"])
         self.assertNotIn("1 error(s)", errors[0]["message"])
         self.assertEqual(lean.proof_goal(errors[0]["message"]), "⊢ raw / 100 ≤ 0 → raw / 100 = 1")
+
+
+class BuildProofDiagnosticsTests(unittest.TestCase):
+    SOURCE = ("import X\n"
+              "\n"
+              "theorem clean : True := by\n"
+              "  trivial\n"
+              "\n"
+              "theorem bad (x : Nat) : True := by\n"
+              "  trivial\n")
+
+    def build_with_output(self, output, source=SOURCE):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "Proofs.lean"
+            path.write_text(source)
+            ws = SimpleNamespace(root=root)
+            calls = []
+
+            def fake_lake(_ws, _args):
+                calls.append(1)
+                if len(calls) == 1:
+                    return sandbox.Result(1, output)
+                return sandbox.Result(0, "")
+
+            entries = []
+            with mock.patch.object(lean, "_lake", side_effect=fake_lake):
+                removed = lean.build_proofs(ws, diagnostics=entries)
+            return removed, entries, path.read_text()
+
+    def test_lake_warnings_do_not_prune_a_clean_proof(self):
+        output = ("warning: Proofs.lean:3:9: unused variable `h`\n"
+                  "Proofs.lean:4:5: warning: unused variable `x`\n"
+                  "error: Proofs.lean:7:2: type mismatch\n"
+                  "Some required targets logged failures:\n- Proofs\n")
+        removed, entries, final = self.build_with_output(output)
+        self.assertEqual(list(removed), ["bad"])
+        self.assertIn("theorem clean", final)
+        self.assertNotIn("theorem bad", final)
+        self.assertEqual(len(final.splitlines()), len(self.SOURCE.splitlines()))
+        self.assertEqual(entries[0]["line"], 7)
+        self.assertNotIn("Some required targets", entries[0]["message"])
+
+    def test_plain_lean_warnings_do_not_prune_a_clean_proof(self):
+        output = ("Proofs.lean:3:9: warning: unused variable `h`\n"
+                  "warning: Proofs.lean:4:5: unused variable `x`\n"
+                  "Proofs.lean:7:2: error: type mismatch\n")
+        removed, entries, final = self.build_with_output(output)
+        self.assertEqual(list(removed), ["bad"])
+        self.assertIn("theorem clean", final)
+        self.assertEqual(entries[0]["line"], 7)
+
+    def test_removed_declarations_keep_submitted_line_coordinates(self):
+        output = "error: Proofs.lean:7:2: type mismatch\n"
+        _removed, entries, final = self.build_with_output(output)
+        self.assertEqual(entries[0]["block_line"], 6)
+        self.assertEqual(entries[0]["line"], 7)
+        self.assertEqual(len(final.splitlines()), len(self.SOURCE.splitlines()))
+
+    def test_namespaced_removal_uses_the_qualified_name(self):
+        source = ("import X\n"
+                  "namespace Existing\n"
+                  "theorem helper : True := by\n"
+                  "  trivial\n"
+                  "end Existing\n")
+        output = "error: Proofs.lean:4:2: type mismatch\n"
+        removed, entries, _final = self.build_with_output(output, source)
+        self.assertEqual(list(removed), ["Existing.helper"])
+        self.assertEqual(entries[0]["name"], "Existing.helper")
+        self.assertEqual(entries[0]["local_name"], "helper")
+        self.assertEqual(entries[0]["namespace"], "Existing")
+
+
+class ProofDependencyResolutionTests(unittest.TestCase):
+    def entry(self, name, round_index, message="type mismatch", line=10, namespace=None, kind="theorem"):
+        return {"name": name, "kind": kind, "file": "Proofs.lean", "line": line,
+                "column": 1, "round": round_index, "message": message, "namespace": namespace,
+                "errors": [{"line": line, "message": message}]}
+
+    def outcome(self, theorem="floor_on_tick"):
+        return check.Outcome("pricing", "on-a-tick", "price.ts::f", theorem, True,
+                             check.UNPROVEN, reason="the proof does not check")
+
+    def test_cross_namespace_short_name_is_not_an_exact_dependency(self):
+        entries = [
+            self.entry("Existing.helper", 0, namespace="Existing", line=4),
+            self.entry("floor_on_tick", 1, "Unknown identifier `helper`", line=20),
+        ]
+        outcome = self.outcome()
+        diagnostics = check.proof_failure_diagnostics(entries, [outcome])
+        self.assertNotEqual((outcome.proof_cause or {}).get("name"), "Existing.helper")
+        self.assertEqual(outcome.proof_cause["kind"], "direct-proof-failure")
+        helper = diagnostics["root_causes"][0]
+        self.assertEqual(helper["affected_guarantees"], [])
+        self.assertEqual(helper["attribution"], "file-level")
+
+    def test_correctly_qualified_reference_wins_over_same_short_name(self):
+        entries = [
+            self.entry("Existing.helper", 0, namespace="Existing", line=4),
+            self.entry("Other.helper", 0, namespace="Other", line=8),
+            self.entry("floor_on_tick", 1, "Unknown constant `Other.helper`", line=20),
+        ]
+        outcome = self.outcome()
+        check.proof_failure_diagnostics(entries, [outcome])
+        self.assertEqual(outcome.proof_cause["kind"], "helper-failure")
+        self.assertEqual(outcome.proof_cause["name"], "Other.helper")
+
+    def test_same_namespace_short_reference_can_be_exact(self):
+        entries = [
+            self.entry("Existing.helper", 0, namespace="Existing", line=4),
+            self.entry("Existing.floor_on_tick", 1, "Unknown identifier `helper`", line=20,
+                       namespace="Existing"),
+        ]
+        outcome = self.outcome("Existing.floor_on_tick")
+        check.proof_failure_diagnostics(entries, [outcome])
+        self.assertEqual(outcome.proof_cause["kind"], "helper-failure")
+        self.assertEqual(outcome.proof_cause["name"], "Existing.helper")
+
+    def test_same_or_future_round_references_are_not_dependencies(self):
+        for helper_round in (1, 2):
+            entries = [
+                self.entry("helper", helper_round, line=4),
+                self.entry("floor_on_tick", 1, "Unknown identifier `helper`", line=20),
+            ]
+            outcome = self.outcome()
+            check.proof_failure_diagnostics(entries, [outcome])
+            self.assertEqual(outcome.proof_cause["kind"], "direct-proof-failure")
+
+    def test_ambiguous_short_or_duplicate_name_is_file_level_not_exact(self):
+        entries = [
+            self.entry("helper", 0, line=4),
+            self.entry("helper", 0, line=8),
+            self.entry("floor_on_tick", 1, "Unknown identifier `helper`", line=20),
+        ]
+        outcome = self.outcome()
+        diagnostics = check.proof_failure_diagnostics(entries, [outcome])
+        self.assertEqual(outcome.proof_cause["kind"], "direct-proof-failure")
+        self.assertFalse(any(cause.get("affected_guarantees") and cause.get("name") == "helper"
+                             for cause in diagnostics["root_causes"]))
+
+    def test_unknown_name_in_goal_or_continuation_is_not_dependency_evidence(self):
+        guarantee_message = ("unsolved goals\n"
+                             "case h\n"
+                             "⊢ uses helper\n"
+                             "Unknown identifier `helper` is only continuation prose here")
+        entries = [
+            self.entry("helper", 0, line=4),
+            self.entry("floor_on_tick", 1, guarantee_message, line=20),
+        ]
+        outcome = self.outcome()
+        check.proof_failure_diagnostics(entries, [outcome])
+        self.assertEqual(outcome.proof_cause["kind"], "direct-proof-failure")
+        self.assertNotEqual(outcome.proof_cause.get("name"), "helper")
+
+    def test_unknown_identifier_constant_chain_is_reported_edge_by_edge(self):
+        entries = [
+            self.entry("base_helper", 0, line=4),
+            self.entry("middle_helper", 1, "Unknown constant `base_helper`", line=10),
+            self.entry("floor_on_tick", 2, "Unknown identifier `middle_helper`", line=20),
+        ]
+        outcome = self.outcome()
+        diagnostics = check.proof_failure_diagnostics(entries, [outcome])
+        self.assertEqual(outcome.proof_cause["name"], "base_helper")
+        self.assertEqual(outcome.proof_cause["dependency_chain"],
+                         ["base_helper", "middle_helper", "floor_on_tick"])
+        self.assertEqual(diagnostics["causal_failure"]["dependency_chains"][0]["chain"],
+                         ["base_helper", "middle_helper", "floor_on_tick"])
+
+
+class ProofEvidenceRenderingTests(unittest.TestCase):
+    def outcomes(self):
+        return [
+            check.Outcome("pricing", "on-a-tick", "price.ts::deriveAuctionPricing", "floor_on_tick", True,
+                          check.UNPROVEN, reason="the proof does not check"),
+            check.Outcome("pricing", "bounded-drift", "price.ts::deriveAuctionPricing", "floor_drift_bounded", True,
+                          check.UNPROVEN, reason="the proof does not check"),
+        ]
+
+    def entry(self, name, round_index, line, message, goal=None, kind="theorem"):
+        return {"name": name, "kind": kind, "file": "Proofs.lean", "line": line, "column": 1,
+                "round": round_index, "message": message, "goal": goal,
+                "errors": [{"line": line, "message": message}]}
+
+    def markdown(self, entries, outcomes=None):
+        from proofci import summary
+        outcomes = outcomes if outcomes is not None else self.outcomes()
+        report = check.Report(outcomes=outcomes, language="typescript")
+        report.proof_diagnostics = check.proof_failure_diagnostics(entries, outcomes)
+        return summary.markdown(report.to_json()), outcomes, report.to_json()
+
+    def test_earliest_unrelated_helper_goal_and_causal_pricing_rules_render_together(self):
+        entries = [
+            self.entry("spacing_spec", 0, 18, "unsolved goals", "⊢ raw / 100 ≤ 0 → raw / 100 = 1"),
+            self.entry("pricing_spec", 1, 31, "Unknown identifier `tickSpacing`"),
+            self.entry("floor_on_tick", 2, 41, "Unknown identifier `pricing_spec`"),
+            self.entry("floor_drift_bounded", 2, 51, "Unknown identifier `pricing_spec`"),
+        ]
+        text, outcomes, data = self.markdown(entries)
+        self.assertLess(text.index("spacing_spec"), text.index("Blocked-guarantee evidence: proof helper `pricing_spec`"))
+        self.assertIn("`spacing_spec` at `Proofs.lean:18`", text)
+        self.assertIn("⊢ raw / 100 ≤ 0 → raw / 100 = 1", text)
+        self.assertIn("`pricing_spec` failed at `Proofs.lean:31`", text)
+        self.assertIn("`pricing/on-a-tick`", text)
+        self.assertIn("`pricing/bounded-drift`", text)
+        self.assertIn("`pricing_spec` → `floor_on_tick`", text)
+        self.assertNotIn("`spacing_spec` → `pricing_spec`", text)
+        self.assertIn("Locations refer to the submitted `Proofs.lean`", text)
+        self.assertEqual(data["proof_diagnostics"]["first_failure"]["line"], 18)
+        self.assertEqual(data["proof_diagnostics"]["causal_failure"]["line"], 31)
+        for outcome in outcomes:
+            self.assertEqual(outcome.proof_cause["line"], 31)
+            self.assertEqual(outcome.proof_cause["line_basis"], "submitted Proofs.lean")
+
+    def test_direct_theorem_failure_renders_own_location_and_goal_without_dependency_claim(self):
+        entries = [self.entry("floor_on_tick", 0, 38, "unsolved goals", "⊢ direct goal")]
+        text, outcomes, _data = self.markdown(entries, self.outcomes()[:1])
+        self.assertIn("Earliest failing protected proof: `floor_on_tick` at `Proofs.lean:38`", text)
+        self.assertIn("⊢ direct goal", text)
+        self.assertIn("this protected theorem's own proof fails at `Proofs.lean:38`", text)
+        self.assertNotIn("Dependency evidence:", text)
+        self.assertNotIn("depends on this failure", text)
+        self.assertEqual(outcomes[0].proof_cause["kind"], "direct-proof-failure")
+
+    def test_unrelated_file_only_helper_is_not_described_as_a_known_dependency(self):
+        entries = [self.entry("spacing_spec", 0, 18, "unsolved goals", "⊢ helper goal")]
+        text, outcomes, _data = self.markdown(entries)
+        self.assertIn("Lean's diagnostics do not establish that any protected guarantee depends on this failure", text)
+        self.assertNotIn("Proof maintenance cause", text)
+        self.assertIsNone(outcomes[0].proof_cause)
+
+    def test_import_or_file_error_is_file_level_not_declaration_attribution(self):
+        entries = [{"name": None, "kind": "file", "file": "Proofs.lean", "line": 1, "column": 0,
+                    "round": 0, "message": "unknown module `Missing`",
+                    "errors": [{"line": 1, "message": "unknown module `Missing`"}]}]
+        text, outcomes, _data = self.markdown(entries)
+        self.assertIn("no exact declaration attribution is available", text)
+        self.assertIn("do not establish", text)
+        self.assertIsNone(outcomes[0].proof_cause)
+
+    def test_details_render_chain_and_cause_goal(self):
+        entries = [
+            self.entry("base_helper", 0, 4, "unsolved goals", "⊢ root goal"),
+            self.entry("middle_helper", 1, 10, "Unknown constant `base_helper`"),
+            self.entry("floor_on_tick", 2, 20, "Unknown identifier `middle_helper`"),
+        ]
+        text, _outcomes, _data = self.markdown(entries, self.outcomes()[:1])
+        self.assertIn("Dependency evidence: `base_helper` → `middle_helper` → `floor_on_tick`", text)
+        self.assertIn("Lean goal at the cited failure:", text)
+        self.assertIn("⊢ root goal", text)
+
+    def test_diagnostic_inline_fields_are_bounded_and_code_safe_in_job_summary(self):
+        bad_name = "helper`injected\n" + "x" * 300
+        entries = [self.entry(bad_name, 0, 4, "type mismatch")]
+        text, _outcomes, _data = self.markdown(entries)
+        self.assertNotIn("helper`injected", text)
+        self.assertIn("…", text)
+        self.assertLess(len(text), 12000)
+
+
+class StructuredErrorBoundaryTests(unittest.TestCase):
+    def test_warnings_are_not_errors_in_lake_or_plain_spellings(self):
+        text = ("warning: Proofs.lean:5:2: unused variable `x`\n"
+                "Proofs.lean:6:2: warning: unused variable `y`\n")
+        self.assertEqual(lean.structured_errors(text), [])
+
+    def test_real_lake_summary_does_not_join_the_error_message(self):
+        text = ("error: Proofs.lean:31:18: Unknown identifier `tickSpacing`\n"
+                "Some required targets logged failures:\n"
+                "- Proofs\n")
+        errors = lean.structured_errors(text)
+        self.assertEqual(errors[0]["message"], "Unknown identifier `tickSpacing`")

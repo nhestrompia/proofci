@@ -149,45 +149,95 @@ class Report:
 
 
 UNKNOWN_PROOF_REFERENCE = re.compile(r"\bunknown\s+(?:identifier|constant)\s+`([^`]+)`", re.I)
+LOCATION_HEAD = re.compile(r"^\S+\.lean:\d+:\d+:\s*")
 PROOF_FAILURE_LIMIT = 20
 PROOF_ROOT_LIMIT = 5
+PROOF_CHAIN_LIMIT = 8
+
+
+def _report_name(name):
+    return re.sub(r"\s+", " ", str(name)).strip().replace("`", "'")[:160]
 
 
 def _short_lean_name(name):
     return (name or "").rsplit(".", 1)[-1]
 
 
-def _unknown_proof_references(message):
+def _diagnostic_heads(entry):
+    """Only the first lines of Lean diagnostics, never goal/continuation prose."""
+    heads = []
+    for error in entry.get("errors") or []:
+        message = str(error.get("message") or "")
+        if message:
+            head = message.splitlines()[0]
+            if error.get("file") and error.get("line") is not None:
+                head = f"{error['file']}:{error['line']}:{error.get('column')}: {head}"
+            heads.append(head)
+    if heads:
+        return heads
+    lines = str(entry.get("message") or "").splitlines()
+    located = [line for line in lines if LOCATION_HEAD.match(line)]
+    return located or lines[:1]
+
+
+def _unknown_proof_references(entry):
     found = []
-    for match in UNKNOWN_PROOF_REFERENCE.finditer(message or ""):
-        if match.group(1) not in found:
-            found.append(match.group(1))
+    for head in _diagnostic_heads(entry):
+        for match in UNKNOWN_PROOF_REFERENCE.finditer(head):
+            if match.group(1) not in found:
+                found.append(match.group(1))
     return found
 
 
-def _resolve_proof_reference(reference, entries):
-    exact = [entry for entry in entries if entry.get("name") == reference]
-    if len(exact) == 1:
-        return exact[0]
-    short = _short_lean_name(reference)
-    matches = [entry for entry in entries if entry.get("name") and _short_lean_name(entry["name"]) == short]
+def _qualified_entry_name(entry):
+    name = entry.get("name") or ""
+    namespace = entry.get("namespace") or ""
+    if namespace and name and not name.startswith(namespace + "."):
+        return namespace + "." + name
+    return name
+
+
+def _resolve_proof_reference(reference, entry, entries):
+    """Resolve an unknown name only to an unambiguous declaration removed earlier.
+
+    A short name is evidence only when it is exact, or when Lean's lexical
+    namespace is explicitly known and both declarations are in it. A unique
+    short-name match across namespaces is not enough: `Other.helper` is not
+    `Existing.helper`.
+    """
+    matches = []
+    round_index = entry.get("round") or 0
+    for target in entries:
+        target_name = target.get("name")
+        if not target_name or target is entry or (target.get("round") or 0) >= round_index:
+            continue
+        names = {_qualified_entry_name(target)}
+        exact = reference in names
+        same_namespace = ("." not in reference and entry.get("namespace") and
+                          entry.get("namespace") == target.get("namespace") and
+                          _short_lean_name(target_name) == reference)
+        if (exact or same_namespace) and target not in matches:
+            matches.append(target)
     return matches[0] if len(matches) == 1 else None
 
 
 def _public_proof_failure(entry):
-    round_index = entry.get("round", 0)
     result = {key: entry.get(key) for key in
-              ("name", "kind", "role", "file", "line", "column", "round", "message", "goal", "errors",
-               "references", "caused_by", "attribution", "causality")
+              ("name", "local_name", "namespace", "kind", "role", "file", "line", "column", "round",
+               "message", "goal", "errors", "references", "caused_by", "causality",
+               "unresolved_references", "dependency_chain")
               if entry.get(key) is not None}
-    result["line_basis"] = ("submitted Proofs.lean" if round_index == 0
-                            else "Proofs.lean after earlier failing declarations were removed")
+    result["line_basis"] = "submitted Proofs.lean"
     return result
 
 
-def _proof_cause_public(entry, affected, exact):
+def _proof_cause_public(entry, affected, exact, affected_proofs=(), chains=()):
     result = _public_proof_failure(entry)
     result["affected_guarantees"] = affected
+    if affected_proofs:
+        result["affected_proofs"] = list(affected_proofs)
+    if chains:
+        result["dependency_chains"] = chains[:PROOF_CHAIN_LIMIT]
     result["attribution"] = "exact" if exact else "file-level"
     for key in ("errors", "references"):
         result.pop(key, None)
@@ -195,147 +245,154 @@ def _proof_cause_public(entry, affected, exact):
 
 
 def proof_failure_diagnostics(entries, outcomes):
-    """Causal proof-build diagnostics from Lean's own unknown-name errors.
+    """Proof-build diagnostics whose dependency edges come only from Lean's
+    own unknown-name diagnostic lines.
 
-    Exact causal attribution is made only when a failing declaration reports an
-    unknown identifier/constant that names another failing declaration. A mere
-    failure elsewhere in Proofs.lean is kept as file-level evidence instead of
-    being presented as the cause.
+    Removals happen in strict rounds, and an edge is accepted only when it
+    points to an unambiguous, correctly qualified declaration removed in an
+    earlier round. The graph is therefore acyclic and can be reported without
+    cycle-breaking or speculative short-name matching.
     """
     entries = [dict(entry) for entry in entries]
     if not entries:
         return None
     theorem_outcomes = {o.theorem: o for o in outcomes}
     outcome_order = {o.theorem: index for index, o in enumerate(outcomes)}
-    by_name = {}
-    for entry in entries:
-        by_name.setdefault(entry.get("name"), entry)
+    by_order = {}
+    for order, entry in enumerate(entries):
+        entry["_order"] = order
+        by_order[order] = entry
 
     for entry in entries:
         name = entry.get("name")
-        entry["role"] = ("file" if name is None
+        entry["role"] = ("file" if name is None or entry.get("kind") in ("file", "command")
                          else "guarantee-proof" if name in theorem_outcomes else "helper")
-        entry["attribution"] = "file-level" if name is None else "exact"
-        raw_refs = _unknown_proof_references(entry.get("message"))
-        resolved = []
-        unresolved = []
-        for ref in raw_refs:
-            target = _resolve_proof_reference(ref, entries)
-            if target is not None and target is not entry and target.get("name") not in resolved:
-                resolved.append(target["name"])
-            elif target is None:
-                unresolved.append(ref)
+        resolved, unresolved, targets = [], [], []
+        for reference in _unknown_proof_references(entry):
+            target = _resolve_proof_reference(reference, entry, entries)
+            if target is None:
+                unresolved.append(reference)
+            else:
+                target_name = target.get("name")
+                if target_name not in resolved:
+                    resolved.append(target_name)
+                    targets.append(target)
         if resolved:
             entry["references"] = resolved
             entry["caused_by"] = resolved[0]
             entry["causality"] = "secondary"
-        elif name is None:
-            entry["causality"] = "unknown"
+            entry["_caused_by_order"] = targets[0]["_order"]
         else:
-            # Unknown local names are a symptom of the declaration's own
-            # elaboration failure. They only make it secondary when they
-            # resolve to another declaration ProofCI removed.
-            entry["causality"] = "primary"
+            entry["causality"] = "unknown" if entry["role"] == "file" else "primary"
             if unresolved:
                 entry["unresolved_references"] = unresolved
 
-    children = {}
-    for entry in entries:
-        for cause in entry.get("references") or []:
-            children.setdefault(cause, []).append(entry)
+    # Each declaration has at most one evidenced parent for reporting (the first
+    # unknown-name reference). Strictly earlier rounds make that forest acyclic;
+    # propagating backwards through the rounds avoids recursive graph walks.
+    theorem_entries = {entry.get("name"): entry for entry in entries if entry.get("role") == "guarantee-proof"}
+    affected_by_order = {
+        entry["_order"]: ({entry["name"]} if entry.get("role") == "guarantee-proof" else set())
+        for entry in entries
+    }
+    newest_first = sorted(entries, key=lambda entry: (entry.get("round") or 0, entry["_order"]), reverse=True)
+    for entry in newest_first:
+        parent = entry.get("_caused_by_order")
+        if parent is not None:
+            affected_by_order[parent].update(affected_by_order[entry["_order"]])
 
-    def root_for(entry):
-        current = entry
-        seen = set()
-        exact = True
-        while current.get("causality") == "secondary" and current.get("caused_by") in by_name:
-            cause = current["caused_by"]
-            if cause in seen:
-                exact = False
-                break
-            seen.add(cause)
-            current = by_name[cause]
-        return current, exact and current is not entry
-
-    def downstream_guarantees(root):
-        found = []
-        stack = list(children.get(root.get("name"), []))
-        seen = set()
-        while stack:
-            entry = stack.pop(0)
-            marker = id(entry)
-            if marker in seen:
-                continue
-            seen.add(marker)
-            if entry.get("role") == "guarantee-proof" and entry.get("name") in theorem_outcomes:
-                found.append(entry["name"])
-            stack.extend(children.get(entry.get("name"), []))
-        return sorted(set(found), key=lambda theorem: outcome_order.get(theorem, len(outcome_order)))
+    def ordered_theorems(theorems):
+        return sorted(theorems, key=lambda theorem: outcome_order.get(theorem, len(outcome_order)))
 
     def guarantee_ids(theorems):
-        ids = []
-        for theorem in theorems:
-            outcome = theorem_outcomes[theorem]
-            ids.append(f"{outcome.target}/{outcome.guarantee}")
-        return ids
+        return [f"{theorem_outcomes[theorem].target}/{theorem_outcomes[theorem].guarantee}"
+                for theorem in theorems if theorem in theorem_outcomes]
 
-    primary = [entry for entry in entries if entry.get("causality") == "primary"]
+    def chain_to_entry(entry):
+        chain, current = [], entry
+        while current is not None:
+            chain.append(current)
+            current = by_order.get(current.get("_caused_by_order"))
+        return list(reversed(chain))
+
+    chains_by_order = {}
+    for entry in entries:
+        if entry.get("role") == "guarantee-proof" and entry.get("references"):
+            chain = chain_to_entry(entry)
+            chains_by_order[entry["_order"]] = chain
+            entry["dependency_chain"] = [item.get("name") for item in chain]
+
+    def ordered_entries():
+        return sorted(entries, key=lambda entry: (entry.get("round") or 0,
+                                                  entry.get("line") if entry.get("line") is not None else 10**9,
+                                                  entry["_order"]))
+
+    root_entries = [entry for entry in entries if entry.get("causality") in ("primary", "unknown")]
     root_causes = []
-    for root in primary:
-        theorems = downstream_guarantees(root)
+    root_public_by_order = {}
+    for root in root_entries:
+        theorems = ordered_theorems(affected_by_order[root["_order"]])
         affected = guarantee_ids(theorems)
-        if root.get("role") == "guarantee-proof" and root.get("name") in theorem_outcomes:
-            affected = guarantee_ids([root["name"]]) + [item for item in affected if item not in guarantee_ids([root["name"]])]
+        chains = []
+        for theorem in theorems:
+            target_entry = theorem_entries.get(theorem)
+            if target_entry is None:
+                continue
+            chain = chains_by_order.get(target_entry["_order"], [target_entry])
+            if chain and chain[0] is root and len(chain) > 1:
+                outcome = theorem_outcomes[theorem]
+                chains.append({"guarantee": f"{outcome.target}/{outcome.guarantee}", "proof": theorem,
+                               "chain": [item.get("name") for item in chain]})
         exact = bool(affected) and root.get("role") != "file"
-        root_causes.append(_proof_cause_public(root, affected, exact))
+        public = _proof_cause_public(root, affected, exact, theorems, chains)
+        root_causes.append(public)
+        root_public_by_order[root["_order"]] = public
 
-    helper_causes = [cause for cause in root_causes if cause.get("role") == "helper"]
-    first = next((cause for cause in helper_causes if cause.get("affected_guarantees")), None)
-    if first is None and helper_causes:
-        first = dict(helper_causes[0])
-        first["attribution"] = "file-level"
+    ordered = ordered_entries()
+    earliest_entry = next((entry for entry in ordered if entry.get("role") == "helper"), ordered[0])
+    earliest_theorems = ordered_theorems(affected_by_order[earliest_entry["_order"]])
+    earliest_ids = guarantee_ids(earliest_theorems)
+    first = root_public_by_order.get(earliest_entry["_order"])
     if first is None:
-        file_entries = [entry for entry in entries if entry.get("role") == "file"]
-        if file_entries:
-            first = _proof_cause_public(file_entries[0], [], False)
-    if first is None and root_causes:
-        first = root_causes[0]
+        first = _proof_cause_public(earliest_entry, earliest_ids,
+                                    bool(earliest_ids) and earliest_entry.get("role") != "file",
+                                    earliest_theorems)
+    causal = next((cause for cause in root_causes if cause.get("affected_guarantees")), None)
 
     for entry in entries:
         if entry.get("role") != "guarantee-proof" or entry.get("name") not in theorem_outcomes:
             continue
         outcome = theorem_outcomes[entry["name"]]
-        root, exact_chain = root_for(entry)
+        chain = chain_to_entry(entry) if entry.get("references") else [entry]
+        root = chain[0]
         if root is entry:
             kind = "direct-proof-failure"
-            attribution = "exact"
         elif root.get("role") == "helper":
             kind = "helper-failure"
-            attribution = "exact" if exact_chain else "file-level"
-        elif root.get("role") == "file":
-            kind = "proof-build-failure"
-            attribution = "file-level"
         else:
             kind = "proof-dependency-failure"
-            attribution = "exact" if exact_chain else "file-level"
+        chain_names = [item.get("name") for item in chain]
         cause = {
             "kind": kind, "name": root.get("name"), "file": root.get("file"),
-            "line": root.get("line"), "column": root.get("column"), "goal": root.get("goal"),
-            "message": (root.get("message") or "")[:1000] or None,
-            "attribution": attribution,
+            "line": root.get("line"), "column": root.get("column"), "round": root.get("round"),
+            "goal": root.get("goal"), "message": (root.get("message") or "")[:1000] or None,
+            "attribution": "exact", "line_basis": "submitted Proofs.lean",
         }
+        if len(chain_names) > 1:
+            cause["dependency_chain"] = chain_names
         if root is not entry:
-            cause["reported_as"] = entry.get("message", "").splitlines()[0] if entry.get("message") else None
+            heads = _diagnostic_heads(entry)
+            cause["reported_as"] = heads[0] if heads else None
         outcome.proof_cause = {key: value for key, value in cause.items() if value is not None}
 
     return {
         "first_failure": first,
+        "causal_failure": causal,
         "root_causes": root_causes[:PROOF_ROOT_LIMIT],
         "failures": [_public_proof_failure(entry) for entry in entries[:PROOF_FAILURE_LIMIT]],
         "truncated_failures": max(0, len(entries) - PROOF_FAILURE_LIMIT),
         "truncated_root_causes": max(0, len(root_causes) - PROOF_ROOT_LIMIT),
     }
-
 
 def load_manifest(checkout: Path):
     path = checkout / manifest_mod.MANIFEST_NAME
@@ -906,8 +963,10 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                         o.status, o.reason = UNPROVEN, "the proof does not check:\n" + removed[o.theorem]
                         candidates.remove(o)
                 if removed:
-                    report.notes.append("removed failing declarations from Proofs.lean: "
-                                        + ", ".join(sorted(removed)))
+                    names = sorted(removed)
+                    shown = ", ".join(f"`{_report_name(name)}`" for name in names[:PROOF_FAILURE_LIMIT])
+                    more = f", and {len(names) - PROOF_FAILURE_LIMIT} more" if len(names) > PROOF_FAILURE_LIMIT else ""
+                    report.notes.append("removed failing declarations from Proofs.lean: " + shown + more)
             if candidates and not removed:
                 # The proofs build as submitted, so the first verdict stands
                 # for the set; judge each theorem to attribute it.
