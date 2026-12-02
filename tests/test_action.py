@@ -216,6 +216,19 @@ class WorkspaceFreshnessTests(unittest.TestCase):
             check_mounts = [commands[1][index + 1] for index, value in enumerate(commands[1]) if value == "-v"]
             self.assertIn(f"{work / 'vendor-base'}:/vendor:ro", check_mounts)
 
+    def test_successful_process_requires_a_passing_report(self):
+        for report in (None, {"passed": False, "policy_changes": []}):
+            with self.subTest(report=report), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                output = work / "outputs"
+                with mock.patch.object(run, "WORK", work), \
+                        mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}, clear=True), \
+                        mock.patch.object(run, "run_image", return_value=(0, report)), \
+                        self.assertRaises(SystemExit) as stopped:
+                    run.main()
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn("passed=false", output.read_text().splitlines())
+
     def test_every_invocation_gets_and_reports_a_fresh_output_directory(self):
         report_document = json.dumps({"passed": True, "policy_changes": [], "guarantees": []})
         with tempfile.TemporaryDirectory() as tmp:

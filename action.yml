@@ -51,6 +51,9 @@ outputs:
   passed:
     description: "'true' when every required guarantee is verified."
     value: ${{ steps.result.outputs.passed }}
+  report:
+    description: Path to this invocation's selected report.json, when available.
+    value: ${{ steps.result.outputs.report }}
 
 runs:
   using: composite

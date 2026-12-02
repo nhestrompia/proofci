@@ -221,6 +221,9 @@ def main():
             ], "error": True,
         }
         (out / "report.json").write_text(json.dumps(report))
+    if status == 0 and report.get("passed") is not True:
+        print("::error::The verifier exited successfully without a passing report.")
+        status = 2
     summary = out / "summary.md"
     text = summary.read_text() if summary.exists() else "## ProofCI\n\nNo report was produced.\n"
     if report and report["policy_changes"] and policy != "head":

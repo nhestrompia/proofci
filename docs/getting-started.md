@@ -211,7 +211,7 @@ wrong.
 One job normally needs one ProofCI invocation. If it invokes the action more
 than once, leave `artifact-name` empty: the default artifact name includes a
 unique suffix for that invocation. If you set `artifact-name`, give every
-invocation a different value. Each invocation writes a fresh report directory;
+invocation a different value. The `report` output points to the selected JSON file. Each invocation writes a fresh report directory;
 a later failing invocation neither reads nor uploads an earlier invocation's
 report.
 
