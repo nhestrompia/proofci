@@ -262,8 +262,16 @@ def _reviewer_summary(report, trusted_context=None):
         lines.append("- **Infrastructure diagnostic:** tooling failed before judgment; re-run the job or inspect the "
                      "infrastructure error in Details. This is not a proof failure in the candidate.")
     elif any(g.get("status") == "unproven" for g in required):
-        lines.append("- **Proof diagnostic:** a protected statement is not proved. Open Details for Lean's file, line, "
-                     "goal state, and any fix-it hint.")
+        first_failure = (report.get("proof_diagnostics") or {}).get("first_failure") or {}
+        if first_failure.get("role") == "helper" and first_failure.get("name"):
+            affected = first_failure.get("affected_guarantees") or []
+            suffix = ("; affected: " + ", ".join(f"`{item}`" for item in affected[:3])
+                      + (f", and {len(affected) - 3} more" if len(affected) > 3 else "")) if affected else ""
+            lines.append(f"- **Proof diagnostic:** proof helper `{first_failure['name']}` failed at "
+                         f"`{_location(first_failure)}`{suffix}. Open Details for Lean's goal state.")
+        else:
+            lines.append("- **Proof diagnostic:** a protected statement is not proved. Open Details for Lean's file, line, "
+                         "goal state, and any fix-it hint.")
     return lines + [""]
 
 
@@ -315,6 +323,71 @@ def _reproductions(report, trusted_context=None):
     if len(entries) > 1:
         lines.append(f"- {len(entries)} behaviour differences carry replay evidence; the report artifact contains each payload.")
     return lines
+
+
+def _location(entry):
+    file = entry.get("file") or "Proofs.lean"
+    line = entry.get("line")
+    return f"{file}:{line}" if line is not None else file
+
+
+def _proof_maintenance(report):
+    """Causal proof-build evidence: the root helper and the guarantees it explains."""
+    diagnostics = report.get("proof_diagnostics") or {}
+    first = diagnostics.get("first_failure")
+    if not first:
+        return []
+    role = first.get("role")
+    name = first.get("name")
+    location = _location(first)
+    affected = first.get("affected_guarantees") or []
+    lines = ["", "### Proof maintenance", ""]
+    if role == "helper" and name:
+        lines.append(f"The first failing proof helper behind the blocked guarantees is `{name}` at `{location}`.")
+    elif role == "guarantee-proof" and name:
+        lines.append(f"The first failing proof is the protected theorem `{name}` at `{location}`.")
+    else:
+        lines.append(f"The proof build failed at `{location}`; no exact declaration attribution is available.")
+    if affected:
+        lines.append("Affected guarantee" + ("s" if len(affected) != 1 else "") + ": "
+                     + ", ".join(f"`{item}`" for item in affected[:8])
+                     + (f", and {len(affected) - 8} more" if len(affected) > 8 else ""))
+    else:
+        lines.append("No protected guarantee could be causally attached to this helper from Lean's diagnostics.")
+    if first.get("attribution") == "exact":
+        lines.append("Attribution: exact — the affected proof reports an unknown identifier that names this failure.")
+    else:
+        lines.append("Attribution: file-level — exact dependency evidence is unavailable, so this is not presented "
+                     "as a proven cause of every failure in the file.")
+    goal = first.get("goal")
+    if goal:
+        lines += ["", "Lean goal at the first failure:", "", "```lean", _fence_text(goal).strip()[:1600], "```"]
+    elif first.get("message"):
+        message = str(first["message"]).strip()
+        first_line = message.splitlines()[0] if message else ""
+        if first_line:
+            lines += ["", "Lean error at the first failure:", "", "```", _fence_text(first_line)[:1000], "```"]
+    if diagnostics.get("truncated_failures"):
+        lines.append(f"Further proof failures omitted: {diagnostics['truncated_failures']}.")
+    return lines
+
+
+def _proof_cause_note(g):
+    cause = g.get("proof_cause") or {}
+    if not cause:
+        return []
+    location = _location(cause)
+    if cause.get("kind") == "helper-failure":
+        text = f"**Proof maintenance cause:** helper `{cause.get('name')}` failed at `{location}`"
+    elif cause.get("kind") == "direct-proof-failure":
+        text = f"**Proof failure:** this protected theorem's own proof fails at `{location}`"
+    else:
+        text = f"**Proof build cause:** failure at `{location}`"
+    if cause.get("attribution") == "exact":
+        text += " — exact attribution from Lean's unknown-identifier diagnostic."
+    else:
+        text += " — file-level evidence only; exact dependency attribution is unavailable."
+    return [text, ""]
 
 
 def _reason(g):
@@ -582,6 +655,7 @@ def markdown(report, trusted_context=None):
             f"`{_table(g['function'])}` | `{_table(g['theorem'])}` | "
             f"{'yes' if g['required'] else 'no'} | {_status(g)} |")
     lines += _claims(report)
+    lines += _proof_maintenance(report)
     lines += _functions(report)
     lines += _downgrades(report)
     lines += _behavior(report)
@@ -596,7 +670,7 @@ def markdown(report, trusted_context=None):
             lines.append(f"<details><summary><code>{g['target']}/{g['guarantee']}</code>: {_status(g)}</summary>")
             if g.get("statement"):
                 lines += ["", "The protected statement:", "", "```lean", g["statement"], "```"]
-            lines += [""] + _reason(g) + ["", "</details>"]
+            lines += [""] + _proof_cause_note(g) + _reason(g) + ["", "</details>"]
     assumed = sorted({m for g in report["guarantees"] if g["status"] == "verified" for m in g.get("assumes", [])})
     if assumed:
         lines += ["", "### Trusted models", "",
@@ -685,7 +759,7 @@ _CODE_KEYS = {
     "assumes", "assumed", "effects", "function", "guarantee", "hypotheses",
     "statement", "statement_view", "target", "theorem",
 }
-_FENCE_KEYS = {"reason"}
+_FENCE_KEYS = {"reason", "goal"}
 # Machine fields are never rendered verbatim. They must survive comment
 # sanitization byte-for-byte so the renderer can validate them and derive the
 # shell command itself.

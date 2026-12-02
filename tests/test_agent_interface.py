@@ -427,3 +427,97 @@ class LocalTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProofFailureDiagnosticsTests(unittest.TestCase):
+    def outcomes(self):
+        return [
+            check.Outcome("pricing", "on-a-tick", "price.ts::deriveAuctionPricing", "floor_on_tick", True,
+                          check.UNPROVEN, reason="the proof does not check"),
+            check.Outcome("pricing", "bounded-drift", "price.ts::deriveAuctionPricing", "floor_drift_bounded", True,
+                          check.UNPROVEN, reason="the proof does not check"),
+        ]
+
+    def entries(self):
+        return [
+            {"name": "pricing_spec", "kind": "theorem", "file": "Proofs.lean", "line": 25, "column": 1,
+             "round": 1, "message": "unsolved goals\n  ⊢ pricing goal\nUnknown identifier `tickSpacing`", "goal": "⊢ pricing goal",
+             "errors": [{"line": 25, "message": "unsolved goals"}]},
+            {"name": "floor_on_tick", "kind": "theorem", "file": "Proofs.lean", "line": 38, "column": 1,
+             "round": 2, "message": "Unknown identifier `pricing_spec`",
+             "errors": [{"line": 39, "message": "Unknown identifier `pricing_spec`"}]},
+            {"name": "floor_drift_bounded", "kind": "theorem", "file": "Proofs.lean", "line": 51, "column": 1,
+             "round": 2, "message": "Unknown identifier `pricing_spec`",
+             "errors": [{"line": 52, "message": "Unknown identifier `pricing_spec`"}]},
+        ]
+
+    def test_exact_helper_attribution_lists_affected_guarantees(self):
+        outcomes = self.outcomes()
+        diagnostics = check.proof_failure_diagnostics(self.entries(), outcomes)
+        first = diagnostics["first_failure"]
+        self.assertEqual(first["name"], "pricing_spec")
+        self.assertEqual(first["file"], "Proofs.lean")
+        self.assertEqual(first["line"], 25)
+        self.assertEqual(first["goal"], "⊢ pricing goal")
+        self.assertEqual(first["affected_guarantees"], ["pricing/on-a-tick", "pricing/bounded-drift"])
+        self.assertEqual(first["attribution"], "exact")
+        for outcome in outcomes:
+            self.assertEqual(outcome.proof_cause["kind"], "helper-failure")
+            self.assertEqual(outcome.proof_cause["name"], "pricing_spec")
+            self.assertEqual(outcome.proof_cause["attribution"], "exact")
+
+    def test_successful_path_has_no_diagnostics(self):
+        self.assertIsNone(check.proof_failure_diagnostics([], []))
+
+    def test_unreferenced_helper_is_only_file_level(self):
+        entries = [self.entries()[0]]
+        outcomes = self.outcomes()
+        diagnostics = check.proof_failure_diagnostics(entries, outcomes)
+        first = diagnostics["first_failure"]
+        self.assertEqual(first["affected_guarantees"], [])
+        self.assertEqual(first["attribution"], "file-level")
+        self.assertIsNone(outcomes[0].proof_cause)
+
+    def test_markdown_renders_first_helper_goal_and_affected_guarantees(self):
+        from proofci import summary
+        outcomes = self.outcomes()
+        diagnostics = check.proof_failure_diagnostics(self.entries(), outcomes)
+        report = check.Report(outcomes=outcomes, language="typescript")
+        report.proof_diagnostics = diagnostics
+        text = summary.markdown(report.to_json())
+        self.assertIn("first failing proof helper", text)
+        self.assertIn("`pricing_spec` at `Proofs.lean:25`", text)
+        self.assertIn("`floor_drift_bounded`", text)
+        self.assertIn("⊢ pricing goal", text)
+        self.assertIn("exact — the affected proof reports an unknown identifier", text)
+        self.assertIn("### Proof maintenance", text)
+
+    def test_pr_comment_preserves_goal_but_stays_bounded(self):
+        from proofci import summary
+        outcomes = self.outcomes()
+        entries = self.entries()
+        entries[0] = dict(entries[0], goal=("⊢ " + "x" * 5000))
+        report = check.Report(outcomes=outcomes, language="typescript")
+        report.proof_diagnostics = check.proof_failure_diagnostics(entries, outcomes)
+        text = summary.comment(report.to_json(), {})
+        self.assertIn("### Proof maintenance", text)
+        self.assertIn("⊢ xxx", text)
+        self.assertLess(len(text), 8000)
+
+class StructuredErrorLeanGoalTests(unittest.TestCase):
+    def test_unsolved_goal_context_is_not_indented_in_lean4(self):
+        text = ("error: Proofs.lean:18:88: unsolved goals\n"
+                "case isTrue\n"
+                "raw : ℤ\n"
+                "h : 0 ≤ raw\n"
+                "⊢ raw / 100 ≤ 0 → raw / 100 = 1\n"
+                "\n"
+                "case isFalse\n"
+                "⊢ 0 < raw / 100 → 1 = raw / 100\n"
+                "\n"
+                "1 error(s), 2 warning(s)\n")
+        errors = lean.structured_errors(text)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("case isTrue", errors[0]["message"])
+        self.assertNotIn("1 error(s)", errors[0]["message"])
+        self.assertEqual(lean.proof_goal(errors[0]["message"]), "⊢ raw / 100 ≤ 0 → raw / 100 = 1")

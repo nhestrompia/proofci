@@ -571,22 +571,73 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 def structured_errors(text):
     """Lean errors in `text` as {file, line, column, message} entries. A
-    message keeps its continuation lines (Lean indents the goal and the
-    details under the error line), the way `dev --show` prints them."""
+    message keeps its continuation lines. Lean 4 prints unsolved-goal
+    context (`case`, hypotheses and `⊢`) without indentation, so a
+    diagnostic continues until the next diagnostic or Lake summary line."""
     out, current = [], None
     for line in ANSI.sub("", text).splitlines():
         match = LEAN_ERROR.match(line)
+        diagnostic_end = (line.startswith(("warning:", "error:", "ℹ", "✖"))
+                          or re.match(r"^\S+\.lean:\d+:\d+:\s*(?:warning|error):", line)
+                          or re.match(r"^(?:\d+ (?:error|warning)\(s\)|proofs do not build)", line))
         if match:
             f, l, c, m = match.groups()
             current = {"file": f, "line": int(l), "column": int(c), "message": m}
             out.append(current)
-        elif current is not None and (line.startswith((" ", "\t")) or not line.strip()):
+        elif current is not None and not diagnostic_end:
             current["message"] += "\n" + line
         else:
             current = None
     for entry in out:
         entry["message"] = entry["message"].rstrip()
     return out
+
+
+PROOF_MESSAGE_LIMIT = 4000
+PROOF_GOAL_LIMIT = 1200
+
+
+def proof_goal(message):
+    """The first goal Lean printed in an error message, bounded for a report."""
+    lines = str(message).splitlines()
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped.startswith("⊢"):
+            continue
+        goal = [stripped]
+        for follow in lines[index + 1:]:
+            text = follow.strip()
+            if not text or text.startswith(("case ", "⊢")):
+                break
+            goal.append(text)
+            if len("\n".join(goal)) >= PROOF_GOAL_LIMIT:
+                break
+        return "\n".join(goal)[:PROOF_GOAL_LIMIT]
+    return None
+
+
+def _bounded_error(entry):
+    message = entry.get("message", "")[:1000]
+    return {"file": entry.get("file"), "line": entry.get("line"),
+            "column": entry.get("column"), "message": message}
+
+
+def _format_error(entry):
+    message = entry.get("message", "")
+    first, *rest = message.splitlines() or [""]
+    text = f"{entry.get('file')}:{entry.get('line')}:{entry.get('column')}: {first}"
+    if rest:
+        text += "\n" + "\n".join(rest)
+    return text[:2000]
+
+
+def _proof_errors(text):
+    return [entry for entry in structured_errors(text) if entry.get("file") == "Proofs.lean"]
+
+
+def _declaration_kind(block):
+    match = re.search(r"\b(theorem|lemma|def|abbrev|instance|opaque|axiom)\s+", block)
+    return match.group(1) if match else "command"
 
 
 def _blocks(lines):
@@ -606,7 +657,7 @@ def _blocks(lines):
     return blocks
 
 
-def build_proofs(ws, max_rounds=8):
+def build_proofs(ws, max_rounds=8, diagnostics=None):
     """Build the proof module, deleting declarations that fail to elaborate.
 
     Returns {theorem name: Lean error} for removed declarations. This only
@@ -614,15 +665,22 @@ def build_proofs(ws, max_rounds=8):
     everything that remains against the protected statements, so removal
     cannot make a false guarantee pass. Returns None when the proofs
     cannot be built even after removals (e.g. an error in an import).
+
+    When `diagnostics` is a list, each removal appends the structured Lean
+    evidence it was attributed to. Line numbers are for the file as compiled in
+    that round; round 0 is the submitted file.
     """
     removed = {}
     path = ws.root / "Proofs.lean"
-    for _ in range(max_rounds):
+    for round_index in range(max_rounds):
         result = _lake(ws, ["build", "Proofs"])
         if result.status == 0:
             return removed
-        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", result.output)
-        error_lines = sorted({int(a or b) - 1 for a, b in ERROR_LINE.findall(text)})
+        text = ANSI.sub("", result.output)
+        errors = _proof_errors(text)
+        error_lines = sorted({entry["line"] - 1 for entry in errors})
+        if not error_lines:
+            error_lines = sorted({int(a or b) - 1 for a, b in ERROR_LINE.findall(text)})
         lines = path.read_text().splitlines()
         doomed = []
         for start, end, _ in _blocks(lines):
@@ -632,32 +690,43 @@ def build_proofs(ws, max_rounds=8):
             if not lines[start].startswith("import ") and any(start <= n < end for n in error_lines):
                 doomed.append((start, end))
         if not doomed:
+            if diagnostics is not None:
+                for entry in errors[:5]:
+                    message = entry.get("message", "")[:PROOF_MESSAGE_LIMIT]
+                    diagnostics.append({
+                        "name": None, "kind": "file", "file": entry["file"], "line": entry["line"],
+                        "column": entry["column"], "round": round_index, "block_line": None,
+                        "message": message, "goal": proof_goal(message),
+                        "errors": [_bounded_error(entry)],
+                    })
             return None
-        for start, end in reversed(doomed):
+        removals = []
+        for start, end in doomed:
             block = "\n".join(lines[start:end])
             match = DECL_NAME.search(block)
             name = match.group(1) if match else f"line {start + 1}"
-            messages = [m for m in _messages(text) if start < m[0] <= end]
-            removed[name] = "\n".join(msg for _, msg in messages) or "does not elaborate"
+            entries = [entry for entry in errors if start < entry["line"] <= end]
+            messages = [_format_error(entry) for entry in entries]
+            removed[name] = "\n".join(messages) or "does not elaborate"
+            removals.append((start, end, name, block, entries, removed[name]))
+        for start, end, name, block, entries, message in removals:
+            if diagnostics is not None:
+                first = entries[0] if entries else {}
+                diagnostics.append({
+                    "name": name, "kind": _declaration_kind(block), "file": "Proofs.lean",
+                    "line": first.get("line", start + 1), "column": first.get("column"),
+                    "round": round_index, "block_line": start + 1,
+                    "message": message[:PROOF_MESSAGE_LIMIT], "goal": proof_goal(message),
+                    "errors": [_bounded_error(entry) for entry in entries[:5]],
+                })
+        for start, end, _name, _block, _entries, _message in reversed(removals):
             del lines[start:end]
         path.write_text("\n".join(lines) + "\n")
     return None
 
 
 def _messages(text):
-    out, current = [], None
-    for line in text.splitlines():
-        match = (re.match(r"^error: Proofs\.lean:(\d+):\d+:(.*)$", line)
-                 or re.match(r"^Proofs\.lean:(\d+):\d+: error:?(.*)$", line))
-        if match:
-            current = [int(match.group(1)), "Proofs.lean:" + match.group(1) + ":" + match.group(2)]
-            out.append(current)
-        elif current is not None and line and not line.startswith(("error:", "✖", "⚠", "✔", "warning", "Some required")):
-            if len(current[1]) < 2000:
-                current[1] += "\n" + line
-        else:
-            current = None
-    return [(n, msg) for n, msg in out]
+    return [(entry["line"], _format_error(entry)) for entry in _proof_errors(text)]
 
 
 @dataclass
