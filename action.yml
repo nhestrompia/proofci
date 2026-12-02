@@ -81,6 +81,10 @@ runs:
           echo "::warning::ProofCI base overridden to $BASE_OVERRIDE (testing only)."
           base="$BASE_OVERRIDE"
         fi
+        if [[ ! "$base" =~ ^[0-9a-f]{40}$ || ! "$head" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::ProofCI needs exact full commit objects for base and head; the base override must be a 40-character commit SHA."
+          exit 1
+        fi
         if [ "$EVENT" = pull_request ]; then
           echo "::warning::ProofCI runs under 'pull_request', so the pull request controls this workflow. Use 'pull_request_target' to enforce the base branch policy."
         fi
@@ -119,8 +123,13 @@ runs:
       run: |
         set -euo pipefail
         if [ -n "$IMAGE" ]; then
+          if [[ ! "$IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]{0,499}$ ]]; then
+            echo "::error::The toolchain image input is not a safe image reference."
+            exit 1
+          fi
           echo "::notice::Using the toolchain image given in the 'image' input ($IMAGE); its provenance is not checked."
           ref="$IMAGE"
+          provenance=override
         else
           if [[ "$ACTION_REF" =~ ^[0-9a-f]{40}$ ]]; then
             commit="$ACTION_REF"
@@ -149,12 +158,14 @@ runs:
           fi
           echo "Verified provenance of $repo@$digest ($ACTION_REPOSITORY@$commit, CI workflow, main)"
           ref="$repo@$digest"
+          provenance=verified
         fi
         start=$(date +%s)
         docker image inspect "$ref" >/dev/null 2>&1 || docker pull -q "$ref"
         echo "Pulled toolchain in $(( $(date +%s) - start ))s"
         echo "image=$ref" >> "$GITHUB_OUTPUT"
         echo "digest=$ref" >> "$GITHUB_OUTPUT"
+        echo "provenance=$provenance" >> "$GITHUB_OUTPUT"
 
     - name: Verify guarantees
       id: check-base
@@ -163,9 +174,11 @@ runs:
       env:
         IMAGE: ${{ steps.image.outputs.image }}
         IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        IMAGE_PROVENANCE: ${{ steps.image.outputs.provenance }}
         PROOFCI_PATH: ${{ inputs.path }}
         PROOFCI_BRIDGE_TIMEOUT: ${{ inputs.bridge-timeout }}
         PROOFCI_BRIDGE_BUDGET: ${{ inputs.bridge-budget }}
+        BASE_SHA: ${{ steps.refs.outputs.base }}
         HEAD_SHA: ${{ steps.refs.outputs.head }}
         PROOFCI_POLICY: base
       run: python3 "$GITHUB_ACTION_PATH/action/run.py"
@@ -192,9 +205,11 @@ runs:
       env:
         IMAGE: ${{ steps.image.outputs.image }}
         IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        IMAGE_PROVENANCE: ${{ steps.image.outputs.provenance }}
         PROOFCI_PATH: ${{ inputs.path }}
         PROOFCI_BRIDGE_TIMEOUT: ${{ inputs.bridge-timeout }}
         PROOFCI_BRIDGE_BUDGET: ${{ inputs.bridge-budget }}
+        BASE_SHA: ${{ steps.refs.outputs.base }}
         HEAD_SHA: ${{ steps.refs.outputs.head }}
         PROOFCI_POLICY: head
         PROOFCI_APPROVER: ${{ steps.approve.outputs.approver }}
@@ -223,6 +238,14 @@ runs:
         SERVER_URL: ${{ github.server_url }}
         RUN_ID: ${{ github.run_id }}
         DEFAULT_TOKEN: ${{ inputs.token == github.token }}
+        PROOFCI_PATH: ${{ inputs.path }}
+        BASE_SHA: ${{ steps.refs.outputs.base }}
+        HEAD_SHA: ${{ steps.refs.outputs.head }}
+        IMAGE: ${{ steps.image.outputs.image }}
+        IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        IMAGE_PROVENANCE: ${{ steps.image.outputs.provenance }}
+        PROOFCI_POLICY: ${{ steps.approve.outputs.approved == 'true' && 'head' || 'base' }}
+        PROOFCI_POLICY_APPROVED: ${{ steps.approve.outputs.approved == 'true' }}
       run: |
         if ! python3 "$GITHUB_ACTION_PATH/action/comment.py"; then
           echo "::warning::ProofCI could not update the pull request comment; the verification result is unchanged."

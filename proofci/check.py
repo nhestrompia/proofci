@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import (bridge, claims, extract, lean, manifest as manifest_mod, mutants as mutants_mod,
-              mutation, statements, typescript)
+              mutation, replay as replay_mod, statements, typescript)
 
 VERIFIED = "verified"
 UNPROVEN = "unproven"
@@ -89,6 +89,7 @@ class Report:
     escapes: list = field(default_factory=list)      # TypeScript only: verified guarantees a planted defect escaped
     mutants: list = field(default_factory=list)      # TypeScript only: committed mutants and what became of each
     behavior: list = field(default_factory=list)     # TypeScript only: functions behaving differently from the base
+    reproductions: list = field(default_factory=list)  # TypeScript only: exact replay evidence for behaviour differences
     strength_required: bool = False                  # from the policy's `require_strength`: escapes block
     general_required: bool = False                   # from the policy's `require_general`: example-scope guarantees block
     fractional_required: bool = False                   # from the policy's `require_fractional`: integer-modelled guarantees block
@@ -135,6 +136,7 @@ class Report:
             "mutants": self.mutants,
             "mutant_counts": mutants_mod.counts(self.mutants),
             "behavior": self.behavior,
+            "reproductions": self.reproductions,
             "require_strength": self.strength_required,
             "require_general": self.general_required,
             "require_fractional": self.fractional_required,
@@ -495,6 +497,30 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                 report.stale_changes = sorted(set(base.accept_changes or ()))
                 for entry in report.behavior:
                     entry["accepted"] = entry["function"] in accepted_changes
+                # Exact replay evidence is additive report data: compressed JSON,
+                # never executable content. Keep every entry small enough to paste
+                # into one PR comment command; oversized evidence is still visible
+                # in `behavior` but says why no command was embedded.
+                for entry in report.behavior:
+                    evidence = (entry.get("evidence") or [None])[0]
+                    if not (entry.get("compared") and entry.get("differences") and evidence):
+                        continue
+                    try:
+                        payload = replay_mod.payload_for(entry["function"], evidence, extraction, active.crate,
+                                             (base.crate if base else None) or active.crate)
+                        replay_mod.validate(payload)
+                        token = replay_mod.encode(payload)
+                        if len(token) > replay_mod.MAX_TOKEN // 2:
+                            raise replay_mod.ReplayError("the recorded input or effect trace is too large for a copyable command")
+                        report.reproductions.append({
+                            "function": entry["function"], "payload": token,
+                            "input": evidence.get("inputText"), "baseOutcome": evidence.get("baseOutcome"),
+                            "headOutcome": evidence.get("headOutcome")})
+                    except Exception as error:
+                        report.reproductions.append({
+                            "function": entry["function"], "error": "exact replay evidence could not be embedded: "
+                            + str(error), "input": evidence.get("inputText"),
+                            "baseOutcome": evidence.get("baseOutcome"), "headOutcome": evidence.get("headOutcome")})
             report.timings["equivalence"] = round(time.monotonic() - t0, 1)
 
             for o in report.outcomes:

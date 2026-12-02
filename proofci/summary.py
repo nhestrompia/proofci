@@ -4,6 +4,8 @@ import copy
 import hashlib
 import re
 
+from . import replay as replay_mod
+
 ICON = {"verified": "✅", "unproven": "❌", "unsupported": "⛔", "contract-stale": "⚠️", "error": "💥"}
 COMMENT_MARKER = "<!-- proofci-report-comment -->"
 COMMENT_LIMIT = 60000
@@ -158,6 +160,163 @@ def _behavior(report):
     return lines
 
 
+def _approval(report, trusted_context=None):
+    """Approval is runner attestation, never a claim carried by the untrusted report."""
+    return bool(trusted_context and trusted_context.get("policy_approved"))
+
+
+def _policy_source(report, trusted_context=None):
+    """The policy the runner actually used; report claims are only a fallback."""
+    policy = (trusted_context or {}).get("policy")
+    return policy if policy in ("base", "head") else report.get("policy_source", "base")
+
+
+def _reviewer_summary(report, trusted_context=None):
+    """The first screen a reviewer needs: rule, verdict, evidence and blocker."""
+    guarantees = report.get("guarantees") or []
+    required = [g for g in guarantees if g.get("required")]
+    lines = ["", "### Reviewer summary", ""]
+    source = _policy_source(report, trusted_context)
+    lines.append(f"- **Protected rule:** {len(required)} required guarantee{'s' if len(required) != 1 else ''} "
+                 f"from the `{source}` policy.")
+    first = next((g for g in required if g.get("status") != "verified"), None)
+    if first:
+        claim = first.get("claim") or "no plain-English claim recorded"
+        lines.append(f"  - first relevant guarantee: `{first.get('target')}/{first.get('guarantee')}` — {claim}")
+    elif not report.get("passed"):
+        behavior_block = next((b for b in report.get("behavior") or []
+                               if b.get("infrastructure")
+                               or (not b.get("accepted") and not b.get("skipped") and b.get("blocking", True))), None)
+        downgrade_block = next((d for d in report.get("downgrades") or [] if not d.get("accepted")), None)
+        mutant_block = next((m for m in report.get("mutants") or [] if m.get("blocking")), None)
+        if behavior_block:
+            detail = ("the comparison could not run" if not behavior_block.get("compared")
+                      else "its behaviour differs from the protected base")
+            lines.append(f"  - first relevant rule: behaviour compatibility — `{behavior_block.get('function')}`: {detail}.")
+        elif downgrade_block:
+            lines.append(f"  - first relevant rule: no unapproved proof downgrade — `{downgrade_block.get('function')}`.")
+        elif mutant_block:
+            lines.append(f"  - first relevant rule: the protected base mutant `{mutant_block.get('mutant')}` must still be killed.")
+        elif report.get("invalid_contract"):
+            lines.append("  - first relevant rule: every approved guarantee needs a plain-English `/--` claim.")
+        elif report.get("policy_changes") and source != "head":
+            lines.append("  - first relevant rule: policy and contract changes need trusted maintainer approval.")
+    elif required:
+        first = required[0]
+        claim = first.get("claim") or "no plain-English claim recorded"
+        lines.append(f"  - first protected guarantee: `{first.get('target')}/{first.get('guarantee')}` — {claim}")
+    if report.get("policy_changes"):
+        if source != "head":
+            policy_note = "are not approved until a maintainer approves them."
+        elif _approval(report, trusted_context):
+            policy_note = "are approved for this run by the trusted runner."
+        else:
+            policy_note = ("were evaluated with the pull request's own policy, but this run carries no "
+                           "trusted maintainer-approval attestation.")
+        lines.append("  - the pull request changes the policy or contract; those changes " + policy_note)
+    if report.get("passed"):
+        lines.append("- **Candidate verdict:** passed.")
+        lines.append("- **Blocking reason:** none.")
+    else:
+        lines.append("- **Candidate verdict:** blocked.")
+        verdict = _verdict(report, trusted_context)
+        reason = verdict.split("—", 1)[1].strip() if "—" in verdict else verdict
+        lines.append(f"- **Blocking reason:** {reason}")
+    counts = {status: sum(g.get("status") == status for g in guarantees)
+              for status in ("verified", "unproven", "unsupported", "contract-stale", "error")}
+    counted = sum(counts.values())
+    detail = ", ".join(f"{n} {k}" for k, n in counts.items() if n) or "none"
+    lines.append(f"- **Guarantees:** {detail}, of {len(guarantees)}"
+                 + ("." if counted == len(guarantees) else f" ({len(guarantees) - counted} without a recognized status)."))
+    functions = report.get("functions") or []
+    if functions:
+        proved = sum(f.get("status") == "proved" for f in functions)
+        tested = sum(f.get("status") == "tested" and not _uncompared(f) for f in functions)
+        neither = sum(_uncompared(f) for f in functions)
+        failed = sum(f.get("status") == "failed" for f in functions)
+        lines.append(f"- **Proof/bridge status:** {proved} proved, {tested} tested but not proved, "
+                     f"{neither} neither proved nor compared, {failed} failed.")
+    behavior = report.get("behavior") or []
+    if behavior:
+        compared = sum(bool(b.get("compared")) for b in behavior)
+        differ = sum(bool(b.get("compared")) and bool(b.get("differences")) for b in behavior)
+        notcompared = sum(not b.get("compared") for b in behavior)
+        inputs = sum(b.get("tested") for b in behavior
+                     if b.get("compared") and isinstance(b.get("tested"), int) and not isinstance(b.get("tested"), bool))
+        suffix = f" across {inputs} generated input case{'s' if inputs != 1 else ''}" if inputs else ""
+        lines.append(f"- **Base comparison records:** {compared} compared, {differ} differ, "
+                     f"{notcompared} not compared{suffix}.")
+    assumptions = sorted({x for g in guarantees for key in ("assumes", "assumed", "hypotheses", "effects")
+                          for x in (g.get(key) or []) if isinstance(x, str)}
+                         | {x for f in functions for x in (f.get("assumptions") or []) if isinstance(x, str)})
+    if assumptions:
+        shown = ", ".join(f"`{a}`" for a in assumptions[:5])
+        more = f", and {len(assumptions) - 5} more" if len(assumptions) > 5 else ""
+        lines.append(f"- **Assumptions:** {shown}{more}.")
+    else:
+        lines.append("- **Assumptions:** none recorded.")
+    if report.get("disagreements"):
+        lines.append("- **Model diagnostic:** ProofCI's Lean view and Node disagree, so the model is incomplete; "
+                     "do not treat this as candidate misconduct. Report it with the first disagreement in Details.")
+    elif any(g.get("infrastructure") for g in guarantees):
+        lines.append("- **Infrastructure diagnostic:** tooling failed before judgment; re-run the job or inspect the "
+                     "infrastructure error in Details. This is not a proof failure in the candidate.")
+    elif any(g.get("status") == "unproven" for g in required):
+        lines.append("- **Proof diagnostic:** a protected statement is not proved. Open Details for Lean's file, line, "
+                     "goal state, and any fix-it hint.")
+    return lines + [""]
+
+
+def _reproductions(report, trusted_context=None):
+    entries = report.get("reproductions") or []
+    if not entries:
+        return []
+    lines = ["", "### Reproduce a concrete TypeScript difference", ""]
+    ready = next((e for e in entries if e.get("payload")), None)
+    context = trusted_context
+    command = None
+    error = None
+    pinned = context and all(context.get(key) for key in ("base", "head", "image"))
+    if ready and pinned:
+        try:
+            command = replay_mod.command_for(ready["payload"], context)
+        except replay_mod.ReplayError as exc:
+            error = str(exc)
+    elif ready:
+        error = "the runner did not supply a complete trusted replay context"
+    if command:
+        context = replay_mod.validate_context(context)
+        if context["image_provenance"] == "verified":
+            image_words = "uses the same provenance-verified toolchain image"
+        elif context["image_provenance"] == "override":
+            image_words = ("uses the workflow-supplied toolchain image reference exactly as configured; an `image` input "
+                           "bypasses ProofCI's provenance check and need not be immutable, so only run it if you trust that override")
+        else:
+            image_words = "uses the toolchain image recorded by the runner"
+        policy_words = (" The original run used the candidate's head policy, so the command preserves that "
+                        "dependency/policy choice; the replay comparison itself is still between the two pinned revisions."
+                        if context["policy"] == "head" else "")
+        lines += [
+            "Run this once from a fresh clone of this repository, at its default branch. It checks out the "
+            "pinned base and candidate revisions (fetching a missing pull-request object if needed), installs "
+            f"only lockfile-pinned dependencies, {image_words}, and replays the recorded input (plus the "
+            "recorded effect trace for async code) with networking disabled during the comparison:"
+            + policy_words, "", "```sh", command, "```", "",
+            "Exit status 0 means the exact recorded outcomes and async effect traces reproduced. The command "
+            "prints JSON with both observed outcomes; it does not execute the replay payload itself — the "
+            "payload is data decoded inside the sandboxed comparison harness."]
+    else:
+        first = entries[0]
+        lines.append(error or first.get("error") or
+                     "This report was produced outside a pinned CI runner, so no single copyable replay command was embedded.")
+    failed = [e for e in entries if e.get("error") or e.get("command_error")]
+    for item in failed[:3]:
+        lines.append(f"- `{item['function']}`: {item.get('error') or item.get('command_error')}")
+    if len(entries) > 1:
+        lines.append(f"- {len(entries)} behaviour differences carry replay evidence; the report artifact contains each payload.")
+    return lines
+
+
 def _reason(g):
     lines = ["```", _fence_text(g["reason"]).strip()[:4000], "```"]
     if g.get("hint"):
@@ -268,15 +427,17 @@ def _weak(report):
     return [e["guarantee"] for e in report.get("escapes") or []]
 
 
-def _verdict(report):
+def _verdict(report, trusted_context=None):
     if report.get("error"):
         return "**Result: blocked** — ProofCI could not produce a report; see the job summary for the error."
     required = [g for g in report["guarantees"] if g["required"]]
     weak = _weak(report)
     if report["passed"]:
         verdict = f"**Result: passed** — all {len(required)} required guarantees verified."
-        if report.get("first_adoption"):
+        if report.get("first_adoption") and _approval(report, trusted_context):
             verdict += " (First adoption approved.)"
+        elif report.get("first_adoption"):
+            verdict += " (First adoption evaluated with the candidate policy; maintainer approval is not attested.)"
         if weak:
             plural = len(weak) > 1
             verdict += (f" But {len(weak)} verified guarantee{'s' if plural else ''} let a planted bug "
@@ -305,7 +466,7 @@ def _verdict(report):
                         + " — carried over from the base, so it does not apply to this pull request.")
         return verdict
     reasons = []
-    if report["policy_changes"] and report["policy_source"] != "head":
+    if report["policy_changes"] and _policy_source(report, trusted_context) != "head":
         reasons.append("this is a first adoption — the whole contract needs maintainer approval"
                        if report.get("first_adoption")
                        else "the policy change waits for maintainer approval")
@@ -390,10 +551,12 @@ def _verdict(report):
     return verdict
 
 
-def markdown(report):
-    lines = ["## ProofCI", "", _verdict(report), ""]
+def markdown(report, trusted_context=None):
+    lines = ["## ProofCI", "", _verdict(report, trusted_context), ""]
+    lines += _reviewer_summary(report, trusted_context)
+    lines += _reproductions(report, trusted_context)
     if report.get("first_adoption"):
-        approved = report["policy_source"] == "head"
+        approved = _approval(report, trusted_context)
         lines.append("### First adoption " + ("(approved)" if approved else "(needs maintainer approval)"))
         lines.append("")
         lines.append("The base branch has no `proofci.yaml`: this pull request introduces ProofCI. Every "
@@ -402,7 +565,7 @@ def markdown(report):
                      "request accepts the whole contract, after which re-running the job uses it.")
         lines.append("")
     if report["policy_changes"]:
-        approved = report["policy_source"] == "head"
+        approved = _approval(report, trusted_context)
         lines.append("### Policy changes " + ("(approved)" if approved else "(need maintainer approval)"))
         lines.append("")
         lines += [f"- {change}" for change in report["policy_changes"]]
@@ -523,6 +686,10 @@ _CODE_KEYS = {
     "statement", "statement_view", "target", "theorem",
 }
 _FENCE_KEYS = {"reason"}
+# Machine fields are never rendered verbatim. They must survive comment
+# sanitization byte-for-byte so the renderer can validate them and derive the
+# shell command itself.
+_MACHINE_KEYS = {"payload", "base", "head", "image", "path", "policy", "image_provenance"}
 
 
 def _sanitize_mutant(entry):
@@ -539,16 +706,23 @@ def _sanitize(value, key=None):
     if isinstance(value, list):
         return [_sanitize(item, key) for item in value]
     if isinstance(value, str):
+        if key in _MACHINE_KEYS:
+            return value
         if key in _FENCE_KEYS:
             return _fence_text(value)
         return _code_text(value) if key in _CODE_KEYS else _comment_text(value)
     return value
 
 
-def comment(report, summary_url, marker=COMMENT_MARKER):
-    """Render a bounded, non-mentioning comment from an untrusted report."""
+def comment(report, summary_url, marker=COMMENT_MARKER, trusted_context=None):
+    """Render a bounded, non-mentioning comment from an untrusted report.
+
+    `trusted_context` is runner-supplied data (pins, path, policy and approval
+    attestation). Even without it, replay commands are rebuilt from validated
+    structured fields; a report-supplied command string is never echoed.
+    """
     safe = _sanitize(copy.deepcopy(report))
-    text = markdown(safe)
+    text = markdown(safe, trusted_context)
     _, _, text = text.partition("\n\n")
     first, _, rest = text.partition("\n")
     text = (first + f" {marker}\n\n"

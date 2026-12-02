@@ -9,6 +9,7 @@ then is the candidate's own policy used.
 
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -20,8 +21,21 @@ WORK = Path(".proofci").resolve()
 TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 
 
+def repository_path(rel):
+    """Canonical repository-relative action input path, or stop before use."""
+    rel = rel or "."
+    if any(ord(char) < 32 or ord(char) == 127 for char in rel) or "\\" in rel:
+        sys.exit(f"proofci: path {rel!r} is not a portable repository path")
+    if rel.startswith(("/", "~")) or posixpath.isabs(rel):
+        sys.exit(f"proofci: path {rel!r} leaves the repository")
+    normalized = posixpath.normpath(rel)
+    if normalized == ".." or normalized.startswith("../"):
+        sys.exit(f"proofci: path {rel!r} leaves the repository")
+    return normalized
+
+
 def subdir(root, rel):
-    path = (root / rel).resolve()
+    path = (root / repository_path(rel)).resolve()
     if root.resolve() not in (path, *path.parents):
         sys.exit(f"proofci: path {rel!r} leaves the repository")
     return path
@@ -80,6 +94,17 @@ def bridge_limits():
     return [option for name in names if os.environ.get(name) for option in ("-e", f"{name}={os.environ[name]}")]
 
 
+def replay_env(policy):
+    """Trusted structured facts the in-image report may use to derive a command."""
+    approved = "1" if policy == "head" and os.environ.get("PROOFCI_APPROVER") else "0"
+    return [
+        "-e", f"PROOFCI_REPLAY_PATH={repository_path(os.environ.get('PROOFCI_PATH') or '.')}",
+        "-e", f"PROOFCI_REPLAY_POLICY={policy}",
+        "-e", f"PROOFCI_REPLAY_IMAGE_PROVENANCE={os.environ.get('IMAGE_PROVENANCE', 'unknown')}",
+        "-e", f"PROOFCI_POLICY_APPROVED={approved}",
+    ]
+
+
 def run_image(base, head, policy, out):
     out.mkdir(parents=True, exist_ok=True)
     os.chmod(out, 0o777)
@@ -92,7 +117,10 @@ def run_image(base, head, policy, out):
         "--cpus", str(os.cpu_count() or 2), "--memory", "8g", "--pids-limit", "4096",
         "-v", f"{base}:/base:ro", "-v", f"{head}:/head:ro", "-v", f"{out}:/out",
         "-v", f"{vendor}:/vendor:ro",
-        *bridge_limits(),
+        *bridge_limits(), *replay_env(policy),
+        "-e", f"PROOFCI_REPLAY_IMAGE={os.environ.get('IMAGE_DIGEST') or os.environ['IMAGE']}",
+        "-e", f"PROOFCI_REPLAY_BASE={os.environ.get('BASE_SHA', '')}",
+        "-e", f"PROOFCI_REPLAY_HEAD={os.environ.get('HEAD_SHA', '')}",
         os.environ["IMAGE"], "check", "--base", "/base", "--head", "/head", "--vendor", "/vendor",
         "--policy", policy, "--report", "/out/report.json", "--summary", "/out/summary.md",
     ]

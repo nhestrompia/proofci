@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import unittest
+import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -91,6 +92,28 @@ class BridgeLimitTests(unittest.TestCase):
             self.assertEqual(run.bridge_limits(), ["-e", "PROOFCI_BRIDGE_TIMEOUT=30"])
         with mock.patch.dict(os.environ, {"PROOFCI_BRIDGE_TIMEOUT": "", "PROOFCI_BRIDGE_BUDGET": "60"}):
             self.assertEqual(run.bridge_limits(), ["-e", "PROOFCI_BRIDGE_BUDGET=60"])
+
+
+class ActionPathTests(unittest.TestCase):
+    def test_action_input_path_is_canonical_and_cannot_escape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            self.assertEqual(run.repository_path("sub//pkg"), "sub/pkg")
+            self.assertEqual(run.subdir(root, "sub/pkg"), (root / "sub/pkg").resolve())
+            for hostile in ("../outside", "/tmp/outside", "sub/../../outside", "~/outside", "bad\\path"):
+                with self.subTest(hostile=hostile), self.assertRaises(SystemExit):
+                    run.subdir(root, hostile)
+
+    def test_replay_environment_carries_only_trusted_structured_context(self):
+        env = {"PROOFCI_PATH": "sub/pkg", "IMAGE_PROVENANCE": "override", "PROOFCI_APPROVER": "alice"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            values = run.replay_env("head")
+        self.assertIn("PROOFCI_REPLAY_PATH=sub/pkg", values)
+        self.assertIn("PROOFCI_REPLAY_POLICY=head", values)
+        self.assertIn("PROOFCI_REPLAY_IMAGE_PROVENANCE=override", values)
+        self.assertIn("PROOFCI_POLICY_APPROVED=1", values)
+        with mock.patch.dict(os.environ, {"PROOFCI_PATH": "../outside"}, clear=True), self.assertRaises(SystemExit):
+            run.replay_env("base")
 
 
 class ApprovalTests(unittest.TestCase):
@@ -218,6 +241,54 @@ class CommentTests(unittest.TestCase):
         self.assertIn("@\u200bevil", text)
         self.assertIn("&lt;img&gt;", text)
         self.assertIn("\\[x\\](y)", text)
+
+    def test_head_policy_alone_is_not_a_maintainer_approval(self):
+        report = self.report() | {
+            "policy_changes": ["contract changed"], "policy_source": "head", "policy_approved": False,
+        }
+        text = summary.markdown(report)
+        self.assertIn("need maintainer approval", text)
+        self.assertIn("carries no trusted maintainer-approval attestation", text)
+        self.assertNotIn("Policy changes (approved)", text)
+        untrusted_claim = report | {"policy_approved": True}
+        self.assertNotIn("Policy changes (approved)", summary.markdown(untrusted_claim))
+        trusted_no = summary.markdown(untrusted_claim, {"policy_approved": False})
+        self.assertIn("carries no trusted maintainer-approval attestation", trusted_no)
+        trusted_yes = summary.markdown(report, {"policy_approved": True})
+        self.assertIn("Policy changes (approved)", trusted_yes)
+        trusted_base = summary.markdown(report, {"policy": "base", "policy_approved": False})
+        self.assertIn("are not approved until a maintainer approves them", trusted_base)
+        self.assertNotIn("were evaluated with the pull request's own policy", trusted_base)
+
+    def test_reviewer_summary_names_first_relevant_claim_and_does_not_double_count(self):
+        report = self.report()
+        report["guarantees"] = [
+            report["guarantees"][0] | {"target": "verified-target", "status": "verified",
+                                       "claim": "verified claim", "assumes": ["assumption one"]},
+            report["guarantees"][0] | {"target": "failing-target", "status": "unproven",
+                                       "claim": "first failing claim", "assumes": ["assumption one"],
+                                       "effects": ["effect one"]},
+        ]
+        report["functions"] = [
+            {"function": "proved.ts::a", "status": "proved", "reason": "", "warnings": []},
+            {"function": "tested.ts::b", "status": "tested", "reason": "", "warnings": [],
+             "assumptions": ["assumption one", "effect one"]},
+            {"function": "uncompared.ts::c", "status": "tested", "not_compared": "not translated",
+             "reason": "", "warnings": []},
+            {"function": "failed.ts::d", "status": "failed", "reason": "", "warnings": []},
+        ]
+        report["behavior"] = [
+            {"function": "a", "compared": True, "differences": [], "count": 0, "tested": 10, "accepted": True},
+            {"function": "b", "compared": True, "differences": ["x"], "count": 1, "tested": 10, "accepted": False},
+            {"function": "c", "compared": False, "count": 0, "reason": "new", "accepted": False},
+        ]
+        text = summary.markdown(report)
+        self.assertIn("first relevant guarantee: `failing-target/g` — first failing claim", text)
+        self.assertIn("1 proved, 1 tested but not proved, 1 neither proved nor compared, 1 failed", text)
+        self.assertIn("2 compared, 1 differ, 1 not compared across 20 generated input cases", text)
+        section = text.split("### Reviewer summary", 1)[1].split("| | Guarantee |", 1)[0]
+        self.assertEqual(section.count("assumption one"), 1)
+        self.assertIn("effect one", section)
 
     def test_hostile_strings_stay_in_their_markdown_context(self):
         hostile = "a_b\n\n@evil <img src=x> | ``` [x](y)"

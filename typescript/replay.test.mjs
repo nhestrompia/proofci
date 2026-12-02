@@ -1,0 +1,148 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { decodeValue, encodeValue, equivalence } from "./differential.mjs";
+
+const root = mkdtempSync(join(tmpdir(), "proofci-replay-"));
+after(() => rmSync(root, { recursive: true, force: true }));
+let projects = 0;
+const project = files => {
+  const dir = join(root, `p${projects++}`);
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(dir, path.split("/").slice(0, -1).join("/")), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  return dir;
+};
+const signature = { "a.ts::f": { file: "a.ts", name: "f", params: [{ kind: "number" }], result: { kind: "number" }, exported: true, async: false } };
+const changed = () => {
+  const base = project({ "a.ts": "export function f(x: number): number { return x > 0 ? x : 0; }\n" });
+  const head = project({ "a.ts": "export function f(x: number): number { return x > 0 ? x : 1; }\n" });
+  return { base, head };
+};
+const run = (head, base, replay = null) => equivalence({
+  root: head, base, out: join(head, `eq${replay ? "-replay" : ""}`), signatures: signature,
+  files: ["a.ts"], imports: {}, cases: 30, broad: false, replay,
+});
+
+test("exact values survive the report encoding", () => {
+  const values = [undefined, 0n, -0, NaN, Infinity, 2 ** 60, 1.7976931348623157e308,
+    new Map([["a", new Set([1, 2])]]), { x: undefined, y: [1n] }];
+  for (const value of values) {
+    const copy = decodeValue(encodeValue(value));
+    if (value instanceof Map) {
+      assert.ok(copy instanceof Map);
+      assert.deepEqual([...copy.keys()], ["a"]);
+      assert.deepEqual([...copy.get("a")], [1, 2]);
+    } else if (typeof value === "object" && value !== null) {
+      assert.equal("x" in copy, true);
+      assert.equal(copy.x, undefined);
+      assert.equal(copy.y[0], 1n);
+    } else if (typeof value === "number" && Object.is(value, -0)) assert.equal(Object.is(copy, -0), true);
+    else if (typeof value === "number" && Number.isNaN(value)) assert.equal(Number.isNaN(copy), true);
+    else assert.equal(copy, value);
+  }
+});
+
+test("object-system and encoding-reserved keys stay ordinary data", () => {
+  const original = { constructor: "data", __proofciValue: "number" };
+  Object.defineProperty(original, "__proto__", { value: "data-too", enumerable: true, configurable: true, writable: true });
+  const copy = decodeValue(encodeValue(original));
+  assert.equal(Object.getPrototypeOf(copy), Object.prototype);
+  assert.equal(Object.prototype.hasOwnProperty.call(copy, "__proto__"), true);
+  assert.equal(copy.__proto__, "data-too");
+  assert.equal(copy.constructor, "data");
+  assert.equal(copy.__proofciValue, "number");
+});
+
+test("a difference carries the exact input and replays to the recorded outcomes", async () => {
+  const { base, head } = changed();
+  const first = await run(head, base);
+  const entry = first.equivalence["a.ts::f"];
+  assert.equal(entry.state, "differ");
+  assert.equal(entry.evidence.length, 1);
+  const evidence = entry.evidence[0];
+  assert.equal(typeof evidence.inputText, "string");
+  assert.equal(evidence.input.length, 1);
+  assert.equal(evidence.baseOutcome, "returned 0");
+  assert.equal(evidence.headOutcome, "returned 1");
+  const replay = {
+    target: "a.ts::f", input: evidence.input, baseTrace: [], headTrace: [],
+    expected: { base: evidence.baseOutcome, head: evidence.headOutcome },
+  };
+  const second = await run(head, base, replay);
+  assert.equal(second.replay.reproduced, true);
+  assert.equal(second.replay.outcomeMatchesRecord, true);
+  assert.equal(second.replay.inputText, evidence.inputText);
+});
+
+test("the same recorded input reports a clean negative when the versions no longer differ", async () => {
+  const { base, head } = changed();
+  const first = await run(head, base);
+  const evidence = first.equivalence["a.ts::f"].evidence[0];
+  const replay = {
+    target: "a.ts::f", input: evidence.input, baseTrace: [], headTrace: [],
+    expected: { base: evidence.baseOutcome, head: evidence.headOutcome },
+  };
+  const second = await run(base, base, replay);
+  assert.equal(second.replay.reproduced, false);
+  assert.equal(second.replay.outcomeMatchesRecord, false);
+});
+
+
+test("an async difference replays the recorded effect answer and timing exactly", async () => {
+  const base = project({ "a.ts": `export async function f(db: any): Promise<string> {
+  try { const v = await db.echo("x"); return "got " + v; } catch { return "err"; }
+}
+` });
+  const head = project({ "a.ts": "export async function f(db: any): Promise<string> { return \"ok\"; }\n" });
+  const signatures = { "a.ts::f": { file: "a.ts", name: "f",
+    params: [{ kind: "handle", name: "Db" }], result: { kind: "string" }, exported: true, async: true } };
+  const effects = [{ id: "echo", call: "Db#echo", kind: "read",
+    params: [{ kind: "handle", name: "Db" }, { kind: "string" }], returns: { kind: "string" } }];
+  const config = {
+    root: head, base, signatures, files: ["a.ts"], imports: {}, cases: 10, effects, broad: false,
+  };
+  const first = await equivalence({ ...config, out: join(head, "async-eq") });
+  const evidence = first.equivalence["a.ts::f"].evidence[0];
+  assert.equal(evidence.baseTrace.length, 1);
+  assert.equal(evidence.baseTrace[0].id, "echo");
+  assert.ok(evidence.baseTrace[0].answer);
+  const replay = {
+    target: "a.ts::f", input: evidence.input, baseTrace: evidence.baseTrace, headTrace: evidence.headTrace,
+    expected: { base: evidence.baseOutcome, head: evidence.headOutcome },
+  };
+  const second = await equivalence({ ...config, out: join(head, "async-eq-replay"), cases: 1, replay });
+  assert.equal(second.replay.reproduced, true);
+  assert.equal(second.replay.outcomeMatchesRecord, true);
+  assert.equal(second.replay.traceMatchesRecord, true);
+  assert.equal(second.replay.baseOutcome, evidence.baseOutcome);
+});
+
+test("a changed async effect trace is not an exact replay", async () => {
+  const base = project({ "a.ts": `export async function f(db: any): Promise<string> {
+  try { const v = await db.echo("x"); return "got " + v; } catch { return "err"; }
+}
+` });
+  const head = project({ "a.ts": "export async function f(db: any): Promise<string> { return \"ok\"; }\n" });
+  const signatures = { "a.ts::f": { file: "a.ts", name: "f",
+    params: [{ kind: "handle", name: "Db" }], result: { kind: "string" }, exported: true, async: true } };
+  const effects = [{ id: "echo", call: "Db#echo", kind: "read",
+    params: [{ kind: "handle", name: "Db" }, { kind: "string" }], returns: { kind: "string" } }];
+  const config = {
+    root: head, base, signatures, files: ["a.ts"], imports: {}, cases: 10, effects, broad: false,
+  };
+  const first = await equivalence({ ...config, out: join(head, "async-eq-changed-trace") });
+  const evidence = first.equivalence["a.ts::f"].evidence[0];
+  const changedTrace = structuredClone(evidence.baseTrace);
+  changedTrace[0].args[1] = "not the recorded argument";
+  const replay = {
+    target: "a.ts::f", input: evidence.input, baseTrace: changedTrace, headTrace: evidence.headTrace,
+    expected: { base: evidence.baseOutcome, head: evidence.headOutcome },
+  };
+  const second = await equivalence({ ...config, out: join(head, "async-eq-replay-changed"), cases: 1, replay });
+  assert.equal(second.replay.traceMatchesRecord, false);
+  assert.notEqual(second.replay.outcomeMatchesRecord && second.replay.traceMatchesRecord, true);
+});
