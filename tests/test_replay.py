@@ -39,6 +39,16 @@ def payload():
 
 
 class PayloadTests(unittest.TestCase):
+    def test_comment_renderer_needs_only_the_standard_library(self):
+        subprocess.run([sys.executable, "-S", "-c", "import proofci.summary"],
+                       cwd=Path(__file__).resolve().parents[1], check=True)
+
+    def test_encoder_rejects_highly_compressible_oversized_evidence(self):
+        data = payload()
+        data["input"] = [["z" * 16000] * 140]
+        with self.assertRaisesRegex(replay.ReplayError, "size limit"):
+            replay.encode(data)
+
     def test_round_trip_and_tamper_rejection(self):
         token = replay.encode(payload())
         self.assertTrue(token.startswith(replay.PREFIX))
@@ -82,7 +92,7 @@ class PayloadTests(unittest.TestCase):
                     "baseOutcome": "returned 0", "headOutcome": "returned 1"}}))
                 return [{"function": "src/a.ts::f", "compared": True}], ["note"]
 
-            with mock.patch("proofci.replay.typescript.equivalence", side_effect=fake_equivalence):
+            with mock.patch("proofci.typescript.equivalence", side_effect=fake_equivalence):
                 result = replay.run(base, head, None, work, payload())
             self.assertEqual(result["status"], "reproduced")
             self.assertEqual(seen["replay"]["input"], [0])
@@ -103,7 +113,7 @@ class PayloadTests(unittest.TestCase):
                     "baseOutcome": "returned 0", "headOutcome": "returned 1"}}))
                 return [{"function": "src/a.ts::f", "compared": True}], []
 
-            with mock.patch("proofci.replay.typescript.equivalence", side_effect=fake_equivalence):
+            with mock.patch("proofci.typescript.equivalence", side_effect=fake_equivalence):
                 result = replay.run(base, head, None, work, payload())
             self.assertEqual(result["status"], "diverges-differently")
             self.assertFalse(result["traceMatchesRecord"])

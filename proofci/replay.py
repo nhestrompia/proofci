@@ -16,8 +16,6 @@ import types
 import zlib
 from pathlib import Path
 
-from . import typescript
-
 PREFIX = "pcr1."
 MAX_TOKEN = 60000
 MAX_JSON = 2 * 1024 * 1024
@@ -120,6 +118,8 @@ def encode(payload: dict) -> str:
     """Compact, copy-safe text for a validated replay payload."""
     validate(payload)
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode()
+    if len(raw) > MAX_JSON:
+        raise ReplayError("the replay evidence expands beyond the size limit")
     token = PREFIX + base64.b85encode(zlib.compress(raw, 9)).decode("ascii")
     if len(token) > MAX_TOKEN:
         raise ReplayError("the replay evidence is too large to paste safely")
@@ -182,7 +182,7 @@ def _encoded(value, depth=0):
             raise ReplayError("the replay evidence has an oversized object")
         if _ENCODING in value:
             tag = value.get(_ENCODING)
-            if tag not in _ENCODING_TAGS:
+            if not isinstance(tag, str) or tag not in _ENCODING_TAGS:
                 raise ReplayError("the replay evidence uses an unsupported encoded value")
             if tag == "undefined":
                 if set(value) != {_ENCODING}:
@@ -296,7 +296,7 @@ def _trace(value, name):
                     or set(answer) - {"value", "failed", "reject", "kind"}):
                 raise ReplayError(f"the replay evidence has an invalid effect answer in {name}")
             if "reject" in answer:
-                if answer.get("kind") not in _ERROR_KINDS or not isinstance(answer["reject"], str):
+                if not isinstance(answer.get("kind"), str) or answer["kind"] not in _ERROR_KINDS or not isinstance(answer["reject"], str):
                     raise ReplayError(f"the replay evidence has an unsupported error kind in {name}")
             else:
                 _encoded(answer.get("value" if "value" in answer else "failed"))
@@ -341,6 +341,8 @@ def validate(payload: dict):
     if "overloads" in signature and (not isinstance(signature["overloads"], list) or len(signature["overloads"]) > 10):
         raise ReplayError("the replay evidence has an invalid function signature")
     _relative(signature["file"], "signature source path", dot=False)
+    if "baseFile" in signature:
+        _relative(signature["baseFile"], "base signature source path", dot=False)
     if signature["file"] != target_file:
         raise ReplayError("the replay evidence signature does not match its target")
     if not _NAME.fullmatch(signature["name"].split("#")[-1]):
@@ -477,6 +479,9 @@ def payload_for(function, evidence, extraction, package, base_package=None) -> d
 
 def run(base_checkout: Path, head_checkout: Path, vendor_dir: Path, work: Path, payload: dict):
     """Replay one validated payload against two already-materialized checkouts."""
+    # PR comment rendering imports the codec on a standard-library-only runner.
+    from . import typescript
+
     validate(payload)
     work.mkdir(parents=True, exist_ok=True)
     target = payload["target"]
