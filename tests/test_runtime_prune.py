@@ -50,9 +50,18 @@ class RuntimePruneTests(unittest.TestCase):
 
     def test_drop_paths_cannot_escape_the_tree(self):
         root = self.make_tree()
-        for relative in (Path("/tmp/x"), Path("../x")):
+        (root / "alias").symlink_to(root / "pkg", target_is_directory=True)
+        for relative in (Path("."), Path("/tmp/x"), Path("../x"), Path("alias/native.c")):
             with self.assertRaises(ValueError):
                 runtime_prune.prepare(root, [relative])
+
+    def test_dangling_symlink_can_be_dropped(self):
+        root = self.make_tree()
+        link = root / "obsolete"
+        link.symlink_to(root / "missing")
+        with redirect_stdout(io.StringIO()):
+            runtime_prune.prepare(root, [Path("obsolete")])
+        self.assertFalse(link.is_symlink())
 
     def test_missing_drop_path_is_an_error(self):
         root = self.make_tree()

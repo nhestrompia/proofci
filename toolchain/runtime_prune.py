@@ -39,9 +39,11 @@ def prepare(tree: Path, drops):
         raise FileNotFoundError(f"tree does not exist: {tree}")
     drop_targets = []
     for relative in drops:
-        if relative.is_absolute() or ".." in relative.parts:
+        if not relative.parts or relative.is_absolute() or ".." in relative.parts:
             raise ValueError(f"drop path must stay inside the tree: {relative}")
         target = tree / relative
+        if any((tree / parent).is_symlink() for parent in relative.parents if parent.parts):
+            raise ValueError(f"drop path traverses a symlink: {relative}")
         if not target.exists() and not target.is_symlink():
             raise FileNotFoundError(f"drop path does not exist: {target}")
         drop_targets.append(target)
@@ -64,7 +66,7 @@ def prepare(tree: Path, drops):
             path.unlink()
     for target in drop_targets:
         if target.is_file() or target.is_symlink():
-            stats["dropped_bytes"] += target.stat().st_size
+            stats["dropped_bytes"] += target.lstat().st_size
         else:
             stats["dropped_bytes"] += sum(p.stat().st_size for p in target.rglob("*") if p.is_file())
         remove(target)
