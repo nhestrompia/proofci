@@ -33,7 +33,16 @@ def main():
     marker = comment_marker(os.environ.get("PROOFCI_PATH", "."))
     summary_url = (f"{os.environ['SERVER_URL']}/{os.environ['REPOSITORY']}"
                    f"/actions/runs/{os.environ['RUN_ID']}")
-    body = comment(report, summary_url, marker)
+    trusted = {
+        "base": os.environ.get("BASE_SHA"),
+        "head": os.environ.get("HEAD_SHA"),
+        "image": os.environ.get("IMAGE_DIGEST") or os.environ.get("IMAGE"),
+        "path": os.environ.get("PROOFCI_PATH") or ".",
+        "policy": os.environ.get("PROOFCI_POLICY") or "base",
+        "image_provenance": os.environ.get("IMAGE_PROVENANCE") or "unknown",
+        "policy_approved": os.environ.get("PROOFCI_POLICY_APPROVED") == "true",
+    }
+    body = comment(report, summary_url, marker, trusted)
     base = f"{api}/repos/{repo}/issues/{number}/comments"
     existing = None
     if os.environ.get("DEFAULT_TOKEN") == "true":

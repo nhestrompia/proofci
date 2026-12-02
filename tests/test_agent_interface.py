@@ -318,9 +318,13 @@ class LocalTests(unittest.TestCase):
         def fake_run(command, **kwargs):
             self.calls.append((command, kwargs))
             if "merge-base" in command:
-                return mock.Mock(returncode=0, stdout="deadbeef\n")
+                return mock.Mock(returncode=0, stdout="dddddddddddddddddddddddddddddddddddddddd\n")
             if command[:2] == ["git", "-C"] and "rev-parse" in command:
-                return mock.Mock(returncode=0, stdout="origin/main\n" if "--abbrev-ref" in command else "cafef00d\n")
+                if "--abbrev-ref" in command:
+                    return mock.Mock(returncode=0, stdout="origin/main\n")
+                merged = "d" * 40
+                resolved = merged if command[-1].startswith(merged) else "c" * 40
+                return mock.Mock(returncode=0, stdout=resolved + "\n")
             mounted = [arg.split(":")[0] for arg in command if isinstance(arg, str) and arg.endswith(":/out")]
             if mounted and ("check" in command or "scan" in command):
                 (Path(mounted[0]) / "report.json").write_text('{"passed": true}\n')
@@ -374,7 +378,10 @@ class LocalTests(unittest.TestCase):
     def test_no_report_is_an_error(self):
         def no_report(command, **kwargs):
             self.calls.append((command, kwargs))
-            status = 0 if command[:2] in (["git", "-C"], ["tar", "-x"]) else 1
+            if command[:2] == ["git", "-C"]:
+                stdout = ("c" * 40 + "\n") if "rev-parse" in command and "--abbrev-ref" not in command else ""
+                return mock.Mock(returncode=0, stdout=stdout, stderr="")
+            status = 0 if command[:2] == ["tar", "-x"] else 1
             return mock.Mock(returncode=status, stdout="", stderr="")
         with mock.patch.object(local.subprocess, "run", side_effect=no_report):
             status = local.run(self.repo, "HEAD", "base", "image:x")
@@ -387,8 +394,8 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(status, 0)
         merge = next(c for c, _ in self.calls if "merge-base" in c)
         self.assertEqual(merge[-2:], ["HEAD", "origin/main"])
-        self.assertIn("deadbeef", "\n".join(errs))            # printed to stderr
-        self.assertEqual(json.loads(out.getvalue())["base"], "deadbeef")
+        self.assertIn("d" * 40, "\n".join(errs))            # printed to stderr
+        self.assertEqual(json.loads(out.getvalue())["base"], "d" * 40)
 
     def test_json_flag_stdout_parses_as_json(self):
         out, errs = io.StringIO(), io.StringIO()

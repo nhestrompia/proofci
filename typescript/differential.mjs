@@ -286,26 +286,82 @@ export const encodeValue = value => {
   if (Array.isArray(value)) return value.map(encodeValue);
   if (value instanceof Map) return { [PROOFCI_VALUE]: "map", value: [...value].map(([k, v]) => [encodeValue(k), encodeValue(v)]) };
   if (value instanceof Set) return { [PROOFCI_VALUE]: "set", value: [...value].map(encodeValue) };
-  const out = {};
-  for (const [key, item] of Object.entries(value)) out[key] = encodeValue(item);
-  return out;
+  // Ordinary objects are entry lists, never key/value objects: a legitimate
+  // input can itself contain `__proofciValue`, `__proto__`, `constructor`, or
+  // another object-system key, and the encoding must not change its prototype
+  // or mistake that data for one of the tags above.
+  return {
+    [PROOFCI_VALUE]: "object",
+    value: Object.entries(value).map(([key, item]) => [key, encodeValue(item)]),
+  };
 };
+const malformedEncoded = () => { throw new Error("malformed encoded replay value"); };
 export const decodeValue = value => {
   if (Array.isArray(value)) return value.map(decodeValue);
   if (value === null || typeof value !== "object") return value;
+  if (!Object.prototype.hasOwnProperty.call(value, PROOFCI_VALUE)) {
+    // Compatibility with reports written before ordinary objects gained the
+    // explicit "object" tag. Object.fromEntries keeps `__proto__` as data.
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, decodeValue(item)]));
+  }
   const tag = value[PROOFCI_VALUE];
-  if (tag === "undefined") return undefined;
+  if (tag === "undefined") {
+    if (Object.keys(value).length !== 1) malformedEncoded();
+    return undefined;
+  }
+  if (Object.keys(value).length !== 2 || !Object.prototype.hasOwnProperty.call(value, "value")) malformedEncoded();
   if (tag === "bigint") return BigInt(value.value);
-  if (tag === "number") return value.value === "-0" ? -0 : Number(value.value);
+  if (tag === "number") {
+    if (!["-0", "NaN", "Infinity", "-Infinity"].includes(value.value)) malformedEncoded();
+    return value.value === "-0" ? -0 : Number(value.value);
+  }
   // A decimal is replayed as its literal string and materialized from the
   // parameter type below, exactly like generated decimal inputs.
   if (tag === "decimal") return value.value;
   if (tag === "map") return new Map(value.value.map(([k, v]) => [decodeValue(k), decodeValue(v)]));
   if (tag === "set") return new Set(value.value.map(decodeValue));
-  const out = {};
-  for (const [key, item] of Object.entries(value)) out[key] = decodeValue(item);
-  return out;
+  if (tag === "object") return Object.fromEntries(value.value.map(([key, item]) => [key, decodeValue(item)]));
+  malformedEncoded();
 };
+// Structural equality over the exact values JSON encoding can carry. `Object.is`
+// keeps NaN and the sign of zero distinct; Map/Set iteration order and object
+// key order are observable JavaScript behaviour, so they count too.
+const sameValue = (a, b, depth = 0) => {
+  if (Object.is(a, b)) return true;
+  if (depth > 40 || a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length
+      && a.every((item, index) => sameValue(item, b[index], depth + 1));
+  }
+  if (a instanceof Map || b instanceof Map) {
+    if (!(a instanceof Map) || !(b instanceof Map) || a.size !== b.size) return false;
+    const aa = [...a], bb = [...b];
+    return aa.length === bb.length && aa.every(([key, item], index) =>
+      sameValue(key, bb[index][0], depth + 1) && sameValue(item, bb[index][1], depth + 1));
+  }
+  if (a instanceof Set || b instanceof Set) {
+    if (!(a instanceof Set) || !(b instanceof Set) || a.size !== b.size) return false;
+    const aa = [...a], bb = [...b];
+    return aa.length === bb.length && aa.every((item, index) => sameValue(item, bb[index], depth + 1));
+  }
+  const ak = Object.keys(a), bk = Object.keys(b);
+  return ak.length === bk.length && ak.every((key, index) => key === bk[index] && sameValue(a[key], b[key], depth + 1));
+};
+// Exact trace equality for replay. Declared effect calls must have the same
+// answer and event-loop timing; strict undeclared calls carry no answer or
+// timing, but their identity and arguments are still observable trace data.
+const sameTraceCall = (actual, expected) => {
+  if (!actual || !expected || actual.id !== expected.id) return false;
+  const aa = actual.args ?? [], ea = expected.args ?? [];
+  if (aa.length !== ea.length || !aa.every((item, index) => sameValue(item, ea[index]))) return false;
+  if (expected.answer !== undefined) {
+    return actual.answer !== undefined && sameValue(actual.answer, expected.answer)
+      && actual.turns === expected.turns;
+  }
+  return actual.answer === undefined;
+};
+const sameTrace = (actual, expected) => actual.length === expected.length
+  && actual.every((call, index) => sameTraceCall(call, expected[index]));
 const encodeAnswer = answer => {
   if (!answer) return undefined;
   if ("reject" in answer) return { kind: answer.kind, reject: encodeValue(answer.reject) };
@@ -1088,6 +1144,7 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
   const random = chance(seed);
   const scripted = script ? decodeTrace(script) : null;
   let scriptedCall = 0;
+  let traceMatches = true;
   // A handle is a stand-in object. A call on it, `h.method(...)`, is the outside call listed for its class
   // and that method, and it is answered like any other. Reading anything else from it gives `undefined`.
   const made = new Map();
@@ -1137,7 +1194,11 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
     let answer, turns = 0;
     if (scripted) {
       const recorded = scripted[scriptedCall++];
-      if (!recorded || recorded.id !== id || !recorded.answer) {
+      const actualArgs = effect.params.map((_, i) => args[i]);
+      const argsMatch = recorded && Array.isArray(recorded.args) && recorded.args.length === actualArgs.length
+        && recorded.args.every((expected, index) => sameValue(expected, actualArgs[index]));
+      if (!recorded || recorded.id !== id || !recorded.answer || !argsMatch) {
+        traceMatches = false;
         answer = { reject: "the recorded effect trace does not match this call", kind: "Error" };
       } else {
         answer = recorded.answer;
@@ -1155,7 +1216,10 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
       turns = Math.floor(random() * 3);
     }
     trace.push({ id, args: effect.params.map((_, i) => args[i]), answer, turns });
-    const error = (kind, message) => new (globalThis[kind] ?? Error)(message);
+    // The kind is report-controlled when replaying. Never index the whole
+    // global object with it: only the error constructors the generator itself
+    // uses are legitimate evidence.
+    const error = (kind, message) => new ((ERRORS.includes(kind) ? globalThis[kind] : Error) ?? Error)(message);
     if (settled) {
       return answer.reject !== undefined ? effectModule.Effect.die(error(answer.kind, answer.reject))
         : answer.failed !== undefined ? effectModule.Effect.fail(answer.failed)
@@ -1189,7 +1253,8 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
     }
   }
   delete globalThis.__proofciWorld;
-  return { outcome, trace };
+  if (scripted && (scriptedCall !== scripted.length || !sameTrace(trace, scripted))) traceMatches = false;
+  return { outcome, trace, traceMatches: scripted ? traceMatches : undefined };
 }
 
 // The `effect` package as the project under test resolves it (`Effect.runPromiseExit`,
@@ -2499,6 +2564,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     const differences = [], evidence = [];
     const replaying = replay?.target === target;
     let count = 0;
+    let attempted = 0;
     let uncomparableSeen = false;
     let timeoutStreak = 0;
     // Boundary inputs first: a change that only differs at an edge (a `0` where the
@@ -2518,6 +2584,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       }
       const inputs = replaying ? replay.input.map(decodeValue)
         : index < inputs_.length ? inputs_[index] : signature.params.map(value);
+      attempted += 1;
       let headText, baseText, baseRun, headRun;
       let uncomparablePair = false;
       if (signature.async) {
@@ -2658,6 +2725,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
           baseOutcome: baseText, headOutcome: headText,
           expectedBaseOutcome: replay.expected?.base, expectedHeadOutcome: replay.expected?.head,
           outcomeMatchesRecord: baseText === replay.expected?.base && headText === replay.expected?.head,
+          traceMatchesRecord: !signature.async || Boolean(baseRun?.traceMatches && headRun?.traceMatches),
         };
       }
       if (baseText === headText) continue;
@@ -2683,7 +2751,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       if (count) {
         if (entry.broad) coverage.compared += 1;
         results[target] = { state: "differ", count, differences, evidence, for: entry.for,
-          broad: entry.broad || undefined, tested: cases + inputs_.length };
+          broad: entry.broad || undefined, tested: attempted };
       } else if (entry.broad) coverage.compared += 1;
     }
   }

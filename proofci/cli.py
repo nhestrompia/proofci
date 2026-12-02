@@ -9,7 +9,6 @@ dependencies could not be downloaded.
 import argparse
 import json
 import os
-import shlex
 import sys
 import tempfile
 from pathlib import Path
@@ -19,28 +18,49 @@ from . import manifest, replay as replay_mod, sandbox, typescript
 from .summary import markdown
 
 
-def attach_replay_commands(data):
-    """Add the single copyable replay command when the runner recorded its pins.
-
-    The command is additive report data. It names immutable revisions and the
-    exact image the check ran in; without all three the report keeps the raw
-    payload but does not pretend a working-tree run is a pinned reproduction.
-    """
+def trusted_replay_context():
+    """Validated runner-owned facts from the environment, or why they cannot be used."""
     base = os.environ.get("PROOFCI_REPLAY_BASE")
     head = os.environ.get("PROOFCI_REPLAY_HEAD")
     image = os.environ.get("PROOFCI_REPLAY_IMAGE")
     if not (base and head and image):
+        return None, None
+    context = {
+        "base": base, "head": head, "image": image,
+        "path": os.environ.get("PROOFCI_REPLAY_PATH") or ".",
+        "policy": os.environ.get("PROOFCI_REPLAY_POLICY") or "base",
+        "image_provenance": os.environ.get("PROOFCI_REPLAY_IMAGE_PROVENANCE") or "unknown",
+    }
+    try:
+        return replay_mod.validate_context(context), None
+    except replay_mod.ReplayError as error:
+        return None, str(error)
+
+
+def attach_replay_commands(data):
+    """Add the single copyable replay command when the runner recorded its pins.
+
+    The command is additive report data, but it is derived only from validated
+    structured fields: exact commit object names, a validated image reference,
+    the action's repository path and policy choice, and a replay payload that
+    itself validates. A malformed or missing pin means no command, never a
+    best-effort shell string.
+    """
+    context, error = trusted_replay_context()
+    if error:
+        data["replay_context_error"] = error
         return data
-    data["replay_context"] = {"base": base, "head": head, "image": image}
+    if context is None:
+        return data
+    data["replay_context"] = context
     for item in data.get("reproductions") or []:
         token = item.get("payload")
         if not token:
             continue
-        command = " ".join([
-            "proofci local --repo .", "--replay", shlex.quote(token),
-            "--base", shlex.quote(base), "--head", shlex.quote(head),
-            "--image", shlex.quote(image), "--fetch"])
-        item["command"] = command
+        try:
+            item["command"] = replay_mod.command_for(token, context)
+        except replay_mod.ReplayError as error:
+            item["command_error"] = f"the embedded replay payload is invalid: {error}"
     return data
 
 
@@ -104,6 +124,8 @@ def main(argv=None):
                    help="JSON report to stdout; the human summary goes to stderr")
     l.add_argument("--fetch", action="store_true", help="install dependencies first (needs network)")
     l.add_argument("--head", default=None, help="with --replay: pinned candidate git ref (default: HEAD)")
+    l.add_argument("--path", default=None,
+                   help="repository-relative directory holding proofci.yaml (the form pinned replay commands use)")
     l.add_argument("--replay", default=None,
                    help="replay one report payload instead of running the check; requires pinned revisions")
     i = sub.add_parser("init", help="TypeScript: scaffold proofci.yaml, Contract.lean, Proofs.lean and the CI workflow")
@@ -129,8 +151,10 @@ def main(argv=None):
     if args.command == "local":
         from . import local
         try:
+            if args.scan and args.replay:
+                raise check_mod.ConfigError("--replay cannot be combined with --scan")
             return local.run(args.repo, args.base, args.policy, args.image, args.scan, args.fetch,
-                             package=args.package, replay=args.replay, head_ref=args.head)
+                             package=args.package, replay=args.replay, head_ref=args.head, path=args.path)
         except (check_mod.ConfigError, manifest.ManifestError, FileNotFoundError, ValueError,
                 replay_mod.ReplayError) as error:
             print(f"proofci: {error}", file=sys.stderr)
@@ -240,8 +264,14 @@ def main(argv=None):
         if args.summary:
             args.summary.write_text(f"## ProofCI\n\n**Error:** {error}\n")
         return 2
+    context, _context_error = trusted_replay_context()
     data = attach_replay_commands(report.to_json())
-    text = markdown(data)
+    approved = args.policy == "head" and os.environ.get("PROOFCI_POLICY_APPROVED") == "1"
+    data["policy_approved"] = approved
+    render_context = {"policy": args.policy, "policy_approved": approved}
+    if context is not None:
+        render_context.update(context)
+    text = markdown(data, render_context)
     print(text)
     try:
         if args.report:

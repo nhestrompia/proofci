@@ -73,10 +73,15 @@ it is the only Node flag the check accepts.
 
 A TypeScript behaviour difference can carry exact replay evidence in
 `report.json`. In CI the first one is rendered as a single copyable
-`proofci local --replay ...` command. It uses the pinned base/head revisions
-and the same pinned toolchain image, fetches only lockfile-pinned dependencies
-when `--fetch` is present, then runs the recorded input and async effect trace
-with networking disabled. Exit 0 means the exact recorded outcomes reproduced;
+`proofci local --replay ...` command. It is derived only from the pinned
+base/head revisions, validated payload, repository path/policy and the
+toolchain image supplied through the runner's trusted environment — never
+from a shell string stored in the report. The command runs from the clone root
+and passes that directory as `--path`, so it still works when the package path
+is absent from the default-branch working tree. It fetches only lockfile-pinned
+dependencies when `--fetch` is present, then runs the recorded input and
+async effect trace with networking disabled. Exit 0 means the exact recorded
+outcomes and effect traces reproduced;
 the JSON verdict is `reproduced`, `not-reproduced`, or `diverges-differently`.
 The payload is compressed data (input, trace, signature and import metadata),
 never executable code.

@@ -58,8 +58,8 @@ needs Python ≥ 3.11 and PyYAML); without installing, run
 ```sh
 proofci init --repo <dir> [--package <subdir>] [--targets f.ts::fn,...] [--limit N] [--vendor <dir>] [--work-dir <dir>] [--json]
 proofci scan --repo <dir> [--package <subdir>] [--vendor <dir>] [--work-dir <dir>] [--json]
-proofci local --repo <dir> [--base <ref>] [--policy base|head] [--image <tag>] [--scan [--package <subdir>]] [--json] [--fetch]
-proofci local --repo <dir> --replay <payload> --base <sha> --head <sha> [--image <tag>] [--fetch]
+proofci local --repo <dir> [--path <subdir>] [--base <ref>] [--policy base|head] [--image <tag>] [--scan [--package <subdir>]] [--json] [--fetch]
+proofci local --repo <dir> --replay <payload> --base <sha> --head <sha> [--path <subdir>] [--image <tag>] [--fetch]
 proofci dev  --repo <dir> --json
 proofci gaps [<gaps.jsonl> ...]
 ```
@@ -176,9 +176,11 @@ and the run's stderr says plainly that the result is not what CI decides.
 `--fetch` runs the package install first and keeps the network on for that step
 only; it needs a `proofci.yaml`. `--replay <payload>` instead replays one embedded
 TypeScript behaviour difference: `--base` and `--head` are pinned revisions,
-`git archive` materializes clean checkouts (the working tree is ignored), the
+`--path` names the repository-relative package directory without requiring it
+to exist in the default-branch working tree, `git archive` materializes clean
+checkouts of exactly that tree (the working tree is ignored), the
 comparison runs with networking disabled, exit 0 means the exact recorded
-outcomes reproduced, and stdout is a JSON verdict (`reproduced`,
+outcomes and async effect traces reproduced, and stdout is a JSON verdict (`reproduced`,
 `not-reproduced`, or `diverges-differently`). `--scan` runs `scan` inside the image instead,
 so a machine without the toolchain can still list functions.
 
@@ -205,7 +207,7 @@ The object `check` and `local` print (`base` is added by `local` only):
 | `behavior[]` | TypeScript only: base-vs-PR results `{function, compared, count, differences, reason, for, accepted, broad, blocking, tested, skipped}` — `for` names the new target a compared caller now calls; `broad` marks an export of an affected module that is not a target (its `tested` inputs were generated, not proved), which blocks only when it is a target or `blocking` is true (`behavior: block`) |
 | `stale_changes[]` | `accept_changes` entries carried over from the base — reported, never honoured |
 | `reproductions[]` | TypeScript only: exact replay evidence for behaviour differences. Entries carry `function`, `input`, `baseOutcome`, `headOutcome`, and either `payload` plus (in pinned CI runs) one copyable `command`, or `error` saying why no command was embedded. The payload is compressed inert data: input, effect traces, signature and import metadata; it is validated and decoded inside the sandbox, never executed |
-| `replay_context` | When a pinned runner produced the report: the exact `base` and `head` revisions and toolchain `image` the embedded replay command uses |
+| `replay_context` | When a pinned runner produced the report: the exact `base`/`head` revisions, repository path, policy and toolchain `image` copied as report metadata. It is not itself trust evidence: PR rendering rebuilds the command only when the runner supplies those fields through its trusted environment |
 | `require_fractional` | `true` when the active policy blocks on integer-modelled (`inputs: integers`) guarantees |
 | `escapes[]` | Verified guarantees a planted defect still passed; each names `guarantee`, `theorem`, `function`, `accepts` (one plain sentence per mutant: what the guarantee would also accept) |
 | `mutants[]` | TypeScript only: committed mutants (`<lean dir>/mutants/<module path>/<function>/<name>.ts`), one entry each: `mutant` (`<file>::<function>/<name>`), `function`, `name`, `file`, `origin` (`base` or `head`), `outcome` (`killed`, `survived`, `equivalent`, `invalid`, `skipped`, `error`), `reason`, `code` (`mutant-invalid` when invalid), `ts` (TypeScript `file:line` of the changed line) and `src` (that line), `killed_by` (the function's verified guarantee theorems that reject it), `budget` (`true` when skipped because `PROOFCI_MUTATION_BUDGET` ran out), `infrastructure` (`true` for `error`), `blocking` (a crash, or a base mutant not killed — including one skipped for budget). A survived mutant also appears in `escapes[]` |
