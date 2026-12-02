@@ -25,16 +25,21 @@ class MeasureOciImageTests(unittest.TestCase):
             ],
         }
         manifest_bytes = json.dumps(manifest).encode()
-        index = {"manifests": [
+        inner_index = {"manifests": [
             {"mediaType": measure_oci_image.MANIFEST, "digest": "sha256:ddd", "size": 10,
              "platform": {"os": "unknown", "architecture": "unknown"}},
             {"mediaType": measure_oci_image.MANIFEST, "digest": "sha256:ccc", "size": len(manifest_bytes),
              "platform": {"os": "linux", "architecture": "arm64"}},
         ]}
+        inner_bytes = json.dumps(inner_index).encode()
+        index = {"manifests": [
+            {"mediaType": measure_oci_image.INDEX, "digest": "sha256:bbb", "size": len(inner_bytes)}
+        ]}
         path = root / "image.tar"
         with tarfile.open(path, "w") as tf:
             for name, data in (
                 ("index.json", json.dumps(index).encode()),
+                ("blobs/sha256/bbb", inner_bytes),
                 ("blobs/sha256/ccc", manifest_bytes),
             ):
                 info = tarfile.TarInfo(name)

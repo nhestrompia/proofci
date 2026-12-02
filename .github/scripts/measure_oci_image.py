@@ -9,6 +9,7 @@ import tarfile
 from pathlib import Path
 
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+INDEX = "application/vnd.oci.image.index.v1+json"
 
 
 def blob_name(digest):
@@ -27,16 +28,25 @@ def read_json(tf, name):
 
 def measure(path):
     with tarfile.open(path) as tf:
+        def read_blob(digest):
+            return read_json(tf, blob_name(digest))
+
+        def image_manifests(index):
+            selected = []
+            for descriptor in index.get("manifests", []):
+                platform = descriptor.get("platform") or {}
+                if descriptor.get("mediaType") == MANIFEST:
+                    if platform.get("os") != "unknown" and platform.get("architecture") != "unknown":
+                        selected.append(descriptor)
+                elif descriptor.get("mediaType") == INDEX:
+                    selected.extend(image_manifests(read_blob(descriptor["digest"])))
+            return selected
+
         index = read_json(tf, "index.json")
-        manifests = [
-            m for m in index.get("manifests", [])
-            if m.get("mediaType") == MANIFEST
-            and (m.get("platform") or {}).get("os") != "unknown"
-            and (m.get("platform") or {}).get("architecture") != "unknown"
-        ]
+        manifests = image_manifests(index)
         if len(manifests) != 1:
             raise ValueError(f"expected exactly one image manifest, found {len(manifests)}")
-        manifest = read_json(tf, blob_name(manifests[0]["digest"]))
+        manifest = read_blob(manifests[0]["digest"])
     layers = [
         {"digest": layer["digest"], "bytes": layer["size"], "mib": round(layer["size"] / 1024 / 1024, 1)}
         for layer in manifest.get("layers", [])
