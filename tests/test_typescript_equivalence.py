@@ -55,6 +55,7 @@ class SplitEquivalenceTests(unittest.TestCase):
                 return sandbox.Result(0, json.dumps({"equivalence": states, "broad": {"exports": 0, "compared": 0, "skipped": 0}}))
             checkpoint = {
                 "equivalence": {
+                    TARGET: {"state": "uncomparable", "reason": "transient reservation"},
                     HELPER: {"state": "same", "broad": True},
                     SLOW: {"state": "same", "broad": True},
                 },
@@ -88,6 +89,9 @@ class SplitEquivalenceTests(unittest.TestCase):
     def test_an_unfinished_required_comparison_still_fails_closed(self):
         def responses(config, out):
             if not config.get("broadOnly"):
+                (out / "checkpoint.json").write_text(json.dumps({
+                    "equivalence": {TARGET: {"state": "new"}}, "completed": [TARGET],
+                }))
                 return sandbox.Result(124, "", timed_out=True)
             return sandbox.Result(0, json.dumps({"equivalence": {}, "broad": {"exports": 0, "compared": 0, "skipped": 0}}))
 

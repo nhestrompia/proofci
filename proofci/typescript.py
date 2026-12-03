@@ -1280,7 +1280,12 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
         node, seconds = _comparison_process(config, phase_out, checkout, base_staged, extraction,
                                             base_binds, program, node_args, timeout)
         result, failure = _process_result(node, phase_out)
+        if failure and not extra.get("broadOnly") and not result.get("discoveryComplete"):
+            result = {"equivalence": {}}
         result = _complete_checkpoint(result, failure, phase_out)
+        if extra.get("broadOnly"):
+            result["equivalence"] = {key: state for key, state in result["equivalence"].items()
+                                     if state.get("broad")}
         return result, failure, seconds
 
     def absorb(result):
@@ -1350,9 +1355,14 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
         compared_count += sweep_compared
         differ_count += sweep_differ
     else:
-        broad_failure = None
-        notes.append("the optional export sweep did not run because the required behaviour "
-                     f"comparison used the {NODE_COMPARISON_TIMEOUT}-second process budget")
+        broad_failure = f"the required comparisons used the {NODE_COMPARISON_TIMEOUT}-second budget"
+
+    if broad_failure:
+        reason = f"the export sweep did not finish: {broad_failure}"
+        notes.append(reason)
+        if block and not (out / "broad" / "broad.json").is_file():
+            entries.append({"function": "export discovery", "compared": False,
+                            "infrastructure": True, "reason": reason})
 
     notes.insert(0, f"behaviour compared with the base: {compared_count} functions, {differ_count} differ")
     if coverage.get("exports"):

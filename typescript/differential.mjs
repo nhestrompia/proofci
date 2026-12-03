@@ -1976,7 +1976,21 @@ const TEST_FILE = /[._-](test|spec|stories|e2e)\.[cm]?[jt]sx?$/;
 // non-relative specifier).
 const PACKAGE_FILES = ["package.json", "package-lock.json", "npm-shrinkwrap.json",
   "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
-function changedModules(base, root) {
+function dependenciesChanged(root, base, headLimit, baseLimit) {
+  const realRoot = realpathSync(root);
+  const realBase = existsSync(base) ? realpathSync(base) : null;
+  return PACKAGE_FILES.some(name => {
+    // The first ancestor that has the file on either side decides.
+    for (let headDir = realRoot, baseDir = realBase; ; headDir = dirname(headDir), baseDir = baseDir && dirname(baseDir)) {
+      const headFile = join(headDir, name), baseFile = baseDir && join(baseDir, name);
+      const headHas = existsSync(headFile), baseHas = !!(baseFile && existsSync(baseFile));
+      if (headHas || baseHas) return headHas !== baseHas || !readFileSync(baseFile).equals(readFileSync(headFile));
+      if (headDir === headLimit || baseDir === baseLimit || headDir === dirname(headDir) || (baseDir && baseDir === dirname(baseDir))) return false;
+    }
+  });
+}
+
+function changedModules(base, root, packageChanged) {
   const realRoot = realpathSync(root);
   // A base without the package at all (a first adoption that adds one) counts
   // every module as changed — but none of its exports have a base version.
@@ -1988,15 +2002,6 @@ function changedModules(base, root) {
     const other = realBase && join(realBase, rel);
     if (!other || !existsSync(other) || readFileSync(other, "utf8") !== readFileSync(abs, "utf8")) changed.add(rel);
   }
-  const packageChanged = PACKAGE_FILES.some(name => {
-    // The first ancestor that has the file on either side decides.
-    for (let headDir = realRoot, baseDir = realBase; ; headDir = dirname(headDir), baseDir = baseDir && dirname(baseDir)) {
-      const headFile = join(headDir, name), baseFile = baseDir && join(baseDir, name);
-      const headHas = existsSync(headFile), baseHas = !!(baseFile && existsSync(baseFile));
-      if (headHas || baseHas) return headHas !== baseHas || readFileSync(baseFile, "utf8") !== readFileSync(headFile, "utf8");
-      if (headDir === dirname(headDir) || (baseDir && baseDir === dirname(baseDir))) return false;
-    }
-  });
   if (packageChanged) {
     const bare = s => (ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) && s.moduleSpecifier
       && ts.isStringLiteral(s.moduleSpecifier) && !s.moduleSpecifier.text.startsWith(".");
@@ -2007,7 +2012,7 @@ function changedModules(base, root) {
       if (source.statements.some(bare)) changed.add(rel);
     }
   }
-  return { changed, packageChanged };
+  return changed;
 }
 
 // The changed modules plus every module that reaches one through the pull
@@ -2236,15 +2241,18 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   let phase = "enumerate", phaseAt = started;
   const mark = next => {
     const now = Date.now();
-    timings[phase] = Math.round((timings[phase] ?? 0) + (now - phaseAt) / 100) / 10;
+    timings[phase] = Math.round((timings[phase] ?? 0) * 10 + (now - phaseAt) / 100) / 10;
     phase = next;
     phaseAt = now;
   };
   const store = {};
+  let discoveryComplete = false;
   const persist = () => {
+    // Partial caller discovery cannot establish that a new target is safe.
+    if (!discoveryComplete) return;
     mkdirSync(out, { recursive: true });
     const payload = {
-      equivalence: store, broad: coverage, completed: [...finished], phase, timings,
+      equivalence: store, broad: coverage, completed: [...finished], discoveryComplete, phase, timings,
     };
     const file = join(out, "checkpoint.json"), temporary = join(out, "checkpoint.json.tmp");
     writeFileSync(temporary, JSON.stringify(payload));
@@ -2346,10 +2354,10 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   // their needs into a target's module could make it unloadable in Node and
   // block a required comparison on an advisory export's dependencies.
   const broadBase = {}, broadHead = {};
-  let packageChanged = false;
+  const packageChanged = dependenciesChanged(root, base, repository && realpathSync(repository),
+    baseRepository && realpathSync(baseRepository));
   if (broad) {
-    let changed;
-    ({ changed, packageChanged } = changedModules(base, root));
+    const changed = changedModules(base, root, packageChanged);
     if (changed.size) {
       const realRoot = realpathSync(root);
       const moduleFiles = sourceFiles(root).map(f => relative(realRoot, f))
@@ -2444,6 +2452,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     // same keys, but only advisory exports compile or execute here. Deleting the
     // required entries after reservation keeps them out of this process without
     // letting them re-enter the export sweep under a weaker broad label.
+    pending.length = 0;
     for (const key of Object.keys(results)) if (!results[key].broad) delete results[key];
     for (const key of Object.keys(compare)) if (!compare[key].broad) delete compare[key];
     for (const needs of [wanted, headNeeds]) for (const key of Object.keys(needs)) delete needs[key];
@@ -2510,11 +2519,13 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     // Identical emitted modules prove the refactor kept behaviour: every broad
     // export still standing counted as compared.
     coverage.compared += Object.values(results).filter(v => v.broad && v.state === "same").length;
+    discoveryComplete = true;
     for (const key of Object.keys(compare)) finished.add(key);
     persist();
     return done();
   }
   unisolated();
+  discoveryComplete = true;
   mark("compare");
   persist();
   let seed = 1, lastBase, lastHead;
@@ -2549,12 +2560,12 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     // an export whose module got a stand-in for a package import compares
     // stub-against-real or stub-against-stub — neither proves behaviour kept or
     // changed, so the run says it could not compare.
-    if (entry.broad && (packageChanged || basePackagesMissing)
-      && ((broadHeadEmitted[module_(signature.file)] ?? "").includes("__stand_in_")
-        || (broadBaseEmitted[module_(baseFile)] ?? "").includes("__stand_in_"))) {
-      coverage.skipped += 1;
-      results[target] = { state: "skipped", broad: true, code: "behavior-uncomparable",
-        reason: "the pull request changed dependencies, and the installed version isn't available to compare" };
+    const headModules = entry.broad ? broadHeadEmitted : headEmitted;
+    const baseModules = entry.broad ? broadBaseEmitted : baseEmitted;
+    if ((packageChanged || basePackagesMissing)
+      && ((headModules[module_(signature.file)] ?? "").includes("__stand_in_")
+        || (baseModules[module_(baseFile)] ?? "").includes("__stand_in_"))) {
+      results[target] = uncompared("the pull request changed dependencies, and the installed version isn't available to compare");
       continue;
     }
     const [headLoaded, baseLoaded] = await Promise.all([

@@ -1767,6 +1767,10 @@ test("equivalence: a dependency bump can't prove sameness through stand-ins", as
   const entry = result.equivalence["usage.ts::f"];
   assert.equal(entry.state, "skipped");
   assert.ok(entry.reason.includes("dependencies"));
+  const required = await equivalence({ root: head, base, out: join(head, "eq-required"),
+    broad: false, signatures: { "usage.ts::f": { file: "usage.ts", name: "f",
+      params: [{ kind: "number" }], exported: true } }, files: ["usage.ts"], imports: {}, cases: 10 });
+  assert.equal(required.equivalence["usage.ts::f"].state, "uncomparable");
 });
 
 // The dispatcher's real semantics are part of the model: the emitted module
