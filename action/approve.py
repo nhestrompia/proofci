@@ -9,8 +9,9 @@ import run
 
 
 def main():
-    report_path = Path(os.environ["REPORT"])
-    report = json.loads(report_path.read_text()) if report_path.exists() else {}
+    report_env = os.environ.get("REPORT")
+    report_path = Path(report_env) if report_env else None
+    report = json.loads(report_path.read_text()) if report_path and report_path.is_file() else {}
     approver = None
     if report.get("policy_changes"):
         approver = run.approved_on(os.environ["HEAD_SHA"], report.get("policy_approvers"))
