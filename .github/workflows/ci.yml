@@ -118,13 +118,45 @@ jobs:
           name: scenario-reports-${{ matrix.arch }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/scenarios/
           if-no-files-found: ignore
-      - name: Run the action on the example (policy from this commit)
+      - name: Run the action on dependency-bearing Rust (first invocation)
         if: matrix.shard == 1
+        id: action-first
         uses: ./
         with:
-          path: examples/ledger
+          path: tests/fixtures/action-ledger-pass
           image: proofci-toolchain:ci
           base: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Run the action on dependency-bearing Rust (second invocation)
+        if: matrix.shard == 1 && matrix.arch == 'amd64'
+        id: action-second
+        uses: ./
+        with:
+          path: tests/fixtures/action-ledger-pass
+          image: proofci-toolchain:ci
+          base: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Run the action on defective dependency-bearing Rust
+        if: matrix.shard == 1 && matrix.arch == 'amd64'
+        id: action-failing
+        continue-on-error: true
+        uses: ./
+        with:
+          path: tests/fixtures/action-ledger-fail
+          image: proofci-toolchain:ci
+          base: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Require fresh verdicts from repeated action invocations
+        if: matrix.shard == 1 && matrix.arch == 'amd64'
+        shell: bash
+        env:
+          FIRST: ${{ steps.action-first.outputs.report }}
+          SECOND: ${{ steps.action-second.outputs.report }}
+          DEFECT: ${{ steps.action-failing.outputs.report }}
+        run: |
+          test "${{ steps.action-first.outputs.passed }}" = true
+          test "${{ steps.action-second.outputs.passed }}" = true
+          test "${{ steps.action-failing.outputs.passed }}" = false
+          test "$FIRST" != "$SECOND" && test "$SECOND" != "$DEFECT" && test "$FIRST" != "$DEFECT"
+          jq -se 'length == 2 and all(.[]; .passed == true)' "$FIRST" "$SECOND"
+          jq -e '.passed == false and any(.guarantees[]; .guarantee == "zero-amount" and .status == "unproven")' "$DEFECT"
 
   # Required tests that only mean anything inside the toolchain image. They are
   # separate from the scenario shards so their runtime does not sit on shard 1;
@@ -229,10 +261,10 @@ jobs:
           name: scenario-reports-${{ matrix.arch }}
           path: ${{ runner.temp }}/scenarios/
           if-no-files-found: ignore
-      - name: Run the action on the example (policy from this commit)
+      - name: Run the action on dependency-bearing Rust (policy from this commit)
         uses: ./
         with:
-          path: examples/ledger
+          path: tests/fixtures/action-ledger-pass
           image: proofci-toolchain:ci
           base: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Log in to publish the toolchain base (main only)

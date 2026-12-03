@@ -117,6 +117,24 @@ class WorkflowShapeTests(unittest.TestCase):
             matrix = self.workflow["jobs"][name]["strategy"]["matrix"]
             self.assertEqual(matrix["arch"], ["amd64", "arm64"], name)
 
+    def test_action_repeat_regression_uses_dependencies_and_a_later_defect(self):
+        steps = self.workflow["jobs"]["scenarios"]["steps"]
+        action_steps = [step for step in steps if step.get("uses") == "./"]
+        self.assertEqual([step.get("id") for step in action_steps], ["action-first", "action-second", "action-failing"])
+        first, second, failing = action_steps
+        self.assertEqual(first["if"], "matrix.shard == 1")
+        for step in (first, second):
+            self.assertEqual(step["with"]["path"], "tests/fixtures/action-ledger-pass")
+            self.assertNotIn("artifact-name", step["with"])
+        self.assertEqual(failing["with"]["path"], "tests/fixtures/action-ledger-fail")
+        self.assertTrue(failing["continue-on-error"])
+        for step in (second, failing):
+            self.assertEqual(step["if"], "matrix.shard == 1 && matrix.arch == 'amd64'")
+        assertion = next(step for step in steps if step.get("name") == "Require fresh verdicts from repeated action invocations")
+        self.assertIn('steps.action-first.outputs.passed', assertion["run"])
+        self.assertIn('steps.action-second.outputs.passed', assertion["run"])
+        self.assertIn('steps.action-failing.outputs.passed', assertion["run"])
+
 
 if __name__ == "__main__":
     unittest.main()
