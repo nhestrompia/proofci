@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -1051,6 +1052,128 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
     return disagreements, notes, None
 
 
+NODE_COMPARISON_TIMEOUT = 120
+
+
+def _comparison_process(config, out, checkout, base_staged, extraction, base_binds, program, node_args, timeout):
+    """Run one sandboxed comparison phase and return its process result and wall time."""
+    out.mkdir(parents=True, exist_ok=True)
+    config = dict(config, out=str(out))
+    path = out / "config.json"
+    path.write_text(json.dumps(config))
+    started = time.monotonic()
+    node = sandbox.run(["node", *node_args, str(program), str(path)],
+                       readable=[checkout, base_staged, program.parent],
+                       binds=[*getattr(extraction, "binds", ()), *base_binds],
+                       writable=[out], cwd=out, timeout=timeout)
+    return node, time.monotonic() - started
+
+
+def _process_result(node, out):
+    """Parse a comparison phase result, recovering its checkpoint when the process died."""
+    if node.status == 0 and not node.timed_out:
+        try:
+            return json.loads(node.output.splitlines()[-1]), None
+        except (IndexError, ValueError):
+            pass
+    failure = _node_failure(node)
+    checkpoint = out / "checkpoint.json"
+    if checkpoint.is_file():
+        try:
+            return json.loads(checkpoint.read_text()), failure
+        except ValueError:
+            pass
+    return {"equivalence": {}, "broad": {"exports": 0, "compared": 0, "skipped": 0}}, failure
+
+
+def _complete_checkpoint(result, failure, out):
+    """Mark entries a killed process never finished as unexamined, never as clean.
+
+    Node checkpoints a target's initial `same` placeholder as well as terminal
+    states. Only keys in `completed` may keep that clean state; everything else
+    either fails closed (required targets and callers) or is named as a skipped
+    broad export. Enumerated broad keys missing from the checkpoint are named
+    too, so a timeout cannot silently drop them.
+    """
+    if failure is None:
+        return result
+    states = result.setdefault("equivalence", {})
+    coverage = result.setdefault("broad", {"exports": 0, "compared": 0, "skipped": 0})
+    completed = set(result.get("completed") or ())
+    for key, state in list(states.items()):
+        if key in completed or state.get("state") != "same":
+            continue
+        if state.get("broad"):
+            coverage["skipped"] = coverage.get("skipped", 0) + 1
+            states[key] = {"state": "skipped", "broad": True, "code": "behavior-budget",
+                           "reason": f"the export was not examined before the behaviour comparison stopped: {failure}",
+                           "recovered": True}
+        else:
+            states[key] = {"state": "uncomparable", "for": state.get("for"),
+                           "reason": "the behaviour comparison could not run to completion: "
+                                     f"{key} did not finish before it stopped: {failure}",
+                           "recovered": True}
+    broad_listing = out / "broad.json"
+    if broad_listing.is_file():
+        try:
+            keys = json.loads(broad_listing.read_text()).get("keys", [])
+        except ValueError:
+            keys = []
+        for key in keys:
+            if key in states:
+                continue
+            coverage["skipped"] = coverage.get("skipped", 0) + 1
+            states[key] = {"state": "skipped", "broad": True, "code": "behavior-budget",
+                           "reason": f"the export was not examined before the behaviour comparison stopped: {failure}",
+                           "recovered": True}
+    return result
+
+
+def _states_entries(states, block):
+    """Convert Node equivalence states to report entries and comparison counts."""
+    entries = []
+    counts = {"compared": 0, "differ": 0, "broad_compared": 0, "broad_differ": 0}
+    for target, state in states.items():
+        if state["state"] == "new":
+            continue
+        entry = {"function": target}
+        if state.get("for"):
+            entry["for"] = state["for"]
+        if state.get("broad"):
+            entry["broad"] = True
+            entry["blocking"] = bool(block)
+        if state["state"] == "same":
+            if state.get("broad"):
+                counts["broad_compared"] += 1
+            else:
+                counts["compared"] += 1
+            continue
+        if state["state"] == "differ":
+            if state.get("broad"):
+                counts["broad_differ"] += 1
+                counts["broad_compared"] += 1
+            else:
+                counts["compared"] += 1
+                counts["differ"] += 1
+            entry.update(compared=True, count=state["count"], differences=state["differences"])
+            if state.get("evidence"):
+                entry["evidence"] = state["evidence"]
+            if state.get("tested"):
+                entry["tested"] = state["tested"]
+            entries.append(entry)
+            continue
+        # "skipped" is a broad-only state: listed as not compared, never
+        # blocking. A target coming back "skipped" for any reason stays
+        # uncompared, which blocks.
+        uncompared = entry | {"compared": False, "reason": state["reason"]}
+        if state.get("recovered") and not state.get("broad"):
+            uncompared["infrastructure"] = True
+        if state["state"] == "skipped" and state.get("broad"):
+            uncompared["skipped"] = True
+        entries.append(uncompared)
+    return entries, counts
+
+
 def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, work: Path, extraction,
                 functions, cases=None, literals=None, block=False, vendor_dir=None, broad=True,
                 base_prepared=None, skip=(), replay=None):
@@ -1060,7 +1183,12 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     Returns (entries, notes). Each entry is `{function, compared, reason?, differences?, count?}`:
     `compared` false means the comparison could not run for that function and `reason`
     says why — that fails closed, like a refused check. A new function (no base
-    version) produces no entry: there is nothing to compare it with."""
+    version) produces no entry: there is nothing to compare it with.
+
+    Required targets and extracted callers run in a separate Node process from
+    the optional broad export sweep. The two phases share the existing 120
+    second process budget rather than receiving a larger one; completed results
+    are checkpointed so a broad timeout cannot erase a required verdict."""
     out = work / "equivalence"
     out.mkdir()
     entries = []
@@ -1133,87 +1261,118 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     else:
         base_staged, base_binds = prepare(base_checkout, work / "code-base",
                                           base_vendor) if vendor_dir else (base_checkout, [])
-    config = out / "config.json"
-    config.write_text(json.dumps({
+    common = {
         "root": str(checkout / package_rel), "base": str(base_staged / base_package_rel),
         "repository": str(checkout), "baseRepository": str(base_staged),
         "basePackagesMissing": base_missing,
-        "out": str(out), "cases": cases, "signatures": signatures, "files": extraction.files,
+        "cases": cases, "signatures": signatures, "files": extraction.files,
         "imports": extraction.imports, "effects": extraction.effect_list or [],
         "services": extraction.service_list or [],
         "effectsUsed": extraction.effects or {},
-        "literals": literals or {}, "broad": broad, "skip": list(skip), "replay": replay,
-        "budget": int(os.environ.get("PROOFCI_BEHAVIOR_BUDGET") or 90)}))
+        "literals": literals or {}, "skip": list(skip), "replay": replay,
+        "budget": int(os.environ.get("PROOFCI_BEHAVIOR_BUDGET") or 90)}
     program = support_dir() / "differential.mjs"
     heap = os.environ.get("PROOFCI_NODE_HEAP") or ""
     node_args = [f"--max-old-space-size={int(heap)}"] if heap.isdigit() and 0 < int(heap) <= 16384 else []
-    node = sandbox.run(["node", *node_args, str(program), str(config)],
-                       readable=[checkout, base_staged, program.parent],
-                       binds=[*getattr(extraction, "binds", ()), *base_binds], writable=[out], cwd=out, timeout=120)
-    if node.status != 0 or node.timed_out:
-        # Fail closed: none of the functions could be compared. Broad exports the
-        # run enumerated before dying (broad.json) are only reported — a crash is
-        # not their failure.
-        reason = f"the behaviour comparison could not run: {_node_failure(node)}"
-        entries += [{"function": t, "compared": False, "reason": reason} for t in signatures]
-        broad = out / "broad.json"
-        if broad.is_file():
-            for t in json.loads(broad.read_text()).get("keys", []):
-                entries.append({"function": t, "compared": False, "skipped": True, "broad": True,
-                                "reason": "could not compare: " + reason})
-        return entries, []
-    result = json.loads(node.output.splitlines()[-1])
-    (out / "result.json").write_text(json.dumps(result))
-    states = result["equivalence"]
-    notes = []
-    compared = differ = broad_compared = broad_differ = 0
-    # `states` also holds the callers of new targets (extraction through which a
-    # change moved) and every pre-existing export of an affected module: the
-    # keys to report, not `signatures`. A broad (non-target) export's difference
-    # is labelled, reported and, under `behavior: block`, blocking — and is
-    # accepted through the same `accept_changes` mechanism.
-    for t, state in states.items():
-        if state["state"] == "new":
-            continue
-        entry = {"function": t}
-        if state.get("for"):
-            entry["for"] = state["for"]
-        if state.get("broad"):
-            entry["broad"] = True
-            entry["blocking"] = bool(block)
-        if state["state"] == "same":
-            compared += 1
-            broad_compared += bool(state.get("broad"))
-            continue
-        if state["state"] == "differ":
-            compared += 1
-            differ += 1
-            broad_compared += bool(state.get("broad"))
-            broad_differ += bool(state.get("broad"))
-            entry.update(compared=True, count=state["count"], differences=state["differences"])
-            if state.get("evidence"):
-                entry["evidence"] = state["evidence"]
-            if state.get("tested"):
-                entry["tested"] = state["tested"]
-            entries.append(entry)
-            continue
-        # "skipped" is a broad-only state: listed as not compared, never
-        # blocking. A target coming back "skipped" for any reason stays
-        # uncompared, which blocks.
-        uncompared = entry | {"compared": False, "reason": state["reason"]}
-        if state["state"] == "skipped" and state.get("broad"):
-            uncompared["skipped"] = True
-        entries.append(uncompared)
-    notes.append(f"behaviour compared with the base: {compared} functions, {differ} differ")
-    coverage = result.get("broad") or {}
-    if coverage.get("exports"):
-        # The compared count comes from Node's coverage: done() strips clean
-        # broad results, so counting states here would only see the differing
-        # exports and "compared X of Y" would be wrong whenever one matched.
-        notes.append(f"compared {coverage.get('compared', broad_compared)} of {coverage['exports']} exports "
-                     f"of the modules the pull request affected, {broad_differ} differ")
-    return entries, notes + _skipped_notes(entries)
 
+    def run_phase(phase_out, extra, timeout):
+        config = common | extra
+        node, seconds = _comparison_process(config, phase_out, checkout, base_staged, extraction,
+                                            base_binds, program, node_args, timeout)
+        result, failure = _process_result(node, phase_out)
+        if failure and not extra.get("broadOnly") and not result.get("discoveryComplete"):
+            result = {"equivalence": {}}
+        result = _complete_checkpoint(result, failure, phase_out)
+        if extra.get("broadOnly"):
+            result["equivalence"] = {key: state for key, state in result["equivalence"].items()
+                                     if state.get("broad")}
+        return result, failure, seconds
+
+    def absorb(result):
+        states = result.get("equivalence") or {}
+        found, counts = _states_entries(states, block)
+        coverage = result.get("broad") or {}
+        broad_compared = coverage.get("compared", counts["broad_compared"])
+        total_compared = counts["compared"]
+        total_differ = counts["differ"]
+        return states, found, counts, coverage, total_compared, total_differ
+
+    def missing_required(states, failure):
+        """Entries for protected signatures absent even from a checkpoint."""
+        missing = []
+        for target in signatures:
+            if target in states or any(e["function"] == target for e in entries):
+                continue
+            reason = "the behaviour comparison could not run to completion: no result for this required target"
+            if failure:
+                reason += f": {failure}"
+            missing.append({"function": target, "compared": False, "infrastructure": True,
+                            "reason": reason})
+        return missing
+
+    split = broad and replay is None
+    if not split:
+        result, failure, _ = run_phase(out, {"broad": broad}, NODE_COMPARISON_TIMEOUT)
+        result = dict(result, timings=dict(result.get("timings") or {}, process=round(_, 1)))
+        (out / "result.json").write_text(json.dumps(result))
+        states, found, counts, coverage, compared_count, differ_count = absorb(result)
+        entries += found
+        entries += missing_required(states, failure)
+        notes = [f"behaviour compared with the base: {compared_count} functions, {differ_count} differ"]
+        if coverage.get("exports"):
+            broad_differ = sum(1 for e in found if e.get("broad") and e.get("compared"))
+            notes.append(f"compared {coverage.get('compared', counts['broad_compared'])} of {coverage['exports']} exports "
+                         f"of the modules the pull request affected, {broad_differ} differ")
+        return entries, notes + _skipped_notes(entries)
+
+    deadline = time.monotonic() + NODE_COMPARISON_TIMEOUT
+    merged_states = {}
+    phase_seconds = {}
+    notes = []
+    compared_count = differ_count = 0
+    coverage = {"exports": 0, "compared": 0, "skipped": 0}
+    broad_counts = {"broad_compared": 0, "broad_differ": 0}
+    required_failure = None
+
+    if signatures:
+        remaining = max(1, int(deadline - time.monotonic()))
+        required_result, required_failure, phase_seconds["required"] = run_phase(
+            out / "required", {"broad": False}, remaining)
+        states, found, counts, _, required_compared, required_differ = absorb(required_result)
+        merged_states.update(states)
+        entries += found
+        entries += missing_required(states, required_failure)
+        compared_count += required_compared
+        differ_count += required_differ
+
+    remaining = deadline - time.monotonic()
+    if remaining > 0.5:
+        broad_result, broad_failure, phase_seconds["broad"] = run_phase(
+            out / "broad", {"broad": True, "broadOnly": True}, max(1, int(remaining)))
+        states, found, broad_counts, coverage, sweep_compared, sweep_differ = absorb(broad_result)
+        merged_states.update(states)
+        entries += found
+        compared_count += sweep_compared
+        differ_count += sweep_differ
+    else:
+        broad_failure = f"the required comparisons used the {NODE_COMPARISON_TIMEOUT}-second budget"
+
+    if broad_failure:
+        reason = f"the export sweep did not finish: {broad_failure}"
+        notes.append(reason)
+        if block and not (out / "broad" / "broad.json").is_file():
+            entries.append({"function": "export discovery", "compared": False,
+                            "infrastructure": True, "reason": reason})
+
+    notes.insert(0, f"behaviour compared with the base: {compared_count} functions, {differ_count} differ")
+    if coverage.get("exports"):
+        notes.append(f"compared {coverage.get('compared', broad_counts['broad_compared'])} of {coverage['exports']} exports "
+                     f"of the modules the pull request affected, {broad_counts['broad_differ']} differ")
+    merged = {"equivalence": merged_states, "broad": coverage,
+              "phases": {"required": round(phase_seconds.get("required", 0), 1),
+                         "broad": round(phase_seconds.get("broad", 0), 1)}}
+    (out / "result.json").write_text(json.dumps(merged))
+    return entries, notes + _skipped_notes(entries)
 
 def _skipped_notes(entries):
     return [f"not compared with the base: {e['function']} — {e['reason']}"

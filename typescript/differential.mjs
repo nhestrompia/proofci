@@ -5,7 +5,7 @@
 // Usage: node differential.mjs <config.json>
 //   config: { root, out, module, signatures, files, imports, cases }
 
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, posix, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1976,7 +1976,21 @@ const TEST_FILE = /[._-](test|spec|stories|e2e)\.[cm]?[jt]sx?$/;
 // non-relative specifier).
 const PACKAGE_FILES = ["package.json", "package-lock.json", "npm-shrinkwrap.json",
   "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
-function changedModules(base, root) {
+function dependenciesChanged(root, base, headLimit, baseLimit) {
+  const realRoot = realpathSync(root);
+  const realBase = existsSync(base) ? realpathSync(base) : null;
+  return PACKAGE_FILES.some(name => {
+    // The first ancestor that has the file on either side decides.
+    for (let headDir = realRoot, baseDir = realBase; ; headDir = dirname(headDir), baseDir = baseDir && dirname(baseDir)) {
+      const headFile = join(headDir, name), baseFile = baseDir && join(baseDir, name);
+      const headHas = existsSync(headFile), baseHas = !!(baseFile && existsSync(baseFile));
+      if (headHas || baseHas) return headHas !== baseHas || !readFileSync(baseFile).equals(readFileSync(headFile));
+      if (headDir === headLimit || baseDir === baseLimit || headDir === dirname(headDir) || (baseDir && baseDir === dirname(baseDir))) return false;
+    }
+  });
+}
+
+function changedModules(base, root, packageChanged) {
   const realRoot = realpathSync(root);
   // A base without the package at all (a first adoption that adds one) counts
   // every module as changed — but none of its exports have a base version.
@@ -1988,15 +2002,6 @@ function changedModules(base, root) {
     const other = realBase && join(realBase, rel);
     if (!other || !existsSync(other) || readFileSync(other, "utf8") !== readFileSync(abs, "utf8")) changed.add(rel);
   }
-  const packageChanged = PACKAGE_FILES.some(name => {
-    // The first ancestor that has the file on either side decides.
-    for (let headDir = realRoot, baseDir = realBase; ; headDir = dirname(headDir), baseDir = baseDir && dirname(baseDir)) {
-      const headFile = join(headDir, name), baseFile = baseDir && join(baseDir, name);
-      const headHas = existsSync(headFile), baseHas = !!(baseFile && existsSync(baseFile));
-      if (headHas || baseHas) return headHas !== baseHas || readFileSync(baseFile, "utf8") !== readFileSync(headFile, "utf8");
-      if (headDir === dirname(headDir) || (baseDir && baseDir === dirname(baseDir))) return false;
-    }
-  });
   if (packageChanged) {
     const bare = s => (ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) && s.moduleSpecifier
       && ts.isStringLiteral(s.moduleSpecifier) && !s.moduleSpecifier.text.startsWith(".");
@@ -2007,7 +2012,7 @@ function changedModules(base, root) {
       if (source.statements.some(bare)) changed.add(rel);
     }
   }
-  return { changed, packageChanged };
+  return changed;
 }
 
 // The changed modules plus every module that reaches one through the pull
@@ -2212,7 +2217,7 @@ const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
 // parameter types, never the Lean translation). A difference on those is reported as
 // tested-on-generated-inputs, not proved; `budget` (seconds) bounds the whole run and
 // `maxExports` the number of non-target exports compared.
-export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, budget = 90, maxExports = 50, basePackagesMissing = false, services = [], effectsUsed = {}, skip = [], replay = null }) {
+export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, broadOnly = false, budget = 90, maxExports = 50, basePackagesMissing = false, services = [], effectsUsed = {}, skip = [], replay = null }) {
   // Only a real directory at that path is skipped: a symlink there could point
   // the skip at package code.
   skippedDirs = new Set([repository, baseRepository].filter(repo => repo && existsSync(repo)).flatMap(repo => {
@@ -2225,7 +2230,48 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   const usable = named.filter(e => !ambiguous.has(e.call.split("::").at(-1)));
   // Base side: which PR targets existed there — on the base source, not the base
   // manifest, so a first adoption compares too — and which file declares each.
-  const results = {}, wanted = {}, headNeeds = {}, compare = {};
+  // Every terminal state is checkpointed before the expensive compile and input
+  // phases. If the sandboxed process is killed during the optional export sweep,
+  // the caller can still recover the required results that already completed;
+  // a key absent from `completed` was only tentatively "same" and must not be
+  // trusted as a comparison.
+  const coverage = { exports: 0, compared: 0, skipped: 0 };
+  const finished = new Set(), timings = {};
+  const started = Date.now();
+  let phase = "enumerate", phaseAt = started;
+  const mark = next => {
+    const now = Date.now();
+    timings[phase] = Math.round((timings[phase] ?? 0) * 10 + (now - phaseAt) / 100) / 10;
+    phase = next;
+    phaseAt = now;
+  };
+  const store = {};
+  let discoveryComplete = false;
+  const persist = () => {
+    // Partial caller discovery cannot establish that a new target is safe.
+    if (!discoveryComplete) return;
+    mkdirSync(out, { recursive: true });
+    const payload = {
+      equivalence: store, broad: coverage, completed: [...finished], discoveryComplete, phase, timings,
+    };
+    const file = join(out, "checkpoint.json"), temporary = join(out, "checkpoint.json.tmp");
+    writeFileSync(temporary, JSON.stringify(payload));
+    renameSync(temporary, file);
+  };
+  const results = new Proxy(store, {
+    set(object, key, value) {
+      object[key] = value;
+      if (typeof key === "string" && value?.state !== "same") finished.add(key);
+      persist();
+      return true;
+    },
+    deleteProperty(object, key) {
+      delete object[key];
+      persist();
+      return true;
+    },
+  });
+  const wanted = {}, headNeeds = {}, compare = {};
   const policyRepo = baseRepository ?? base;
   if (!existsSync(policyRepo)) {
     // The base has neither the package nor the repository around it: every
@@ -2304,15 +2350,14 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   // generated from the TypeScript parameter types, so an export the translator
   // refuses is covered too. Broad entries never collide with the targets above:
   // a key already reported stays the target's or caller's.
-  const coverage = { exports: 0, compared: 0, skipped: 0 };
   // Broad exports emit into their own modules (js-broad/js-broad-base): pulling
   // their needs into a target's module could make it unloadable in Node and
   // block a required comparison on an advisory export's dependencies.
   const broadBase = {}, broadHead = {};
-  let packageChanged = false;
+  const packageChanged = dependenciesChanged(root, base, repository && realpathSync(repository),
+    baseRepository && realpathSync(baseRepository));
   if (broad) {
-    let changed;
-    ({ changed, packageChanged } = changedModules(base, root));
+    const changed = changedModules(base, root, packageChanged);
     if (changed.size) {
       const realRoot = realpathSync(root);
       const moduleFiles = sourceFiles(root).map(f => relative(realRoot, f))
@@ -2401,12 +2446,25 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       writeFileSync(join(out, "broad.json"), JSON.stringify({ keys: Object.keys(results).filter(k => results[k].broad) }));
     }
   }
+  if (broadOnly) {
+    // The required phase runs as its own process. This sweep still receives the
+    // target signatures so caller extraction and collision handling reserve the
+    // same keys, but only advisory exports compile or execute here. Deleting the
+    // required entries after reservation keeps them out of this process without
+    // letting them re-enter the export sweep under a weaker broad label.
+    pending.length = 0;
+    for (const key of Object.keys(results)) if (!results[key].broad) delete results[key];
+    for (const key of Object.keys(compare)) if (!compare[key].broad) delete compare[key];
+    for (const needs of [wanted, headNeeds]) for (const key of Object.keys(needs)) delete needs[key];
+  }
   const deadline = Date.now() + budget * 1000;
   let replayResult = null;
   const done = () => {
     // A broad export that compared clean has nothing to report.
     for (const [k, v] of Object.entries(results)) if (v.broad && v.state === "same") delete results[k];
-    return { equivalence: results, broad: coverage, ...(replayResult ? { replay: replayResult } : {}) };
+    mark("done");
+    timings.total = Math.round((Date.now() - started) / 100) / 10;
+    return { equivalence: results, broad: coverage, timings, ...(replayResult ? { replay: replayResult } : {}) };
   };
   const unisolated = () => {
     for (const { key, target, caller } of pending)
@@ -2423,6 +2481,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   const headDir = join(out, "js"), baseDir = join(out, "js-base");
   let headReasons = {}, baseReasons = {}, headWalk = { files: [] }, walk = { files: [] };
   if (Object.keys(wanted).length) {
+    mark("compile-required");
     walk = walkModules(base, Object.keys(wanted), baseResolve);
     headWalk = walkModules(root, Object.keys(headNeeds), headResolve, headImports);
     headReasons = compile(root, [...new Set([...files, ...headWalk.files])], headImports, headDir, usable, headNeeds, serviceTags(services));
@@ -2437,6 +2496,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   const broadHeadDir = join(out, "js-broad"), broadBaseDir = join(out, "js-broad-base");
   let broadHeadReasons = {}, broadBaseReasons = {};
   if (Object.keys(broadHead).length) {
+    mark("compile-broad");
     const mergeNeeds = (a, b) => {
       const merged = {};
       for (const m of [a, b]) for (const [f, ns] of Object.entries(m)) merged[f] = [...new Set([...(merged[f] ?? []), ...ns])];
@@ -2453,14 +2513,21 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   const broadHeadEmitted = emitted(broadHeadDir), broadBaseEmitted = emitted(broadBaseDir);
   const sameEmit = (a, b) => Object.keys(a).length === Object.keys(b).length
     && Object.entries(a).every(([f, t]) => b[f] === t);
-  if (!replay && Object.keys(headEmitted).length > 0 && sameEmit(headEmitted, baseEmitted)
-    && sameEmit(broadHeadEmitted, broadBaseEmitted)) {
+  const emittedAny = Object.keys(headEmitted).length + Object.keys(broadHeadEmitted).length > 0;
+  if (!replay && emittedAny && !packageChanged && !basePackagesMissing
+    && sameEmit(headEmitted, baseEmitted) && sameEmit(broadHeadEmitted, broadBaseEmitted)) {
     // Identical emitted modules prove the refactor kept behaviour: every broad
     // export still standing counted as compared.
     coverage.compared += Object.values(results).filter(v => v.broad && v.state === "same").length;
+    discoveryComplete = true;
+    for (const key of Object.keys(compare)) finished.add(key);
+    persist();
     return done();
   }
   unisolated();
+  discoveryComplete = true;
+  mark("compare");
+  persist();
   let seed = 1, lastBase, lastHead;
   let sharedEffectNs, baseEffectNs, sharedBN, baseBN;
   const emittedCache = new Map(); // dir -> its emitted modules, for moved-tag lookups
@@ -2493,12 +2560,12 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     // an export whose module got a stand-in for a package import compares
     // stub-against-real or stub-against-stub — neither proves behaviour kept or
     // changed, so the run says it could not compare.
-    if (entry.broad && (packageChanged || basePackagesMissing)
-      && ((broadHeadEmitted[module_(signature.file)] ?? "").includes("__stand_in_")
-        || (broadBaseEmitted[module_(baseFile)] ?? "").includes("__stand_in_"))) {
-      coverage.skipped += 1;
-      results[target] = { state: "skipped", broad: true, code: "behavior-uncomparable",
-        reason: "the pull request changed dependencies, and the installed version isn't available to compare" };
+    const headModules = entry.broad ? broadHeadEmitted : headEmitted;
+    const baseModules = entry.broad ? broadBaseEmitted : baseEmitted;
+    if ((packageChanged || basePackagesMissing)
+      && ((headModules[module_(signature.file)] ?? "").includes("__stand_in_")
+        || (baseModules[module_(baseFile)] ?? "").includes("__stand_in_"))) {
+      results[target] = uncompared("the pull request changed dependencies, and the installed version isn't available to compare");
       continue;
     }
     const [headLoaded, baseLoaded] = await Promise.all([
@@ -2754,6 +2821,12 @@ export async function equivalence({ root, out, base, repository, baseRepository,
           broad: entry.broad || undefined, tested: attempted };
       } else if (entry.broad) coverage.compared += 1;
     }
+    // A terminal failure was already checkpointed by the assignment above. A
+    // clean comparison leaves the original `same` object in place, so mark that
+    // completion explicitly; without this a killed process could mistake a
+    // merely pending target for a proved-clean one.
+    finished.add(target);
+    persist();
   }
   return done();
 }

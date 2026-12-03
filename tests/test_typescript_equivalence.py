@@ -1,0 +1,109 @@
+"""Required TypeScript behaviour comparisons survive an optional sweep timeout."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from proofci import sandbox, typescript
+
+
+TARGET = "src/config/price.ts::deriveAuctionPricing"
+HELPER = "src/config/price.ts::floorPriceToX96"
+SLOW = "src/quickLaunch.ts::isQuickLaunch"
+LATE = "src/quickLaunch.ts::isPermanentTimelock"
+
+
+def signature(name="deriveAuctionPricing"):
+    return {"file": "src/config/price.ts", "name": name,
+            "params": [{"kind": "bigint"}], "async": False, "exported": True}
+
+
+class SplitEquivalenceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.head = self.root / "head"
+        self.base = self.root / "base"
+        for side in (self.head, self.base):
+            (side / "src/config").mkdir(parents=True)
+            (side / "src/config/price.ts").write_text("export function deriveAuctionPricing(x: bigint): bigint { return x; }\n")
+        self.extraction = SimpleNamespace(
+            checkout=self.head, assumed={}, signatures={TARGET: signature()}, files=["src/config/price.ts"],
+            imports={}, effect_list=[], service_list=[], effects={}, binds=[])
+
+    def run_equivalence(self, responses):
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            config = json.loads(Path(argv[-1]).read_text())
+            calls.append((config, kwargs))
+            out = Path(config["out"])
+            out.mkdir(parents=True, exist_ok=True)
+            return responses(config, out)
+
+        with mock.patch.object(sandbox, "run", side_effect=fake_run):
+            return typescript.equivalence(
+                self.base, ".", ".", self.root / "work", self.extraction, [TARGET], cases=5), calls
+
+    def test_required_results_survive_an_optional_sweep_timeout(self):
+        def responses(config, out):
+            if not config.get("broadOnly"):
+                states = {TARGET: {"state": "same"}}
+                return sandbox.Result(0, json.dumps({"equivalence": states, "broad": {"exports": 0, "compared": 0, "skipped": 0}}))
+            checkpoint = {
+                "equivalence": {
+                    TARGET: {"state": "uncomparable", "reason": "transient reservation"},
+                    HELPER: {"state": "same", "broad": True},
+                    SLOW: {"state": "same", "broad": True},
+                },
+                "broad": {"exports": 3, "compared": 1, "skipped": 0},
+                "completed": [HELPER],
+                "phase": "compare",
+                "timings": {},
+            }
+            (out / "checkpoint.json").write_text(json.dumps(checkpoint))
+            (out / "broad.json").write_text(json.dumps({"keys": [HELPER, SLOW, LATE]}))
+            return sandbox.Result(124, "", timed_out=True)
+
+        (self.root / "work").mkdir()
+        (entries, notes), calls = self.run_equivalence(responses)
+
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(calls[0][0]["broad"])
+        self.assertTrue(calls[1][0]["broadOnly"])
+        self.assertNotIn(TARGET, [entry["function"] for entry in entries if not entry.get("skipped")])
+        self.assertIn("behaviour compared with the base: 1 functions, 0 differ", notes[0])
+        slow = next(entry for entry in entries if entry["function"] == SLOW)
+        self.assertTrue(slow["skipped"])
+        self.assertTrue(slow["broad"])
+        self.assertNotIn("infrastructure", slow)
+        self.assertIn("did not finish", slow["reason"])
+        late = next(entry for entry in entries if entry["function"] == LATE)
+        self.assertTrue(late["skipped"])
+        self.assertIn("not examined", late["reason"])
+        self.assertIn("compared 1 of 3 exports", "\n".join(notes))
+
+    def test_an_unfinished_required_comparison_still_fails_closed(self):
+        def responses(config, out):
+            if not config.get("broadOnly"):
+                (out / "checkpoint.json").write_text(json.dumps({
+                    "equivalence": {TARGET: {"state": "new"}}, "completed": [TARGET],
+                }))
+                return sandbox.Result(124, "", timed_out=True)
+            return sandbox.Result(0, json.dumps({"equivalence": {}, "broad": {"exports": 0, "compared": 0, "skipped": 0}}))
+
+        (self.root / "work").mkdir()
+        (entries, _), _ = self.run_equivalence(responses)
+
+        target = next(entry for entry in entries if entry["function"] == TARGET)
+        self.assertFalse(target["compared"])
+        self.assertFalse(target.get("skipped", False))
+        self.assertTrue(target["infrastructure"])
+        self.assertIn("did not finish", target["reason"])
+
+
+if __name__ == "__main__":
+    unittest.main()
