@@ -117,6 +117,15 @@ class WorkflowShapeTests(unittest.TestCase):
             matrix = self.workflow["jobs"][name]["strategy"]["matrix"]
             self.assertEqual(matrix["arch"], ["amd64", "arm64"], name)
 
+    def test_runtime_prune_is_pinned_in_the_base_hash_and_images_use_stronger_zstd(self):
+        text = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+        self.assertIn("toolchain/runtime_prune.py", text)
+        self.assertIn("!toolchain/runtime_prune.py", (ROOT / ".dockerignore").read_text())
+        self.assertIn("compression=zstd,compression-level=9,force-compression=true", text)
+        self.assertIn("measure_oci_image.py", text)
+        self.assertIn("type=oci,dest=", text)
+        self.assertIn("push=true,compression=zstd,compression-level=9", text)
+
     def test_action_repeat_regression_uses_dependencies_and_a_later_defect(self):
         steps = self.workflow["jobs"]["scenarios"]["steps"]
         action_steps = [step for step in steps if step.get("uses") == "./"]
