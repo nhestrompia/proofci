@@ -33,7 +33,9 @@ inputs:
     description: TypeScript only. Seconds all bridge proofs of one run may take together.
     default: "900"
   artifact-name:
-    description: Name of the uploaded report artifact. Set it when one job runs the action more than once.
+    description: >-
+      Name of the uploaded report artifact. Leave empty for a unique per-invocation name. An explicit
+      value must be unique for each invocation when one job runs the action more than once.
     default: ""
   comment:
     description: Post the human-readable report as one updated pull request comment.
@@ -48,7 +50,10 @@ inputs:
 outputs:
   passed:
     description: "'true' when every required guarantee is verified."
-    value: ${{ steps.check-head.outputs.passed || steps.check-base.outputs.passed }}
+    value: ${{ steps.result.outputs.passed }}
+  report:
+    description: Path to this invocation's selected report.json, when available.
+    value: ${{ steps.result.outputs.report }}
 
 runs:
   using: composite
@@ -72,6 +77,7 @@ runs:
         SHA: ${{ github.sha }}
         BASE_OVERRIDE: ${{ inputs.base }}
       run: |
+        invocation=$(python3 -c 'import secrets; print(secrets.token_hex(6))')
         case "$EVENT" in
           pull_request|pull_request_target) base="$PR_BASE"; head="$PR_HEAD" ;;
           merge_group) base="$MQ_BASE"; head="$MQ_HEAD" ;;
@@ -90,6 +96,7 @@ runs:
         fi
         echo "base=$base" >> "$GITHUB_OUTPUT"
         echo "head=$head" >> "$GITHUB_OUTPUT"
+        echo "invocation=$invocation" >> "$GITHUB_OUTPUT"
 
     # Both commits are checked out as data: no credentials are persisted and
     # nothing from them is executed on the runner.
@@ -194,7 +201,7 @@ runs:
         HEAD_SHA: ${{ steps.refs.outputs.head }}
         REPOSITORY: ${{ github.repository }}
         API_URL: ${{ github.api_url }}
-        REPORT: .proofci/out/report.json
+        REPORT: ${{ steps.check-base.outputs.report }}
       run: python3 "$GITHUB_ACTION_PATH/action/approve.py"
 
     - name: Recheck approved policy
@@ -215,18 +222,50 @@ runs:
         PROOFCI_APPROVER: ${{ steps.approve.outputs.approver }}
       run: python3 "$GITHUB_ACTION_PATH/action/run.py"
 
+    # Select exactly the verdict for the active policy. In particular, once an
+    # approved head-policy recheck is required, the base pass is never a fallback.
+    - name: Select ProofCI result
+      id: result
+      if: always() && steps.runner.outcome == 'success'
+      shell: bash
+      env:
+        APPROVED: ${{ steps.approve.outputs.approved }}
+        BASE_PASSED: ${{ steps.check-base.outputs.passed }}
+        HEAD_PASSED: ${{ steps.check-head.outputs.passed }}
+        BASE_REPORT: ${{ steps.check-base.outputs.report }}
+        HEAD_REPORT: ${{ steps.check-head.outputs.report }}
+        BASE_REPORT_DIR: ${{ steps.check-base.outputs.report-dir }}
+        HEAD_REPORT_DIR: ${{ steps.check-head.outputs.report-dir }}
+      run: |
+        if [ "$APPROVED" = true ]; then
+          passed="$HEAD_PASSED"
+          report="$HEAD_REPORT"
+          report_dir="$HEAD_REPORT_DIR"
+        else
+          passed="$BASE_PASSED"
+          report="$BASE_REPORT"
+          report_dir="$BASE_REPORT_DIR"
+        fi
+        echo "passed=${passed:-false}" >> "$GITHUB_OUTPUT"
+        if [ -n "$report" ] && [ -f "$report" ]; then
+          echo "report=$report" >> "$GITHUB_OUTPUT"
+        fi
+        if [ -n "$report_dir" ] && [ -d "$report_dir" ]; then
+          echo "report-dir=$report_dir" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Set ProofCI result
       if: always()
       shell: bash
       env:
-        PASSED: ${{ steps.check-head.outputs.passed || steps.check-base.outputs.passed }}
+        PASSED: ${{ steps.result.outputs.passed }}
       run: test "$PASSED" = true
 
     - name: Post ProofCI report
       if: >-
         always() && steps.runner.outcome == 'success' && inputs.comment == 'true' &&
         github.event_name == 'pull_request_target' &&
-        hashFiles('.proofci/out/report.json') != ''
+        steps.result.outputs.report != ''
       shell: bash
       continue-on-error: true
       env:
@@ -234,7 +273,7 @@ runs:
         API_URL: ${{ github.api_url }}
         REPOSITORY: ${{ github.repository }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
-        REPORT: .proofci/out/report.json
+        REPORT: ${{ steps.result.outputs.report }}
         SERVER_URL: ${{ github.server_url }}
         RUN_ID: ${{ github.run_id }}
         DEFAULT_TOKEN: ${{ inputs.token == github.token }}
@@ -252,9 +291,9 @@ runs:
         fi
 
     - name: Keep the report
-      if: always() && steps.runner.outcome == 'success'
+      if: always() && steps.runner.outcome == 'success' && steps.result.outputs.report-dir != ''
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: ${{ inputs.artifact-name || format('proofci-report-{0}-{1}-{2}', github.job, runner.arch, github.run_attempt) }}
-        path: .proofci/out/
+        name: ${{ inputs.artifact-name || format('proofci-report-{0}-{1}-{2}-{3}', github.job, runner.arch, github.run_attempt, steps.refs.outputs.invocation) }}
+        path: ${{ steps.result.outputs.report-dir }}
         if-no-files-found: ignore
