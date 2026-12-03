@@ -16,6 +16,7 @@ extracted Rust functions), uses only permitted axioms, and is accepted by
 Lean's kernel and by nanoda.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -141,6 +142,30 @@ class Workspace:
     theorems: list = field(default_factory=list)
 
 
+RUNTIME_CACHE = Path("/opt/proofci/lean-runtime-cache")
+RUNTIME_SOURCES = ("ProofciSpecs.lean", "F64.lean", "ProofciJs.lean", "ProofciAsync.lean")
+
+
+def runtime_source_hashes(root: Path):
+    return {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in RUNTIME_SOURCES}
+
+
+def restore_runtime_cache(root: Path):
+    """Restore precompiled artifacts for the image's immutable runtime modules when they match exactly."""
+    manifest = RUNTIME_CACHE / "manifest.json"
+    build = RUNTIME_CACHE / "build"
+    if not manifest.is_file() or not build.is_dir():
+        return False
+    try:
+        expected = json.loads(manifest.read_text()).get("sources", {})
+    except (OSError, json.JSONDecodeError):
+        return False
+    if expected != runtime_source_hashes(root):
+        return False
+    shutil.copytree(build, root / ".lake" / "build", dirs_exist_ok=True)
+    return True
+
+
 def assemble(root: Path, extracted_file: Path, crate_module: str, contract_dir: Path, proofs_dir: Path):
     # Only an empty root is safe to fill: leftovers of an earlier run would be
     # compiled alongside the new sources. `dev` resets its work dirs itself.
@@ -167,6 +192,7 @@ def assemble(root: Path, extracted_file: Path, crate_module: str, contract_dir: 
     )
     (root / "lake-manifest.json").write_text(json.dumps(_lake_manifest("proofci_check"), indent=1))
     (root / ".lake").mkdir(exist_ok=True)
+    restore_runtime_cache(root)
     return Workspace(root, crate_module)
 
 

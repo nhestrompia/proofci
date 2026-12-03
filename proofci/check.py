@@ -18,6 +18,7 @@ import re
 import shutil
 import struct
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -33,6 +34,15 @@ CONTRACT_STALE = "contract-stale"
 ERROR = "error"
 
 PARALLEL_JUDGES = int(os.environ.get("PROOFCI_PARALLEL_JUDGES") or max(1, (os.cpu_count() or 2) // 2))
+PIPELINE_WORKERS = int(os.environ.get("PROOFCI_PIPELINE_WORKERS") or 4)
+
+
+def _timed_call(fn, *args, **kwargs):
+    started = time.monotonic()
+    try:
+        return fn(*args, **kwargs), round(time.monotonic() - started, 1), None
+    except Exception as error:
+        return None, round(time.monotonic() - started, 1), error
 
 
 class ConfigError(Exception):
@@ -735,22 +745,101 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
         if extraction is None:
             return report
         pending = [o for o in report.outcomes if o.status == ERROR]
+        pipeline_pool = None
+        behavior_future = None
+        bridge_future = None
+        differential_future = None
+        contract_future = None
+        audit_future = None
+        speculative_first_future = None
+        speculative_first_theorems = None
+
+        def shutdown_pipeline():
+            if pipeline_pool is not None:
+                pipeline_pool.shutdown(wait=True)
+
+        def make_judges(workspace):
+            proof_runs = itertools.count(1)
+
+            def judge(theorems, proofs_from=None):
+                return lean.comparator(
+                    lean.clone(workspace, work / f"judge-{next(proof_runs)}", proofs_from=proofs_from), theorems)
+
+            def judge_each(items, proofs_from):
+                with ThreadPoolExecutor(max_workers=min(len(items), PARALLEL_JUDGES)) as pool:
+                    names = [[o.theorem] for o in items]
+                    for o, single in zip(items, list(pool.map(lambda n: judge(n, proofs_from), names))):
+                        o.status = VERIFIED if single.accepted else UNPROVEN
+                        o.reason = single.reason
+
+            return judge, judge_each
+
+        if active.language == "typescript":
+            pipeline_pool = ThreadPoolExecutor(max_workers=max(1, PIPELINE_WORKERS))
+            literals = _literals(report.outcomes)
+            live_functions = [f for f in functions if f not in failures]
+            behavior_future = pipeline_pool.submit(
+                _timed_call, typescript.equivalence,
+                base_checkout, active.crate, base.crate or active.crate, work, extraction,
+                functions, literals=literals, vendor_dir=vendor_dir,
+                block=getattr(active, "behavior", "report") == "block",
+                skip=sorted({f"{active.lean}/{mutants_mod.DIR}",
+                             f"{(head or active).lean}/{mutants_mod.DIR}"}))
+            bridge_future = pipeline_pool.submit(
+                _timed_call, bridge.run, extraction, work, live_functions,
+                bridge_timeout, bridge_budget)
 
         # 2. Workspace: extracted model + protected contract + candidate proofs.
-        ws = lean.assemble(work / "lean", extraction.lean_file, extraction.module,
-                           policy_checkout / active.lean, head_checkout / active.lean)
+        model_ws = lean.assemble(work / "lean", extraction.lean_file, extraction.module,
+                                 policy_checkout / active.lean, head_checkout / active.lean)
+        ws = model_ws
         if active.language == "typescript":
-            problem = lean.build_translation(ws)
+            problem = lean.build_translation(model_ws)
             if problem:
                 reason = "ProofCI translated this code but the result does not compile; please report it:\n" + problem
                 for o in pending:
                     o.status, o.reason = UNSUPPORTED, reason
+                shutdown_pipeline()
                 return report
+            ws = lean.clone(model_ws, work / "lean-contract")
+            judge, judge_each = make_judges(ws)
             detail = {}
             func_warnings = _function_warnings(head_checkout, active.crate, extraction, functions, failures)
-            disagreements, notes, infra = typescript.differential(
-                head_checkout, active.crate, work, ws, extraction, detail=detail,
-                literals=_literals(report.outcomes))
+            differential_future = pipeline_pool.submit(
+                _timed_call, typescript.differential,
+                head_checkout, active.crate, work, model_ws, extraction, detail=detail,
+                literals=literals)
+            model_names = {f"{extraction.crate_name}.{name}": path for path, name in (extraction.modelled or [])}
+            lean_names = extraction.names or {}
+            contract_checks = [(o.theorem, lean_names.get(o.function, lean_function(o.function))) for o in pending]
+            contract_built = threading.Event()
+            contract_build_ok = {"ok": False}
+
+            def build_contract_and_start_proof():
+                nonlocal speculative_first_future, speculative_first_theorems
+                try:
+                    lean.build_contract(ws)
+                    contract_build_ok["ok"] = True
+                finally:
+                    contract_built.set()
+                if (ws.root / "Proofs.lean").is_file() and contract_checks:
+                    speculative_first_theorems = [theorem for theorem, _ in contract_checks]
+                    speculative_first_future = pipeline_pool.submit(
+                        _timed_call, judge, speculative_first_theorems)
+
+            def audit_after_contract(checks):
+                contract_built.wait()
+                if not contract_build_ok["ok"]:
+                    return {}, 0.0
+                started_audit = time.monotonic()
+                return lean.audit(ws, checks, list(model_names)), round(time.monotonic() - started_audit, 1)
+
+            contract_future = pipeline_pool.submit(_timed_call, build_contract_and_start_proof)
+            differential_result, _, differential_error = differential_future.result()
+            if differential_error is not None:
+                shutdown_pipeline()
+                raise differential_error
+            disagreements, notes, infra = differential_result
             report.notes += notes
             if infra:
                 reason = ("the comparison with Node did not run — a ProofCI infrastructure "
@@ -761,6 +850,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                                                           warnings=func_warnings.get(f, []))
                                     for f in functions if f not in failures]
                 _attach(report)
+                shutdown_pipeline()
                 return report
             if disagreements:
                 report.disagreements = disagreements
@@ -775,6 +865,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     warnings=func_warnings.get(f, []))
                     for f in functions if f not in failures]
                 _attach(report)
+                shutdown_pipeline()
                 return report
 
             # 2b. Refactor equivalence: a function that existed on the protected base
@@ -785,12 +876,10 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
             t0 = time.monotonic()
             if report.language == "typescript":
                 try:
-                    report.behavior, eq_notes = typescript.equivalence(
-                        base_checkout, active.crate, base.crate or active.crate, work, extraction,
-                        functions, literals=_literals(report.outcomes), vendor_dir=vendor_dir,
-                        block=getattr(active, "behavior", "report") == "block",
-                        skip=sorted({f"{active.lean}/{mutants_mod.DIR}",
-                                     f"{(head or active).lean}/{mutants_mod.DIR}"}))
+                    equivalence_result, equivalence_seconds, equivalence_error = behavior_future.result()
+                    if equivalence_error is not None:
+                        raise equivalence_error
+                    report.behavior, eq_notes = equivalence_result
                 except Exception as error:
                     # The behaviour check crashing is infrastructure, not a
                     # pass: every target is uncompared, which blocks, and the
@@ -842,20 +931,25 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                             "function": entry["function"], "error": "exact replay evidence could not be embedded: "
                             + str(error), "input": evidence.get("inputText"),
                             "baseOutcome": evidence.get("baseOutcome"), "headOutcome": evidence.get("headOutcome")})
-            report.timings["equivalence"] = round(time.monotonic() - t0, 1)
+            report.timings["equivalence"] = equivalence_seconds
 
             for o in report.outcomes:
                 if _integer_inputs((extraction.signatures or {}).get(o.function)):
                     o.inputs = "integers"
 
             # 3. The bridge: is the view the same as the JavaScript semantics, or only tested against Node?
-            t0 = time.monotonic()
+            bridge_results, bridge_seconds, bridge_error = bridge_future.result()
+            if bridge_error is not None:
+                shutdown_pipeline()
+                raise bridge_error
             report.functions = _bridge(report, extraction, active, work, [f for f in functions if f not in failures],
-                                       bridge_timeout, bridge_budget, detail)
+                                       bridge_timeout, bridge_budget, detail, results=bridge_results)
             for status in report.functions:
                 status.warnings = func_warnings.get(status.function, [])
             pending = [o for o in pending if o.status == ERROR]
-            report.timings["bridge"] = round(time.monotonic() - t0, 1)
+            report.timings["bridge"] = bridge_seconds
+            audit_checks = [(o.theorem, lean_names.get(o.function, lean_function(o.function))) for o in pending]
+            audit_future = pipeline_pool.submit(_timed_call, audit_after_contract, audit_checks)
 
             # 3b. The ratchet: a function proved on the base branch must not silently drop to
             # tested, unsupported, failed or removed. The base side is re-derived below.
@@ -867,19 +961,43 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                 failures, vendor_dir, bridge_timeout, budget)
             if report.downgrades:
                 report.timings["ratchet"] = round(time.monotonic() - t0, 1)
+        if active.language != "typescript":
+            judge, judge_each = make_judges(ws)
         if not (ws.root / "Proofs.lean").is_file():
             mark(UNPROVEN, f"no proofs found at `{active.proofs}`", only={o.theorem for o in pending})
+            shutdown_pipeline()
             return report
 
         # 3. The contract must still elaborate against the new code.
         t0 = time.monotonic()
-        try:
-            lean.build_contract(ws)
-            model_names = {f"{extraction.crate_name}.{name}": path for path, name in (extraction.modelled or [])}
-            lean_names = extraction.names or {}
-            audit = lean.audit(ws, [(o.theorem, lean_names.get(o.function, lean_function(o.function))) for o in pending],
-                               list(model_names))
-        except lean.ContractError as error:
+        contract_error = None
+        if contract_future is not None:
+            _, contract_build_seconds, contract_build_error = contract_future.result()
+            audit_payload, _, audit_error = audit_future.result()
+            audit = audit_payload[0] if audit_payload else None
+            audit_execution_seconds = audit_payload[1] if audit_payload else 0.0
+            contract_error = contract_build_error or audit_error
+            contract_seconds = round(contract_build_seconds + audit_execution_seconds, 1)
+        else:
+            try:
+                lean.build_contract(ws)
+                model_names = {f"{extraction.crate_name}.{name}": path for path, name in (extraction.modelled or [])}
+                lean_names = extraction.names or {}
+                contract_result = (lean.audit(
+                    ws, [(o.theorem, lean_names.get(o.function, lean_function(o.function))) for o in pending],
+                    list(model_names)), model_names, lean_names)
+                contract_seconds = round(time.monotonic() - t0, 1)
+            except lean.ContractError as error:
+                contract_error = error
+                contract_seconds = round(time.monotonic() - t0, 1)
+        if contract_error is not None and not isinstance(contract_error, lean.ContractError):
+            shutdown_pipeline()
+            raise contract_error
+        if contract_error is None:
+            if contract_future is None:
+                audit, model_names, lean_names = contract_result
+        else:
+            error = contract_error
             contract_src = _contract_text(policy_checkout, active.lean)
             for o in pending:
                 sig = (extraction.signatures or {}).get(o.function) or {}
@@ -891,9 +1009,10 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     o.status, o.reason = CONTRACT_STALE, (
                         "the protected contract no longer elaborates against this code; "
                         "a maintainer must update it:\n" + str(error))
-            report.timings["contract"] = round(time.monotonic() - t0, 1)
+            report.timings["contract"] = contract_seconds
+            shutdown_pipeline()
             return report
-        report.timings["contract"] = round(time.monotonic() - t0, 1)
+        report.timings["contract"] = contract_seconds
 
         candidates = []
         for o in pending:
@@ -938,6 +1057,14 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     f"every guarantee for `{status.function.split('::')[-1]}` checks one fixed input "
                     "only; none covers the general case")
 
+        first_proof_future = None
+        first_proof_theorems = [o.theorem for o in candidates]
+        if pipeline_pool is not None and candidates:
+            if speculative_first_future is not None:
+                first_proof_future = speculative_first_future
+                first_proof_theorems = speculative_first_theorems
+            else:
+                first_proof_future = pipeline_pool.submit(_timed_call, judge, first_proof_theorems)
 
         # 3b. Hypothesis witnesses (TypeScript): the comparison with Node
         #     already generated inputs of the right types. If the hypotheses
@@ -949,9 +1076,19 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
             ts_inputs = json.loads(ts_file.read_text()) if ts_file.is_file() else {}
             checks = [(o.theorem, witness[o.function][:60]) for o in pending if witness.get(o.function)]
             if checks:
-                t0 = time.monotonic()
-                verdicts, vacuity_errors = lean.vacuity(ws, checks)
-                report.timings["vacuity"] = round(time.monotonic() - t0, 1)
+                vacuity_future = pipeline_pool.submit(_timed_call, lean.vacuity, ws, checks) \
+                    if pipeline_pool is not None else None
+                if vacuity_future is not None:
+                    vacuity_result, vacuity_seconds, vacuity_error = vacuity_future.result()
+                    if vacuity_error is not None:
+                        shutdown_pipeline()
+                        raise vacuity_error
+                else:
+                    t0 = time.monotonic()
+                    vacuity_result = lean.vacuity(ws, checks)
+                    vacuity_seconds = round(time.monotonic() - t0, 1)
+                verdicts, vacuity_errors = vacuity_result
+                report.timings["vacuity"] = vacuity_seconds
                 for theorem in sorted(vacuity_errors):
                     report.notes.append(f"the hypothesis-witness check could not run for `{theorem}`: "
                                         f"{vacuity_errors[theorem]}")
@@ -997,21 +1134,23 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
         #   b. Otherwise, remove declarations that do not elaborate, judge what
         #      remains, and if that is rejected too, judge each theorem alone
         #      (in parallel) to attribute the failure.
-        t0 = time.monotonic()
-        runs = itertools.count(1)
-
-        def judge(theorems, proofs_from=None):
-            return lean.comparator(
-                lean.clone(ws, work / f"judge-{next(runs)}", proofs_from=proofs_from), theorems)
-
-        def judge_each(items, proofs_from):
-            with ThreadPoolExecutor(max_workers=min(len(items), PARALLEL_JUDGES)) as pool:
-                names = [[o.theorem] for o in items]
-                for o, single in zip(items, list(pool.map(lambda n: judge(n, proofs_from), names))):
-                    o.status = VERIFIED if single.accepted else UNPROVEN
-                    o.reason = single.reason
-
-        first = judge([o.theorem for o in candidates]) if candidates else None
+        if first_proof_future is not None:
+            first, first_proof_seconds, first_proof_error = first_proof_future.result()
+            if first_proof_error is not None:
+                shutdown_pipeline()
+                raise first_proof_error
+            candidate_theorems = [o.theorem for o in candidates]
+            if first and not first.accepted and set(first_proof_theorems or ()) != set(candidate_theorems):
+                retry_started = time.monotonic()
+                first = judge(candidate_theorems)
+                first_proof_seconds = round(first_proof_seconds + time.monotonic() - retry_started, 1)
+        elif candidates:
+            first_started = time.monotonic()
+            first = judge([o.theorem for o in candidates])
+            first_proof_seconds = round(time.monotonic() - first_started, 1)
+        else:
+            first, first_proof_seconds = None, 0.0
+        proof_extra_started = time.monotonic()
         clean_proofs = None  # the Proofs build without failing declarations, when they had any
         if first and first.accepted:
             for o in candidates:
@@ -1055,7 +1194,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     candidates[0].status, candidates[0].reason = UNPROVEN, verdict.reason
                 else:
                     judge_each(candidates, trial)
-        report.timings["proofs"] = round(time.monotonic() - t0, 1)
+        report.timings["proofs"] = round(first_proof_seconds + time.monotonic() - proof_extra_started, 1)
 
         # 5. Does a verified guarantee constrain the function it names? Plant
         #    small defects in the view; a proof that still builds against a
@@ -1168,6 +1307,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                                        for m in committed_escapes[o.theorem]]}
                           for o in verified if o.theorem in committed_escapes]
         report.timings["mutation"] = round(time.monotonic() - t0, 1)
+        shutdown_pipeline()
     if active.language == "typescript":
         for o in report.outcomes:
             if o.status == UNPROVEN and o.reason and not o.reason.startswith("no proofs found"):
@@ -1402,10 +1542,11 @@ def _node_evidence(statuses, detail, extraction):
             status.not_compared = _not_compared(status.node, skipped.get(status.function))
 
 
-def _bridge(report, extraction, active, work, functions, timeout, budget, detail=None):
+def _bridge(report, extraction, active, work, functions, timeout, budget, detail=None, results=None):
     """Bridge every translated function and block the guarantees that depend on one whose status the
     policy doesn't accept. Returns the per-function statuses."""
-    results = bridge.run(extraction, work, functions, timeout, budget)
+    if results is None:
+        results = bridge.run(extraction, work, functions, timeout, budget)
     _node_evidence([results[f] for f in functions], detail, extraction)
     for f in functions:
         status = results[f]
