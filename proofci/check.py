@@ -587,6 +587,7 @@ def policy_changes(base_checkout, base, head_checkout, head):
     return changes
 
 
+
 def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None, vendor_dir=None,
           bridge_timeout=None, bridge_budget=None):
     started = time.monotonic()
@@ -746,6 +747,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
             return report
         pending = [o for o in report.outcomes if o.status == ERROR]
         pipeline_pool = None
+        critical_pool = None
         behavior_future = None
         bridge_future = None
         differential_future = None
@@ -757,6 +759,8 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
         def shutdown_pipeline():
             if pipeline_pool is not None:
                 pipeline_pool.shutdown(wait=True)
+            if critical_pool is not None:
+                critical_pool.shutdown(wait=True)
 
         def make_judges(workspace):
             proof_runs = itertools.count(1)
@@ -776,6 +780,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
 
         if active.language == "typescript":
             pipeline_pool = ThreadPoolExecutor(max_workers=max(1, PIPELINE_WORKERS))
+            critical_pool = ThreadPoolExecutor(max_workers=max(1, PARALLEL_JUDGES))
             literals = _literals(report.outcomes)
             live_functions = [f for f in functions if f not in failures]
             behavior_future = pipeline_pool.submit(
@@ -824,7 +829,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     contract_built.set()
                 if (ws.root / "Proofs.lean").is_file() and contract_checks:
                     speculative_first_theorems = [theorem for theorem, _ in contract_checks]
-                    speculative_first_future = pipeline_pool.submit(
+                    speculative_first_future = (critical_pool or pipeline_pool).submit(
                         _timed_call, judge, speculative_first_theorems)
 
             def audit_after_contract(checks):
