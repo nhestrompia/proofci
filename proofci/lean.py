@@ -25,7 +25,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import sandbox
+from . import claims, sandbox
 
 PERMITTED_AXIOMS = ("propext", "Quot.sound", "Classical.choice")
 AUDIT_MARKER = "PROOFCI_AUDIT "
@@ -563,30 +563,168 @@ DECL_START = re.compile(
 TOP_LEVEL = re.compile(r"^\S")
 DECL_NAME = re.compile(r"\b(?:theorem|lemma|def|abbrev|instance|opaque|axiom)\s+([^\s(:{\[]+)")
 # Lake prints `error: Proofs.lean:L:C: msg`; plain lean prints `Proofs.lean:L:C: error: msg`.
-ERROR_LINE = re.compile(r"^(?:error: Proofs\.lean:(\d+):\d+:|Proofs\.lean:(\d+):\d+: error)", re.M)
-# The same two shapes, for any file name (used to report errors to agents).
-LEAN_ERROR = re.compile(r"^(?:error:\s*)?(\S+\.lean):(\d+):(\d+):\s*(?:error:\s*)?(.*)$", re.M)
+# Pruning uses only these explicit error spellings: warnings never make a block doomed.
+LAKE_DIAGNOSTIC = re.compile(r"^(error|warning|info):\s*(\S+\.lean):(\d+):(\d+):\s*(.*)$")
+PLAIN_DIAGNOSTIC = re.compile(r"^(\S+\.lean):(\d+):(\d+):\s*(error|warning|info):\s*(.*)$")
+LAKE_FILE_DIAGNOSTIC = re.compile(r"^(error|warning|info):\s*(\S+\.lean):\s*(.*)$")
+PLAIN_FILE_DIAGNOSTIC = re.compile(r"^(\S+\.lean):\s*(error|warning|info):\s*(.*)$")
+LAKE_BOUNDARY = re.compile(
+    r"^(?:[✖ℹ✔⚠](?=\s|$)|\[\d+/\d+\]|(?:error|warning|info):|Some required targets logged failures:|"
+    r"\d+\s+(?:error|warning)\(s\)|proofs do not build)")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def _diagnostic(line):
+    match = LAKE_DIAGNOSTIC.match(line)
+    if match:
+        severity, file, line_no, column, message = match.groups()
+    else:
+        match = PLAIN_DIAGNOSTIC.match(line)
+        if match:
+            file, line_no, column, severity, message = match.groups()
+        else:
+            # Lake reports a failed import without a coordinate:
+            # `error: Proofs.lean: bad import 'Proofs.Missing'`. Keep that
+            # file-level form instead of dropping the only useful diagnostic.
+            match = LAKE_FILE_DIAGNOSTIC.match(line)
+            if match:
+                severity, file, message = match.groups()
+                line_no = column = None
+            else:
+                match = PLAIN_FILE_DIAGNOSTIC.match(line)
+                if not match:
+                    return None
+                file, severity, message = match.groups()
+                line_no = column = None
+    prefix = severity + ":"
+    if message.lower().startswith(prefix):
+        message = message[len(prefix):].lstrip()
+    return severity, {"file": file, "line": None if line_no is None else int(line_no),
+                      "column": None if column is None else int(column), "message": message}
 
 
 def structured_errors(text):
     """Lean errors in `text` as {file, line, column, message} entries. A
-    message keeps its continuation lines (Lean indents the goal and the
-    details under the error line), the way `dev --show` prints them."""
+    message keeps its continuation lines. Lean 4 prints unsolved-goal
+    context (`case`, hypotheses and `⊢`) without indentation, so a
+    diagnostic continues until the next diagnostic or a real Lake output
+    boundary. Warnings and informational diagnostics are boundaries, not errors."""
     out, current = [], None
     for line in ANSI.sub("", text).splitlines():
-        match = LEAN_ERROR.match(line)
-        if match:
-            f, l, c, m = match.groups()
-            current = {"file": f, "line": int(l), "column": int(c), "message": m}
-            out.append(current)
-        elif current is not None and (line.startswith((" ", "\t")) or not line.strip()):
+        diagnostic = _diagnostic(line)
+        if diagnostic:
+            severity, entry = diagnostic
+            current = entry if severity == "error" else None
+            if current is not None:
+                out.append(current)
+        elif current is not None and not LAKE_BOUNDARY.match(line):
             current["message"] += "\n" + line
         else:
             current = None
     for entry in out:
         entry["message"] = entry["message"].rstrip()
     return out
+
+
+PROOF_MESSAGE_LIMIT = 4000
+PROOF_GOAL_LIMIT = 1200
+
+
+def proof_goal(message):
+    """The first goal Lean printed in an error message, bounded for a report."""
+    lines = str(message).splitlines()
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped.startswith("⊢"):
+            continue
+        goal = [stripped]
+        for follow in lines[index + 1:]:
+            text = follow.strip()
+            if not text or text.startswith(("case ", "⊢")):
+                break
+            goal.append(text)
+            if len("\n".join(goal)) >= PROOF_GOAL_LIMIT:
+                break
+        return "\n".join(goal)[:PROOF_GOAL_LIMIT]
+    return None
+
+
+def _bounded_error(entry):
+    message = entry.get("message", "")[:1000]
+    return {"file": entry.get("file"), "line": entry.get("line"),
+            "column": entry.get("column"), "message": message}
+
+
+def _format_error(entry):
+    message = entry.get("message", "")
+    first, *rest = message.splitlines() or [""]
+    if entry.get("line") is None:
+        text = f"{entry.get('file')}: {first}"
+    else:
+        text = f"{entry.get('file')}:{entry.get('line')}:{entry.get('column')}: {first}"
+    if rest:
+        text += "\n" + "\n".join(rest)
+    return text[:2000]
+
+
+def proof_line_basis(file):
+    """The coordinate basis shown in reports for a submitted proof file."""
+    return f"submitted {file or 'proof sources'}"
+
+
+def normalize_proof_file(file, root=None):
+    """Normalize a Lean diagnostic path to a submitted proof-tree relative file.
+
+    Lake prints paths relative to the workspace in its own diagnostics, while a
+    direct Lean invocation can print the absolute path it was given. Only the
+    user-controlled proof tree (`Proofs.lean` and `Proofs/**`) is evidence here;
+    generated files, dependencies, parent traversals and paths outside the
+    workspace are not.
+    """
+    text = str(file or "").replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    if not text:
+        return None
+    if text.startswith("/"):
+        if root is None:
+            return None
+        try:
+            text = Path(text).resolve(strict=False).relative_to(Path(root).resolve()).as_posix()
+        except ValueError:
+            return None
+    parts = [part for part in text.split("/") if part not in ("", ".")]
+    if not parts or any(part == ".." for part in parts):
+        return None
+    normalized = "/".join(parts)
+    if normalized == "Proofs.lean":
+        return normalized
+    if (len(parts) > 1 and parts[0] == "Proofs" and normalized.endswith(".lean")
+            and all(part not in ("", ".", "..") for part in parts)):
+        return normalized
+    return None
+
+
+def _proof_errors(text, root=None):
+    """Structured errors in the submitted proof tree, with normalized paths."""
+    found = []
+    root_path = Path(root).resolve() if root is not None else None
+    for entry in structured_errors(text):
+        normalized = normalize_proof_file(entry.get("file"), root_path)
+        if normalized is None:
+            continue
+        if root_path is not None and not (root_path / normalized).is_file():
+            # A missing imported module is not a submitted file. The importing
+            # file's own `bad import` diagnostic carries the useful evidence.
+            continue
+        entry["file"] = normalized
+        found.append(entry)
+    return found
+
+
+def _declaration_kind(block):
+    match = re.search(r"\b(theorem|lemma|def|abbrev|instance|opaque|axiom)\s+", block)
+    return match.group(1) if match else "command"
 
 
 def _blocks(lines):
@@ -606,24 +744,106 @@ def _blocks(lines):
     return blocks
 
 
-def build_proofs(ws, max_rounds=8):
-    """Build the proof module, deleting declarations that fail to elaborate.
+def _namespace_scopes(lines):
+    """Lexical namespace prefixes at each line, with comments masked out."""
+    masked = claims._mask("\n".join(lines)).splitlines()
+    if len(masked) < len(lines):
+        masked += [""] * (len(lines) - len(masked))
+    result, stack = [], []
+    for line in masked:
+        result.append([name for kind, name in stack if kind == "namespace" and name])
+        match = claims.SCOPE.match(line)
+        if not match:
+            continue
+        kind, name = match.group(1), match.group(2) or ""
+        if kind != "end":
+            stack.append((kind, name))
+        elif stack and (not name or stack[-1][1] == name):
+            stack.pop()
+        else:
+            deeper = next((entry for entry in reversed(stack) if entry[1] == name), None)
+            if deeper is not None:
+                stack.remove(deeper)
+    return result
+
+
+def _qualified_name(name, scopes):
+    if name.startswith("_root_."):
+        return name[len("_root_."):]
+    prefix = [scope for scope in scopes if scope]
+    return ".".join([*prefix, name]) if prefix else name
+
+
+BAD_IMPORT_REFERENCE = re.compile(r"\bbad import\s+['\"`]?([^'\"`\s]+)")
+IMPORT_DECLARATION = re.compile(r"^\s*import\s+([\w.]+)")
+
+
+def _locate_fileless_import_errors(errors, ws):
+    """Give Lake's coordinate-free `bad import` errors their submitted import line."""
+    for entry in errors:
+        if entry.get("line") is not None:
+            continue
+        match = BAD_IMPORT_REFERENCE.search(str(entry.get("message") or "").splitlines()[0])
+        if not match:
+            continue
+        source = ws.root / entry["file"]
+        if not source.is_file():
+            continue
+        wanted = match.group(1)
+        for line_no, line in enumerate(source.read_text().splitlines(), 1):
+            imported = IMPORT_DECLARATION.match(line)
+            if imported and imported.group(1) == wanted:
+                entry["line"] = line_no
+                break
+
+
+def build_proofs(ws, max_rounds=8, diagnostics=None):
+    """Build the proof module, blanking declarations that fail to elaborate.
 
     Returns {theorem name: Lean error} for removed declarations. This only
     decides which proofs reach the comparator; the comparator re-checks
     everything that remains against the protected statements, so removal
     cannot make a false guarantee pass. Returns None when the proofs
     cannot be built even after removals (e.g. an error in an import).
+
+    When `diagnostics` is a list, each removal appends the structured Lean
+    evidence it was attributed to. Removed lines are blanked rather than
+    deleted, so every round keeps the submitted file's line coordinates.
+    Errors in submitted helper modules under `Proofs/` are retained as
+    file-level evidence only: they never select a block in `Proofs.lean`.
     """
     removed = {}
     path = ws.root / "Proofs.lean"
-    for _ in range(max_rounds):
+    seen_file_evidence = set()
+
+    def record_file_evidence(entry, round_index):
+        if diagnostics is None:
+            return
+        message = entry.get("message", "")[:PROOF_MESSAGE_LIMIT]
+        key = (entry.get("file"), entry.get("line"), entry.get("column"),
+               message.splitlines()[0] if message else "")
+        if key in seen_file_evidence:
+            return
+        seen_file_evidence.add(key)
+        diagnostics.append({
+            "name": None, "kind": "file", "file": entry["file"], "line": entry.get("line"),
+            "column": entry.get("column"), "round": round_index, "block_line": None,
+            "message": message, "goal": proof_goal(message),
+            "errors": [_bounded_error(entry)],
+        })
+
+    for round_index in range(max_rounds):
         result = _lake(ws, ["build", "Proofs"])
         if result.status == 0:
             return removed
-        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", result.output)
-        error_lines = sorted({int(a or b) - 1 for a, b in ERROR_LINE.findall(text)})
+        text = ANSI.sub("", result.output)
+        errors = _proof_errors(text, ws.root)
+        _locate_fileless_import_errors(errors, ws)
+        main_errors = [entry for entry in errors if entry.get("file") == "Proofs.lean"]
+        helper_errors = [entry for entry in errors if entry.get("file") != "Proofs.lean"]
+        error_lines = sorted({entry["line"] - 1 for entry in main_errors if entry.get("line") is not None})
         lines = path.read_text().splitlines()
+        scopes = _namespace_scopes(lines)
         doomed = []
         for start, end, _ in _blocks(lines):
             # Any failing top-level block (declaration or command such as
@@ -631,33 +851,53 @@ def build_proofs(ws, max_rounds=8):
             # what every later declaration means.
             if not lines[start].startswith("import ") and any(start <= n < end for n in error_lines):
                 doomed.append((start, end))
+
+        def covered_by_removal(entry):
+            line = entry.get("line")
+            return line is not None and any(start <= line - 1 < end for start, end in doomed)
+
+        unassigned_main = [entry for entry in main_errors if not covered_by_removal(entry)]
+        unassigned_ids = {id(entry) for entry in unassigned_main}
+        helper_ids = {id(entry) for entry in helper_errors}
+        file_evidence = [entry for entry in errors if id(entry) in helper_ids or id(entry) in unassigned_ids]
+        for entry in file_evidence[:5]:
+            record_file_evidence(entry, round_index)
+
         if not doomed:
             return None
-        for start, end in reversed(doomed):
+        removals = []
+        for start, end in doomed:
             block = "\n".join(lines[start:end])
             match = DECL_NAME.search(block)
-            name = match.group(1) if match else f"line {start + 1}"
-            messages = [m for m in _messages(text) if start < m[0] <= end]
-            removed[name] = "\n".join(msg for _, msg in messages) or "does not elaborate"
-            del lines[start:end]
+            local_name = match.group(1) if match else None
+            namespace = ".".join(scopes[start]) if start < len(scopes) else ""
+            name = _qualified_name(local_name, scopes[start]) if local_name else f"line {start + 1}"
+            entries = [entry for entry in main_errors
+                       if entry.get("line") is not None and start <= entry["line"] - 1 < end]
+            messages = [_format_error(entry) for entry in entries]
+            removed[name] = "\n".join(messages) or "does not elaborate"
+            removals.append((start, end, name, local_name, namespace, block, entries, removed[name]))
+        for start, end, name, local_name, namespace, block, entries, message in removals:
+            if diagnostics is not None:
+                first = entries[0] if entries else {}
+                diagnostics.append({
+                    "name": name if local_name else None,
+                    "local_name": local_name,
+                    "namespace": namespace or None,
+                    "kind": _declaration_kind(block), "file": "Proofs.lean",
+                    "line": first.get("line", start + 1), "column": first.get("column"),
+                    "round": round_index, "block_line": start + 1,
+                    "message": message[:PROOF_MESSAGE_LIMIT], "goal": proof_goal(message),
+                    "errors": [_bounded_error(entry) for entry in entries[:5]],
+                })
+        for start, end, _name, _local, _namespace, _block, _entries, _message in reversed(removals):
+            for index in range(start, end):
+                lines[index] = ""
         path.write_text("\n".join(lines) + "\n")
     return None
 
-
 def _messages(text):
-    out, current = [], None
-    for line in text.splitlines():
-        match = (re.match(r"^error: Proofs\.lean:(\d+):\d+:(.*)$", line)
-                 or re.match(r"^Proofs\.lean:(\d+):\d+: error:?(.*)$", line))
-        if match:
-            current = [int(match.group(1)), "Proofs.lean:" + match.group(1) + ":" + match.group(2)]
-            out.append(current)
-        elif current is not None and line and not line.startswith(("error:", "✖", "⚠", "✔", "warning", "Some required")):
-            if len(current[1]) < 2000:
-                current[1] += "\n" + line
-        else:
-            current = None
-    return [(n, msg) for n, msg in out]
+    return [(entry["line"], _format_error(entry)) for entry in _proof_errors(text)]
 
 
 @dataclass
