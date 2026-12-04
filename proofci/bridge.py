@@ -38,7 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import sandbox
+from . import resources, sandbox
 from .lean import PERMITTED_AXIOMS
 
 PROVED, TESTED, FAILED = "proved", "tested", "failed"
@@ -129,7 +129,7 @@ def settings(timeout=None, budget=None, jobs=None):
             return default
     return (number(timeout, "PROOFCI_BRIDGE_TIMEOUT", DEFAULT_TIMEOUT),
             number(budget, "PROOFCI_BRIDGE_BUDGET", DEFAULT_BUDGET),
-            min(MAX_JOBS, number(jobs, "PROOFCI_BRIDGE_JOBS", max(1, min(MAX_JOBS, os.cpu_count() or 1)))))
+            min(MAX_JOBS, number(jobs, "PROOFCI_BRIDGE_JOBS", max(1, min(MAX_JOBS, resources.effective_cpus())))))
 
 
 def _message(output, limit=500):

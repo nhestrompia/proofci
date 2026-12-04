@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import (bridge, claims, extract, lean, manifest as manifest_mod, mutants as mutants_mod,
-              mutation, replay as replay_mod, statements, typescript)
+              mutation, replay as replay_mod, resources, statements, typescript)
 
 VERIFIED = "verified"
 UNPROVEN = "unproven"
@@ -33,8 +33,8 @@ UNSUPPORTED = "unsupported"
 CONTRACT_STALE = "contract-stale"
 ERROR = "error"
 
-PARALLEL_JUDGES = int(os.environ.get("PROOFCI_PARALLEL_JUDGES") or max(1, (os.cpu_count() or 2) // 2))
-PIPELINE_WORKERS = int(os.environ.get("PROOFCI_PIPELINE_WORKERS") or 4)
+PARALLEL_JUDGES = int(os.environ.get("PROOFCI_PARALLEL_JUDGES") or max(1, resources.effective_cpus() // 2))
+PIPELINE_WORKERS = int(os.environ.get("PROOFCI_PIPELINE_WORKERS") or min(4, resources.effective_cpus()))
 
 
 def _timed_call(fn, *args, **kwargs):

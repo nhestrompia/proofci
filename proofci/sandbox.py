@@ -10,8 +10,12 @@ import shutil
 import signal
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
+
+from . import resources
 
 MAX_OUTPUT = 4 * 1024 * 1024
+CPU_HEAVY_TOOLS = {"aeneas", "charon", "lake", "lean", "leanexport", "nanoda_bin", "node"}
 
 
 class SandboxUnavailable(RuntimeError):
@@ -30,6 +34,10 @@ def bwrap():
     if not path:
         raise SandboxUnavailable("bubblewrap (bwrap) is required")
     return path
+
+
+def _cpu_heavy(argv):
+    return bool(argv) and Path(argv[0]).name in CPU_HEAVY_TOOLS
 
 
 def run(argv, *, writable, cwd, readable=(), binds=(), env=None, timeout=600, network=False,
@@ -75,7 +83,7 @@ def run(argv, *, writable, cwd, readable=(), binds=(), env=None, timeout=600, ne
         stdout_target = open(stdout_path, "wb")
         stderr_target = subprocess.PIPE
         close_target = stdout_target
-    try:
+    def invoke():
         process = subprocess.Popen(
             args, stdout=stdout_target, stderr=stderr_target, stdin=subprocess.DEVNULL,
             start_new_session=True,
@@ -87,6 +95,14 @@ def run(argv, *, writable, cwd, readable=(), binds=(), env=None, timeout=600, ne
             os.killpg(process.pid, signal.SIGKILL)
             out, err = process.communicate()
             timed_out = True
+        return process, out, err, timed_out
+
+    try:
+        if _cpu_heavy(argv):
+            with resources.cpu_lane():
+                process, out, err, timed_out = invoke()
+        else:
+            process, out, err, timed_out = invoke()
     finally:
         if close_target is not None:
             close_target.close()

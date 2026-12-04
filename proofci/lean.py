@@ -28,7 +28,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import claims, sandbox
+from . import claims, resources, sandbox
 
 PERMITTED_AXIOMS = ("propext", "Quot.sound", "Classical.choice")
 AUDIT_MARKER = "PROOFCI_AUDIT "
@@ -1480,9 +1480,10 @@ def _comparator_run(ws, timeout, challenge_export=None, solution_export=None, co
         command += ["--challenge-from-export", str(challenge_export),
                     "--solution-from-export", str(solution_export)]
     try:
-        done = subprocess.run(command, cwd=ws.root, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, timeout=timeout,
-                              env={**os.environ, "HOME": "/tmp/home"})
+        with resources.cpu_lane():
+            done = subprocess.run(command, cwd=ws.root, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, timeout=timeout,
+                                  env={**os.environ, "HOME": "/tmp/home"})
         return sandbox.Result(done.returncode, done.stdout[-sandbox.MAX_OUTPUT:].decode("utf-8", "replace"))
     except subprocess.TimeoutExpired:
         return sandbox.Result(124, "comparator timed out", True)
