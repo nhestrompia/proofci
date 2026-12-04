@@ -158,6 +158,12 @@ class Pipeline(unittest.TestCase):
         self.node = [{"function": TAKE, "compared": False,
                       "reason": "the behaviour comparison could not run: node exited 1"}]
         self.assertEqual(self.run_one()["outcome"], mutants.ERROR)
+        self.extraction = extract.InfrastructureFailure(
+            "the TypeScript translator did not start: no CPU lane became available; the command was not started")
+        entry = self.run_one()
+        self.assertEqual(entry["outcome"], mutants.ERROR)
+        self.assertTrue(entry["infrastructure"])
+        self.assertIn("did not start", entry["reason"])
 
 
 class Ratchet(unittest.TestCase):

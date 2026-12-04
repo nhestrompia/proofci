@@ -723,6 +723,7 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                                    vendor_dir=vendor_dir, opaque=opaque)
 
         extraction, failures = None, {}
+        infrastructure_failures = set()
         if active.language == "typescript":
             try:
                 extraction = typescript.extract(head_checkout, active.crate, work, functions, policy_checkout, active.assumes, vendor_dir, active.effects)
@@ -732,16 +733,25 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 # layer (every export of a changed module) needs its file list.
                 if functions and len(failures) == len(functions):
                     extraction = None
+            except extract.InfrastructureFailure as error:
+                failures = dict.fromkeys(functions, str(error))
+                infrastructure_failures.update(functions)
             except extract.Unsupported as error:
                 failures = dict.fromkeys(functions, str(error))
         else:
             try:
                 extraction = translate(functions)
+            except extract.InfrastructureFailure as error:
+                failures = dict.fromkeys(functions, str(error))
+                infrastructure_failures.update(functions)
             except extract.Unsupported as error:
                 if len(functions) > 1:
                     for function in functions:
                         try:
                             translate([function])
+                        except extract.InfrastructureFailure as single:
+                            failures[function] = str(single)
+                            infrastructure_failures.add(function)
                         except extract.Unsupported as single:
                             failures[function] = str(single)
                 if failures and len(failures) < len(functions):
@@ -755,11 +765,14 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                     failures = dict.fromkeys(functions, str(error))
         for o in report.outcomes:
             if o.function in failures:
-                o.status, (o.reason, o.hint) = UNSUPPORTED, typescript.split_hint(failures[o.function])
+                if o.function in infrastructure_failures:
+                    o.status, o.reason, o.infrastructure = ERROR, failures[o.function], True
+                else:
+                    o.status, (o.reason, o.hint) = UNSUPPORTED, typescript.split_hint(failures[o.function])
         report.timings["extract"] = round(time.monotonic() - t0, 1)
         if extraction is None:
             return report
-        pending = [o for o in report.outcomes if o.status == ERROR]
+        pending = [o for o in report.outcomes if o.status == ERROR and not o.infrastructure]
         pipeline_pool = None
         critical_pool = None
         behavior_future = None
@@ -1047,7 +1060,7 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                                        bridge_timeout, bridge_budget, detail, results=bridge_results)
             for status in report.functions:
                 status.warnings = func_warnings.get(status.function, [])
-            pending = [o for o in pending if o.status == ERROR]
+            pending = [o for o in pending if o.status == ERROR and not o.infrastructure]
             report.timings["bridge"] = bridge_seconds
             # 3b. The ratchet: a function proved on the base branch must not silently drop to
             # tested, unsupported, failed or removed. The base side is re-derived below.

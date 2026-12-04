@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 import yaml
 
 from . import lean, sandbox
-from .extract import Extraction, FetchError, Unsupported, lean_module_name
+from .extract import Extraction, FetchError, InfrastructureFailure, Unsupported, lean_module_name
 
 
 MARKER = "PROOFCI_DIFF "
@@ -434,6 +434,9 @@ def extract(checkout: Path, package_rel: str, work: Path, functions, policy_chec
     result = sandbox.run(["node", str(program), str(config)], readable=[checkout, policy, program.parent],
                          binds=binds, writable=[out], cwd=out, timeout=300, deadline=deadline)
     if result.status != 0:
+        if getattr(result, "queued", False) or getattr(result, "deadline_exceeded", False):
+            detail = " ".join(result.output.strip().split()) or "no CPU lane was available"
+            raise InfrastructureFailure("the TypeScript translator did not start: " + detail)
         raise Unsupported("the TypeScript translator failed:\n" + result.output[-4000:])
     outcome = json.loads(result.output.splitlines()[-1])
     hint = missing_packages_hint(original, package_rel, vendor_dir)

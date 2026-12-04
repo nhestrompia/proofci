@@ -201,6 +201,8 @@ def _one(m, ctx, index, deadline):
         extraction = typescript.extract(code, ctx.package_rel, sub / "extract", ctx.functions,
                                         ctx.policy_checkout, ctx.assumes, ctx.vendor_dir, ctx.effects,
                                         deadline=deadline)
+    except extract.InfrastructureFailure as error:
+        return _entry(m, ERROR, str(error).split("\n")[0], **where)
     except extract.Unsupported as error:
         return _entry(m, INVALID, "the translator refused the mutant: " + str(error).split("\n")[0], **where)
     if m.function in extraction.failures:

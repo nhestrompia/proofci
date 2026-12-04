@@ -14,7 +14,7 @@ from unittest import mock
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from proofci import resources, sandbox  # noqa: E402
+from proofci import extract, resources, sandbox, typescript  # noqa: E402
 
 
 class EffectiveCpuTests(unittest.TestCase):
@@ -355,6 +355,20 @@ class SandboxClassificationTests(unittest.TestCase):
         self.assertEqual(len(seen), 1)
         self.assertGreater(seen[0], 0)
         self.assertLess(seen[0], 5)
+
+    def test_a_queued_translator_reports_infrastructure_instead_of_unsupported_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "checkout"
+            root.mkdir()
+            (root / "src.ts").write_text("export function f(x: number): number { return x; }\n")
+            result = sandbox.Result(124, "no CPU lane became available; the command was not started",
+                                    True, queued=True)
+            with mock.patch.object(sandbox, "run", return_value=result):
+                with self.assertRaises(extract.InfrastructureFailure) as caught:
+                    (Path(tmp) / "work").mkdir()
+                    typescript.extract(root, ".", Path(tmp) / "work", ["src.ts::f"])
+            self.assertIn("did not start", str(caught.exception))
+            self.assertIn("command was not started", str(caught.exception))
 
     def test_heavy_tool_names_are_budgeted(self):
         for argv in (["lean", "A.lean"], ["/opt/bin/lake", "build"], ["leanexport"], ["nanoda_bin"],
