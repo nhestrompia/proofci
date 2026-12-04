@@ -140,6 +140,9 @@ class LanguageSelectionTests(unittest.TestCase):
             "{language: typescript, language: typescript}\n",
             "targets:\n  - id: one\n    id: two\n",
             "defaults: &defaults\n  version: 1\n<<: *defaults\nlanguage: typescript\n",
+            "language: &language typescript\n",
+            "default: &default typescript\nlanguage: *default\n",
+            "language: |-\n  typescript\n",
             "language: typescript\ncustom: !proofci value\n",
         ):
             self.assertIsNone(self.language(text), text)

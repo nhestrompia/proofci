@@ -135,6 +135,8 @@ def _bounded_loader(yaml):
             self.proofci_node_count += 1
             if self.proofci_node_count > MAX_YAML_NODES:
                 raise yaml.YAMLError("proofci.yaml exceeds the YAML node limit")
+            if getattr(self.peek_event(), "anchor", None) is not None:
+                raise yaml.YAMLError("proofci.yaml uses an anchor or alias")
             return super().compose_node(parent, index)
 
     return BoundedSafeLoader
@@ -205,6 +207,8 @@ def manifest_language(path):
         if key_node.value != "language":
             continue
         if not isinstance(value_node, yaml.nodes.ScalarNode) or value_node.tag != YAML_STR:
+            return None
+        if value_node.style not in (None, "'", '"'):
             return None
         return value_node.value if value_node.value in LANGUAGES else None
     return "rust"
