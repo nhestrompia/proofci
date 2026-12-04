@@ -7,6 +7,7 @@
 
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
 import { dirname, join, posix, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -778,7 +779,6 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
       } else if (ts.isFunctionDeclaration(statement) && statement.name) exported.set(statement.name.text, file);
     }
   }
-  let stubs = 0;
   const reasons = {};
   const transpiled = new Map();
   const parsedOf = file => {
@@ -787,7 +787,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
       // `.ts` nameless input parsed with the `jsx` option as TSX, and a generic
       // arrow like `<T>(xs: T[]) => ...` misreads as a React element.
       let js = ts.transpileModule(readFileSync(join(root, file), "utf8"), {
-        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React },
+        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, removeComments: true },
         fileName: file,
       }).outputText;
       // A project function listed as an effect is never run: its declaration is replaced.
@@ -1068,12 +1068,21 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
         replacement = posix.relative(dirname(module_(file)), module_(target));
       }
       if (!replacement) {
-        const stub = `__stand_in_${stubs += 1}.mjs`;
-        writeFileSync(join(out, stub), STAND_IN + importedNames(statement).map(n => byName.has(n)
+        const body = STAND_IN + importedNames(statement).map(n => byName.has(n)
           ? asksWorld(n, byName.get(n))
           : exported.has(n)
           ? `export { ${n} } from ${JSON.stringify(`./${module_(exported.get(n))}`)};\n`
-          : `export { stub as ${n} };\n`).join(""));
+          : `export { stub as ${n} };\n`).join("");
+        // A stand-in's number is arbitrary, but emission order depends on the
+        // module walk. Name it from the exact importer/specifier/body instead:
+        // comment-only or order-only differences then keep byte-identical
+        // emitted modules, which is what the existing equality proof uses.
+        // The full SHA-256 integer keeps the historical numeric shape while
+        // making accidental or chosen collisions infeasible.
+        const key = JSON.stringify([file, specifier.text, body]);
+        const number = BigInt(`0x${createHash("sha256").update(key).digest("hex")}`).toString(10);
+        const stub = `__stand_in_${number}.mjs`;
+        writeFileSync(join(out, stub), body);
         replacement = posix.relative(dirname(module_(file)), stub);
       }
       if (!replacement.startsWith(".") && !replacement.startsWith("file:")) replacement = `./${replacement}`;

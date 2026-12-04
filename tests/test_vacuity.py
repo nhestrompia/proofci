@@ -198,7 +198,7 @@ class TsPlantTest(unittest.TestCase):
             ws = SimpleNamespace(root=root, crate_module="Model")
             o = SimpleNamespace(function="f", theorem="t")
             seen = itertools.count()
-            def fake_eval(ws, calls, text, timeout):
+            def fake_eval(ws, calls, text, timeout, **kwargs):
                 return {0: "r0"} if next(seen) == 0 else {0: "r1"}
             with patch.object(mutation, "_eval_outputs", fake_eval), \
                  patch.object(lean, "clone", return_value=ws), \
@@ -230,7 +230,7 @@ class TsPlantTest(unittest.TestCase):
             ws = SimpleNamespace(root=root, crate_module="Model")
             o = SimpleNamespace(function="f", theorem="t")
             seen = itertools.count()
-            def fake_eval(ws, calls, text, timeout):
+            def fake_eval(ws, calls, text, timeout, **kwargs):
                 return {0: "r0"} if next(seen) == 0 else {0: "r1"}
             lake = sandbox.Result(1, "error: Proofs.lean:1:15: failed", False)
             with patch.object(mutation, "_eval_outputs", fake_eval), \
@@ -255,10 +255,10 @@ class TsPlantTest(unittest.TestCase):
             ws = SimpleNamespace(root=root, crate_module="Model")
             o = SimpleNamespace(function="f", theorem="t")
             seen = itertools.count()
-            def fake_eval(ws, calls, text, timeout):
+            def fake_eval(ws, calls, text, timeout, **kwargs):
                 return {0: "r0"} if next(seen) == 0 else {0: "r1"}
             calls = {"n": 0}
-            def lake(ws, args, timeout=None):
+            def lake(ws, args, timeout=None, **kwargs):
                 # every second mutant module is rejected by the theorem
                 calls["n"] += 1
                 return sandbox.Result(0 if calls["n"] % 2 else 1, "", False)
@@ -328,7 +328,7 @@ class UnknownMutantsTest(unittest.TestCase):
             ws = SimpleNamespace(root=root, crate_module="Model")
             o = SimpleNamespace(function="f", theorem="t")
             seen = itertools.count()
-            def fake_eval(ws, calls, text, timeout):
+            def fake_eval(ws, calls, text, timeout, **kwargs):
                 return evals(next(seen))
             with patch.object(mutation, "_eval_outputs", fake_eval), \
                  patch.object(lean, "clone", return_value=ws), \
@@ -358,7 +358,7 @@ class UnknownMutantsTest(unittest.TestCase):
             o = SimpleNamespace(function="f", theorem="t")
             other = SimpleNamespace(function="g", theorem="other")
             seen = itertools.count()
-            def fake_eval(ws, calls, text, timeout):
+            def fake_eval(ws, calls, text, timeout, **kwargs):
                 return {0: "r0"} if next(seen) == 0 else {0: "r1"}
             with patch.object(mutation, "_eval_outputs", fake_eval), \
                  patch.object(lean, "clone", return_value=ws), \
@@ -396,7 +396,7 @@ class UnknownMutantsTest(unittest.TestCase):
             suspect = SimpleNamespace(function="f", theorem="t")
             peer = SimpleNamespace(function="f", theorem="peer")
             seen = itertools.count()
-            def fake_eval(ws, calls, text, timeout):
+            def fake_eval(ws, calls, text, timeout, **kwargs):
                 return {0: "r0"} if next(seen) == 0 else {0: "r1"}
             with patch.object(mutation, "_eval_outputs", fake_eval), \
                  patch.object(lean, "clone", return_value=ws), \
@@ -414,7 +414,7 @@ class UnknownMutantsTest(unittest.TestCase):
             (root / "Proofs.lean").write_text(proofs)
             ws = SimpleNamespace(root=root, crate_module="Model")
             seen = itertools.count()
-            def fake_eval(ws, calls, text, timeout):
+            def fake_eval(ws, calls, text, timeout, **kwargs):
                 return {0: "r0"} if next(seen) == 0 else {0: "r1"}
             with patch.object(mutation, "_eval_outputs", fake_eval), \
                  patch.object(lean, "clone", return_value=ws), \
@@ -458,7 +458,7 @@ class RejectedByTest(unittest.TestCase):
         (tmp / "Proofs.lean").write_text(self.PROOFS)
         ws = SimpleNamespace(root=tmp, crate_module="Model")
 
-        def repair(ws):
+        def repair(ws, **kwargs):
             if removed is None:
                 return None
             text = (tmp / "Proofs.lean").read_text()

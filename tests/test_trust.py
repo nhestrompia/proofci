@@ -340,7 +340,7 @@ class VacuityTests(unittest.TestCase):
         """Run `vacuity` with `_lake` replaying the given outputs per call."""
         calls = []
 
-        def fake_lake(ws, argv, timeout=300):
+        def fake_lake(ws, argv, timeout=300, **kwargs):
             calls.append(argv[-1])
             return outputs[len(calls) - 1]
 
@@ -350,6 +350,23 @@ class VacuityTests(unittest.TestCase):
 
     def marker(self, i, result="satisfied"):
         return f"{lean.VACUITY_MARKER}{i} " + json.dumps({"result": result, "hypothesis": "h"}) + "\n"
+
+
+    def test_generated_lean_runs_outside_an_immutable_workspace(self):
+        calls = []
+
+        def fake_lake(ws, argv, timeout=300, **kwargs):
+            calls.append((argv, kwargs))
+            return sandbox.Result(0, self.marker(0))
+
+        with patch.object(lean.shutil, "which", return_value=None), \
+                patch.object(lean, "_lake", side_effect=fake_lake):
+            verdicts, errors = lean.vacuity(self.ws, [("thm_a", [["one"]])])
+        self.assertEqual(errors, {})
+        self.assertEqual(verdicts["thm_a"], [{"result": "satisfied", "hypothesis": "h"}])
+        self.assertFalse((self.ws.root / "Vacuity.lean").exists())
+        self.assertEqual(calls[0][1]["writable"], False)
+        self.assertNotEqual(calls[0][1]["cwd"], self.ws.root)
 
     def test_one_bad_theorem_does_not_disable_the_check(self):
         # The batch reports only case 0; the per-theorem retry of thm_b judges it.
