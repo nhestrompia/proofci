@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import unittest
 import tempfile
@@ -12,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "action"))
 
 import run  # noqa: E402
+import select_language  # noqa: E402
 import approve as approve_action  # noqa: E402
 import comment as comment_action  # noqa: E402
 import runner_guard  # noqa: E402
@@ -85,6 +87,211 @@ class RunnerGuardTests(unittest.TestCase):
             condition = str(step.get("if", ""))
             if "always()" in condition and step.get("name") != "Set ProofCI result":
                 self.assertIn("steps.runner.outcome == 'success'", condition, step["name"])
+
+
+class LanguageSelectionTests(unittest.TestCase):
+    def require_yaml(self):
+        if select_language._load_yaml() is None:
+            self.skipTest("PyYAML is not installed")
+
+    def language(self, text=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "proofci.yaml"
+            if text is not None:
+                path.write_text(text)
+            return select_language.manifest_language(path)
+
+    def test_simple_scalars_and_the_manifest_default(self):
+        self.require_yaml()
+        self.assertEqual(self.language("version: 1\n"), "rust")
+        self.assertEqual(self.language("language: rust\n"), "rust")
+        self.assertEqual(self.language("language: typescript\n"), "typescript")
+        self.assertEqual(self.language("language: typescript # project kind\n"), "typescript")
+        self.assertEqual(self.language('language: "typescript"\n'), "typescript")
+        self.assertEqual(self.language("language: 'typescript'\n"), "typescript")
+        self.assertEqual(self.language('"language": typescript\n'), "typescript")
+
+    def test_flow_and_block_mappings_have_the_same_language(self):
+        self.require_yaml()
+        for language in ("rust", "typescript"):
+            with self.subTest(language=language):
+                block = f"version: 1\nlanguage: {language}\n"
+                flow = "{version: 1, language: " + language + "}\n"
+                self.assertEqual(self.language(block), language)
+                self.assertEqual(self.language(flow), language)
+        self.assertEqual(self.language('{version: 1, "language": "typescript"}\n'), "typescript")
+
+    def test_parseable_mapping_without_a_top_level_language_keeps_the_rust_default(self):
+        self.require_yaml()
+        self.assertEqual(self.language("policy:\n  language: typescript\n"), "rust")
+        self.assertEqual(self.language("targets: []\n"), "rust")
+
+    def test_ambiguous_or_inapplicable_manifests_select_the_full_image(self):
+        self.require_yaml()
+        for text in (
+            None,
+            "",
+            "not yaml: [unclosed\n",
+            "---\nlanguage: typescript\n---\nlanguage: rust\n",
+            "language: python\n",
+            "language: [typescript]\n",
+            "language:\n",
+            "language: typescript\nlanguage: rust\n",
+            "{language: typescript, language: typescript}\n",
+            "targets:\n  - id: one\n    id: two\n",
+            "defaults: &defaults\n  version: 1\n<<: *defaults\nlanguage: typescript\n",
+            "language: &language typescript\n",
+            "default: &default typescript\nlanguage: *default\n",
+            "language: |-\n  typescript\n",
+            "language: typescript\ncustom: !proofci value\n",
+        ):
+            self.assertIsNone(self.language(text), text)
+
+    def test_yaml_node_depth_and_count_bounds_select_the_full_image(self):
+        self.require_yaml()
+        deep = "nested: " + "[" * (select_language.MAX_YAML_DEPTH + 1) + "1" + "]" * (select_language.MAX_YAML_DEPTH + 1) + "\n"
+        self.assertIsNone(self.language(deep))
+        many = "items: [" + ", ".join("value" for _ in range(select_language.MAX_YAML_NODES + 1)) + "]\n"
+        self.assertIsNone(self.language(many))
+
+    def test_invalid_utf8_and_empty_files_select_the_full_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "proofci.yaml"
+            path.write_bytes(b"language: typescript\n\xff")
+            self.assertIsNone(select_language.manifest_language(path))
+            path.write_bytes(b"")
+            self.assertIsNone(select_language.manifest_language(path))
+
+    def test_leaf_symlinks_and_oversized_manifests_are_not_read(self):
+        self.require_yaml()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "target.yaml"
+            target.write_text("language: typescript\n")
+            link = root / "proofci.yaml"
+            link.symlink_to(target)
+            self.assertIsNone(select_language.manifest_language(link))
+            link.unlink()
+            link.write_text("version: 1\n" + " " * select_language.MAX_MANIFEST_BYTES)
+            self.assertIsNone(select_language.manifest_language(link))
+
+    def test_manifest_paths_reject_escapes_and_symlinked_directories(self):
+        self.require_yaml()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "checkout"
+            real = root / "real"
+            real.mkdir(parents=True)
+            (real / "proofci.yaml").write_text("language: typescript\n")
+            (root / "link").symlink_to(real, target_is_directory=True)
+            self.assertIsNone(select_language.language_at(root, "link"))
+            self.assertIsNone(select_language.language_at(root, "../outside"))
+            self.assertIsNone(select_language.language_at(root, "/absolute"))
+            self.assertEqual(select_language.language_at(root, "real"), "typescript")
+
+    def test_yaml_import_cannot_come_from_the_invocation_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace = root / "workspace"
+            trusted = root / "trusted"
+            workspace.mkdir()
+            trusted.mkdir()
+            (workspace / "yaml.py").write_text("raise RuntimeError('untrusted yaml imported')\n")
+            (trusted / "yaml.py").write_text("TRUSTED = True\n")
+            action = Path(select_language.__file__).resolve().parent
+            script = (
+                "import sys; sys.path.insert(0, " + repr(str(action)) + "); "
+                "import select_language; "
+                "module = select_language._load_yaml(); "
+                "print(module.__file__ if module else 'missing')"
+            )
+            env = os.environ.copy()
+            pythonpath = [str(trusted)]
+            if env.get("PYTHONPATH"):
+                pythonpath.append(env["PYTHONPATH"])
+            env["PYTHONPATH"] = os.pathsep.join(pythonpath)
+            result = subprocess.run(
+                [sys.executable, "-c", script], cwd=workspace, env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), str(trusted / "yaml.py"))
+
+    def test_missing_yaml_parser_selects_the_full_image(self):
+        with mock.patch.object(select_language, "_load_yaml", return_value=None):
+            self.assertIsNone(self.language("language: typescript\n"))
+
+    def test_repository_examples_keep_their_supported_language(self):
+        self.require_yaml()
+        root = Path(__file__).resolve().parents[1]
+        manifests = sorted(root.glob("examples/*/proofci.yaml"))
+        self.assertGreater(len(manifests), 10)
+        for manifest in manifests:
+            expected = "typescript" if manifest.parent.name.startswith("ts-") else "rust"
+            self.assertEqual(select_language.manifest_language(manifest), expected, manifest)
+
+    def test_only_the_same_supported_language_in_base_and_head_is_selected(self):
+        self.require_yaml()
+        cases = (
+            ("rust", "rust", "rust"),
+            ("typescript", "typescript", "typescript"),
+            ("rust", "typescript", "full"),
+            ("typescript", None, "full"),
+            (None, "rust", "full"),
+            (None, None, "full"),
+        )
+        for base_language, head_language, expected in cases:
+            with self.subTest(base=base_language, head=head_language), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for policy, language in (("base", base_language), ("head", head_language)):
+                    directory = root / ".proofci" / policy / "pkg"
+                    directory.mkdir(parents=True)
+                    if language is not None:
+                        (directory / "proofci.yaml").write_text(f"language: {language}\n")
+                output = root / "output"
+                old = Path.cwd()
+                os.chdir(root)
+                try:
+                    with mock.patch.dict(os.environ, {"PROOFCI_PATH": "pkg", "GITHUB_OUTPUT": str(output)}, clear=True):
+                        self.assertEqual(select_language.main(), 0)
+                finally:
+                    os.chdir(old)
+                self.assertIn(f"variant={expected}\n", output.read_text())
+
+    def test_selection_outputs_full_when_the_yaml_parser_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for policy in ("base", "head"):
+                directory = root / ".proofci" / policy / "pkg"
+                directory.mkdir(parents=True)
+                (directory / "proofci.yaml").write_text("language: typescript\n")
+            output = root / "output"
+            old = Path.cwd()
+            os.chdir(root)
+            try:
+                with mock.patch.dict(os.environ, {"PROOFCI_PATH": "pkg", "GITHUB_OUTPUT": str(output)}, clear=True):
+                    with mock.patch.object(select_language, "_load_yaml", return_value=None):
+                        self.assertEqual(select_language.main(), 0)
+            finally:
+                os.chdir(old)
+            self.assertIn("variant=full\n", output.read_text())
+
+    def test_language_selection_happens_after_checkout_and_before_image_resolution(self):
+        self.require_yaml()
+        import yaml
+        action = yaml.safe_load(Path(__file__).parents[1].joinpath("action.yml").read_text())
+        steps = action["runs"]["steps"]
+        positions = {step.get("id"): index for index, step in enumerate(steps)}
+        self.assertLess(positions["refs"], positions["language"])
+        self.assertLess(positions["language"], positions["image"])
+        self.assertEqual(steps[positions["language"]]["env"]["PROOFCI_PATH"], "${{ inputs.path }}")
+        image = steps[positions["image"]]
+        self.assertEqual(image["env"]["IMAGE_VARIANT"], "${{ steps.language.outputs.variant }}")
+        self.assertIn('tag="$commit-$variant"', image["run"])
+        self.assertIn('using the full image', image["run"])
+        self.assertIn('digest_for "$commit"', image["run"])
+        self.assertIn('--signer-workflow "$ACTION_REPOSITORY/.github/workflows/ci.yml"', image["run"])
+        self.assertIn('--source-ref refs/heads/main --source-digest "$commit"', image["run"])
+        self.assertIn('echo "variant=$variant" >> "$GITHUB_OUTPUT"', image["run"])
 
 
 class BridgeLimitTests(unittest.TestCase):
