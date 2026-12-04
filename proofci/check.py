@@ -830,10 +830,9 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                                  policy_checkout / active.lean, head_checkout / active.lean)
         ws = model_ws
         contract_prebuild_seconds = 0.0
-        contract_prebuild_error = None
         if active.language == "typescript":
             prebuild_started = time.monotonic()
-            problem, contract_prebuild_error = lean.build_translation_and_contract(model_ws)
+            problem = lean.build_translation(model_ws)
             contract_prebuild_seconds = round(time.monotonic() - prebuild_started, 1)
             if problem:
                 reason = "ProofCI translated this code but the result does not compile; please report it:\n" + problem
@@ -841,8 +840,14 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                     o.status, o.reason = UNSUPPORTED, reason
                 shutdown_pipeline()
                 return report
-            ws = lean.clone(model_ws, work / "lean-contract")
-            judge, judge_each = make_judges(ws)
+            ws = model_ws
+            # The comparator establishes statements without requiring proofs to
+            # import the contract. Once the translated model is built, copy that
+            # clean state for proof builds before the contract build starts
+            # writing `.lake` here; proof compilation and the contract build can
+            # then occupy independent lanes instead of forming a serial chain.
+            proof_base = lean.clone(model_ws, work / "lean-proof-base")
+            judge, judge_each = make_judges(proof_base)
             detail = {}
             func_warnings = _function_warnings(head_checkout, active.crate, extraction, functions, failures)
             differential_future = pipeline_pool.submit(
@@ -855,24 +860,18 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             contract_built = threading.Event()
             contract_build_ok = {"ok": False}
 
-            def build_contract_and_start_proof():
-                nonlocal speculative_first_future, speculative_first_theorems
+            def build_contract_then_export():
                 nonlocal challenge_export_future, challenge_export_theorems
                 try:
-                    if contract_prebuild_error is not None:
-                        raise contract_prebuild_error
+                    lean.build_contract(ws)
                     contract_build_ok["ok"] = True
                 finally:
                     contract_built.set()
                 if contract_checks:
                     challenge_export_theorems = tuple(theorem for theorem, _ in contract_checks)
-                    challenge_export_future = pipeline_pool.submit(
+                    challenge_export_future = (critical_pool or pipeline_pool).submit(
                         lean.export_module, ws, "Contract", challenge_export_theorems,
                         work / "contract.export")
-                if (ws.root / "Proofs.lean").is_file() and contract_checks:
-                    speculative_first_theorems = [theorem for theorem, _ in contract_checks]
-                    speculative_first_future = (critical_pool or pipeline_pool).submit(
-                        _timed_call, judge, speculative_first_theorems)
 
             def audit_after_contract(checks):
                 contract_built.wait()
@@ -905,7 +904,11 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 return (lean.vacuity(ws, checks), witness, ts_inputs,
                         round(time.monotonic() - started_vacuity, 1))
 
-            contract_future = pipeline_pool.submit(_timed_call, build_contract_and_start_proof)
+            contract_future = pipeline_pool.submit(_timed_call, build_contract_then_export)
+            if (ws.root / "Proofs.lean").is_file() and contract_checks:
+                speculative_first_theorems = [theorem for theorem, _ in contract_checks]
+                speculative_first_future = (critical_pool or pipeline_pool).submit(
+                    _timed_call, judge, speculative_first_theorems)
             vacuity_future = pipeline_pool.submit(_timed_call, vacuity_after_dependencies)
             audit_future = pipeline_pool.submit(_timed_call, audit_after_contract, contract_checks)
             differential_result, _, differential_error = differential_future.result()

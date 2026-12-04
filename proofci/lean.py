@@ -280,25 +280,6 @@ def build_translation(ws):
     return None if result.status == 0 else _errors(result.output)
 
 
-def build_translation_and_contract(ws):
-    """Build the extracted module and contract in one Lake invocation.
-
-    The failure path reruns the individual targets so attribution stays the
-    same as separate builds; the success path avoids a second dependency
-    resolution before the proof build can start."""
-    result = _lake(ws, ["build", ws.crate_module, "Contract"])
-    if result.status == 0:
-        return None, None
-    problem = build_translation(ws)
-    if problem:
-        return problem, None
-    try:
-        build_contract(ws)
-    except ContractError as error:
-        return None, error
-    return None, ContractError(_errors(result.output))
-
-
 def _generated_lean(ws, name, text, timeout=300):
     """Run generated trusted Lean outside the workspace, leaving it immutable."""
     with tempfile.TemporaryDirectory(prefix="proofci-lean-") as tmp:

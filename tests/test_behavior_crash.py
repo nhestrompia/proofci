@@ -46,7 +46,7 @@ class BehaviorCrash(unittest.TestCase):
             with mock.patch.object(ts_mod, "extract", return_value=extraction), \
                     mock.patch.object(lean_mod, "assemble", return_value=SimpleNamespace(
                         root=ws_root, crate_module="Model", theorems=[])), \
-                    mock.patch.object(lean_mod, "build_translation_and_contract", return_value=(None, None)), \
+                    mock.patch.object(lean_mod, "build_translation", return_value=None), \
                     mock.patch.object(lean_mod, "build_contract", return_value=None), \
                     mock.patch.object(lean_mod, "audit", return_value={}), \
                     mock.patch.object(ts_mod, "differential", return_value=([], [], None)), \

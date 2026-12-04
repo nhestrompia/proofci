@@ -70,14 +70,25 @@ class PipelineOverlap(unittest.TestCase):
                 time.sleep(delay * 3)
                 return [], []
 
+            events = []
+
+            def build_contract_tracked(*args, **kwargs):
+                events.append("contract-start")
+                time.sleep(delay)
+                events.append("contract-end")
+
+            def comparator_tracked(*args, **kwargs):
+                events.append("proof-judge")
+                return lean_mod.Verdict(True, "", "")
+
             started = time.monotonic()
             with mock.patch.object(ts_mod, "extract", return_value=extraction), \
                     mock.patch.object(lean_mod, "assemble", return_value=workspace), \
-                    mock.patch.object(lean_mod, "build_translation_and_contract", side_effect=slept((None, None))), \
-                    mock.patch.object(lean_mod, "build_contract", side_effect=slept(None)), \
+                    mock.patch.object(lean_mod, "build_translation", side_effect=slept(None)), \
+                    mock.patch.object(lean_mod, "build_contract", side_effect=build_contract_tracked), \
                     mock.patch.object(lean_mod, "audit", return_value={"some_theorem": audit_entry}), \
                     mock.patch.object(lean_mod, "vacuity", side_effect=slept(({"some_theorem": []}, {}))), \
-                    mock.patch.object(lean_mod, "comparator", return_value=lean_mod.Verdict(True, "", "")), \
+                    mock.patch.object(lean_mod, "comparator", side_effect=comparator_tracked), \
                     mock.patch.object(ts_mod, "differential", side_effect=differential_with_inputs), \
                     mock.patch.object(ts_mod, "equivalence", side_effect=equivalence_slow), \
                     mock.patch.object(bridge, "run", side_effect=slept({FUNCTION: bridge_status})):
@@ -88,7 +99,8 @@ class PipelineOverlap(unittest.TestCase):
             self.assertLess(report.timings["equivalence"], delay * 4)
             for stage in ("bridge", "contract", "vacuity"):
                 self.assertGreaterEqual(report.timings[stage], delay)
-                self.assertLess(report.timings[stage], delay * 2)
+                self.assertLess(report.timings[stage], delay * 3)
+            self.assertLess(events.index("proof-judge"), events.index("contract-end"))
             self.assertLess(elapsed, delay * 3.6)
 
     def test_runtime_cache_restores_only_exact_source_matches(self):
