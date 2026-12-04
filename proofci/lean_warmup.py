@@ -33,9 +33,31 @@ def build_cache(destination: Path):
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if done.returncode != 0:
             raise RuntimeError("building the Lean runtime cache failed:\n" + done.stdout[-4000:])
-        shutil.copytree(ws.root / ".lake" / "build", destination / "build")
+        env = subprocess.run(["lake", "env"], cwd=ws.root,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        lean_path = next((line[len("LEAN_PATH="):] for line in env.stdout.splitlines()
+                          if line.startswith("LEAN_PATH=")), "")
+        build_lib = str(ws.root / ".lake" / "build" / "lib" / "lean")
+        template = lean_path.replace(build_lib, "{build_lib}") if build_lib in lean_path else ""
+        artifacts = []
+        build = ws.root / ".lake" / "build"
+        for path in sorted(build.rglob("*")):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(build).as_posix()
+            if not lean.runtime_artifact(relative):
+                continue
+            target = destination / "build" / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if relative.endswith(".c") or relative.endswith(".ilean"):
+                target.write_bytes(b"")
+            else:
+                shutil.copyfile(path, target)
+            artifacts.append(relative)
         (destination / "manifest.json").write_text(json.dumps({
             "sources": lean.runtime_source_hashes(ws.root),
+            "artifacts": artifacts,
+            "lean_path_template": template,
         }, indent=1))
 
 

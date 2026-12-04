@@ -61,7 +61,7 @@ class PipelineOverlap(unittest.TestCase):
             started = time.monotonic()
             with mock.patch.object(ts_mod, "extract", return_value=extraction), \
                     mock.patch.object(lean_mod, "assemble", return_value=workspace), \
-                    mock.patch.object(lean_mod, "build_translation", return_value=None), \
+                    mock.patch.object(lean_mod, "build_translation_and_contract", side_effect=slept((None, None))), \
                     mock.patch.object(lean_mod, "build_contract", side_effect=slept(None)), \
                     mock.patch.object(lean_mod, "audit", return_value={"some_theorem": audit_entry}), \
                     mock.patch.object(lean_mod, "comparator", return_value=lean_mod.Verdict(True, "", "")), \
@@ -85,20 +85,26 @@ class PipelineOverlap(unittest.TestCase):
                 (root / name).write_text(f"-- {name}\n")
             cache = Path(tmp) / "cache"
             (cache / "build" / "lib").mkdir(parents=True)
-            (cache / "build" / "lib" / "artifact.olean").write_text("olean")
+            (cache / "build" / "lib" / "lean").mkdir(parents=True)
+            (cache / "build" / "lib" / "lean" / "ProofciSpecs.olean").write_text("olean")
+            (cache / "build" / "lib" / "lean" / "ProofciWarmup.olean").write_text("warmup")
+            (cache / "build" / "ir").mkdir(parents=True, exist_ok=True)
+            (cache / "build" / "ir" / "ProofciSpecs.setup.json").write_text("setup")
             cache.joinpath("manifest.json").write_text(json.dumps(
                 {"sources": lean_mod.runtime_source_hashes(root)}))
             original = lean_mod.RUNTIME_CACHE
             lean_mod.RUNTIME_CACHE = cache
             try:
                 self.assertTrue(lean_mod.restore_runtime_cache(root))
-                self.assertEqual((root / ".lake" / "build" / "lib" / "artifact.olean").read_text(), "olean")
+                self.assertEqual((root / ".lake" / "build" / "lib" / "lean" / "ProofciSpecs.olean").read_text(), "olean")
+                self.assertFalse((root / ".lake" / "build" / "lib" / "lean" / "ProofciWarmup.olean").exists())
+                self.assertFalse((root / ".lake" / "build" / "ir" / "ProofciSpecs.setup.json").exists())
                 (root / "ProofciSpecs.lean").write_text("-- changed\n")
                 root2 = Path(tmp) / "ws2"
                 shutil.copytree(root, root2)
                 shutil.rmtree(root2 / ".lake")
                 self.assertFalse(lean_mod.restore_runtime_cache(root2))
-                self.assertFalse((root2 / ".lake" / "build" / "lib" / "artifact.olean").exists())
+                self.assertFalse((root2 / ".lake" / "build" / "lib" / "lean" / "ProofciSpecs.olean").exists())
             finally:
                 lean_mod.RUNTIME_CACHE = original
 
@@ -113,6 +119,76 @@ class PipelineOverlap(unittest.TestCase):
                                         None, None, results={function: status})
         self.assertEqual(ordered, [status])
         self.assertEqual(report.functions, [status])
+
+
+class ComparatorExportTests(unittest.TestCase):
+    def workspace(self, tmp):
+        root = Path(tmp) / "judge-1"
+        root.mkdir()
+        return lean_mod.Workspace(root, "Model")
+
+    def test_export_mode_builds_proofs_before_waiting_for_the_challenge_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            events = []
+
+            def fake_lake(workspace, args, timeout=900, **kwargs):
+                events.append(("build", tuple(args)))
+                return lean_mod.sandbox.Result(0, "")
+
+            def fake_export(workspace, module, theorems, destination, timeout=900):
+                events.append(("solution-export", module))
+                destination.write_text("solution")
+                return destination
+
+            def challenge():
+                events.append(("challenge-export",))
+                return Path(tmp) / "contract.export"
+
+            calls = []
+
+            def fake_run(workspace, timeout, challenge_export=None, solution_export=None):
+                calls.append((challenge_export, solution_export))
+                events.append(("comparator",))
+                return lean_mod.sandbox.Result(0, "Your solution is okay!")
+
+            with mock.patch.object(lean_mod, "_lake", side_effect=fake_lake), \
+                    mock.patch.object(lean_mod, "export_module", side_effect=fake_export), \
+                    mock.patch.object(lean_mod, "_comparator_run", side_effect=fake_run):
+                verdict = lean_mod.comparator(ws, ["thm"], challenge_export=challenge)
+            self.assertTrue(verdict.accepted)
+            self.assertEqual(events[0], ("build", ("build", "Proofs")))
+            self.assertLess(events.index(("solution-export", "Proofs")), events.index(("challenge-export",)))
+            self.assertEqual(events[-1], ("comparator",))
+            self.assertEqual(calls[0][0], Path(tmp) / "contract.export")
+            self.assertEqual(calls[0][1], ws.root.parent / f"{ws.root.name}-solution.export")
+
+    def test_export_infrastructure_falls_back_to_the_standard_comparator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            calls = []
+
+            def fake_run(workspace, timeout, challenge_export=None, solution_export=None):
+                calls.append((challenge_export, solution_export))
+                return lean_mod.sandbox.Result(0, "Your solution is okay!")
+
+            with mock.patch.object(lean_mod, "_lake", return_value=lean_mod.sandbox.Result(0, "")), \
+                    mock.patch.object(lean_mod, "export_module", return_value=None), \
+                    mock.patch.object(lean_mod, "_comparator_run", side_effect=fake_run):
+                verdict = lean_mod.comparator(ws, ["thm"], challenge_export=lambda: Path(tmp) / "contract.export")
+            self.assertTrue(verdict.accepted)
+            self.assertEqual(calls, [(None, None)])
+
+    def test_a_proof_build_failure_keeps_the_comparator_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            output = "error: Proofs.lean:3:0: unsolved goals\n"
+            with mock.patch.object(lean_mod, "_lake", return_value=lean_mod.sandbox.Result(1, output)), \
+                    mock.patch.object(lean_mod, "export_module", side_effect=AssertionError("export ran")):
+                verdict = lean_mod.comparator(ws, ["thm"], challenge_export=lambda: Path(tmp) / "contract.export")
+            self.assertFalse(verdict.accepted)
+            self.assertIn("the proofs do not build", verdict.reason)
+            self.assertIn("unsolved goals", verdict.reason)
 
 
 if __name__ == "__main__":

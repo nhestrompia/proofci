@@ -590,6 +590,20 @@ def policy_changes(base_checkout, base, head_checkout, head):
 
 def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None, vendor_dir=None,
           bridge_timeout=None, bridge_budget=None):
+    pools = []
+    try:
+        return _check_impl(base_checkout, head_checkout, policy=policy, work_dir=work_dir,
+                           vendor_dir=vendor_dir, bridge_timeout=bridge_timeout,
+                           bridge_budget=bridge_budget, pool_registry=pools)
+    finally:
+        for pool in pools:
+            pool.shutdown(wait=True)
+
+
+def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None, vendor_dir=None,
+                bridge_timeout=None, bridge_budget=None, pool_registry=None):
+    if pool_registry is None:
+        pool_registry = []
     started = time.monotonic()
     report = Report(policy_source=policy)
     base = _manifest_or_none(base_checkout)
@@ -762,12 +776,26 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
             if critical_pool is not None:
                 critical_pool.shutdown(wait=True)
 
+        challenge_export_future = None
+        challenge_export_theorems = ()
+
+        def current_challenge_export(theorems):
+            if challenge_export_future is None or not set(theorems).issubset(challenge_export_theorems):
+                return None
+            try:
+                return challenge_export_future.result()
+            except Exception:
+                return None
+
         def make_judges(workspace):
             proof_runs = itertools.count(1)
 
             def judge(theorems, proofs_from=None):
+                challenge = (lambda: current_challenge_export(theorems)) \
+                    if challenge_export_future is not None else None
                 return lean.comparator(
-                    lean.clone(workspace, work / f"judge-{next(proof_runs)}", proofs_from=proofs_from), theorems)
+                    lean.clone(workspace, work / f"judge-{next(proof_runs)}", proofs_from=proofs_from), theorems,
+                    challenge_export=challenge)
 
             def judge_each(items, proofs_from):
                 with ThreadPoolExecutor(max_workers=min(len(items), PARALLEL_JUDGES)) as pool:
@@ -780,7 +808,9 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
 
         if active.language == "typescript":
             pipeline_pool = ThreadPoolExecutor(max_workers=max(1, PIPELINE_WORKERS))
+            pool_registry.append(pipeline_pool)
             critical_pool = ThreadPoolExecutor(max_workers=max(1, PARALLEL_JUDGES))
+            pool_registry.append(critical_pool)
             literals = _literals(report.outcomes)
             live_functions = [f for f in functions if f not in failures]
             behavior_future = pipeline_pool.submit(
@@ -798,8 +828,12 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
         model_ws = lean.assemble(work / "lean", extraction.lean_file, extraction.module,
                                  policy_checkout / active.lean, head_checkout / active.lean)
         ws = model_ws
+        contract_prebuild_seconds = 0.0
+        contract_prebuild_error = None
         if active.language == "typescript":
-            problem = lean.build_translation(model_ws)
+            prebuild_started = time.monotonic()
+            problem, contract_prebuild_error = lean.build_translation_and_contract(model_ws)
+            contract_prebuild_seconds = round(time.monotonic() - prebuild_started, 1)
             if problem:
                 reason = "ProofCI translated this code but the result does not compile; please report it:\n" + problem
                 for o in pending:
@@ -822,11 +856,18 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
 
             def build_contract_and_start_proof():
                 nonlocal speculative_first_future, speculative_first_theorems
+                nonlocal challenge_export_future, challenge_export_theorems
                 try:
-                    lean.build_contract(ws)
+                    if contract_prebuild_error is not None:
+                        raise contract_prebuild_error
                     contract_build_ok["ok"] = True
                 finally:
                     contract_built.set()
+                if contract_checks:
+                    challenge_export_theorems = tuple(theorem for theorem, _ in contract_checks)
+                    challenge_export_future = pipeline_pool.submit(
+                        lean.export_module, ws, "Contract", challenge_export_theorems,
+                        work / "contract.export")
                 if (ws.root / "Proofs.lean").is_file() and contract_checks:
                     speculative_first_theorems = [theorem for theorem, _ in contract_checks]
                     speculative_first_future = (critical_pool or pipeline_pool).submit(
@@ -982,7 +1023,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
             audit = audit_payload[0] if audit_payload else None
             audit_execution_seconds = audit_payload[1] if audit_payload else 0.0
             contract_error = contract_build_error or audit_error
-            contract_seconds = round(contract_build_seconds + audit_execution_seconds, 1)
+            contract_seconds = round(contract_prebuild_seconds + contract_build_seconds + audit_execution_seconds, 1)
         else:
             try:
                 lean.build_contract(ws)

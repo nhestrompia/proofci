@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 import yaml
 
-from . import sandbox
+from . import lean, sandbox
 from .extract import Extraction, FetchError, Unsupported, lean_module_name
 
 
@@ -1015,8 +1015,15 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
         # (not exported, generic bounds) stay notes so the bridge still verifies.
         return [], skipped, "no module the comparison needed could be loaded: " + "; ".join(crashed[:3])
     notes = skipped + [f"not compared with Node: {item}" for item in left_out]
-    replay = sandbox.run(["lake", "env", "lean", str(out / "Differential.lean")], readable=[ws.root, out],
-                         writable=[ws.root / ".lake"], cwd=ws.root, timeout=timeout)
+    binary = shutil.which("lean")
+    lean_path = lean.cached_lean_path(ws) if binary else None
+    if binary and lean_path:
+        replay = sandbox.run([binary, str(out / "Differential.lean")], readable=[ws.root, out],
+                             writable=[], cwd=ws.root, timeout=timeout,
+                             env={"LEAN_PATH": lean_path, "PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+    else:
+        replay = sandbox.run(["lake", "env", "lean", str(out / "Differential.lean")], readable=[ws.root, out],
+                             writable=[ws.root / ".lake"], cwd=ws.root, timeout=timeout)
     if replay.timed_out:
         detail["differ"] = sorted(signatures)
         return [], notes, f"replaying the comparison did not finish in {timeout} seconds"
