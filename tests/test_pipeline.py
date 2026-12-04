@@ -78,7 +78,7 @@ class PipelineOverlap(unittest.TestCase):
                 events.append("contract-end")
 
             def comparator_tracked(*args, **kwargs):
-                events.append("proof-judge")
+                events.append("proof-judge-lazy" if kwargs.get("challenge_export") is not None else "proof-judge")
                 return lean_mod.Verdict(True, "", "")
 
             started = time.monotonic()
@@ -100,7 +100,7 @@ class PipelineOverlap(unittest.TestCase):
             for stage in ("bridge", "contract", "vacuity"):
                 self.assertGreaterEqual(report.timings[stage], delay)
                 self.assertLess(report.timings[stage], delay * 3)
-            self.assertLess(events.index("proof-judge"), events.index("contract-end"))
+            self.assertLess(events.index("proof-judge-lazy"), events.index("contract-end"))
             self.assertLess(elapsed, delay * 3.6)
 
     def test_runtime_cache_restores_only_exact_source_matches(self):
@@ -147,6 +147,44 @@ class PipelineOverlap(unittest.TestCase):
         self.assertEqual(ordered, [status])
         self.assertEqual(report.functions, [status])
 
+
+
+class DirectModuleBuildTests(unittest.TestCase):
+    def workspace(self, tmp, text="def model : Unit := ()"):
+        root = Path(tmp) / "ws"
+        root.mkdir()
+        (root / "Model.lean").write_text(text)
+        return lean_mod.Workspace(root, "Model")
+
+    def test_direct_build_uses_the_flat_module_compiler_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            calls = []
+            def fake_run(command, **kwargs):
+                calls.append((command, kwargs))
+                return lean_mod.sandbox.Result(0, "")
+            with mock.patch.object(lean_mod.shutil, "which", return_value="/opt/lean/bin/lean"),                     mock.patch.object(lean_mod, "_export_lean_path", return_value="/deps"),                     mock.patch.object(lean_mod.sandbox, "run", side_effect=fake_run):
+                result = lean_mod.build_module_direct(ws, "Model")
+            self.assertIsNotNone(result)
+            command, kwargs = calls[0]
+            self.assertIn("--setup", command)
+            self.assertEqual(kwargs["writable"], [ws.root / ".lake"])
+            setup = json.loads((ws.root / ".lake" / "build" / "ir" / "Model.setup.json").read_text())
+            self.assertEqual(setup["name"], "Model")
+            self.assertEqual(setup["package"], "proofci_check")
+
+    def test_a_missing_imported_artifact_falls_back_to_lake(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp, "import Missing.Library\n")
+            with mock.patch.object(lean_mod.shutil, "which", return_value="/opt/lean/bin/lean"),                     mock.patch.object(lean_mod, "_export_lean_path", return_value="/deps"),                     mock.patch.object(lean_mod.sandbox, "run", side_effect=AssertionError("direct compile ran")):
+                self.assertIsNone(lean_mod.build_module_direct(ws, "Model"))
+
+    def test_a_module_tree_falls_back_to_lake(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            (ws.root / "Model").mkdir()
+            with mock.patch.object(lean_mod.sandbox, "run", side_effect=AssertionError("direct compile ran")):
+                self.assertIsNone(lean_mod.build_module_direct(ws, "Model"))
 
 class ComparatorExportTests(unittest.TestCase):
     def workspace(self, tmp):

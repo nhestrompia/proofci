@@ -20,7 +20,7 @@ import struct
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -788,12 +788,12 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             except Exception:
                 return None
 
-        def make_judges(workspace):
+        def make_judges(workspace, lazy_challenge=False):
             proof_runs = itertools.count(1)
 
             def judge(theorems, proofs_from=None):
                 challenge = (lambda: current_challenge_export(theorems)) \
-                    if challenge_export_future is not None else None
+                    if lazy_challenge or challenge_export_future is not None else None
                 return lean.comparator(
                     lean.clone(workspace, work / f"judge-{next(proof_runs)}", proofs_from=proofs_from), theorems,
                     challenge_export=challenge)
@@ -847,7 +847,7 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             # writing `.lake` here; proof compilation and the contract build can
             # then occupy independent lanes instead of forming a serial chain.
             proof_base = lean.clone(model_ws, work / "lean-proof-base")
-            judge, judge_each = make_judges(proof_base)
+            judge, judge_each = make_judges(proof_base, lazy_challenge=True)
             detail = {}
             func_warnings = _function_warnings(head_checkout, active.crate, extraction, functions, failures)
             differential_future = pipeline_pool.submit(
@@ -861,17 +861,21 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             contract_build_ok = {"ok": False}
 
             def build_contract_then_export():
-                nonlocal challenge_export_future, challenge_export_theorems
                 try:
-                    lean.build_contract(ws)
-                    contract_build_ok["ok"] = True
-                finally:
-                    contract_built.set()
-                if contract_checks:
-                    challenge_export_theorems = tuple(theorem for theorem, _ in contract_checks)
-                    challenge_export_future = (critical_pool or pipeline_pool).submit(
-                        lean.export_module, ws, "Contract", challenge_export_theorems,
-                        work / "contract.export")
+                    export_result = None
+                    try:
+                        lean.build_contract(ws)
+                        contract_build_ok["ok"] = True
+                    finally:
+                        contract_built.set()
+                    if contract_checks:
+                        export_result = lean.export_module(
+                            ws, "Contract", challenge_export_theorems, work / "contract.export")
+                    challenge_export_future.set_result(export_result)
+                except BaseException as error:
+                    if not challenge_export_future.done():
+                        challenge_export_future.set_exception(error)
+                    raise
 
             def audit_after_contract(checks):
                 contract_built.wait()
@@ -904,6 +908,8 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 return (lean.vacuity(ws, checks), witness, ts_inputs,
                         round(time.monotonic() - started_vacuity, 1))
 
+            challenge_export_theorems = tuple(theorem for theorem, _ in contract_checks)
+            challenge_export_future = Future()
             contract_future = pipeline_pool.submit(_timed_call, build_contract_then_export)
             if (ws.root / "Proofs.lean").is_file() and contract_checks:
                 speculative_first_theorems = [theorem for theorem, _ in contract_checks]

@@ -267,8 +267,65 @@ def _lake(ws, args, timeout=900, cwd=None, writable=True, extra_readable=()):
                        cwd=cwd or ws.root, timeout=timeout)
 
 
+def build_module_direct(ws, module: str, timeout=900):
+    """Compile a flat workspace module without another Lake dependency-graph pass.
+
+    The workspace adds no custom plugins, options or module headers beyond the
+    pinned toolchain's, so its Lake setup input is small and deterministic.
+    Prebuilt runtime and dependency artifacts are already on `LEAN_PATH`;
+    hierarchical proof/contract trees still use Lake because their sibling
+    modules must be built in dependency order.
+    """
+    source = ws.root / f"{module}.lean"
+    if not source.is_file() or (ws.root / module).is_dir():
+        return None
+    binary = shutil.which("lean")
+    if not binary:
+        return None
+    try:
+        lean_path = _export_lean_path(ws)
+    except RuntimeError:
+        return None
+    imported = re.findall(r"^(?:public\s+|private\s+)?import\s+(\S+)",
+                          source.read_text(), flags=re.MULTILINE)
+    paths = [Path(entry) for entry in lean_path.split(os.pathsep) if entry]
+
+    def artifact_exists(name):
+        relative = Path(*name.split(".")).with_suffix(".olean")
+        return any((root / relative).is_file() for root in paths)
+
+    # Unlike Lake, this direct invocation cannot build a missing dependency
+    # first. Leave those workspaces to Lake rather than misreporting a valid
+    # proof or contract as broken merely because it imports a less common
+    # library module.
+    if any(name != module and not artifact_exists(name) for name in imported):
+        return None
+    build = ws.root / ".lake" / "build"
+    ir = build / "ir"
+    library = build / "lib" / "lean"
+    ir.mkdir(parents=True, exist_ok=True)
+    library.mkdir(parents=True, exist_ok=True)
+    setup = ir / f"{module}.setup.json"
+    lean_root = Path(binary).resolve().parent.parent
+    plugins = [lean_root / "lib" / "lean" / "libLake_shared.so",
+               aeneas_lean_dir() / ".lake" / "build" / "lib" / "libaeneas_AeneasMeta.so"]
+    setup.write_text(json.dumps({
+        "plugins": [{"path": str(plugin)} for plugin in plugins if plugin.is_file()],
+        "package": "proofci_check", "options": {}, "name": module,
+        "isModule": False, "importArts": {}, "dynlibs": [],
+    }))
+    env = {
+        "LEAN_PATH": lean_path,
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "LEAN_ABORT_ON_PANIC": "1",
+    }
+    return sandbox.run(
+        [binary, str(source), "-o", str(library / f"{module}.olean"), "--setup", str(setup)],
+        readable=[ws.root], writable=[ws.root / ".lake"], cwd=ws.root, env=env, timeout=timeout)
+
+
 def build_contract(ws):
-    result = _lake(ws, ["build", "Contract"])
+    result = build_module_direct(ws, "Contract") or _lake(ws, ["build", "Contract"])
     if result.status != 0:
         raise ContractError(_errors(result.output))
 
@@ -276,7 +333,7 @@ def build_contract(ws):
 def build_translation(ws):
     """Compile the translated code alone. Output the translator can't make
     compile is its own limitation, not a problem with the contract."""
-    result = _lake(ws, ["build", ws.crate_module])
+    result = build_module_direct(ws, ws.crate_module) or _lake(ws, ["build", ws.crate_module])
     return None if result.status == 0 else _errors(result.output)
 
 
@@ -1089,7 +1146,9 @@ def comparator(ws, theorems, timeout=1800, challenge_export=None):
 
 def _comparator_from_exports(ws, theorems, timeout, challenge_export):
     deadline = time.monotonic() + timeout
-    build = _lake(ws, ["build", "Proofs"], timeout=timeout)
+    build = build_module_direct(ws, "Proofs", timeout=timeout)
+    if build is None:
+        build = _lake(ws, ["build", "Proofs"], timeout=timeout)
     if build.timed_out:
         return sandbox.Result(124, "comparator timed out", True)
     if build.status != 0:
