@@ -54,7 +54,7 @@ def _deadline_result():
 
 
 def run(argv, *, writable, cwd, readable=(), binds=(), env=None, timeout=600, network=False,
-        stdout_path=None, deadline=None, admission_timeout=None):
+        stdout_path=None, deadline=None, admission_timeout=None, priority=False):
     """Run `argv` with only `writable` directories writable and no network.
 
     `readable` paths are re-bound read-only (needed for paths under /tmp,
@@ -63,7 +63,9 @@ def run(argv, *, writable, cwd, readable=(), binds=(), env=None, timeout=600, ne
     tree that is itself read-only; the destination must already exist.
     `network` keeps the host network (only for downloading dependencies).
     `timeout` is execution time after admission. `deadline` is an absolute
-    monotonic wall deadline shared by admission and execution."""
+    monotonic wall deadline shared by admission and execution. `priority` is
+    only for short comparisons whose verdict deadline cannot absorb compiler
+    queueing; it uses the bounded latency-critical CPU lane."""
     if _cpu_heavy(argv) and deadline is not None and float(deadline) <= time.monotonic():
         return _deadline_result()
     base_env = {
@@ -119,7 +121,10 @@ def run(argv, *, writable, cwd, readable=(), binds=(), env=None, timeout=600, ne
         if _cpu_heavy(argv):
             wait = timeout if admission_timeout is None else admission_timeout
             try:
-                with resources.cpu_lane(timeout=wait, deadline=deadline):
+                lane_kwargs = {"timeout": wait, "deadline": deadline}
+                if priority:
+                    lane_kwargs["priority"] = True
+                with resources.cpu_lane(**lane_kwargs):
                     execution_timeout = timeout
                     expired = False
                     if deadline is not None:

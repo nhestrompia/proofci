@@ -1012,7 +1012,8 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
     heap = os.environ.get("PROOFCI_NODE_HEAP") or ""
     node_args = [f"--max-old-space-size={int(heap)}"] if heap.isdigit() and 0 < int(heap) <= 16384 else []
     node = sandbox.run(["node", *node_args, str(program), str(config)], readable=[checkout, program.parent],
-                       binds=getattr(extraction, "binds", ()), writable=[out], cwd=out, timeout=60)
+                       binds=getattr(extraction, "binds", ()), writable=[out], cwd=out, timeout=60,
+                       priority=True)
     if witness_ready is not None:
         witness_ready.set()
     if node.status != 0 or node.timed_out:

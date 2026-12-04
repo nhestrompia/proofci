@@ -65,10 +65,10 @@ class CpuBudgetTests(unittest.TestCase):
         acquisitions = 0
         original = budget._acquire
 
-        def counted():
+        def counted(*args, **kwargs):
             nonlocal acquisitions
             acquisitions += 1
-            return original()
+            return original(*args, **kwargs)
 
         with mock.patch.object(budget, "_acquire", side_effect=counted):
             with budget.lane():
@@ -117,6 +117,172 @@ class CpuBudgetTests(unittest.TestCase):
             for thread in threads:
                 thread.join()
             self.assertEqual(peak, 1)
+
+    def test_a_priority_lane_is_not_starved_by_regular_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            budget = resources.CpuBudget(2, directory=tmp)
+            entered = []
+            entered_lock = threading.Lock()
+            release = threading.Event()
+            errors = []
+
+            def regular(index):
+                try:
+                    with budget.lane(timeout=1):
+                        with entered_lock:
+                            entered.append(index)
+                        release.wait(1)
+                except Exception as error:
+                    errors.append(error)
+
+            threads = [threading.Thread(target=regular, args=(index,)) for index in range(2)]
+            for thread in threads:
+                thread.start()
+            deadline = time.monotonic() + 1
+            while len(entered) < 2 and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertEqual(len(entered), 2)
+            try:
+                started = time.monotonic()
+                with budget.lane(timeout=0.5, priority=True):
+                    pass
+                self.assertLess(time.monotonic() - started, 0.5)
+            finally:
+                release.set()
+                for thread in threads:
+                    thread.join(1)
+            self.assertFalse(errors)
+            self.assertFalse(any(thread.is_alive() for thread in threads))
+
+    @unittest.skipUnless(resources.fcntl is not None, "file lane locks need fcntl")
+    def test_a_priority_lane_is_shared_across_processes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            child = (
+                "import sys\n"
+                "from proofci.resources import CpuBudget\n"
+                "with CpuBudget(2, directory=sys.argv[1]).lane(priority=True):\n"
+                "    print('acquired', flush=True)\n"
+            )
+            env = dict(os.environ)
+            root = str(Path(__file__).resolve().parents[1])
+            env["PYTHONPATH"] = root + os.pathsep + env.get("PYTHONPATH", "")
+            budget = resources.CpuBudget(2, directory=tmp)
+            entered = []
+            entered_lock = threading.Lock()
+            release_regular = threading.Event()
+
+            def regular(index):
+                with budget.lane(timeout=2):
+                    with entered_lock:
+                        entered.append(index)
+                    release_regular.wait(2)
+
+            holders = [threading.Thread(target=regular, args=(index,)) for index in range(2)]
+            for thread in holders:
+                thread.start()
+            deadline = time.monotonic() + 1
+            while len(entered) < 2 and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertEqual(len(entered), 2)
+            try:
+                with budget.lane(priority=True):
+                    process = subprocess.Popen([sys.executable, "-c", child, tmp],
+                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                               text=True, env=env)
+                    time.sleep(0.15)
+                    self.assertIsNone(process.poll())
+                out, err = process.communicate(timeout=5)
+            finally:
+                release_regular.set()
+                for thread in holders:
+                    thread.join(1)
+            self.assertEqual(process.returncode, 0, err)
+            self.assertIn("acquired", out)
+
+    def test_priority_lanes_can_use_idle_regular_capacity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            budget = resources.CpuBudget(2, directory=tmp)
+            active = 0
+            peak = 0
+            lock = threading.Lock()
+
+            def work():
+                nonlocal active, peak
+                with budget.lane(timeout=1, priority=True):
+                    with lock:
+                        active += 1
+                        peak = max(peak, active)
+                    time.sleep(0.02)
+                    with lock:
+                        active -= 1
+
+            threads = [threading.Thread(target=work) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(1)
+            self.assertFalse(any(thread.is_alive() for thread in threads))
+            self.assertEqual(peak, 2)
+
+    def test_mixed_priority_and_regular_lanes_stay_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            budget = resources.CpuBudget(2, directory=tmp)
+            active = 0
+            regular_active = 0
+            peak = 0
+            regular_peak = 0
+            lock = threading.Lock()
+            errors = []
+
+            def work(priority):
+                nonlocal active, regular_active, peak, regular_peak
+                try:
+                    with budget.lane(timeout=1, priority=priority):
+                        with lock:
+                            active += 1
+                            peak = max(peak, active)
+                            if not priority:
+                                regular_active += 1
+                                regular_peak = max(regular_peak, regular_active)
+                        time.sleep(0.01)
+                        with lock:
+                            active -= 1
+                            if not priority:
+                                regular_active -= 1
+                except Exception as error:
+                    errors.append(error)
+
+            threads = [threading.Thread(target=work, args=(index >= 4,)) for index in range(6)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(1)
+            self.assertFalse(any(thread.is_alive() for thread in threads))
+            self.assertFalse(errors)
+            self.assertLessEqual(peak, 3)
+            self.assertLessEqual(regular_peak, 2)
+
+    def test_priority_fallback_admission_is_not_taken_by_regular_work(self):
+        budget = resources.CpuBudget(1)
+        budget._file_error = True
+        entered = threading.Event()
+        release = threading.Event()
+
+        def regular():
+            with budget.lane(timeout=1):
+                entered.set()
+                release.wait(1)
+
+        thread = threading.Thread(target=regular)
+        thread.start()
+        self.assertTrue(entered.wait(1))
+        try:
+            with budget.lane(timeout=0.5, priority=True):
+                pass
+        finally:
+            release.set()
+            thread.join(1)
+        self.assertFalse(thread.is_alive())
 
     def test_file_lane_admission_is_bounded_under_contention(self):
         if resources.fcntl is None:

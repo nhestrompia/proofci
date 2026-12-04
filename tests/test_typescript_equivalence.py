@@ -23,6 +23,33 @@ def signature(name="deriveAuctionPricing"):
             "params": [{"kind": "bigint"}], "async": False, "exported": True}
 
 
+class DifferentialAdmissionTests(unittest.TestCase):
+    def test_the_required_model_comparison_uses_priority_admission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout = root / "checkout"
+            checkout.mkdir()
+            work = root / "work"
+            work.mkdir()
+            extraction = SimpleNamespace(
+                checkout=checkout, assumed={}, module="Generated", signatures={TARGET: signature()},
+                files=[], imports={}, effect_list=[], service_list=[], effects={}, binds=[])
+            calls = []
+
+            def fake_run(argv, **kwargs):
+                calls.append((argv, kwargs))
+                return sandbox.Result(1, "node failed")
+
+            with mock.patch.object(sandbox, "run", side_effect=fake_run):
+                disagreements, notes, infra = typescript.differential(
+                    checkout, ".", work, SimpleNamespace(root=root), extraction, cases=1)
+
+            self.assertEqual(disagreements, [])
+            self.assertIsNotNone(infra)
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0][1].get("priority"))
+
+
 class SplitEquivalenceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

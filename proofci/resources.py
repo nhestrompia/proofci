@@ -84,7 +84,8 @@ def default_admission_timeout():
 class _ProcessSlots:
     def __init__(self):
         self.condition = threading.Condition()
-        self.active = 0
+        self.active_regular = 0
+        self.active_priority = 0
 
 
 _PROCESS_SLOTS = {}
@@ -114,7 +115,14 @@ class CpuAdmissionTimeout(TimeoutError):
 
 
 class CpuBudget:
-    """An admission limit shared by threads and cooperating verifier processes."""
+    """An admission limit shared by threads and cooperating verifier processes.
+
+    Regular heavyweight work uses `lanes` shared lanes. Work admitted with
+    `priority=True` may use those lanes plus one additional latency-critical
+    lane, so long-running compiler traffic cannot occupy every regular lane
+    and starve a short comparison outright. Both classes remain bounded across
+    processes.
+    """
 
     def __init__(self, lanes, directory=None):
         if lanes < 1:
@@ -122,6 +130,7 @@ class CpuBudget:
         self.lanes = lanes
         self.directory = Path(directory) if directory is not None else default_budget_directory()
         self._semaphore = threading.Semaphore(lanes)
+        self._priority_semaphore = threading.Semaphore(lanes + 1)
         self._local = threading.local()
         self._file_error = False
         self._process = _process_slots(self.directory, lanes)
@@ -139,31 +148,40 @@ class CpuBudget:
         deadline_bound = deadline is not None and float(deadline) <= limit
         return limit, deadline_bound, wait
 
-    def _reserve_process_slot(self, limit, deadline_bound, wait):
+    def _reserve_process_slot(self, limit, deadline_bound, wait, priority=False):
         with self._process.condition:
             while True:
                 remaining = limit - time.monotonic()
                 if remaining <= 0:
                     raise CpuAdmissionTimeout(wait, deadline_bound)
-                if self._process.active < self.lanes:
-                    self._process.active += 1
+                active = self._process.active_regular + self._process.active_priority
+                if priority:
+                    if active < self.lanes + 1:
+                        self._process.active_priority += 1
+                        return
+                elif self._process.active_regular < self.lanes and active < self.lanes + 1:
+                    self._process.active_regular += 1
                     return
                 self._process.condition.wait(remaining)
 
-    def _release_process_slot(self):
+    def _release_process_slot(self, priority=False):
         with self._process.condition:
-            self._process.active -= 1
-            self._process.condition.notify()
+            if priority:
+                self._process.active_priority -= 1
+            else:
+                self._process.active_regular -= 1
+            self._process.condition.notify_all()
 
-    def _acquire_file_lane(self, limit, deadline_bound, wait):
+    def _acquire_file_lane(self, limit, deadline_bound, wait, priority=False):
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         start = (os.getpid() + threading.get_ident()) % self.lanes
+        regular = [(start + offset) % self.lanes for offset in range(self.lanes)]
+        indexes = [self.lanes, *regular] if priority else regular
         while True:
             remaining = limit - time.monotonic()
             if remaining <= 0:
                 raise CpuAdmissionTimeout(wait, deadline_bound)
-            for offset in range(self.lanes):
-                index = (start + offset) % self.lanes
+            for index in indexes:
                 descriptor = None
                 try:
                     descriptor = self._open_lane_file(index)
@@ -178,44 +196,47 @@ class CpuBudget:
                     raise
             time.sleep(min(0.02, max(0.0, limit - time.monotonic())))
 
-    def _acquire_fallback_lane(self, limit, deadline_bound, wait):
+    def _acquire_fallback_lane(self, limit, deadline_bound, wait, priority=False):
+        semaphore = self._priority_semaphore if priority else self._semaphore
         remaining = limit - time.monotonic()
-        if remaining <= 0 or not self._semaphore.acquire(timeout=remaining):
+        if remaining <= 0 or not semaphore.acquire(timeout=remaining):
             raise CpuAdmissionTimeout(wait, deadline_bound)
 
-    def _acquire(self, timeout=None, deadline=None):
+    def _acquire(self, timeout=None, deadline=None, priority=False):
         limit, deadline_bound, wait = self._admission_limit(timeout, deadline)
-        self._reserve_process_slot(limit, deadline_bound, wait)
+        self._reserve_process_slot(limit, deadline_bound, wait, priority=priority)
         try:
             if fcntl is None or self._file_error:
-                self._acquire_fallback_lane(limit, deadline_bound, wait)
-                return None
+                self._acquire_fallback_lane(limit, deadline_bound, wait, priority=priority)
+                return None, priority
             try:
-                return self._acquire_file_lane(limit, deadline_bound, wait)
+                return self._acquire_file_lane(limit, deadline_bound, wait, priority=priority), priority
             except CpuAdmissionTimeout:
                 raise
             except OSError:
                 self._file_error = True
-                self._acquire_fallback_lane(limit, deadline_bound, wait)
-                return None
+                self._acquire_fallback_lane(limit, deadline_bound, wait, priority=priority)
+                return None, priority
         except BaseException:
-            self._release_process_slot()
+            self._release_process_slot(priority)
             raise
 
-    def _release(self, descriptor):
+    def _release(self, acquired):
+        descriptor, priority = acquired
         try:
             if descriptor is None:
-                self._semaphore.release()
+                semaphore = self._priority_semaphore if priority else self._semaphore
+                semaphore.release()
             else:
                 try:
                     fcntl.flock(descriptor, fcntl.LOCK_UN)
                 finally:
                     os.close(descriptor)
         finally:
-            self._release_process_slot()
+            self._release_process_slot(priority)
 
     @contextmanager
-    def lane(self, timeout=None, deadline=None):
+    def lane(self, timeout=None, deadline=None, priority=False):
         depth = getattr(self._local, "depth", 0)
         if depth:
             self._local.depth = depth + 1
@@ -224,8 +245,7 @@ class CpuBudget:
             finally:
                 self._local.depth = depth
             return
-        descriptor = (self._acquire() if timeout is None and deadline is None
-                      else self._acquire(timeout=timeout, deadline=deadline))
+        descriptor = self._acquire(timeout=timeout, deadline=deadline, priority=priority)
         self._local.depth = 1
         try:
             yield
@@ -254,6 +274,6 @@ def reset_default_budget_for_tests():
 
 
 @contextmanager
-def cpu_lane(timeout=None, deadline=None):
-    with default_budget().lane(timeout=timeout, deadline=deadline):
+def cpu_lane(timeout=None, deadline=None, priority=False):
+    with default_budget().lane(timeout=timeout, deadline=deadline, priority=priority):
         yield
