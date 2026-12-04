@@ -416,7 +416,7 @@ def missing_packages_hint(checkout: Path, package_rel: str, vendor_dir=None):
 
 
 def extract(checkout: Path, package_rel: str, work: Path, functions, policy_checkout=None, assumes=(),
-            vendor_dir=None, effects=()) -> Extraction:
+            vendor_dir=None, effects=(), deadline=None) -> Extraction:
     original = checkout
     checkout, binds = prepare(checkout, work, vendor_dir)
     root = checkout / package_rel
@@ -432,7 +432,7 @@ def extract(checkout: Path, package_rel: str, work: Path, functions, policy_chec
                                   "effects": [e.entry() for e in effects]}))
     program = translator()
     result = sandbox.run(["node", str(program), str(config)], readable=[checkout, policy, program.parent],
-                         binds=binds, writable=[out], cwd=out, timeout=300)
+                         binds=binds, writable=[out], cwd=out, timeout=300, deadline=deadline)
     if result.status != 0:
         raise Unsupported("the TypeScript translator failed:\n" + result.output[-4000:])
     outcome = json.loads(result.output.splitlines()[-1])
@@ -515,6 +515,9 @@ def _node_failure(result):
     """Why the Node comparison never ran, with the process's last output: an
     infrastructure failure (crash, OOM, timeout), never a disagreement."""
     tail = " ".join(result.output.strip().split())[-400:]
+    if getattr(result, "queued", False) or getattr(result, "deadline_exceeded", False):
+        head = "the Node process that runs the comparison was not started"
+        return head + (f": {tail}" if tail else ": no CPU lane was available before its deadline")
     if result.timed_out:
         head = "the Node process that runs the comparison did not finish in time"
     elif result.status in (134, 137, -6, -9) or "out of memory" in result.output.lower() or "heap" in result.output.lower():
@@ -1072,7 +1075,8 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
 NODE_COMPARISON_TIMEOUT = 120
 
 
-def _comparison_process(config, out, checkout, base_staged, extraction, base_binds, program, node_args, timeout):
+def _comparison_process(config, out, checkout, base_staged, extraction, base_binds, program, node_args, timeout,
+                        deadline=None):
     """Run one sandboxed comparison phase and return its process result and wall time."""
     out.mkdir(parents=True, exist_ok=True)
     config = dict(config, out=str(out))
@@ -1082,7 +1086,7 @@ def _comparison_process(config, out, checkout, base_staged, extraction, base_bin
     node = sandbox.run(["node", *node_args, str(program), str(path)],
                        readable=[checkout, base_staged, program.parent],
                        binds=[*getattr(extraction, "binds", ()), *base_binds],
-                       writable=[out], cwd=out, timeout=timeout)
+                       writable=[out], cwd=out, timeout=timeout, deadline=deadline)
     return node, time.monotonic() - started
 
 
@@ -1193,7 +1197,7 @@ def _states_entries(states, block):
 
 def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, work: Path, extraction,
                 functions, cases=None, literals=None, block=False, vendor_dir=None, broad=True,
-                base_prepared=None, skip=(), replay=None):
+                base_prepared=None, skip=(), replay=None, deadline=None):
     """Run each of `functions` (PR targets the protected base already had) in Node,
     base version against PR version, on the same generated inputs.
 
@@ -1293,10 +1297,15 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     heap = os.environ.get("PROOFCI_NODE_HEAP") or ""
     node_args = [f"--max-old-space-size={int(heap)}"] if heap.isdigit() and 0 < int(heap) <= 16384 else []
 
+    comparison_deadline = time.monotonic() + NODE_COMPARISON_TIMEOUT
+    if deadline is not None:
+        comparison_deadline = min(comparison_deadline, float(deadline))
+
     def run_phase(phase_out, extra, timeout):
         config = common | extra
         node, seconds = _comparison_process(config, phase_out, checkout, base_staged, extraction,
-                                            base_binds, program, node_args, timeout)
+                                            base_binds, program, node_args, timeout,
+                                            deadline=comparison_deadline)
         result, failure = _process_result(node, phase_out)
         if failure and not extra.get("broadOnly") and not result.get("discoveryComplete"):
             result = {"equivalence": {}}
@@ -1343,7 +1352,7 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
                          f"of the modules the pull request affected, {broad_differ} differ")
         return entries, notes + _skipped_notes(entries)
 
-    deadline = time.monotonic() + NODE_COMPARISON_TIMEOUT
+    deadline = comparison_deadline
     merged_states = {}
     phase_seconds = {}
     notes = []

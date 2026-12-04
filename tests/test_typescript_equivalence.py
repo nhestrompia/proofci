@@ -3,6 +3,7 @@
 import json
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,7 +36,7 @@ class SplitEquivalenceTests(unittest.TestCase):
             checkout=self.head, assumed={}, signatures={TARGET: signature()}, files=["src/config/price.ts"],
             imports={}, effect_list=[], service_list=[], effects={}, binds=[])
 
-    def run_equivalence(self, responses):
+    def run_equivalence(self, responses, **kwargs):
         calls = []
 
         def fake_run(argv, **kwargs):
@@ -47,7 +48,7 @@ class SplitEquivalenceTests(unittest.TestCase):
 
         with mock.patch.object(sandbox, "run", side_effect=fake_run):
             return typescript.equivalence(
-                self.base, ".", ".", self.root / "work", self.extraction, [TARGET], cases=5), calls
+                self.base, ".", ".", self.root / "work", self.extraction, [TARGET], cases=5, **kwargs), calls
 
     def test_required_results_survive_an_optional_sweep_timeout(self):
         def responses(config, out):
@@ -87,6 +88,20 @@ class SplitEquivalenceTests(unittest.TestCase):
         self.assertTrue(late["skipped"])
         self.assertIn("not examined", late["reason"])
         self.assertIn("compared 1 of 3 exports", "\n".join(notes))
+
+    def test_an_outer_wall_deadline_reaches_both_comparison_phases(self):
+        def responses(config, out):
+            states = {TARGET: {"state": "same"}} if not config.get("broadOnly") else {}
+            return sandbox.Result(0, json.dumps({
+                "equivalence": states, "broad": {"exports": 0, "compared": 0, "skipped": 0}}))
+
+        (self.root / "work").mkdir()
+        outer = time.monotonic() + 30
+        _, calls = self.run_equivalence(responses, deadline=outer)
+
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(kwargs.get("deadline") == outer for _, kwargs in calls))
+        self.assertTrue(all(0 < kwargs.get("timeout") <= 30 for _, kwargs in calls))
 
     def test_required_and_broad_phases_run_concurrently(self):
         started = {False: threading.Event(), True: threading.Event()}

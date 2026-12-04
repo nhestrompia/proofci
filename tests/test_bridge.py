@@ -114,7 +114,7 @@ class RunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(bridge, "available", return_value=True), \
                 mock.patch.object(bridge, "generate", return_value=(files, {f: "no encoding" for f in functions if f not in files})), \
-                mock.patch.object(bridge, "check_one", side_effect=lambda path, timeout: verdicts.get(path.name, (bridge.PROVED, "", 0.5))):
+                mock.patch.object(bridge, "check_one", side_effect=lambda path, timeout, **kwargs: verdicts.get(path.name, (bridge.PROVED, "", 0.5))):
             return bridge.run(extraction or fake_extraction(), Path(tmp), functions, **limits)
 
     def test_each_function_gets_a_status(self):
@@ -165,9 +165,10 @@ class RunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(bridge, "available", return_value=True), \
                 mock.patch.object(bridge, "generate", return_value=({"a.ts::f": "B0.lean"}, {})), \
-                mock.patch.object(bridge, "check_one", side_effect=lambda p, t: seen.append(t) or (bridge.PROVED, "", 0.1)):
+                mock.patch.object(bridge, "check_one", side_effect=lambda p, t, **kwargs: seen.append((t, kwargs.get("deadline"))) or (bridge.PROVED, "", 0.1)):
             bridge.run(fake_extraction(), Path(tmp), ["a.ts::f"], timeout=17, budget=500)
-        self.assertEqual(seen, [17])
+        self.assertEqual([item[0] for item in seen], [17])
+        self.assertIsNotNone(seen[0][1])
 
 
 MANIFEST = b"""

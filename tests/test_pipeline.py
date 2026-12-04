@@ -2,6 +2,7 @@
 import json
 import shutil
 import stat
+import subprocess
 import tempfile
 import time
 import unittest
@@ -268,6 +269,18 @@ class ComparatorExportTests(unittest.TestCase):
         root.mkdir()
         return lean_mod.Workspace(root, "Model")
 
+    def test_comparator_never_starts_with_an_expired_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            with mock.patch.object(subprocess, "run") as run:
+                result = lean_mod._comparator_run(ws, 5, deadline=time.monotonic() - 0.01)
+            run.assert_not_called()
+            self.assertEqual(result.status, 124)
+            self.assertTrue(result.timed_out)
+            self.assertTrue(result.queued)
+            self.assertTrue(result.deadline_exceeded)
+            self.assertIn("wall deadline", result.output)
+
     def test_export_mode_builds_proofs_before_waiting_for_the_challenge_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = self.workspace(tmp)
@@ -277,7 +290,7 @@ class ComparatorExportTests(unittest.TestCase):
                 events.append(("build", tuple(args)))
                 return lean_mod.sandbox.Result(0, "")
 
-            def fake_export(workspace, module, theorems, destination, timeout=900):
+            def fake_export(workspace, module, theorems, destination, timeout=900, **kwargs):
                 events.append(("solution-export", module))
                 destination.write_text("solution")
                 return destination
@@ -311,7 +324,7 @@ class ComparatorExportTests(unittest.TestCase):
     def test_nanoda_still_rejects_when_the_comparator_accepts(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = self.workspace(tmp)
-            def fake_export(workspace, module, theorems, destination, timeout=900):
+            def fake_export(workspace, module, theorems, destination, timeout=900, **kwargs):
                 destination.write_text("solution")
                 return destination
             with mock.patch.object(lean_mod, "_lake", return_value=lean_mod.sandbox.Result(0, "")), \
@@ -327,7 +340,7 @@ class ComparatorExportTests(unittest.TestCase):
     def test_export_mode_leaves_nanoda_to_the_parallel_lane(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = self.workspace(tmp)
-            def fake_export(workspace, module, theorems, destination, timeout=900):
+            def fake_export(workspace, module, theorems, destination, timeout=900, **kwargs):
                 destination.write_text("solution")
                 return destination
             with mock.patch.object(lean_mod, "_lake", return_value=lean_mod.sandbox.Result(0, "")), \
@@ -362,12 +375,12 @@ class ComparatorExportTests(unittest.TestCase):
                 build_workspaces.append(workspace)
                 return lean_mod.sandbox.Result(0, "")
 
-            def fake_export(workspace, module, theorems, destination, timeout=900):
+            def fake_export(workspace, module, theorems, destination, timeout=900, **kwargs):
                 export_workspaces.append(workspace)
                 destination.write_text("solution")
                 return destination
 
-            def fake_nanoda(export_path, timeout=900):
+            def fake_nanoda(export_path, timeout=900, **kwargs):
                 nanoda_paths.append(Path(export_path))
                 return lean_mod.sandbox.Result(0, "")
 
@@ -453,7 +466,7 @@ class ComparatorExportTests(unittest.TestCase):
             challenge_path = Path(tmp) / "contract.export"
             challenge_path.write_text("challenge")
 
-            def fake_export(workspace, module, theorems, destination, timeout=900):
+            def fake_export(workspace, module, theorems, destination, timeout=900, **kwargs):
                 destination.write_text("solution")
                 return destination
 

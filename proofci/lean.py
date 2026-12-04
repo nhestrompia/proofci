@@ -353,13 +353,14 @@ def clone_comparator_controller(ws, dest: Path, proofs_from=None):
     return Workspace(dest, ws.crate_module, list(ws.theorems))
 
 
-def _lake(ws, args, timeout=900, cwd=None, writable=True, extra_readable=()):
+def _lake(ws, args, timeout=900, cwd=None, writable=True, extra_readable=(), deadline=None):
     return sandbox.run(["lake", *args], readable=[ws.root, *extra_readable],
                        writable=[ws.root / ".lake"] if writable else [],
-                       cwd=cwd or ws.root, timeout=timeout)
+                       cwd=cwd or ws.root, timeout=timeout, deadline=deadline)
 
 
-def build_module_direct(ws, module: str, timeout=900, snapshot_save=None, lean_path=None, runner=None):
+def build_module_direct(ws, module: str, timeout=900, snapshot_save=None, lean_path=None, runner=None,
+                        deadline=None):
     """Compile a flat workspace module without another Lake dependency-graph pass.
 
     The workspace adds no custom plugins, options or module headers beyond the
@@ -425,9 +426,12 @@ def build_module_direct(ws, module: str, timeout=900, snapshot_save=None, lean_p
         if header_snapshot is not None:
             readable.append(header_snapshot)
         run = runner or sandbox.run
+        kwargs = {"timeout": timeout}
+        if deadline is not None:
+            kwargs["deadline"] = deadline
         return run(
             command, readable=readable, writable=[ws.root / ".lake"], cwd=ws.root, env=env,
-            timeout=timeout)
+            **kwargs)
 
     result = invoke(snapshot)
     # Incremental snapshots are an optimization, never a new way for valid code
@@ -454,7 +458,7 @@ def build_translation(ws):
     return None if result.status == 0 else _errors(result.output)
 
 
-def _generated_lean(ws, name, text, timeout=300):
+def _generated_lean(ws, name, text, timeout=300, deadline=None):
     """Run generated trusted Lean outside the workspace, leaving it immutable."""
     with tempfile.TemporaryDirectory(prefix="proofci-lean-") as tmp:
         directory = Path(tmp)
@@ -467,9 +471,10 @@ def _generated_lean(ws, name, text, timeout=300):
                 env = None
             if env is not None:
                 return sandbox.run([binary, f"{name}.lean"], readable=[ws.root, directory],
-                                   writable=[], cwd=directory, env=env, timeout=timeout)
+                                   writable=[], cwd=directory, env=env, timeout=timeout,
+                                   deadline=deadline)
         return _lake(ws, ["--dir", str(ws.root), "env", "lean", f"{name}.lean"], timeout=timeout,
-                     cwd=directory, writable=False, extra_readable=[directory])
+                     cwd=directory, writable=False, extra_readable=[directory], deadline=deadline)
 
 
 AUDIT_LEAN = r"""
@@ -690,7 +695,7 @@ unsafe def proofciVacuity (thm : Name) (args : Array (TSyntax `term)) : MetaM Js
 """
 
 
-def _vacuity_run(ws, cases, name="Vacuity", timeout=300):
+def _vacuity_run(ws, cases, name="Vacuity", timeout=300, deadline=None):
     """One Vacuity file for `cases` — a list of `(theorem, vector)` where a
     vector is one argument list — run under `lake env lean`.
     Returns ({case index: payload}, the sandbox result)."""
@@ -702,7 +707,7 @@ def _vacuity_run(ws, cases, name="Vacuity", timeout=300):
         lines.append(f"#eval! do\n{binds}\n"
                      f"  IO.println (\"{VACUITY_MARKER}{i} \" ++ "
                      f"(← proofciVacuity `{theorem} {args}).compress)")
-    result = _generated_lean(ws, name, "\n".join(lines) + "\n", timeout=timeout)
+    result = _generated_lean(ws, name, "\n".join(lines) + "\n", timeout=timeout, deadline=deadline)
     found = {}
     for line in result.output.splitlines():
         if line.startswith(VACUITY_MARKER):
@@ -767,7 +772,8 @@ def vacuity(ws, checks):
                 found[i] = dict(VACUITY_TIMEOUT_PAYLOAD)
             continue
         refound, rerun = _vacuity_run(ws, [cases[i] for i in indices], name="VacuitySingle",
-                                      timeout=min(VACUITY_PER_THEOREM, int(remaining)))
+                                      timeout=min(VACUITY_PER_THEOREM, int(remaining)),
+                                      deadline=deadline)
         for j, i in enumerate(indices):
             if j in refound:
                 found[i] = refound[j]
@@ -1052,7 +1058,7 @@ def _locate_fileless_import_errors(errors, ws):
                 break
 
 
-def build_proofs(ws, max_rounds=8, diagnostics=None):
+def build_proofs(ws, max_rounds=8, diagnostics=None, deadline=None):
     """Build the proof module, blanking declarations that fail to elaborate.
 
     Returns {theorem name: Lean error} for removed declarations. This only
@@ -1088,7 +1094,10 @@ def build_proofs(ws, max_rounds=8, diagnostics=None):
         })
 
     for round_index in range(max_rounds):
-        result = _lake(ws, ["build", "Proofs"])
+        if deadline is not None and float(deadline) - time.monotonic() <= 0:
+            return None
+        result = (_lake(ws, ["build", "Proofs"], deadline=deadline) if deadline is not None
+                  else _lake(ws, ["build", "Proofs"]))
         if result.status == 0:
             return removed
         text = ANSI.sub("", result.output)
@@ -1213,7 +1222,7 @@ def forget_lean_path(ws):
         _EXPORT_LEAN_PATHS.pop(str(ws.root), None)
 
 
-def export_module(ws, module, theorems, destination: Path, timeout=900):
+def export_module(ws, module, theorems, destination: Path, timeout=900, deadline=None):
     """Export a compiled module exactly as the comparator does, or None when the exporter cannot run.
 
     The export is produced in a read-only sandbox and streamed through an
@@ -1234,7 +1243,7 @@ def export_module(ws, module, theorems, destination: Path, timeout=900):
         result = sandbox.run(
             [binary, module, "--", *comparator_export_targets(theorems)],
             readable=[ws.root], writable=[], cwd=ws.root, env=env, timeout=timeout,
-            stdout_path=temporary)
+            stdout_path=temporary, deadline=deadline)
         if result.status == 0 and not result.timed_out and temporary.is_file() and temporary.stat().st_size:
             os.replace(temporary, destination)
             try:
@@ -1266,7 +1275,7 @@ def write_comparator_config(ws, theorems, external_nanoda=True, path=None):
     (path or ws.root / "comparator.json").write_text(json.dumps(config))
 
 
-def comparator(ws, theorems, timeout=1800, challenge_export=None, controller_ws=None):
+def comparator(ws, theorems, timeout=1800, challenge_export=None, controller_ws=None, deadline=None):
     """Judge proofs, keeping proof compilation out of the comparator workspace.
 
     Without exports `lake comparator` is the first and only consumer of the
@@ -1279,13 +1288,16 @@ def comparator(ws, theorems, timeout=1800, challenge_export=None, controller_ws=
     solution tree.
     """
     started = time.monotonic()
+    overall_deadline = started + timeout
+    if deadline is not None:
+        overall_deadline = min(overall_deadline, float(deadline))
     result = None
     config_path = ws.root.parent / f"{ws.root.name}-comparator.json"
     if challenge_export is not None:
         try:
             result = _comparator_from_exports(
                 ws, theorems, timeout, challenge_export,
-                controller_ws=controller_ws, config_path=config_path)
+                controller_ws=controller_ws, config_path=config_path, deadline=overall_deadline)
         except (OSError, sandbox.SandboxUnavailable):
             # Export mode is only an optimization. A failure before a verdict
             # falls back to the standard comparator from fresh trusted state.
@@ -1303,8 +1315,9 @@ def comparator(ws, theorems, timeout=1800, challenge_export=None, controller_ws=
         try:
             # lake comparator applies its own bwrap sandbox to the untrusted build.
             write_comparator_config(ws, theorems, external_nanoda=True, path=config_path)
-            remaining = max(1, int(timeout - (time.monotonic() - started)))
-            result = _comparator_run(fallback_ws, remaining, config_path=config_path)
+            remaining = max(1, int(overall_deadline - time.monotonic()))
+            result = _comparator_run(fallback_ws, remaining, config_path=config_path,
+                                     deadline=overall_deadline)
         finally:
             if fallback_tmp is not None:
                 fallback_tmp.cleanup()
@@ -1336,8 +1349,8 @@ def _export_identity(path: Path):
 
 
 def _comparator_from_exports(ws, theorems, timeout, challenge_export, controller_ws=None,
-                             config_path=None):
-    deadline = time.monotonic() + timeout
+                             config_path=None, deadline=None):
+    deadline = min(time.monotonic() + timeout, deadline if deadline is not None else time.monotonic() + timeout)
     export_base = ws
     solution_tmp = None
     if controller_ws is None:
@@ -1362,18 +1375,20 @@ def _comparator_from_exports(ws, theorems, timeout, challenge_export, controller
         controller = clone_comparator_controller(
             controller_template, Path(controller_tmp.name) / "workspace", proofs_from=solution_ws)
 
-        build = build_module_direct(solution_ws, "Proofs", timeout=timeout)
+        build = build_module_direct(solution_ws, "Proofs", timeout=timeout, deadline=deadline)
         if build is None:
-            build = _lake(solution_ws, ["build", "Proofs"], timeout=timeout)
+            build = _lake(solution_ws, ["build", "Proofs"], timeout=timeout, deadline=deadline)
         if build.timed_out:
-            return sandbox.Result(124, "comparator timed out", True)
+            return sandbox.Result(124, build.output or "comparator timed out", True,
+                                  queued=getattr(build, "queued", False), deadline_exceeded=getattr(build, "deadline_exceeded", False))
         if build.status != 0:
             output = "Building Proofs\n" + build.output
             return sandbox.Result(build.status, output)
 
         solution_export = export_base.root.parent / f"{export_base.root.name}-solution.export"
         remaining = max(1, int(deadline - time.monotonic()))
-        exported = export_module(solution_ws, "Proofs", theorems, solution_export, timeout=remaining)
+        exported = export_module(solution_ws, "Proofs", theorems, solution_export, timeout=remaining,
+                                 deadline=deadline)
         if exported is None or Path(exported) != solution_export:
             return None
         if callable(challenge_export):
@@ -1409,10 +1424,10 @@ def _run_export_comparator(ws, theorems, challenge_export: Path, exported: Path,
     challenge_identity = _export_identity(Path(challenge_export))
     if solution_identity is None or challenge_identity is None:
         return sandbox.Result(2, "comparator input export unavailable")
-    nanoda_thread, nanoda_results = start_nanoda_kernel(exported, remaining)
+    nanoda_thread, nanoda_results = start_nanoda_kernel(exported, remaining, deadline=deadline)
     try:
         result = _comparator_run(ws, remaining, Path(challenge_export), exported,
-                                 config_path=config_path)
+                                 config_path=config_path, deadline=deadline)
     finally:
         nanoda = finish_nanoda_kernel(nanoda_thread, nanoda_results)
     if (_export_identity(Path(exported)) != solution_identity
@@ -1422,14 +1437,18 @@ def _run_export_comparator(ws, theorems, challenge_export: Path, exported: Path,
         output = result.output
         if output and not output.endswith("\n"):
             output += "\n"
-        output += "nanoda kernel rejected the solution"
-        if nanoda.output:
-            output += "\n" + nanoda.output[-2000:]
-        return sandbox.Result(result.status or nanoda.status, output, nanoda.timed_out)
+        if getattr(nanoda, "queued", False) or getattr(nanoda, "deadline_exceeded", False):
+            output += nanoda.output or "nanoda kernel timed out before it started"
+        else:
+            output += "nanoda kernel rejected the solution"
+            if nanoda.output:
+                output += "\n" + nanoda.output[-2000:]
+        return sandbox.Result(result.status or nanoda.status, output, nanoda.timed_out,
+                              queued=getattr(nanoda, "queued", False), deadline_exceeded=getattr(nanoda, "deadline_exceeded", False))
     return result
 
 
-def nanoda_kernel(export_path: Path, timeout=900):
+def nanoda_kernel(export_path: Path, timeout=900, deadline=None):
     """Run nanoda over an export with the same input Lake's comparator gives it."""
     binary = shutil.which("nanoda_bin")
     if not binary:
@@ -1447,17 +1466,17 @@ def nanoda_kernel(export_path: Path, timeout=900):
         readable.append(resolved)
     try:
         return sandbox.run([binary, str(config_path)], readable=readable, writable=[], cwd="/tmp",
-                           env={"LEAN_ABORT_ON_PANIC": "1"}, timeout=timeout)
+                           env={"LEAN_ABORT_ON_PANIC": "1"}, timeout=timeout, deadline=deadline)
     except (OSError, RuntimeError, sandbox.SandboxUnavailable) as error:
         return sandbox.Result(2, f"nanoda kernel unavailable: {error}")
 
 
-def start_nanoda_kernel(export_path: Path, timeout=900):
+def start_nanoda_kernel(export_path: Path, timeout=900, deadline=None):
     results = []
 
     def run():
         try:
-            results.append(nanoda_kernel(export_path, timeout))
+            results.append(nanoda_kernel(export_path, timeout, deadline=deadline))
         except BaseException as error:
             results.append(sandbox.Result(2, f"nanoda kernel unavailable: {error}"))
 
@@ -1471,7 +1490,8 @@ def finish_nanoda_kernel(thread, results):
     return results[0] if results else sandbox.Result(2, "nanoda kernel did not report a result")
 
 
-def _comparator_run(ws, timeout, challenge_export=None, solution_export=None, config_path=None):
+def _comparator_run(ws, timeout, challenge_export=None, solution_export=None, config_path=None,
+                    deadline=None):
     import subprocess
     command = ["lake", "comparator"]
     if config_path is not None:
@@ -1480,17 +1500,29 @@ def _comparator_run(ws, timeout, challenge_export=None, solution_export=None, co
         command += ["--challenge-from-export", str(challenge_export),
                     "--solution-from-export", str(solution_export)]
     try:
-        with resources.cpu_lane():
+        with resources.cpu_lane(timeout=timeout, deadline=deadline):
+            execution_timeout = timeout
+            if deadline is not None:
+                remaining = float(deadline) - time.monotonic()
+                if remaining <= 0:
+                    return sandbox.Result(124, "comparator wall deadline expired before it started", True,
+                                          queued=True, deadline_exceeded=True)
+                execution_timeout = min(timeout, remaining)
             done = subprocess.run(command, cwd=ws.root, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, timeout=timeout,
+                                  stderr=subprocess.STDOUT, timeout=execution_timeout,
                                   env={**os.environ, "HOME": "/tmp/home"})
         return sandbox.Result(done.returncode, done.stdout[-sandbox.MAX_OUTPUT:].decode("utf-8", "replace"))
+    except resources.CpuAdmissionTimeout as error:
+        return sandbox.Result(124, str(error), True, queued=True,
+                              deadline_exceeded=error.deadline_exceeded)
     except subprocess.TimeoutExpired:
         return sandbox.Result(124, "comparator timed out", True)
 
 
 def classify(output):
     text = output
+    if "wall deadline expired" in text or "CPU lane" in text or "no CPU lane became available" in text:
+        return "the comparator did not start: " + " ".join(text.strip().split())
     if "comparator input export changed during comparison" in text:
         return "a comparator input export changed during comparison"
     if "comparator input export unavailable" in text:

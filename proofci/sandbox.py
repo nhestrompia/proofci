@@ -9,6 +9,7 @@ import os
 import shutil
 import signal
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +28,8 @@ class Result:
     status: int
     output: str
     timed_out: bool = False
+    queued: bool = False
+    deadline_exceeded: bool = False
 
 
 def bwrap():
@@ -40,15 +43,29 @@ def _cpu_heavy(argv):
     return bool(argv) and Path(argv[0]).name in CPU_HEAVY_TOOLS
 
 
+def _queued_result(error):
+    return Result(124, str(error), True, queued=True,
+                  deadline_exceeded=error.deadline_exceeded)
+
+
+def _deadline_result():
+    return Result(124, "the overall wall deadline expired before the command started", True,
+                  queued=True, deadline_exceeded=True)
+
+
 def run(argv, *, writable, cwd, readable=(), binds=(), env=None, timeout=600, network=False,
-        stdout_path=None):
+        stdout_path=None, deadline=None, admission_timeout=None):
     """Run `argv` with only `writable` directories writable and no network.
 
     `readable` paths are re-bound read-only (needed for paths under /tmp,
     which the sandbox replaces with an empty tmpfs). `binds` are (source,
     destination) pairs mounted read-only, for placing a directory inside a
     tree that is itself read-only; the destination must already exist.
-    `network` keeps the host network (only for downloading dependencies)."""
+    `network` keeps the host network (only for downloading dependencies).
+    `timeout` is execution time after admission. `deadline` is an absolute
+    monotonic wall deadline shared by admission and execution."""
+    if _cpu_heavy(argv) and deadline is not None and float(deadline) <= time.monotonic():
+        return _deadline_result()
     base_env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": "/tmp/home",
@@ -83,13 +100,14 @@ def run(argv, *, writable, cwd, readable=(), binds=(), env=None, timeout=600, ne
         stdout_target = open(stdout_path, "wb")
         stderr_target = subprocess.PIPE
         close_target = stdout_target
-    def invoke():
+
+    def invoke(execution_timeout):
         process = subprocess.Popen(
             args, stdout=stdout_target, stderr=stderr_target, stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
         try:
-            out, err = process.communicate(timeout=timeout)
+            out, err = process.communicate(timeout=execution_timeout)
             timed_out = False
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
@@ -99,13 +117,31 @@ def run(argv, *, writable, cwd, readable=(), binds=(), env=None, timeout=600, ne
 
     try:
         if _cpu_heavy(argv):
-            with resources.cpu_lane():
-                process, out, err, timed_out = invoke()
+            wait = timeout if admission_timeout is None else admission_timeout
+            try:
+                with resources.cpu_lane(timeout=wait, deadline=deadline):
+                    execution_timeout = timeout
+                    expired = False
+                    if deadline is not None:
+                        remaining = float(deadline) - time.monotonic()
+                        expired = remaining <= 0
+                        if not expired:
+                            execution_timeout = min(timeout, remaining)
+                    if expired:
+                        result = _deadline_result()
+                    else:
+                        process, out, err, timed_out = invoke(execution_timeout)
+                        raw = err if stdout_path is not None else out
+                        text = (raw or b"")[-MAX_OUTPUT:].decode("utf-8", "replace")
+                        result = Result(process.returncode if not timed_out else 124, text, timed_out)
+            except resources.CpuAdmissionTimeout as error:
+                result = _queued_result(error)
         else:
-            process, out, err, timed_out = invoke()
+            process, out, err, timed_out = invoke(timeout)
+            raw = err if stdout_path is not None else out
+            text = (raw or b"")[-MAX_OUTPUT:].decode("utf-8", "replace")
+            result = Result(process.returncode if not timed_out else 124, text, timed_out)
     finally:
         if close_target is not None:
             close_target.close()
-    raw = err if stdout_path is not None else out
-    text = (raw or b"")[-MAX_OUTPUT:].decode("utf-8", "replace")
-    return Result(process.returncode if not timed_out else 124, text, timed_out)
+    return result

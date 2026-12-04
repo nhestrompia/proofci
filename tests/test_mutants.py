@@ -44,7 +44,7 @@ class Pipeline(unittest.TestCase):
         self.lake = {"Contract": done(), "Proofs": done(1, "error: take_length")}
         self.failed = {"take_length"}
         patches = [
-            mock.patch.object(mutants, "_splice", side_effect=lambda *a: (self.splice, None)),
+            mock.patch.object(mutants, "_splice", side_effect=lambda *a, **k: (self.splice, None)),
             mock.patch.object(mutants.typescript, "stage",
                               side_effect=lambda src, dest, exclude=None: self._stage(dest)),
             mock.patch.object(mutants.typescript, "extract", side_effect=self._extract),
@@ -52,10 +52,10 @@ class Pipeline(unittest.TestCase):
             mock.patch.object(mutants.lean, "clone",
                               side_effect=lambda ws, dest, proofs_from=None: SimpleNamespace(
                                   root=self.lean_root, crate_module="TsText")),
-            mock.patch.object(mutants.lean, "_lake", side_effect=lambda ws, args, timeout=0: self.lake[args[1]]),
+            mock.patch.object(mutants.lean, "_lake", side_effect=lambda ws, args, timeout=0, **kwargs: self.lake[args[1]]),
             mock.patch.object(mutants.mutation, "_failed_declarations", side_effect=lambda *a: self.failed),
             mock.patch.object(mutants.lean, "comparator", side_effect=lambda *a, **k: self.verdict),
-            mock.patch.object(mutants.lean, "build_proofs", side_effect=lambda ws: self.removed),
+            mock.patch.object(mutants.lean, "build_proofs", side_effect=lambda ws, **kwargs: self.removed),
         ]
         self.verdict = mutants.lean.Verdict(True, "", "")
         self.removed = {}

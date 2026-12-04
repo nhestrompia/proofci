@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -117,6 +118,89 @@ class CpuBudgetTests(unittest.TestCase):
                 thread.join()
             self.assertEqual(peak, 1)
 
+    def test_file_lane_admission_is_bounded_under_contention(self):
+        if resources.fcntl is None:
+            self.skipTest("file lane locks need fcntl")
+        budget = resources.CpuBudget(1)
+        started = time.monotonic()
+        with mock.patch.object(resources.fcntl, "flock", side_effect=BlockingIOError):
+            with self.assertRaises(resources.CpuAdmissionTimeout) as caught:
+                with budget.lane(timeout=0.05):
+                    pass
+        self.assertFalse(caught.exception.deadline_exceeded)
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertIn("command was not started", str(caught.exception))
+
+    def test_an_expired_wall_deadline_is_not_admitted(self):
+        budget = resources.CpuBudget(1)
+        with self.assertRaises(resources.CpuAdmissionTimeout) as caught:
+            with budget.lane(timeout=5, deadline=time.monotonic() - 0.01):
+                pass
+        self.assertTrue(caught.exception.deadline_exceeded)
+        self.assertIn("wall deadline", str(caught.exception))
+
+    def test_semaphore_fallback_admission_is_bounded(self):
+        budget = resources.CpuBudget(1)
+        budget._file_error = True
+        self.assertTrue(budget._semaphore.acquire(blocking=False))
+        try:
+            started = time.monotonic()
+            with self.assertRaises(resources.CpuAdmissionTimeout):
+                with budget.lane(timeout=0.05):
+                    pass
+            self.assertLess(time.monotonic() - started, 0.5)
+        finally:
+            budget._semaphore.release()
+
+    def test_mixed_file_and_fallback_lanes_keep_the_process_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = resources.CpuBudget(1, directory=tmp)
+            second = resources.CpuBudget(1, directory=tmp)
+            calls = 0
+            active = 0
+            peak = 0
+            entered = threading.Event()
+            release_first = threading.Event()
+            lock = threading.Lock()
+            original = resources.fcntl.flock if resources.fcntl is not None else None
+
+            def flaky_flock(descriptor, operation):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    return original(descriptor, operation)
+                if operation & resources.fcntl.LOCK_UN:
+                    return original(descriptor, operation)
+                raise OSError("file locking failed")
+
+            def work(budget, first_worker=False):
+                nonlocal active, peak
+                with budget.lane(timeout=2):
+                    with lock:
+                        active += 1
+                        peak = max(peak, active)
+                    if first_worker:
+                        entered.set()
+                        self.assertTrue(release_first.wait(1))
+                    with lock:
+                        active -= 1
+
+            if resources.fcntl is None:
+                self.skipTest("file lane locks need fcntl")
+            with mock.patch.object(resources.fcntl, "flock", side_effect=flaky_flock):
+                one = threading.Thread(target=work, args=(first, True))
+                two = threading.Thread(target=work, args=(second,))
+                one.start()
+                self.assertTrue(entered.wait(1))
+                two.start()
+                time.sleep(0.05)
+                release_first.set()
+                one.join(2)
+                two.join(2)
+            self.assertFalse(one.is_alive())
+            self.assertFalse(two.is_alive())
+            self.assertEqual(peak, 1)
+
     @unittest.skipUnless(resources.fcntl is not None, "file lane locks need fcntl")
     def test_a_separate_process_waits_for_a_file_lane(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -186,6 +270,91 @@ class SandboxClassificationTests(unittest.TestCase):
                 resources.reset_default_budget_for_tests()
         self.assertEqual(errors, [])
         self.assertEqual(peak, 1)
+
+    def test_sandbox_reports_queued_timeout_without_starting_the_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            holder = resources.CpuBudget(1, directory=tmp)
+            held = holder.lane()
+            held.__enter__()
+            try:
+                waiting = resources.CpuBudget(1, directory=tmp)
+                with mock.patch.object(resources, "default_budget", return_value=waiting),                         mock.patch.object(sandbox, "bwrap", return_value="/bin/true"),                         mock.patch.object(sandbox.subprocess, "Popen") as popen:
+                    started = time.monotonic()
+                    result = sandbox.run(["lean", "A.lean"], writable=[], cwd=".", timeout=0.05)
+                self.assertLess(time.monotonic() - started, 0.5)
+                popen.assert_not_called()
+                self.assertEqual(result.status, 124)
+                self.assertTrue(result.timed_out)
+                self.assertTrue(result.queued)
+                self.assertFalse(result.deadline_exceeded)
+                self.assertIn("command was not started", result.output)
+            finally:
+                held.__exit__(None, None, None)
+
+    def test_sandbox_never_starts_a_heavy_process_with_an_expired_deadline(self):
+        with mock.patch.object(sandbox.subprocess, "Popen") as popen:
+            result = sandbox.run(["lean", "A.lean"], writable=[], cwd=".", timeout=5,
+                                 deadline=time.monotonic() - 0.01)
+        popen.assert_not_called()
+        self.assertEqual(result.status, 124)
+        self.assertTrue(result.timed_out)
+        self.assertTrue(result.queued)
+        self.assertTrue(result.deadline_exceeded)
+        self.assertIn("wall deadline", result.output)
+
+    def test_execution_timeout_still_starts_after_admission(self):
+        seen = []
+
+        class FakeProcess:
+            pid = 12345
+            returncode = 0
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def communicate(self, timeout=None):
+                seen.append(timeout)
+                return b"", b""
+
+        @contextmanager
+        def delayed_lane(timeout=None, deadline=None):
+            time.sleep(0.05)
+            yield
+
+        with mock.patch.object(resources, "cpu_lane", side_effect=lambda **kwargs: delayed_lane(**kwargs)),                 mock.patch.object(sandbox, "bwrap", return_value="/bin/true"),                 mock.patch.object(sandbox.subprocess, "Popen", side_effect=FakeProcess):
+            result = sandbox.run(["lean", "A.lean"], writable=[], cwd=".", timeout=5,
+                                 deadline=time.monotonic() + 10)
+        self.assertEqual(result.status, 0)
+        self.assertEqual(seen, [5])
+
+    def test_a_wall_deadline_caps_execution_after_admission(self):
+        seen = []
+
+        class FakeProcess:
+            pid = 12345
+            returncode = 0
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def communicate(self, timeout=None):
+                seen.append(timeout)
+                return b"", b""
+
+        @contextmanager
+        def delayed_lane(timeout=None, deadline=None):
+            time.sleep(0.05)
+            yield
+
+        with mock.patch.object(resources, "cpu_lane", side_effect=lambda **kwargs: delayed_lane(**kwargs)), \
+                mock.patch.object(sandbox, "bwrap", return_value="/bin/true"), \
+                mock.patch.object(sandbox.subprocess, "Popen", side_effect=FakeProcess):
+            result = sandbox.run(["lean", "A.lean"], writable=[], cwd=".", timeout=5,
+                                 deadline=time.monotonic() + 1)
+        self.assertEqual(result.status, 0)
+        self.assertEqual(len(seen), 1)
+        self.assertGreater(seen[0], 0)
+        self.assertLess(seen[0], 5)
 
     def test_heavy_tool_names_are_budgeted(self):
         for argv in (["lean", "A.lean"], ["/opt/bin/lake", "build"], ["leanexport"], ["nanoda_bin"],

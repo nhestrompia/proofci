@@ -194,7 +194,7 @@ def generate(extraction, targets, out: Path):
                          readable=[checkout, policy, scripts, Path(extraction.lean_file).parent, out],
                          binds=getattr(extraction, "binds", ()), writable=[out], cwd=out, timeout=GENERATE_TIMEOUT)
     if result.status != 0 or not result.output.strip():
-        why = "timed out" if result.timed_out else _message(result.output)
+        why = result.output if getattr(result, "queued", False) else ("timed out" if result.timed_out else _message(result.output))
         return {}, {t: f"the bridge generator failed: {why}" for t in targets}
     try:
         found = json.loads(result.output.splitlines()[-1])["results"]
@@ -205,15 +205,18 @@ def generate(extraction, targets, out: Path):
     return files, reasons
 
 
-def check_one(path: Path, timeout):
+def check_one(path: Path, timeout, deadline=None):
     """Lean on one bridge file, in the sandbox, with the image's libraries."""
     text = path.read_text()
     theorems = THEOREMS.findall(text)
     started = time.monotonic()
     result = sandbox.run(["lake", "env", "lean", str(path)], readable=[path.parent], writable=[],
-                         cwd=toolchain_dir(), timeout=timeout)
+                         cwd=toolchain_dir(), timeout=timeout, deadline=deadline)
     seconds = round(time.monotonic() - started, 1)
-    status, reason = classify(result.status, result.output, result.timed_out, theorems, timeout)
+    if getattr(result, "queued", False) or getattr(result, "deadline_exceeded", False):
+        status, reason = TESTED, result.output
+    else:
+        status, reason = classify(result.status, result.output, result.timed_out, theorems, timeout)
     return status, reason, seconds
 
 
@@ -253,7 +256,8 @@ def run(extraction, work: Path, functions, timeout=None, budget=None, jobs=None)
             status = FunctionStatus(function, TESTED, f"the bridge time budget ({budget} seconds) ran out before this function was checked")
         else:
             try:
-                state, reason, seconds = check_one(out / files[function], max(1, min(timeout, int(left))))
+                state, reason, seconds = check_one(out / files[function], max(1, min(timeout, int(left))),
+                                                     deadline=deadline)
                 status = FunctionStatus(function, state, reason, seconds)
             except Exception as error:  # a crash here must not turn into a pass
                 status = FunctionStatus(function, TESTED, f"the bridge could not be run: {error}")
