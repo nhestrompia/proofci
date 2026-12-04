@@ -1,6 +1,7 @@
 """Build the cache of ProofCI's immutable Lean runtime modules for a toolchain image."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -8,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from . import lean
+from .sandbox import Result
 
 MODEL = """import ProofciAsync
 import ProofciSpecs
@@ -22,6 +24,22 @@ HEADER_SNAPSHOT_IMPORTS = {
     "typescript": ["import Aeneas", "import ProofciJs"],
     "typescript-async": ["import Aeneas", "import ProofciJs", "import ProofciAsync"],
 }
+
+
+def trusted_build_runner(argv, *, readable, writable, cwd, env, timeout):
+    """Run the image-build compiler directly; warmup inputs are generated trusted code.
+
+    Docker image builds cannot rely on bubblewrap: hosted runners only enable the
+    user-namespace sysctls after the image exists. At runtime the same compiler
+    entry point still uses the sandboxed default runner.
+    """
+    try:
+        done = subprocess.run(argv, cwd=cwd, env={**os.environ, **env}, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+        return Result(done.returncode, done.stdout[-4 * 1024 * 1024:].decode("utf-8", "replace"))
+    except subprocess.TimeoutExpired as error:
+        out = error.stdout or b""
+        return Result(124, out[-4 * 1024 * 1024:].decode("utf-8", "replace"), True)
 
 
 def build_cache(destination: Path):
@@ -54,7 +72,8 @@ def build_cache(destination: Path):
             source = ws.root / f"{module}.lean"
             source.write_text("\n".join(imports) + f"\n\ndef {module.lower()} : Nat := 0\n")
             snapshot = build / "ir" / f"{module}.snap"
-            result = lean.build_module_direct(ws, module, snapshot_save=snapshot)
+            result = lean.build_module_direct(ws, module, snapshot_save=snapshot,
+                                               lean_path=lean_path, runner=trusted_build_runner)
             if result is None or result.status != 0:
                 raise RuntimeError(f"building the {name} Lean header snapshot failed:\n" +
                                    (result.output[-4000:] if result else "direct compiler unavailable"))

@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from proofci import bridge  # noqa: E402
 from proofci import check as check_mod  # noqa: E402
 from proofci import lean as lean_mod  # noqa: E402
+from proofci import lean_warmup as warmup_mod  # noqa: E402
 from proofci import typescript as ts_mod  # noqa: E402
 
 MANIFEST = """
@@ -172,6 +173,32 @@ class DirectModuleBuildTests(unittest.TestCase):
             setup = json.loads((ws.root / ".lake" / "build" / "ir" / "Model.setup.json").read_text())
             self.assertEqual(setup["name"], "Model")
             self.assertEqual(setup["package"], "proofci_check")
+
+    def test_image_builds_can_supply_a_trusted_runner_and_lean_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            calls = []
+
+            def trusted_runner(command, **kwargs):
+                calls.append((command, kwargs))
+                return lean_mod.sandbox.Result(0, "")
+
+            with mock.patch.object(lean_mod.shutil, "which", return_value="/opt/lean/bin/lean"), \
+                    mock.patch.object(lean_mod, "_export_lean_path",
+                                      side_effect=AssertionError("sandboxed Lake startup ran")), \
+                    mock.patch.object(lean_mod.sandbox, "run",
+                                      side_effect=AssertionError("sandbox ran during image warmup")):
+                result = lean_mod.build_module_direct(ws, "Model", lean_path="/deps",
+                                                      runner=trusted_runner)
+            self.assertEqual(result.status, 0)
+            self.assertEqual(len(calls), 1)
+
+    def test_the_image_build_runner_does_not_invoke_bubblewrap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = warmup_mod.trusted_build_runner(
+                [sys.executable, "-c", "print('ok')"], readable=[], writable=[],
+                cwd=tmp, env={}, timeout=30)
+            self.assertEqual((result.status, result.output.strip()), (0, "ok"))
 
     def test_a_missing_imported_artifact_falls_back_to_lake(self):
         with tempfile.TemporaryDirectory() as tmp:

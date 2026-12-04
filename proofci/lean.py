@@ -331,7 +331,7 @@ def _lake(ws, args, timeout=900, cwd=None, writable=True, extra_readable=()):
                        cwd=cwd or ws.root, timeout=timeout)
 
 
-def build_module_direct(ws, module: str, timeout=900, snapshot_save=None):
+def build_module_direct(ws, module: str, timeout=900, snapshot_save=None, lean_path=None, runner=None):
     """Compile a flat workspace module without another Lake dependency-graph pass.
 
     The workspace adds no custom plugins, options or module headers beyond the
@@ -346,10 +346,11 @@ def build_module_direct(ws, module: str, timeout=900, snapshot_save=None):
     binary = shutil.which("lean")
     if not binary:
         return None
-    try:
-        lean_path = _export_lean_path(ws)
-    except RuntimeError:
-        return None
+    if lean_path is None:
+        try:
+            lean_path = _export_lean_path(ws)
+        except RuntimeError:
+            return None
     imported = re.findall(r"^(?:public\s+|private\s+)?import\s+(\S+)",
                           source.read_text(), flags=re.MULTILINE)
     paths = [Path(entry) for entry in lean_path.split(os.pathsep) if entry]
@@ -395,7 +396,8 @@ def build_module_direct(ws, module: str, timeout=900, snapshot_save=None):
         readable = [ws.root]
         if header_snapshot is not None:
             readable.append(header_snapshot)
-        return sandbox.run(
+        run = runner or sandbox.run
+        return run(
             command, readable=readable, writable=[ws.root / ".lake"], cwd=ws.root, env=env,
             timeout=timeout)
 
