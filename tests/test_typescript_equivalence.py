@@ -2,6 +2,7 @@
 
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -72,8 +73,9 @@ class SplitEquivalenceTests(unittest.TestCase):
         (entries, notes), calls = self.run_equivalence(responses)
 
         self.assertEqual(len(calls), 2)
-        self.assertFalse(calls[0][0]["broad"])
-        self.assertTrue(calls[1][0]["broadOnly"])
+        by_kind = {bool(config.get("broadOnly")): config for config, _ in calls}
+        self.assertFalse(by_kind[False]["broad"])
+        self.assertTrue(by_kind[True]["broadOnly"])
         self.assertNotIn(TARGET, [entry["function"] for entry in entries if not entry.get("skipped")])
         self.assertIn("behaviour compared with the base: 1 functions, 0 differ", notes[0])
         slow = next(entry for entry in entries if entry["function"] == SLOW)
@@ -85,6 +87,26 @@ class SplitEquivalenceTests(unittest.TestCase):
         self.assertTrue(late["skipped"])
         self.assertIn("not examined", late["reason"])
         self.assertIn("compared 1 of 3 exports", "\n".join(notes))
+
+    def test_required_and_broad_phases_run_concurrently(self):
+        started = {False: threading.Event(), True: threading.Event()}
+        both_started = threading.Event()
+
+        def responses(config, out):
+            kind = bool(config.get("broadOnly"))
+            started[kind].set()
+            if all(event.is_set() for event in started.values()):
+                both_started.set()
+            self.assertTrue(both_started.wait(0.5), "behaviour phases did not overlap")
+            states = {TARGET: {"state": "same"}} if not kind else {}
+            return sandbox.Result(0, json.dumps({
+                "equivalence": states, "broad": {"exports": 0, "compared": 0, "skipped": 0}}))
+
+        (self.root / "work").mkdir()
+        (entries, _), calls = self.run_equivalence(responses)
+
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(event.is_set() for event in started.values()))
 
     def test_an_unfinished_required_comparison_still_fails_closed(self):
         def responses(config, out):

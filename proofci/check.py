@@ -831,8 +831,32 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
         ws = model_ws
         contract_prebuild_seconds = 0.0
         if active.language == "typescript":
+            detail = {}
+            func_warnings = _function_warnings(head_checkout, active.crate, extraction, functions, failures)
+            differential_witness_ready = threading.Event()
+            translation_ready = threading.Event()
+
+            def run_differential():
+                try:
+                    return typescript.differential(
+                        head_checkout, active.crate, work, model_ws, extraction, detail=detail,
+                        literals=literals, witness_ready=differential_witness_ready,
+                        model_ready=translation_ready)
+                finally:
+                    # Unblock the vacuity lane even when input generation itself
+                    # crashes; missing witness files make that lane a no-op and the
+                    # differential future remains the authoritative error report.
+                    differential_witness_ready.set()
+
+            # Node input generation does not need the compiled Lean model. Let it
+            # overlap the translation build; the replay inside `differential`
+            # waits for `translation_ready` before reading the workspace.
+            differential_future = pipeline_pool.submit(_timed_call, run_differential)
             prebuild_started = time.monotonic()
-            problem = lean.build_translation(model_ws)
+            try:
+                problem = lean.build_translation(model_ws)
+            finally:
+                translation_ready.set()
             contract_prebuild_seconds = round(time.monotonic() - prebuild_started, 1)
             if problem:
                 reason = "ProofCI translated this code but the result does not compile; please report it:\n" + problem
@@ -848,12 +872,6 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             # then occupy independent lanes instead of forming a serial chain.
             proof_base = lean.clone(model_ws, work / "lean-proof-base")
             judge, judge_each = make_judges(proof_base, lazy_challenge=True)
-            detail = {}
-            func_warnings = _function_warnings(head_checkout, active.crate, extraction, functions, failures)
-            differential_future = pipeline_pool.submit(
-                _timed_call, typescript.differential,
-                head_checkout, active.crate, work, model_ws, extraction, detail=detail,
-                literals=literals)
             model_names = {f"{extraction.crate_name}.{name}": path for path, name in (extraction.modelled or [])}
             lean_names = extraction.names or {}
             contract_checks = [(o.theorem, lean_names.get(o.function, lean_function(o.function))) for o in pending]
@@ -890,12 +908,13 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 contract_built.wait()
                 if not contract_build_ok["ok"]:
                     return None
-                differential_result, _, differential_error = differential_future.result()
-                if differential_error is not None or differential_result is None:
-                    return None
-                disagreements, _, infrastructure = differential_result
-                if infrastructure or disagreements:
-                    return None
+                # The witness files are complete when Node exits, while the
+                # authoritative model-vs-Node replay is still running. Vacuity
+                # checking is advisory and uses only those immutable trusted
+                # inputs, so it can overlap the replay; a later disagreement or
+                # infrastructure result is still what decides whether its
+                # findings are used at all.
+                differential_witness_ready.wait()
                 inputs_file = work / "differential" / "inputs.json"
                 witness = json.loads(inputs_file.read_text()) if inputs_file.is_file() else {}
                 ts_file = work / "differential" / "inputs-ts.json"

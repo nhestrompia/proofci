@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -952,7 +953,7 @@ def _references(text):
 
 
 def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, cases=None, timeout=300, detail=None,
-                 literals=None):
+                 literals=None, witness_ready=None, model_ready=None):
     """Compare the translated functions with Node on generated inputs.
 
     Returns (disagreements, notes, infra): notes are informational, infra is a
@@ -968,7 +969,12 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
     `detail["cases"]` maps every function to its replayed cases by kind
     (`agree`, `differ`, `failed`, `skipped`): `agree` is the number of Node
     comparisons that ran and matched. A function it can't count (the run
-    failed before replaying) is absent."""
+    failed before replaying) is absent. `witness_ready`, when supplied, is
+    signalled as soon as the sandboxed input-generation process exits; the
+    model replay still validates those inputs before the caller uses the
+    comparison verdict. `model_ready`, when supplied, lets input generation
+    overlap compilation of that model: the Lean replay waits for the event
+    before reading the workspace."""
     if detail is None:
         detail = {}
     detail.update(differ=[], skipped={}, cases={})
@@ -1001,6 +1007,8 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
     node_args = [f"--max-old-space-size={int(heap)}"] if heap.isdigit() and 0 < int(heap) <= 16384 else []
     node = sandbox.run(["node", *node_args, str(program), str(config)], readable=[checkout, program.parent],
                        binds=getattr(extraction, "binds", ()), writable=[out], cwd=out, timeout=60)
+    if witness_ready is not None:
+        witness_ready.set()
     if node.status != 0 or node.timed_out:
         detail["differ"] = sorted(signatures)
         return [], skipped, _node_failure(node)
@@ -1015,6 +1023,8 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
         # (not exported, generic bounds) stay notes so the bridge still verifies.
         return [], skipped, "no module the comparison needed could be loaded: " + "; ".join(crashed[:3])
     notes = skipped + [f"not compared with Node: {item}" for item in left_out]
+    if model_ready is not None:
+        model_ready.wait()
     binary = shutil.which("lean")
     lean_path = lean.cached_lean_path(ws) if binary else None
     if binary and lean_path:
@@ -1193,8 +1203,9 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     version) produces no entry: there is nothing to compare it with.
 
     Required targets and extracted callers run in a separate Node process from
-    the optional broad export sweep. The two phases share the existing 120
-    second process budget rather than receiving a larger one; completed results
+    the optional broad export sweep. The two phases start together so their
+    independent compile and comparison work can use idle cores, while both
+    remain inside the existing 120 second wall-clock budget; completed results
     are checkpointed so a broad timeout cannot erase a required verdict."""
     out = work / "equivalence"
     out.mkdir()
@@ -1341,28 +1352,33 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     broad_counts = {"broad_compared": 0, "broad_differ": 0}
     required_failure = None
 
-    if signatures:
-        remaining = max(1, int(deadline - time.monotonic()))
-        required_result, required_failure, phase_seconds["required"] = run_phase(
-            out / "required", {"broad": False}, remaining)
-        states, found, counts, _, required_compared, required_differ = absorb(required_result)
-        merged_states.update(states)
-        entries += found
-        entries += missing_required(states, required_failure)
-        compared_count += required_compared
-        differ_count += required_differ
+    # The phases are independent: they write separate checkpoint directories
+    # and only read the staged checkouts. Running them together does not enlarge
+    # the wall-clock budget — each receives the same deadline-derived timeout —
+    # but it avoids serializing two compile-heavy Node processes on multi-core
+    # hosted runners. The required future is still consumed first so its
+    # fail-closed entries and error text stay deterministic.
+    phase_budget = max(1, int(deadline - time.monotonic()))
+    with ThreadPoolExecutor(max_workers=2 if signatures else 1) as pool:
+        required_future = (pool.submit(run_phase, out / "required", {"broad": False}, phase_budget)
+                           if signatures else None)
+        broad_future = pool.submit(run_phase, out / "broad", {"broad": True, "broadOnly": True}, phase_budget)
 
-    remaining = deadline - time.monotonic()
-    if remaining > 0.5:
-        broad_result, broad_failure, phase_seconds["broad"] = run_phase(
-            out / "broad", {"broad": True, "broadOnly": True}, max(1, int(remaining)))
+        if required_future is not None:
+            required_result, required_failure, phase_seconds["required"] = required_future.result()
+            states, found, counts, _, required_compared, required_differ = absorb(required_result)
+            merged_states.update(states)
+            entries += found
+            entries += missing_required(states, required_failure)
+            compared_count += required_compared
+            differ_count += required_differ
+
+        broad_result, broad_failure, phase_seconds["broad"] = broad_future.result()
         states, found, broad_counts, coverage, sweep_compared, sweep_differ = absorb(broad_result)
         merged_states.update(states)
         entries += found
         compared_count += sweep_compared
         differ_count += sweep_differ
-    else:
-        broad_failure = f"the required comparisons used the {NODE_COMPARISON_TIMEOUT}-second budget"
 
     if broad_failure:
         reason = f"the export sweep did not finish: {broad_failure}"
