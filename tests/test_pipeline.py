@@ -58,23 +58,38 @@ class PipelineOverlap(unittest.TestCase):
                     return result
                 return run
 
+            def differential_with_inputs(*args, **kwargs):
+                time.sleep(delay)
+                differential = Path(args[2]) / "differential"
+                differential.mkdir(parents=True, exist_ok=True)
+                (differential / "inputs.json").write_text(json.dumps({FUNCTION: [1]}))
+                (differential / "inputs-ts.json").write_text(json.dumps({FUNCTION: ["1"]}))
+                return [], [], None
+
+            def equivalence_slow(*args, **kwargs):
+                time.sleep(delay * 3)
+                return [], []
+
             started = time.monotonic()
             with mock.patch.object(ts_mod, "extract", return_value=extraction), \
                     mock.patch.object(lean_mod, "assemble", return_value=workspace), \
                     mock.patch.object(lean_mod, "build_translation_and_contract", side_effect=slept((None, None))), \
                     mock.patch.object(lean_mod, "build_contract", side_effect=slept(None)), \
                     mock.patch.object(lean_mod, "audit", return_value={"some_theorem": audit_entry}), \
+                    mock.patch.object(lean_mod, "vacuity", side_effect=slept(({"some_theorem": []}, {}))), \
                     mock.patch.object(lean_mod, "comparator", return_value=lean_mod.Verdict(True, "", "")), \
-                    mock.patch.object(ts_mod, "differential", side_effect=slept(([], [], None))), \
-                    mock.patch.object(ts_mod, "equivalence", side_effect=slept(([], []))), \
+                    mock.patch.object(ts_mod, "differential", side_effect=differential_with_inputs), \
+                    mock.patch.object(ts_mod, "equivalence", side_effect=equivalence_slow), \
                     mock.patch.object(bridge, "run", side_effect=slept({FUNCTION: bridge_status})):
                 report = check_mod.check(base, head)
             elapsed = time.monotonic() - started
 
-            for stage in ("equivalence", "bridge", "contract"):
+            self.assertGreaterEqual(report.timings["equivalence"], delay * 3)
+            self.assertLess(report.timings["equivalence"], delay * 4)
+            for stage in ("bridge", "contract", "vacuity"):
                 self.assertGreaterEqual(report.timings[stage], delay)
                 self.assertLess(report.timings[stage], delay * 2)
-            self.assertLess(elapsed, delay * 2.6)
+            self.assertLess(elapsed, delay * 3.6)
 
     def test_runtime_cache_restores_only_exact_source_matches(self):
         from proofci import lean as lean_mod

@@ -767,6 +767,7 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
         differential_future = None
         contract_future = None
         audit_future = None
+        vacuity_future = None
         speculative_first_future = None
         speculative_first_theorems = None
 
@@ -880,7 +881,33 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 started_audit = time.monotonic()
                 return lean.audit(ws, checks, list(model_names)), round(time.monotonic() - started_audit, 1)
 
+            vacuity_outcomes = list(pending)
+
+            def vacuity_after_dependencies():
+                contract_built.wait()
+                if not contract_build_ok["ok"]:
+                    return None
+                differential_result, _, differential_error = differential_future.result()
+                if differential_error is not None or differential_result is None:
+                    return None
+                disagreements, _, infrastructure = differential_result
+                if infrastructure or disagreements:
+                    return None
+                inputs_file = work / "differential" / "inputs.json"
+                witness = json.loads(inputs_file.read_text()) if inputs_file.is_file() else {}
+                ts_file = work / "differential" / "inputs-ts.json"
+                ts_inputs = json.loads(ts_file.read_text()) if ts_file.is_file() else {}
+                checks = [(o.theorem, witness[o.function][:60]) for o in vacuity_outcomes
+                          if witness.get(o.function)]
+                if not checks:
+                    return None
+                started_vacuity = time.monotonic()
+                return (lean.vacuity(ws, checks), witness, ts_inputs,
+                        round(time.monotonic() - started_vacuity, 1))
+
             contract_future = pipeline_pool.submit(_timed_call, build_contract_and_start_proof)
+            vacuity_future = pipeline_pool.submit(_timed_call, vacuity_after_dependencies)
+            audit_future = pipeline_pool.submit(_timed_call, audit_after_contract, contract_checks)
             differential_result, _, differential_error = differential_future.result()
             if differential_error is not None:
                 shutdown_pipeline()
@@ -994,9 +1021,6 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 status.warnings = func_warnings.get(status.function, [])
             pending = [o for o in pending if o.status == ERROR]
             report.timings["bridge"] = bridge_seconds
-            audit_checks = [(o.theorem, lean_names.get(o.function, lean_function(o.function))) for o in pending]
-            audit_future = pipeline_pool.submit(_timed_call, audit_after_contract, audit_checks)
-
             # 3b. The ratchet: a function proved on the base branch must not silently drop to
             # tested, unsupported, failed or removed. The base side is re-derived below.
             t0 = time.monotonic()
@@ -1121,20 +1145,20 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             ts_file = work / "differential" / "inputs-ts.json"
             ts_inputs = json.loads(ts_file.read_text()) if ts_file.is_file() else {}
             checks = [(o.theorem, witness[o.function][:60]) for o in pending if witness.get(o.function)]
-            if checks:
-                vacuity_future = pipeline_pool.submit(_timed_call, lean.vacuity, ws, checks) \
-                    if pipeline_pool is not None else None
-                if vacuity_future is not None:
-                    vacuity_result, vacuity_seconds, vacuity_error = vacuity_future.result()
-                    if vacuity_error is not None:
-                        shutdown_pipeline()
-                        raise vacuity_error
-                else:
-                    t0 = time.monotonic()
-                    vacuity_result = lean.vacuity(ws, checks)
-                    vacuity_seconds = round(time.monotonic() - t0, 1)
+            vacuity_payload = None
+            if vacuity_future is not None:
+                vacuity_payload, _, vacuity_error = vacuity_future.result()
+                if vacuity_error is not None:
+                    shutdown_pipeline()
+                    raise vacuity_error
+            elif checks:
+                t0 = time.monotonic()
+                vacuity_payload = (lean.vacuity(ws, checks), witness, ts_inputs,
+                                   round(time.monotonic() - t0, 1))
+            if vacuity_payload is not None:
+                vacuity_result, witness, ts_inputs, vacuity_execution_seconds = vacuity_payload
                 verdicts, vacuity_errors = vacuity_result
-                report.timings["vacuity"] = vacuity_seconds
+                report.timings["vacuity"] = vacuity_execution_seconds
                 for theorem in sorted(vacuity_errors):
                     report.notes.append(f"the hypothesis-witness check could not run for `{theorem}`: "
                                         f"{vacuity_errors[theorem]}")
