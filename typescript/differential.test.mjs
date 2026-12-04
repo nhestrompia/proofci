@@ -26,7 +26,7 @@ test("generator emits empty arrays sometimes", () => {
   assert.ok(hits([...Array(40).keys()], type).some(v => v.length === 0));
 });
 
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -125,6 +125,33 @@ export function g(cb: (s: number) => number): number { return cb(s); }
   assert.deepEqual(reasons, {});
   assert.ok(readFileSync(join(dir, "out/c.mjs"), "utf8").includes("LIMIT"));
   assert.ok(readFileSync(join(dir, "out/d.mjs"), "utf8").includes("const s = 9"));
+});
+
+test("compile emits identical JavaScript for comment-only source differences", () => {
+  const base = project({ "a.ts": "export function f(x: number): number { return x + 1; }\n" });
+  const head = project({
+    "a.ts": `// A long explanatory comment with no runtime meaning.
+export function f(x: number): number { return x + /* inline note */ 1; }
+` });
+  compile(base, ["a.ts"], {}, join(base, "out"), [], { "a.ts": ["f"] });
+  compile(head, ["a.ts"], {}, join(head, "out"), [], { "a.ts": ["f"] });
+  assert.equal(readFileSync(join(head, "out/a.mjs"), "utf8"), readFileSync(join(base, "out/a.mjs"), "utf8"));
+});
+
+test("compile gives stand-ins stable names independent of module walk order", () => {
+  const files = {
+    "a.ts": `import { a } from "package-a";\nexport function f(): unknown { return a; }\n`,
+    "b.ts": `import { b } from "package-b";\nexport function g(): unknown { return b; }\n`,
+  };
+  const first = project(files), second = project(files);
+  compile(first, ["a.ts", "b.ts"], {}, join(first, "out"), [], { "a.ts": ["f"], "b.ts": ["g"] });
+  compile(second, ["b.ts", "a.ts"], {}, join(second, "out"), [], { "a.ts": ["f"], "b.ts": ["g"] });
+  const names = dir => readdirSync(dir).filter(f => f.startsWith("__stand_in_")).sort();
+  const firstOut = join(first, "out"), secondOut = join(second, "out");
+  assert.deepEqual(names(secondOut), names(firstOut));
+  for (const name of names(firstOut)) {
+    assert.equal(readFileSync(join(secondOut, name), "utf8"), readFileSync(join(firstOut, name), "utf8"));
+  }
 });
 
 test("a workspace path cannot collide with a same-suffix package path", () => {

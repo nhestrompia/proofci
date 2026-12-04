@@ -464,7 +464,7 @@ def describe(kind, line, src, original, ts=None, sig=None):
 OUT_MARKER = "PROOFCI_MUTANT_OUT "
 
 
-def _eval_outputs(ws, calls, module_text, timeout):
+def _eval_outputs(ws, calls, module_text, timeout, deadline=None):
     """Evaluate each call (`_root_.f arg …`) by interpreting the module text
     itself (an `import` would load the prebuilt olean, mutants included or
     not); returns the repr of each result, or None on failure."""
@@ -473,7 +473,7 @@ def _eval_outputs(ws, calls, module_text, timeout):
     evals = "\n".join(f'#eval IO.println s!"{OUT_MARKER}{i} {{repr proofciOut{i}}}"'
                       for i in range(len(calls)))
     path.write_text(f"{module_text}\n\n{defs}\n\n{evals}\n")
-    done = lean._lake(ws, ["env", "lean", "MutantCheck.lean"], timeout=timeout)
+    done = lean._lake(ws, ["env", "lean", "MutantCheck.lean"], timeout=timeout, deadline=deadline)
     try:
         path.unlink()
     except OSError:
@@ -535,7 +535,7 @@ def _failed_declarations(root, output):
 _REJECTIONS = ("uses `sorry`", "forbidden axiom", "kernel rejects")
 
 
-def rejected_by(ws, build, theorems, judge_dir, timeout):
+def rejected_by(ws, build, theorems, judge_dir, timeout, deadline=None):
     """Which of `theorems` (the verified guarantees of the mutated function)
     reject the mutant whose view is already written into `build`, a clone of
     the trusted `ws` holding the proofs under test.
@@ -547,9 +547,11 @@ def rejected_by(ws, build, theorems, judge_dir, timeout):
     failing declarations are removed and the comparator judges what remains,
     so a guarantee resting on a failed helper, `sorry` or a forbidden axiom
     is rejected."""
-    deadline = time.monotonic() + timeout
+    overall_deadline = time.monotonic() + timeout
+    if deadline is not None:
+        overall_deadline = min(overall_deadline, float(deadline))
     theorems = sorted(set(theorems))
-    done = lean._lake(build, ["build", "Proofs"], timeout=timeout)
+    done = lean._lake(build, ["build", "Proofs"], timeout=timeout, deadline=overall_deadline)
     if done.timed_out:
         return None
     failed = set() if done.status == 0 else _failed_declarations(build.root, done.output)
@@ -564,7 +566,7 @@ def rejected_by(ws, build, theorems, judge_dir, timeout):
         def present():
             return set(claims.theorems(proofs.read_text())) if proofs.is_file() else set()
         before = present()
-        if lean.build_proofs(build) is None:
+        if lean.build_proofs(build, deadline=overall_deadline) is None:
             return None
         after = present()
         hit = [t for t in theorems if t in before and t not in after]
@@ -573,12 +575,12 @@ def rejected_by(ws, build, theorems, judge_dir, timeout):
     view = (build.root / f"{build.crate_module}.lean").read_text()
 
     def judge(names, dest):
-        left = int(deadline - time.monotonic())
+        left = int(overall_deadline - time.monotonic())
         if left <= 0:
             return None
         copy = lean.clone(ws, dest, proofs_from=build)
         (copy.root / f"{copy.crate_module}.lean").write_text(view)
-        verdict = lean.comparator(copy, names, timeout=max(30, left))
+        verdict = lean.comparator(copy, names, timeout=max(30, left), deadline=overall_deadline)
         if verdict.accepted:
             return True
         return False if any(r in verdict.reason for r in _REJECTIONS) else None
@@ -626,7 +628,7 @@ def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, 
     calls = {f: [f"_root_.{names[f]} {' '.join(args)}" for args in inputs[f][:MAX_INPUTS]]
              for f in pending}
     original = _eval_outputs(ws, [c for f in pending for c in calls[f]], module_text,
-                             min(120, max(30, int(deadline - time.monotonic()))))
+                             min(120, max(30, int(deadline - time.monotonic()))), deadline=deadline)
     if original is None:
         return {}, {}
 
@@ -649,7 +651,7 @@ def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, 
         copy = lean.clone(ws, work / f"mutant-{i}")
         (copy.root / f"{copy.crate_module}.lean").write_text(mutant)
         offset = base[f]
-        out = _eval_outputs(copy, calls[f], mutant, min(120, max(30, int(left))))
+        out = _eval_outputs(copy, calls[f], mutant, min(120, max(30, int(left))), deadline=deadline)
         if out is None:
             return ("unknown", f)
         # A behavioural mutant that changes no sampled output is skipped; a
@@ -659,7 +661,7 @@ def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, 
                 and not kind.startswith("trivial-")):
             return None  # equivalent mutant: changes no observable behaviour
         rejected = rejected_by(ws, copy, guarantees[f], work / f"mutant-{i}-judge",
-                               max(30, int(left)))
+                               max(30, int(left)), deadline=deadline)
         # A mutant we cannot judge (timeout, sandbox error, an error outside
         # any declaration) is not evidence of escape: drop it.
         if rejected is None:

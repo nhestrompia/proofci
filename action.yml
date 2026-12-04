@@ -11,7 +11,7 @@ inputs:
   image:
     description: >-
       Toolchain image. Leave empty to use the image published for the release or
-      commit this action is pinned to (`uses: owner/proofci@v0.3.0` or
+      commit this action is pinned to (`uses: owner/proofci@v0.3.1` or
       `@<commit sha>`); set it to pin a digest explicitly.
     default: ""
   base:
@@ -119,6 +119,13 @@ runs:
       shell: bash
       run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
+    - name: Select the toolchain runtime closure
+      id: language
+      shell: bash
+      env:
+        PROOFCI_PATH: ${{ inputs.path }}
+      run: python3 "$GITHUB_ACTION_PATH/action/select_language.py"
+
     - name: Resolve, verify and pull the toolchain
       id: image
       shell: bash
@@ -126,6 +133,7 @@ runs:
         IMAGE: ${{ inputs.image }}
         ACTION_REF: ${{ github.action_ref }}
         ACTION_REPOSITORY: ${{ github.action_repository }}
+        IMAGE_VARIANT: ${{ steps.language.outputs.variant }}
         GH_TOKEN: ${{ inputs.token }}
       run: |
         set -euo pipefail
@@ -137,33 +145,59 @@ runs:
           echo "::notice::Using the toolchain image given in the 'image' input ($IMAGE); its provenance is not checked."
           ref="$IMAGE"
           provenance=override
+          variant=override
         else
           if [[ "$ACTION_REF" =~ ^[0-9a-f]{40}$ ]]; then
             commit="$ACTION_REF"
           elif [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             commit=$(gh api "repos/$ACTION_REPOSITORY/commits/$ACTION_REF" --jq .sha)
           else
-            echo "::error::Pin ProofCI to a release (uses: ${ACTION_REPOSITORY:-owner/proofci}@v0.3.0) or a commit SHA, or set the 'image' input."
+            echo "::error::Pin ProofCI to a release (uses: ${ACTION_REPOSITORY:-owner/proofci}@v0.3.1) or a commit SHA, or set the 'image' input."
             exit 1
           fi
           owner="${ACTION_REPOSITORY%%/*}"
           repo="ghcr.io/${owner,,}/proofci-toolchain"
-          # Resolve the tag to an immutable digest once, verify that digest,
-          # and from then on use only the digest.
-          if ! digest=$(docker buildx imagetools inspect "$repo:$commit" --format '{{json .Manifest}}' \
-                | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])'); then
-            echo "::error::No toolchain image is published for $ACTION_REPOSITORY@$commit (images exist for commits on its main branch)."
-            exit 1
+          variant="${IMAGE_VARIANT:-full}"
+          if [[ ! "$variant" =~ ^(rust|typescript|full)$ ]]; then
+            variant=full
           fi
-          # The signed provenance must say this digest was built by this
-          # repository's CI workflow, from main, at exactly this commit.
-          if ! gh attestation verify "oci://$repo@$digest" --repo "$ACTION_REPOSITORY" \
-                --signer-workflow "$ACTION_REPOSITORY/.github/workflows/ci.yml" \
-                --source-ref refs/heads/main --source-digest "$commit" >/dev/null; then
-            echo "::error::The toolchain image $repo@$digest has no valid provenance for $ACTION_REPOSITORY@$commit; refusing to run it."
-            exit 1
+
+          # Resolve a tag to an immutable digest once, verify that digest, and
+          # from then on use only the digest. Language images are optional:
+          # the signed full image is the fail-safe closure for missing or
+          # ambiguous inputs and for any commit whose language image is absent.
+          digest_for() {
+            docker buildx imagetools inspect "$repo:$1" --format '{{json .Manifest}}' 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])'
+          }
+          verifies() {
+            gh attestation verify "oci://$repo@$1" --repo "$ACTION_REPOSITORY" --signer-workflow "$ACTION_REPOSITORY/.github/workflows/ci.yml" --source-ref refs/heads/main --source-digest "$commit" >/dev/null 2>&1
+          }
+
+          digest=""
+          if [ "$variant" != full ]; then
+            tag="$commit-$variant"
+            if candidate=$(digest_for "$tag") && verifies "$candidate"; then
+              digest="$candidate"
+              echo "Verified provenance of $variant image $repo@$digest ($ACTION_REPOSITORY@$commit, CI workflow, main)"
+            else
+              echo "::notice::No verified $variant toolchain image is published for $ACTION_REPOSITORY@$commit; using the full image."
+              variant=full
+            fi
           fi
-          echo "Verified provenance of $repo@$digest ($ACTION_REPOSITORY@$commit, CI workflow, main)"
+          if [ -z "$digest" ]; then
+            if ! candidate=$(digest_for "$commit"); then
+              echo "::error::No toolchain image is published for $ACTION_REPOSITORY@$commit (images exist for commits on its main branch)."
+              exit 1
+            fi
+            # The signed provenance must say this digest was built by this
+            # repository's CI workflow, from main, at exactly this commit.
+            if ! verifies "$candidate"; then
+              echo "::error::The toolchain image $repo@$candidate has no valid provenance for $ACTION_REPOSITORY@$commit; refusing to run it."
+              exit 1
+            fi
+            digest="$candidate"
+            echo "Verified provenance of full image $repo@$digest ($ACTION_REPOSITORY@$commit, CI workflow, main)"
+          fi
           ref="$repo@$digest"
           provenance=verified
         fi
@@ -173,6 +207,7 @@ runs:
         echo "image=$ref" >> "$GITHUB_OUTPUT"
         echo "digest=$ref" >> "$GITHUB_OUTPUT"
         echo "provenance=$provenance" >> "$GITHUB_OUTPUT"
+        echo "variant=$variant" >> "$GITHUB_OUTPUT"
 
     - name: Verify guarantees
       id: check-base
