@@ -127,6 +127,9 @@ class CpuBudgetTests(unittest.TestCase):
             with self.assertRaises(resources.CpuAdmissionTimeout) as caught:
                 with budget.lane(timeout=0.05):
                     pass
+            with self.assertRaises(resources.CpuAdmissionTimeout):
+                with budget.lane(timeout=0.05):
+                    self.fail("a later command bypassed the contended file lock")
         self.assertFalse(caught.exception.deadline_exceeded)
         self.assertLess(time.monotonic() - started, 0.5)
         self.assertIn("command was not started", str(caught.exception))

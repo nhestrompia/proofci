@@ -192,6 +192,8 @@ class CpuBudget:
                 return None
             try:
                 return self._acquire_file_lane(limit, deadline_bound, wait)
+            except CpuAdmissionTimeout:
+                raise
             except OSError:
                 self._file_error = True
                 self._acquire_fallback_lane(limit, deadline_bound, wait)
