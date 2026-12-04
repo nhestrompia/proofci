@@ -12,6 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "action"))
 
 import run  # noqa: E402
+import select_language  # noqa: E402
 import approve as approve_action  # noqa: E402
 import comment as comment_action  # noqa: E402
 import runner_guard  # noqa: E402
@@ -85,6 +86,81 @@ class RunnerGuardTests(unittest.TestCase):
             condition = str(step.get("if", ""))
             if "always()" in condition and step.get("name") != "Set ProofCI result":
                 self.assertIn("steps.runner.outcome == 'success'", condition, step["name"])
+
+
+class LanguageSelectionTests(unittest.TestCase):
+    def language(self, text=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "proofci.yaml"
+            if text is not None:
+                path.write_text(text)
+            return select_language.manifest_language(path)
+
+    def test_simple_scalars_and_the_manifest_default(self):
+        self.assertEqual(self.language("version: 1\n"), "rust")
+        self.assertEqual(self.language("language: rust\n"), "rust")
+        self.assertEqual(self.language("language: typescript\n"), "typescript")
+        self.assertEqual(self.language("language: typescript # project kind\n"), "typescript")
+        self.assertEqual(self.language('language: "typescript"\n'), "typescript")
+        self.assertEqual(self.language("language: 'typescript'\n"), "typescript")
+
+    def test_ambiguous_or_inapplicable_manifests_select_the_full_image(self):
+        for text in (
+            None,
+            "language: python\n",
+            "language: [typescript]\n",
+            "language:\n",
+            "language: typescript\nlanguage: rust\n",
+        ):
+            self.assertIsNone(self.language(text), text)
+        # Indentation and quoted or otherwise non-simple key forms are not
+        # mistaken for the absent-key Rust default.
+        self.assertIsNone(self.language("policy:\n  language: typescript\n"))
+        self.assertEqual(self.language('"language": typescript\n'), "typescript")
+
+    def test_only_the_same_supported_language_in_base_and_head_is_selected(self):
+        cases = (
+            ("rust", "rust", "rust"),
+            ("typescript", "typescript", "typescript"),
+            ("rust", "typescript", "full"),
+            ("typescript", None, "full"),
+            (None, "rust", "full"),
+            (None, None, "full"),
+        )
+        for base_language, head_language, expected in cases:
+            with self.subTest(base=base_language, head=head_language), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for policy, language in (("base", base_language), ("head", head_language)):
+                    directory = root / ".proofci" / policy / "pkg"
+                    directory.mkdir(parents=True)
+                    if language is not None:
+                        (directory / "proofci.yaml").write_text(f"language: {language}\n")
+                output = root / "output"
+                old = Path.cwd()
+                os.chdir(root)
+                try:
+                    with mock.patch.dict(os.environ, {"PROOFCI_PATH": "pkg", "GITHUB_OUTPUT": str(output)}, clear=True):
+                        self.assertEqual(select_language.main(), 0)
+                finally:
+                    os.chdir(old)
+                self.assertIn(f"variant={expected}\n", output.read_text())
+
+    def test_language_selection_happens_after_checkout_and_before_image_resolution(self):
+        import yaml
+        action = yaml.safe_load(Path(__file__).parents[1].joinpath("action.yml").read_text())
+        steps = action["runs"]["steps"]
+        positions = {step.get("id"): index for index, step in enumerate(steps)}
+        self.assertLess(positions["refs"], positions["language"])
+        self.assertLess(positions["language"], positions["image"])
+        self.assertEqual(steps[positions["language"]]["env"]["PROOFCI_PATH"], "${{ inputs.path }}")
+        image = steps[positions["image"]]
+        self.assertEqual(image["env"]["IMAGE_VARIANT"], "${{ steps.language.outputs.variant }}")
+        self.assertIn('tag="$commit-$variant"', image["run"])
+        self.assertIn('using the full image', image["run"])
+        self.assertIn('digest_for "$commit"', image["run"])
+        self.assertIn('--signer-workflow "$ACTION_REPOSITORY/.github/workflows/ci.yml"', image["run"])
+        self.assertIn('--source-ref refs/heads/main --source-digest "$commit"', image["run"])
+        self.assertIn('echo "variant=$variant" >> "$GITHUB_OUTPUT"', image["run"])
 
 
 class BridgeLimitTests(unittest.TestCase):

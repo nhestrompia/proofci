@@ -117,6 +117,51 @@ class WorkflowShapeTests(unittest.TestCase):
             matrix = self.workflow["jobs"][name]["strategy"]["matrix"]
             self.assertEqual(matrix["arch"], ["amd64", "arm64"], name)
 
+    def test_language_closures_are_built_from_the_exact_release_and_signed_per_variant(self):
+        publish = self.workflow["jobs"]["publish"]
+        steps = {step.get("name"): step for step in publish["steps"]}
+        for name, variant in (("Publish the Rust toolchain closure", "rust"),
+                              ("Publish the TypeScript toolchain closure", "typescript")):
+            step = steps[name]
+            self.assertEqual(step["with"]["file"], "toolchain/Language.Dockerfile")
+            self.assertEqual(step["with"]["target"], variant)
+            self.assertEqual(step["with"]["build-args"], "SOURCE=${{ env.REPO }}@${{ steps.release.outputs.digest }}")
+            self.assertIn(f"${{{{ github.sha }}}}-{variant}-${{{{ matrix.arch }}}}", step["with"]["outputs"])
+            self.assertIn("compression=zstd,compression-level=9", step["with"]["outputs"])
+        smoke = steps["Smoke test the language toolchain closures"]["run"]
+        self.assertIn("command -v nanoda_bin", smoke)
+        self.assertIn("test ! -e /opt/node", smoke)
+        self.assertIn("test ! -e /opt/rustup", smoke)
+
+        release = self.workflow["jobs"]["release-image"]
+        self.assertEqual(release["strategy"]["matrix"]["variant"], ["full", "rust", "typescript"])
+        self.assertEqual(release["permissions"]["id-token"], "write")
+        self.assertEqual(release["permissions"]["attestations"], "write")
+        combine = next(step for step in release["steps"] if step.get("id") == "combine")["run"]
+        self.assertIn('tag="$SHA-$VARIANT"', combine)
+        self.assertIn('tag="$SHA"', combine)
+        sign = next(step for step in release["steps"] if "attest-build-provenance" in step.get("uses", ""))
+        self.assertEqual(sign["with"]["subject-digest"], "${{ steps.combine.outputs.digest }}")
+
+    def test_language_dockerfile_keeps_the_shared_proof_closure_complete(self):
+        text = (ROOT / "toolchain" / "Language.Dockerfile").read_text()
+        for required in (
+            "COPY --from=source /opt/lean /opt/lean",
+            "COPY --from=source /opt/aeneas/backends/lean /opt/aeneas/backends/lean",
+            "COPY --from=source /opt/proofci/lean-runtime-cache /opt/proofci/lean-runtime-cache",
+            "FROM common AS rust",
+            "COPY --from=source /opt/rustup /opt/rustup",
+            "COPY --from=source /opt/charon /opt/charon",
+            "COPY --from=source /opt/aeneas/aeneas /opt/aeneas/aeneas",
+            "FROM common AS typescript",
+            "COPY --from=source /opt/node /opt/node",
+            "COPY --from=source /opt/proofci/spike /opt/proofci/spike",
+        ):
+            self.assertIn(required, text)
+        self.assertNotIn("--drop", text)
+        self.assertNotIn(".olean.private\n", text.replace("including .olean.private files", ""))
+        self.assertNotIn("full AS", text)
+
     def test_runtime_prune_is_pinned_in_the_base_hash_and_images_use_stronger_zstd(self):
         text = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         self.assertIn("toolchain/runtime_prune.py", text)

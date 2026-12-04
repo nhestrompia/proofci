@@ -354,6 +354,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish ProofCI on top of the published base
+        id: release
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -364,10 +365,47 @@ jobs:
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           outputs: type=image,name=${{ env.REPO }}:${{ github.sha }}-${{ matrix.arch }},push=true,compression=zstd,compression-level=9
 
+      - name: Publish the Rust toolchain closure
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: toolchain/Language.Dockerfile
+          target: rust
+          build-args: SOURCE=${{ env.REPO }}@${{ steps.release.outputs.digest }}
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          outputs: type=image,name=${{ env.REPO }}:${{ github.sha }}-rust-${{ matrix.arch }},push=true,compression=zstd,compression-level=9
+      - name: Publish the TypeScript toolchain closure
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: toolchain/Language.Dockerfile
+          target: typescript
+          build-args: SOURCE=${{ env.REPO }}@${{ steps.release.outputs.digest }}
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          outputs: type=image,name=${{ env.REPO }}:${{ github.sha }}-typescript-${{ matrix.arch }},push=true,compression=zstd,compression-level=9
+      - name: Smoke test the language toolchain closures
+        run: |
+          set -euo pipefail
+          rust_image="$REPO:${{ github.sha }}-rust-${{ matrix.arch }}"
+          ts_image="$REPO:${{ github.sha }}-typescript-${{ matrix.arch }}"
+          docker pull -q "$rust_image" >/dev/null
+          docker run --rm --entrypoint /bin/sh "$rust_image" -c 'lean --version >/dev/null && lake --version >/dev/null && command -v nanoda_bin >/dev/null && rustc --version >/dev/null && cargo --version >/dev/null && command -v charon >/dev/null && command -v aeneas >/dev/null && test -f /opt/proofci/lean-runtime-cache/manifest.json && test -f /opt/proofci/spike/core/F64.lean && test ! -e /opt/node && python3 -m proofci --help >/dev/null 2>&1'
+          docker pull -q "$ts_image" >/dev/null
+          docker run --rm --entrypoint /bin/sh "$ts_image" -c 'lean --version >/dev/null && lake --version >/dev/null && command -v nanoda_bin >/dev/null && node --version >/dev/null && test -f /opt/proofci/spike/core/.lake/build/lib/lean/Spike/Tac.olean && test -f /opt/proofci/lean-runtime-cache/manifest.json && test ! -e /opt/rustup && test ! -e /opt/charon && python3 -m proofci --help >/dev/null 2>&1'
+
   release-image:
     needs: publish
     # always(): otherwise the skipped fast- or slow-path jobs upstream skip this too.
     if: always() && needs.publish.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [full, rust, typescript]
+    name: release ${{ matrix.variant }} image
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -386,11 +424,22 @@ jobs:
         id: combine
         env:
           SHA: ${{ github.sha }}
+          VARIANT: ${{ matrix.variant }}
         run: |
-          docker buildx imagetools create -t "$REPO:$SHA" "$REPO:$SHA-amd64" "$REPO:$SHA-arm64"
-          digest=$(docker buildx imagetools inspect "$REPO:$SHA" --format '{{json .Manifest}}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
+          set -euo pipefail
+          if [ "$VARIANT" = full ]; then
+            tag="$SHA"
+            amd="$SHA-amd64"
+            arm="$SHA-arm64"
+          else
+            tag="$SHA-$VARIANT"
+            amd="$SHA-$VARIANT-amd64"
+            arm="$SHA-$VARIANT-arm64"
+          fi
+          docker buildx imagetools create -t "$REPO:$tag" "$REPO:$amd" "$REPO:$arm"
+          digest=$(docker buildx imagetools inspect "$REPO:$tag" --format '{{json .Manifest}}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          echo "Image (linux/amd64 + linux/arm64): \`$REPO@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "$VARIANT image (linux/amd64 + linux/arm64): \`$REPO@$digest\`" >> "$GITHUB_STEP_SUMMARY"
       # Binds the image digest to this repository, this workflow and this
       # commit. The action verifies it before running the toolchain.
       - name: Sign the image's build provenance
