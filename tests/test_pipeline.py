@@ -1,6 +1,7 @@
 """Independent verifier stages overlap without changing their results."""
 import json
 import shutil
+import stat
 import tempfile
 import time
 import unittest
@@ -281,9 +282,12 @@ class ComparatorExportTests(unittest.TestCase):
                 destination.write_text("solution")
                 return destination
 
+            challenge_path = Path(tmp) / "contract.export"
+            challenge_path.write_text("challenge")
+
             def challenge():
                 events.append(("challenge-export",))
-                return Path(tmp) / "contract.export"
+                return challenge_path
 
             calls = []
 
@@ -314,7 +318,9 @@ class ComparatorExportTests(unittest.TestCase):
                     mock.patch.object(lean_mod, "export_module", side_effect=fake_export), \
                     mock.patch.object(lean_mod, "nanoda_kernel", return_value=lean_mod.sandbox.Result(1, "bad")), \
                     mock.patch.object(lean_mod, "_comparator_run", return_value=lean_mod.sandbox.Result(0, "Your solution is okay!")):
-                verdict = lean_mod.comparator(ws, ["thm"], challenge_export=lambda: Path(tmp) / "contract.export")
+                challenge_path = Path(tmp) / "contract.export"
+                challenge_path.write_text("challenge")
+                verdict = lean_mod.comparator(ws, ["thm"], challenge_export=lambda: challenge_path)
             self.assertFalse(verdict.accepted)
             self.assertIn("nanoda kernel", verdict.reason)
 
@@ -328,18 +334,173 @@ class ComparatorExportTests(unittest.TestCase):
                     mock.patch.object(lean_mod, "export_module", side_effect=fake_export), \
                     mock.patch.object(lean_mod, "nanoda_kernel", return_value=lean_mod.sandbox.Result(0, "")), \
                     mock.patch.object(lean_mod, "_comparator_run", return_value=lean_mod.sandbox.Result(0, "Your solution is okay!")):
-                verdict = lean_mod.comparator(ws, ["thm"], challenge_export=lambda: Path(tmp) / "contract.export")
+                challenge_path = Path(tmp) / "contract.export"
+                challenge_path.write_text("challenge")
+                verdict = lean_mod.comparator(ws, ["thm"], challenge_export=lambda: challenge_path)
             self.assertTrue(verdict.accepted)
-            config = json.loads((ws.root / "comparator.json").read_text())
+            config = json.loads((ws.root.parent / f"{ws.root.name}-comparator.json").read_text())
             self.assertNotIn("external_kernels", config)
+
+    def test_candidate_compilation_is_isolated_from_the_comparator_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            controller_root = Path(tmp) / "pristine"
+            solution_root = Path(tmp) / "judge-1"
+            for root in (controller_root, solution_root):
+                (root / ".lake" / "build" / "lib" / "lean").mkdir(parents=True)
+                (root / "Proofs.lean").write_text("theorem thm : True := trivial\n")
+            (controller_root / ".lake" / "build" / "lib" / "lean" / "Model.olean").write_text("trusted")
+            controller = lean_mod.Workspace(controller_root, "Model")
+            solution = lean_mod.Workspace(solution_root, "Model")
+            challenge_path = Path(tmp) / "contract.export"
+            challenge_path.write_text("challenge")
+            build_workspaces = []
+            export_workspaces = []
+            run_evidence = []
+            nanoda_paths = []
+
+            def fake_lake(workspace, args, timeout=900, **kwargs):
+                build_workspaces.append(workspace)
+                return lean_mod.sandbox.Result(0, "")
+
+            def fake_export(workspace, module, theorems, destination, timeout=900):
+                export_workspaces.append(workspace)
+                destination.write_text("solution")
+                return destination
+
+            def fake_nanoda(export_path, timeout=900):
+                nanoda_paths.append(Path(export_path))
+                return lean_mod.sandbox.Result(0, "")
+
+            def fake_run(workspace, timeout, challenge_export=None, solution_export=None, **kwargs):
+                run_evidence.append({
+                    "workspace": workspace,
+                    "has_build_artifacts": (workspace.root / ".lake" / "build").exists(),
+                    "challenge": challenge_export,
+                    "solution": solution_export,
+                    "config_path": kwargs.get("config_path"),
+                })
+                return lean_mod.sandbox.Result(0, "Your solution is okay!")
+
+            with mock.patch.object(lean_mod, "build_module_direct", return_value=None), \
+                    mock.patch.object(lean_mod, "_lake", side_effect=fake_lake), \
+                    mock.patch.object(lean_mod, "export_module", side_effect=fake_export), \
+                    mock.patch.object(lean_mod, "nanoda_kernel", side_effect=fake_nanoda), \
+                    mock.patch.object(lean_mod, "_comparator_run", side_effect=fake_run):
+                verdict = lean_mod.comparator(
+                    solution, ["thm"], challenge_export=lambda: challenge_path, controller_ws=controller)
+
+            self.assertTrue(verdict.accepted)
+            self.assertEqual(build_workspaces, [solution])
+            self.assertEqual(export_workspaces, [solution])
+            self.assertEqual(len(run_evidence), 1)
+            comparator_ws = run_evidence[0]["workspace"]
+            self.assertNotEqual(comparator_ws.root, solution.root)
+            self.assertNotEqual(comparator_ws.root, controller.root)
+            self.assertFalse(run_evidence[0]["has_build_artifacts"])
+            self.assertEqual(nanoda_paths, [run_evidence[0]["solution"]])
+            config_path = Path(run_evidence[0]["config_path"])
+            self.assertFalse(config_path.is_relative_to(solution.root))
+            self.assertFalse(Path(run_evidence[0]["solution"]).is_relative_to(solution.root))
+            self.assertFalse(Path(run_evidence[0]["challenge"]).is_relative_to(solution.root))
+
+    def test_fast_path_fallback_uses_a_fresh_controller_with_the_same_proof_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            controller_root = Path(tmp) / "pristine"
+            solution_root = Path(tmp) / "judge-1"
+            for root in (controller_root, solution_root):
+                (root / ".lake" / "build" / "lib" / "lean").mkdir(parents=True)
+            (controller_root / "Proofs.lean").write_text("original proof\n")
+            (solution_root / "Proofs.lean").write_text("repaired proof\n")
+            (controller_root / ".lake" / "build" / "lib" / "lean" / "Model.olean").write_text("trusted")
+            (solution_root / ".lake" / "build" / "lib" / "lean" / "Proofs.olean").write_text("proof-built")
+            controller = lean_mod.Workspace(controller_root, "Model")
+            solution = lean_mod.Workspace(solution_root, "Model")
+            evidence = []
+
+            def fake_run(workspace, timeout, challenge_export=None, solution_export=None, **kwargs):
+                config_path = Path(kwargs["config_path"])
+                evidence.append({
+                    "workspace": workspace,
+                    "proofs": (workspace.root / "Proofs.lean").read_text(),
+                    "trusted_artifact": (workspace.root / ".lake" / "build" / "lib" / "lean" / "Model.olean").is_file(),
+                    "proof_artifact": (workspace.root / ".lake" / "build" / "lib" / "lean" / "Proofs.olean").exists(),
+                    "config": json.loads(config_path.read_text()),
+                    "config_path": config_path,
+                })
+                return lean_mod.sandbox.Result(0, "Your solution is okay!")
+
+            with mock.patch.object(lean_mod, "build_module_direct", return_value=None), \
+                    mock.patch.object(lean_mod, "_lake", return_value=lean_mod.sandbox.Result(0, "")), \
+                    mock.patch.object(lean_mod, "export_module", return_value=None), \
+                    mock.patch.object(lean_mod, "_comparator_run", side_effect=fake_run):
+                verdict = lean_mod.comparator(
+                    solution, ["thm"], challenge_export=lambda: None, controller_ws=controller)
+
+            self.assertTrue(verdict.accepted)
+            self.assertEqual(len(evidence), 1)
+            fallback_ws = evidence[0]["workspace"]
+            self.assertNotEqual(fallback_ws.root, solution.root)
+            self.assertNotEqual(fallback_ws.root, controller.root)
+            self.assertEqual(evidence[0]["proofs"], "repaired proof\n")
+            self.assertTrue(evidence[0]["trusted_artifact"])
+            self.assertFalse(evidence[0]["proof_artifact"])
+            self.assertIn("external_kernels", evidence[0]["config"])
+            self.assertFalse(evidence[0]["config_path"].is_relative_to(solution.root))
+
+    def test_an_export_that_changes_during_comparison_is_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            challenge_path = Path(tmp) / "contract.export"
+            challenge_path.write_text("challenge")
+
+            def fake_export(workspace, module, theorems, destination, timeout=900):
+                destination.write_text("solution")
+                return destination
+
+            def tampering_run(workspace, timeout, challenge_export=None, solution_export=None, **kwargs):
+                Path(solution_export).write_text("changed")
+                return lean_mod.sandbox.Result(0, "Your solution is okay!")
+
+            with mock.patch.object(lean_mod, "_lake", return_value=lean_mod.sandbox.Result(0, "")), \
+                    mock.patch.object(lean_mod, "export_module", side_effect=fake_export), \
+                    mock.patch.object(lean_mod, "nanoda_kernel", return_value=lean_mod.sandbox.Result(0, "")), \
+                    mock.patch.object(lean_mod, "_comparator_run", side_effect=tampering_run):
+                verdict = lean_mod.comparator(ws, ["thm"], challenge_export=lambda: challenge_path)
+
+            self.assertFalse(verdict.accepted)
+            self.assertIn("changed during comparison", verdict.output)
+
+    def test_export_module_streams_outside_writable_space_and_seals_the_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            calls = []
+
+            def fake_run(command, **kwargs):
+                calls.append((command, kwargs))
+                Path(kwargs["stdout_path"]).write_text("solution")
+                return lean_mod.sandbox.Result(0, "")
+
+            destination = Path(tmp) / "solution.export"
+            with mock.patch.object(lean_mod.shutil, "which", return_value="/opt/lean/bin/leanexport"), \
+                    mock.patch.object(lean_mod, "_export_lean_path", return_value="/deps"), \
+                    mock.patch.object(lean_mod.sandbox, "run", side_effect=fake_run):
+                exported = lean_mod.export_module(ws, "Proofs", ["thm"], destination)
+
+            self.assertEqual(exported, destination)
+            self.assertEqual(calls[0][1]["writable"], [])
+            self.assertEqual(calls[0][1]["cwd"], ws.root)
+            self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o444)
 
     def test_export_infrastructure_falls_back_to_the_standard_comparator(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = self.workspace(tmp)
             calls = []
 
+            run_workspaces = []
+
             def fake_run(workspace, timeout, challenge_export=None, solution_export=None, **kwargs):
                 calls.append((challenge_export, solution_export))
+                run_workspaces.append(workspace)
                 return lean_mod.sandbox.Result(0, "Your solution is okay!")
 
             with mock.patch.object(lean_mod, "_lake", return_value=lean_mod.sandbox.Result(0, "")), \
@@ -348,6 +509,7 @@ class ComparatorExportTests(unittest.TestCase):
                 verdict = lean_mod.comparator(ws, ["thm"], challenge_export=lambda: Path(tmp) / "contract.export")
             self.assertTrue(verdict.accepted)
             self.assertEqual(calls, [(None, None)])
+            self.assertEqual(run_workspaces, [ws])
 
     def test_a_proof_build_failure_keeps_the_comparator_reason(self):
         with tempfile.TemporaryDirectory() as tmp:

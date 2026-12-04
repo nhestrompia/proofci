@@ -794,9 +794,9 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             def judge(theorems, proofs_from=None):
                 challenge = (lambda: current_challenge_export(theorems)) \
                     if lazy_challenge or challenge_export_future is not None else None
+                solution_ws = lean.clone(workspace, work / f"judge-{next(proof_runs)}", proofs_from=proofs_from)
                 return lean.comparator(
-                    lean.clone(workspace, work / f"judge-{next(proof_runs)}", proofs_from=proofs_from), theorems,
-                    challenge_export=challenge)
+                    solution_ws, theorems, challenge_export=challenge, controller_ws=workspace)
 
             def judge_each(items, proofs_from):
                 with ThreadPoolExecutor(max_workers=min(len(items), PARALLEL_JUDGES)) as pool:

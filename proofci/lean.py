@@ -325,6 +325,34 @@ def clone(ws, dest: Path, proofs_from=None):
     return Workspace(dest, ws.crate_module, list(ws.theorems))
 
 
+def clone_comparator_controller(ws, dest: Path, proofs_from=None):
+    """Copy trusted comparator inputs without any compiled workspace artifacts.
+
+    The export-mode comparator only needs the generated Lake configuration and
+    source tree as its launch context. Leaving `.lake` behind keeps the copy
+    cheap and, more importantly, guarantees that no artifact produced while
+    the candidate proofs were compiled can influence the trusted comparison.
+    """
+    def ignore(directory, names):
+        return {".lake"} if Path(directory) == ws.root and ".lake" in names else set()
+
+    shutil.copytree(ws.root, dest, symlinks=True, ignore=ignore)
+    if proofs_from is not None:
+        for name in ("Proofs.lean", "Proofs"):
+            target = dest / name
+            if target.is_dir():
+                shutil.rmtree(target)
+            elif target.exists():
+                target.unlink()
+            source = proofs_from.root / name
+            if source.is_dir():
+                shutil.copytree(source, target, symlinks=True)
+            elif source.is_file():
+                shutil.copyfile(source, target)
+    (dest / ".lake").mkdir()
+    return Workspace(dest, ws.crate_module, list(ws.theorems))
+
+
 def _lake(ws, args, timeout=900, cwd=None, writable=True, extra_readable=()):
     return sandbox.run(["lake", *args], readable=[ws.root, *extra_readable],
                        writable=[ws.root / ".lake"] if writable else [],
@@ -1179,6 +1207,12 @@ def _export_lean_path(ws):
     return value
 
 
+def forget_lean_path(ws):
+    """Drop a disposable workspace's cached Lake search path."""
+    with _EXPORT_LEAN_PATHS_LOCK:
+        _EXPORT_LEAN_PATHS.pop(str(ws.root), None)
+
+
 def export_module(ws, module, theorems, destination: Path, timeout=900):
     """Export a compiled module exactly as the comparator does, or None when the exporter cannot run.
 
@@ -1203,6 +1237,14 @@ def export_module(ws, module, theorems, destination: Path, timeout=900):
             stdout_path=temporary)
         if result.status == 0 and not result.timed_out and temporary.is_file() and temporary.stat().st_size:
             os.replace(temporary, destination)
+            try:
+                os.chmod(destination, 0o444)
+            except OSError:
+                try:
+                    destination.unlink()
+                except OSError:
+                    pass
+                return None
             return destination
     except (OSError, RuntimeError, sandbox.SandboxUnavailable):
         pass
@@ -1224,52 +1266,158 @@ def write_comparator_config(ws, theorems, external_nanoda=True, path=None):
     (path or ws.root / "comparator.json").write_text(json.dumps(config))
 
 
-def comparator(ws, theorems, timeout=1800, challenge_export=None):
+def comparator(ws, theorems, timeout=1800, challenge_export=None, controller_ws=None):
+    """Judge proofs, keeping proof compilation out of the comparator workspace.
+
+    Without exports `lake comparator` is the first and only consumer of the
+    proof workspace, exactly as before. Export mode is different: proof code
+    has already run before the comparator starts. In that mode `ws` is either
+    kept pristine and internally cloned for the solution build or, when
+    `controller_ws` is supplied, is already the caller-owned disposable
+    solution copy and `controller_ws` is the pristine workspace to clone for a
+    fallback. Either way the comparator never launches in the proof-built
+    solution tree.
+    """
     started = time.monotonic()
     result = None
+    config_path = ws.root.parent / f"{ws.root.name}-comparator.json"
     if challenge_export is not None:
-        result = _comparator_from_exports(ws, theorems, timeout, challenge_export)
+        try:
+            result = _comparator_from_exports(
+                ws, theorems, timeout, challenge_export,
+                controller_ws=controller_ws, config_path=config_path)
+        except (OSError, sandbox.SandboxUnavailable):
+            # Export mode is only an optimization. A failure before a verdict
+            # falls back to the standard comparator from fresh trusted state.
+            result = None
     if result is None:
-        # lake comparator applies its own bwrap sandbox to the untrusted build.
-        write_comparator_config(ws, theorems, external_nanoda=True)
-        remaining = max(1, int(timeout - (time.monotonic() - started)))
-        result = _comparator_run(ws, remaining)
+        fallback_ws = ws
+        fallback_tmp = None
+        if challenge_export is not None and controller_ws is not None:
+            # `ws` is the proof-built solution copy in this fast path. Never
+            # launch Lake there again: rebuild a pristine fallback workspace
+            # from the trusted controller, overlaying only the proof sources.
+            fallback_tmp = tempfile.TemporaryDirectory(
+                prefix=f"{ws.root.name}-fallback-", dir=ws.root.parent)
+            fallback_ws = clone(controller_ws, Path(fallback_tmp.name) / "workspace", proofs_from=ws)
+        try:
+            # lake comparator applies its own bwrap sandbox to the untrusted build.
+            write_comparator_config(ws, theorems, external_nanoda=True, path=config_path)
+            remaining = max(1, int(timeout - (time.monotonic() - started)))
+            result = _comparator_run(fallback_ws, remaining, config_path=config_path)
+        finally:
+            if fallback_tmp is not None:
+                fallback_tmp.cleanup()
     accepted = result.status == 0 and "Your solution is okay!" in result.output
     return Verdict(accepted, "" if accepted else classify(result.output), result.output)
 
 
-def _comparator_from_exports(ws, theorems, timeout, challenge_export):
+def _path_within(path: Path, root: Path):
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _export_identity(path: Path):
+    """A content and inode identity for checking that an export stayed immutable."""
+    try:
+        if not path.is_file():
+            return None
+        stat = path.stat()
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, digest.hexdigest())
+    except OSError:
+        return None
+
+
+def _comparator_from_exports(ws, theorems, timeout, challenge_export, controller_ws=None,
+                             config_path=None):
     deadline = time.monotonic() + timeout
-    build = build_module_direct(ws, "Proofs", timeout=timeout)
-    if build is None:
-        build = _lake(ws, ["build", "Proofs"], timeout=timeout)
-    if build.timed_out:
-        return sandbox.Result(124, "comparator timed out", True)
-    if build.status != 0:
-        output = "Building Proofs\n" + build.output
-        return sandbox.Result(build.status, output)
-    solution_export = ws.root.parent / f"{ws.root.name}-solution.export"
-    remaining = max(1, int(deadline - time.monotonic()))
-    exported = export_module(ws, "Proofs", theorems, solution_export, timeout=remaining)
-    if exported is None:
-        return None
-    if callable(challenge_export):
-        challenge_export = challenge_export()
-    if challenge_export is None:
-        return None
-    return _run_export_comparator(ws, theorems, Path(challenge_export), exported, deadline)
+    export_base = ws
+    solution_tmp = None
+    if controller_ws is None:
+        # Backward-compatible safe path: the workspace passed by the caller is
+        # the pristine controller, so candidate compilation needs its own copy.
+        solution_tmp = tempfile.TemporaryDirectory(
+            prefix=f"{ws.root.name}-solution-", dir=ws.root.parent)
+        solution_ws = clone(ws, Path(solution_tmp.name) / "workspace")
+    else:
+        # Fast path used by the pipeline: the caller already made this copy
+        # exclusively for the solution build. `controller_ws` stays pristine.
+        solution_ws = ws
+    controller_tmp = None
+    try:
+        # Capture a clean comparator launch context before proof code runs.
+        # It deliberately has an empty `.lake`: Lake documents export-mode
+        # comparison as a clean-build operation, and no proof-produced artifact
+        # can be present before compilation has started.
+        controller_tmp = tempfile.TemporaryDirectory(
+            prefix=f"{export_base.root.name}-controller-", dir=export_base.root.parent)
+        controller_template = ws if controller_ws is None else controller_ws
+        controller = clone_comparator_controller(
+            controller_template, Path(controller_tmp.name) / "workspace", proofs_from=solution_ws)
+
+        build = build_module_direct(solution_ws, "Proofs", timeout=timeout)
+        if build is None:
+            build = _lake(solution_ws, ["build", "Proofs"], timeout=timeout)
+        if build.timed_out:
+            return sandbox.Result(124, "comparator timed out", True)
+        if build.status != 0:
+            output = "Building Proofs\n" + build.output
+            return sandbox.Result(build.status, output)
+
+        solution_export = export_base.root.parent / f"{export_base.root.name}-solution.export"
+        remaining = max(1, int(deadline - time.monotonic()))
+        exported = export_module(solution_ws, "Proofs", theorems, solution_export, timeout=remaining)
+        if exported is None or Path(exported) != solution_export:
+            return None
+        if callable(challenge_export):
+            try:
+                challenge_export = challenge_export()
+            except Exception:
+                return None
+        if challenge_export is None:
+            return None
+        challenge_path = Path(challenge_export)
+        if not challenge_path.is_file():
+            return None
+        checked_paths = [Path(exported), challenge_path]
+        if config_path is not None:
+            checked_paths.append(Path(config_path))
+        if any(_path_within(path, solution_ws.root) for path in checked_paths):
+            return None
+        return _run_export_comparator(
+            controller, theorems, challenge_path, exported, deadline, config_path=config_path)
+    finally:
+        if controller_tmp is not None:
+            controller_tmp.cleanup()
+        if solution_tmp is not None:
+            solution_tmp.cleanup()
+        forget_lean_path(solution_ws)
 
 
 def _run_export_comparator(ws, theorems, challenge_export: Path, exported: Path, deadline,
                            config_path=None):
     remaining = max(1, int(deadline - time.monotonic()))
     write_comparator_config(ws, theorems, external_nanoda=False, path=config_path)
+    solution_identity = _export_identity(Path(exported))
+    challenge_identity = _export_identity(Path(challenge_export))
+    if solution_identity is None or challenge_identity is None:
+        return sandbox.Result(2, "comparator input export unavailable")
     nanoda_thread, nanoda_results = start_nanoda_kernel(exported, remaining)
     try:
         result = _comparator_run(ws, remaining, Path(challenge_export), exported,
                                  config_path=config_path)
     finally:
         nanoda = finish_nanoda_kernel(nanoda_thread, nanoda_results)
+    if (_export_identity(Path(exported)) != solution_identity
+            or _export_identity(Path(challenge_export)) != challenge_identity):
+        return sandbox.Result(2, "comparator input export changed during comparison")
     if nanoda.status != 0:
         output = result.output
         if output and not output.endswith("\n"):
@@ -1279,7 +1427,6 @@ def _run_export_comparator(ws, theorems, challenge_export: Path, exported: Path,
             output += "\n" + nanoda.output[-2000:]
         return sandbox.Result(result.status or nanoda.status, output, nanoda.timed_out)
     return result
-
 
 
 def nanoda_kernel(export_path: Path, timeout=900):
@@ -1343,6 +1490,10 @@ def _comparator_run(ws, timeout, challenge_export=None, solution_export=None, co
 
 def classify(output):
     text = output
+    if "comparator input export changed during comparison" in text:
+        return "a comparator input export changed during comparison"
+    if "comparator input export unavailable" in text:
+        return "a comparator input export is unavailable"
     if "nanoda kernel rejected the solution" in text:
         return "the external nanoda kernel rejects the proof"
     if "kernel rejected the solution" in text:
