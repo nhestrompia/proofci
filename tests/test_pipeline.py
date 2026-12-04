@@ -186,6 +186,54 @@ class DirectModuleBuildTests(unittest.TestCase):
             with mock.patch.object(lean_mod.sandbox, "run", side_effect=AssertionError("direct compile ran")):
                 self.assertIsNone(lean_mod.build_module_direct(ws, "Model"))
 
+    def test_an_unreadable_header_snapshot_falls_back_to_plain_direct_compilation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            snapshot = Path(tmp) / "header.snap"
+            calls = []
+
+            def fake_run(command, **kwargs):
+                calls.append(command)
+                if "--incr-load" in command:
+                    return lean_mod.sandbox.Result(1, f"failed to read '{snapshot}': missing dependency sidecar")
+                return lean_mod.sandbox.Result(0, "")
+
+            with mock.patch.object(lean_mod.shutil, "which", return_value="/opt/lean/bin/lean"),                     mock.patch.object(lean_mod, "_export_lean_path", return_value="/deps"),                     mock.patch.object(lean_mod, "prepare_header_snapshot", return_value=snapshot),                     mock.patch.object(lean_mod.sandbox, "run", side_effect=fake_run):
+                result = lean_mod.build_module_direct(ws, "Model")
+            self.assertEqual(result.status, 0)
+            self.assertEqual(len(calls), 2)
+            self.assertNotIn("--incr-load", calls[1])
+
+    def test_header_snapshots_require_matching_runtime_sources_and_use_only_a_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            for name in lean_mod.RUNTIME_SOURCES:
+                (ws.root / name).write_text(f"-- {name}\n")
+            cache = Path(tmp) / "cache"
+            snapshot = cache / "build" / "headers" / "typescript.snap"
+            snapshot.parent.mkdir(parents=True)
+            snapshot.write_text("snapshot")
+            snapshot.with_name("typescript.snap.deps").write_text(json.dumps(["{build_lib}/ProofciJs.olean"]))
+            cache.joinpath("manifest.json").write_text(json.dumps({
+                "sources": lean_mod.runtime_source_hashes(ws.root),
+                "header_snapshots": {
+                    "typescript": {"imports": ["Aeneas", "ProofciJs"], "file": "build/headers/typescript.snap"},
+                },
+            }))
+            original = lean_mod.RUNTIME_CACHE
+            lean_mod.RUNTIME_CACHE = cache
+            try:
+                prepared = lean_mod.prepare_header_snapshot(ws, ["Aeneas", "ProofciJs", "ProofciAsync"])
+                self.assertIsNotNone(prepared)
+                self.assertTrue(prepared.is_symlink())
+                deps = prepared.with_name(prepared.name + ".deps").read_text()
+                self.assertIn(str(ws.root / ".lake" / "build" / "lib" / "lean"), deps)
+                self.assertIsNone(lean_mod.prepare_header_snapshot(ws, ["ProofciJs", "Aeneas"]))
+                (ws.root / "ProofciJs.lean").write_text("-- changed\n")
+                self.assertIsNone(lean_mod.prepare_header_snapshot(ws, ["Aeneas", "ProofciJs"]))
+            finally:
+                lean_mod.RUNTIME_CACHE = original
+
 class ComparatorExportTests(unittest.TestCase):
     def workspace(self, tmp):
         root = Path(tmp) / "judge-1"
@@ -212,13 +260,14 @@ class ComparatorExportTests(unittest.TestCase):
 
             calls = []
 
-            def fake_run(workspace, timeout, challenge_export=None, solution_export=None):
+            def fake_run(workspace, timeout, challenge_export=None, solution_export=None, **kwargs):
                 calls.append((challenge_export, solution_export))
                 events.append(("comparator",))
                 return lean_mod.sandbox.Result(0, "Your solution is okay!")
 
             with mock.patch.object(lean_mod, "_lake", side_effect=fake_lake), \
                     mock.patch.object(lean_mod, "export_module", side_effect=fake_export), \
+                    mock.patch.object(lean_mod, "nanoda_kernel", return_value=lean_mod.sandbox.Result(0, "")), \
                     mock.patch.object(lean_mod, "_comparator_run", side_effect=fake_run):
                 verdict = lean_mod.comparator(ws, ["thm"], challenge_export=challenge)
             self.assertTrue(verdict.accepted)
@@ -228,12 +277,41 @@ class ComparatorExportTests(unittest.TestCase):
             self.assertEqual(calls[0][0], Path(tmp) / "contract.export")
             self.assertEqual(calls[0][1], ws.root.parent / f"{ws.root.name}-solution.export")
 
+    def test_nanoda_still_rejects_when_the_comparator_accepts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            def fake_export(workspace, module, theorems, destination, timeout=900):
+                destination.write_text("solution")
+                return destination
+            with mock.patch.object(lean_mod, "_lake", return_value=lean_mod.sandbox.Result(0, "")), \
+                    mock.patch.object(lean_mod, "export_module", side_effect=fake_export), \
+                    mock.patch.object(lean_mod, "nanoda_kernel", return_value=lean_mod.sandbox.Result(1, "bad")), \
+                    mock.patch.object(lean_mod, "_comparator_run", return_value=lean_mod.sandbox.Result(0, "Your solution is okay!")):
+                verdict = lean_mod.comparator(ws, ["thm"], challenge_export=lambda: Path(tmp) / "contract.export")
+            self.assertFalse(verdict.accepted)
+            self.assertIn("nanoda kernel", verdict.reason)
+
+    def test_export_mode_leaves_nanoda_to_the_parallel_lane(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            def fake_export(workspace, module, theorems, destination, timeout=900):
+                destination.write_text("solution")
+                return destination
+            with mock.patch.object(lean_mod, "_lake", return_value=lean_mod.sandbox.Result(0, "")), \
+                    mock.patch.object(lean_mod, "export_module", side_effect=fake_export), \
+                    mock.patch.object(lean_mod, "nanoda_kernel", return_value=lean_mod.sandbox.Result(0, "")), \
+                    mock.patch.object(lean_mod, "_comparator_run", return_value=lean_mod.sandbox.Result(0, "Your solution is okay!")):
+                verdict = lean_mod.comparator(ws, ["thm"], challenge_export=lambda: Path(tmp) / "contract.export")
+            self.assertTrue(verdict.accepted)
+            config = json.loads((ws.root / "comparator.json").read_text())
+            self.assertNotIn("external_kernels", config)
+
     def test_export_infrastructure_falls_back_to_the_standard_comparator(self):
         with tempfile.TemporaryDirectory() as tmp:
             ws = self.workspace(tmp)
             calls = []
 
-            def fake_run(workspace, timeout, challenge_export=None, solution_export=None):
+            def fake_run(workspace, timeout, challenge_export=None, solution_export=None, **kwargs):
                 calls.append((challenge_export, solution_export))
                 return lean_mod.sandbox.Result(0, "Your solution is okay!")
 

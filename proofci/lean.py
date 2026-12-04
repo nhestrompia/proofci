@@ -205,6 +205,70 @@ def runtime_lean_path_template():
     return value or None
 
 
+def runtime_header_snapshot(ws, imports):
+    """The longest trusted import-prefix snapshot valid for this workspace.
+
+    Lean's incremental loader reuses a snapshot up to the first syntactic
+    difference. A cached header may therefore be a prefix of the module's
+    imports, but never a superset or reordering: extra imports can change
+    instances and notation. The manifest's runtime source hashes are checked
+    again here so a stale cache can never validate artifacts Lake rebuilt.
+    """
+    manifest = RUNTIME_CACHE / "manifest.json"
+    try:
+        payload = json.loads(manifest.read_text())
+        entries = payload.get("header_snapshots", {})
+    except (OSError, json.JSONDecodeError):
+        return None
+    try:
+        if payload.get("sources", {}) != runtime_source_hashes(ws.root):
+            return None
+    except OSError:
+        return None
+    matches = []
+    for entry in entries.values():
+        prefix = entry.get("imports") or []
+        if len(prefix) <= len(imports) and list(imports[:len(prefix)]) == prefix:
+            path = RUNTIME_CACHE / entry.get("file", "")
+            deps = path.with_name(path.name + ".deps")
+            if path.is_file() and deps.is_file():
+                matches.append((len(prefix), path, deps))
+    if not matches:
+        return None
+    _, path, deps = max(matches, key=lambda item: item[0])
+    return path, deps
+
+
+def prepare_header_snapshot(ws, imports):
+    """Place a workspace-correct dependency sidecar beside a shared snapshot.
+
+    Lean looks for `<snapshot>.deps`. The large snapshot itself is immutable and
+    shared; only the small dependency manifest needs each workspace's artifact
+    paths, so a symlink avoids copying the snapshot into every workspace.
+    """
+    found = runtime_header_snapshot(ws, imports)
+    if found is None:
+        return None
+    snapshot, deps_template = found
+    try:
+        text = deps_template.read_text()
+    except OSError:
+        return None
+    build_lib = str(ws.root / ".lake" / "build" / "lib" / "lean")
+    directory = ws.root / ".lake" / "proofci-incremental"
+    directory.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256("\0".join(imports).encode()).hexdigest()[:16]
+    link = directory / f"header-{key}.snap"
+    try:
+        if link.exists() or link.is_symlink():
+            link.unlink()
+        link.symlink_to(snapshot)
+        link.with_name(link.name + ".deps").write_text(text.replace("{build_lib}", build_lib))
+    except OSError:
+        return None
+    return link
+
+
 def assemble(root: Path, extracted_file: Path, crate_module: str, contract_dir: Path, proofs_dir: Path):
     # Only an empty root is safe to fill: leftovers of an earlier run would be
     # compiled alongside the new sources. `dev` resets its work dirs itself.
@@ -267,7 +331,7 @@ def _lake(ws, args, timeout=900, cwd=None, writable=True, extra_readable=()):
                        cwd=cwd or ws.root, timeout=timeout)
 
 
-def build_module_direct(ws, module: str, timeout=900):
+def build_module_direct(ws, module: str, timeout=900, snapshot_save=None):
     """Compile a flat workspace module without another Lake dependency-graph pass.
 
     The workspace adds no custom plugins, options or module headers beyond the
@@ -305,6 +369,7 @@ def build_module_direct(ws, module: str, timeout=900):
     library = build / "lib" / "lean"
     ir.mkdir(parents=True, exist_ok=True)
     library.mkdir(parents=True, exist_ok=True)
+    snapshot = prepare_header_snapshot(ws, imported)
     setup = ir / f"{module}.setup.json"
     lean_root = Path(binary).resolve().parent.parent
     plugins = [lean_root / "lib" / "lean" / "libLake_shared.so",
@@ -319,9 +384,31 @@ def build_module_direct(ws, module: str, timeout=900):
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "LEAN_ABORT_ON_PANIC": "1",
     }
-    return sandbox.run(
-        [binary, str(source), "-o", str(library / f"{module}.olean"), "--setup", str(setup)],
-        readable=[ws.root], writable=[ws.root / ".lake"], cwd=ws.root, env=env, timeout=timeout)
+    def invoke(header_snapshot):
+        command = [binary, str(source), "-o", str(library / f"{module}.olean")]
+        if header_snapshot is not None:
+            command += [f"--plugin={plugin}" for plugin in plugins if plugin.is_file()]
+            command += ["--incr-load", str(header_snapshot)]
+        if snapshot_save is not None:
+            command += ["--incr-header-save", str(snapshot_save)]
+        command += ["--setup", str(setup)]
+        readable = [ws.root]
+        if header_snapshot is not None:
+            readable.append(header_snapshot)
+        return sandbox.run(
+            command, readable=readable, writable=[ws.root / ".lake"], cwd=ws.root, env=env,
+            timeout=timeout)
+
+    result = invoke(snapshot)
+    # Incremental snapshots are an optimization, never a new way for valid code
+    # to fail. A corrupt or unreadable snapshot is internal evidence (Lean names
+    # the snapshot path or its dependency sidecar), so discard it and use the
+    # ordinary direct compiler input. Source errors are returned unchanged.
+    if (result.status != 0 and snapshot is not None
+            and (str(snapshot) in result.output or f"{snapshot}.deps" in result.output
+                 or ("failed to read" in result.output and ".snap" in result.output))):
+        result = invoke(None)
+    return result
 
 
 def build_contract(ws):
@@ -1124,20 +1211,25 @@ def export_module(ws, module, theorems, destination: Path, timeout=900):
     return None
 
 
-def comparator(ws, theorems, timeout=1800, challenge_export=None):
+def write_comparator_config(ws, theorems, external_nanoda=True, path=None):
     config = {
         "challenge_module": "Contract", "solution_module": "Proofs",
         "theorem_names": list(theorems), "definition_names": [],
         "permitted_axioms": list(PERMITTED_AXIOMS),
-        "external_kernels": {"nanoda": ["nanoda_bin"]},
     }
-    (ws.root / "comparator.json").write_text(json.dumps(config))
+    if external_nanoda:
+        config["external_kernels"] = {"nanoda": ["nanoda_bin"]}
+    (path or ws.root / "comparator.json").write_text(json.dumps(config))
+
+
+def comparator(ws, theorems, timeout=1800, challenge_export=None):
     started = time.monotonic()
     result = None
     if challenge_export is not None:
         result = _comparator_from_exports(ws, theorems, timeout, challenge_export)
     if result is None:
         # lake comparator applies its own bwrap sandbox to the untrusted build.
+        write_comparator_config(ws, theorems, external_nanoda=True)
         remaining = max(1, int(timeout - (time.monotonic() - started)))
         result = _comparator_run(ws, remaining)
     accepted = result.status == 0 and "Your solution is okay!" in result.output
@@ -1163,13 +1255,78 @@ def _comparator_from_exports(ws, theorems, timeout, challenge_export):
         challenge_export = challenge_export()
     if challenge_export is None:
         return None
+    return _run_export_comparator(ws, theorems, Path(challenge_export), exported, deadline)
+
+
+def _run_export_comparator(ws, theorems, challenge_export: Path, exported: Path, deadline,
+                           config_path=None):
     remaining = max(1, int(deadline - time.monotonic()))
-    return _comparator_run(ws, remaining, Path(challenge_export), exported)
+    write_comparator_config(ws, theorems, external_nanoda=False, path=config_path)
+    nanoda_thread, nanoda_results = start_nanoda_kernel(exported, remaining)
+    try:
+        result = _comparator_run(ws, remaining, Path(challenge_export), exported,
+                                 config_path=config_path)
+    finally:
+        nanoda = finish_nanoda_kernel(nanoda_thread, nanoda_results)
+    if nanoda.status != 0:
+        output = result.output
+        if output and not output.endswith("\n"):
+            output += "\n"
+        output += "nanoda kernel rejected the solution"
+        if nanoda.output:
+            output += "\n" + nanoda.output[-2000:]
+        return sandbox.Result(result.status or nanoda.status, output, nanoda.timed_out)
+    return result
 
 
-def _comparator_run(ws, timeout, challenge_export=None, solution_export=None):
+
+def nanoda_kernel(export_path: Path, timeout=900):
+    """Run nanoda over an export with the same input Lake's comparator gives it."""
+    binary = shutil.which("nanoda_bin")
+    if not binary:
+        return sandbox.Result(2, "nanoda kernel unavailable")
+    config_path = export_path.with_name(export_path.name + ".nanoda.json")
+    config_path.write_text(json.dumps({
+        "use_stdin": False, "export_file_path": str(export_path),
+        "permitted_axioms": list(PERMITTED_AXIOMS),
+        "unpermitted_axiom_hard_error": False, "num_threads": 4,
+        "nat_extension": True, "string_extension": True,
+    }))
+    readable = [export_path, config_path, Path(binary)]
+    resolved = Path(binary).resolve()
+    if resolved != Path(binary):
+        readable.append(resolved)
+    try:
+        return sandbox.run([binary, str(config_path)], readable=readable, writable=[], cwd="/tmp",
+                           env={"LEAN_ABORT_ON_PANIC": "1"}, timeout=timeout)
+    except (OSError, RuntimeError, sandbox.SandboxUnavailable) as error:
+        return sandbox.Result(2, f"nanoda kernel unavailable: {error}")
+
+
+def start_nanoda_kernel(export_path: Path, timeout=900):
+    results = []
+
+    def run():
+        try:
+            results.append(nanoda_kernel(export_path, timeout))
+        except BaseException as error:
+            results.append(sandbox.Result(2, f"nanoda kernel unavailable: {error}"))
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread, results
+
+
+def finish_nanoda_kernel(thread, results):
+    thread.join()
+    return results[0] if results else sandbox.Result(2, "nanoda kernel did not report a result")
+
+
+def _comparator_run(ws, timeout, challenge_export=None, solution_export=None, config_path=None):
     import subprocess
     command = ["lake", "comparator"]
+    if config_path is not None:
+        command.append(f"--config={config_path}")
     if challenge_export is not None and solution_export is not None:
         command += ["--challenge-from-export", str(challenge_export),
                     "--solution-from-export", str(solution_export)]
