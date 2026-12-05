@@ -37,9 +37,9 @@ def merged_config(existing):
     return json.dumps(config, separators=(",", ":"), sort_keys=True) + "\n"
 
 
-def docker_driver():
-    result = run(["docker", "info", "--format", "{{.Driver}}"])
-    return result.stdout.strip() if result.returncode == 0 else ""
+def containerd_active():
+    result = run(["docker", "info", "--format", "{{json .DriverStatus}}"])
+    return result.returncode == 0 and "io.containerd.snapshotter.v1" in result.stdout
 
 
 def read_daemon_json():
@@ -51,7 +51,7 @@ def read_daemon_json():
 
 def enable():
     """Enable and activate the containerd image store, or return nonzero."""
-    if docker_driver() == "containerd":
+    if containerd_active():
         print("Docker already uses the containerd image store.")
         return 0
     try:
@@ -62,13 +62,16 @@ def enable():
     if run(["sudo", "-n", "tee", DAEMON_JSON], input_text=payload).returncode != 0:
         print("containerd setup unsupported: cannot write /etc/docker/daemon.json")
         return 3
+    # Docker consumes the daemon setting only when its daemon starts. Restarting
+    # containerd first also matches the fresh-runner configuration measured for
+    # this delivery path and avoids keeping a stale containerd shim configuration.
+    run(["sudo", "-n", "systemctl", "restart", "containerd"])
     if run(["sudo", "-n", "systemctl", "restart", "docker"]).returncode != 0:
         print("containerd setup unsupported: cannot restart Docker")
         return 3
     deadline = time.monotonic() + WAIT_SECONDS
     while time.monotonic() < deadline:
-        driver = docker_driver()
-        if driver == "containerd":
+        if containerd_active():
             print("Docker uses the containerd image store.")
             return 0
         time.sleep(0.25)
