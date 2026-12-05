@@ -179,8 +179,9 @@ jobs:
   # Scenarios run over measured, capacity-weighted shards. Shards 1-7 start
   # immediately. Together with unit, plan and the four split image-test runners
   # they exactly fill the twenty-runner hosted allowance. Inside each runner the
-  # CPU admission classes do the isolation: bulk comparison batches use regular
-  # lanes while deadline-critical bridge proofs may use the reserved lane.
+  # CPU admission classes do the isolation: broad comparison sweeps and long
+  # bridge proofs use regular lanes while required Node comparisons may use
+  # the reserved lane.
   # Shard 3 deliberately receives half a shard of work but the same outer
   # worker count. It finishes early and releases a hosted runner for the
   # delayed tail batch instead of stretching mutation-heavy work across the
