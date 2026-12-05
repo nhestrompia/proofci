@@ -167,13 +167,6 @@ class CpuBudget:
                     return
                 self._process.condition.wait(remaining)
 
-    def _note_process_slot(self, priority=False):
-        with self._process.condition:
-            if priority:
-                self._process.active_priority += 1
-            else:
-                self._process.active_regular += 1
-
     def _release_process_slot(self, priority=False):
         with self._process.condition:
             if priority:
@@ -298,14 +291,21 @@ class CpuBudget:
         if fcntl is not None and not self._file_error:
             try:
                 descriptor = self._acquire_file_lane(limit, deadline_bound, wait, priority=priority)
-                self._note_process_slot(priority)
-                return descriptor, priority
             except CpuAdmissionTimeout:
                 raise
             except BlockingIOError:
                 raise CpuAdmissionTimeout(wait, deadline_bound) from None
             except OSError:
                 self._file_error = True
+            else:
+                # A fallback holder can already occupy this process's capacity.
+                # Reserve after FIFO admission so new arrivals cannot bypass the queue.
+                try:
+                    self._reserve_process_slot(limit, deadline_bound, wait, priority=priority)
+                except BaseException:
+                    os.close(descriptor)
+                    raise
+                return descriptor, priority
         self._reserve_process_slot(limit, deadline_bound, wait, priority=priority)
         try:
             self._acquire_fallback_lane(limit, deadline_bound, wait, priority=priority)

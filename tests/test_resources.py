@@ -321,6 +321,21 @@ class CpuBudgetTests(unittest.TestCase):
         finally:
             budget._semaphore.release()
 
+    @unittest.skipUnless(resources.fcntl is not None, "file lane locks need fcntl")
+    def test_fallback_holder_counts_against_later_file_admission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fallback = resources.CpuBudget(1, directory=tmp)
+            file_budget = resources.CpuBudget(1, directory=tmp)
+            fallback._file_error = True
+            with fallback.lane():
+                with self.assertRaises(resources.CpuAdmissionTimeout):
+                    with file_budget.lane(timeout=0.05):
+                        self.fail("regular work exceeded the one-lane budget")
+                with file_budget.lane(timeout=1, priority=True):
+                    self.assertEqual(file_budget._process.active_priority, 1)
+            with file_budget.lane(timeout=1):
+                self.assertEqual(file_budget._process.active_regular, 1)
+
     def test_mixed_file_and_fallback_lanes_keep_the_process_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
             first = resources.CpuBudget(1, directory=tmp)
