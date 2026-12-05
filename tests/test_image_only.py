@@ -72,7 +72,33 @@ class ImageOnlyRunnerTests(unittest.TestCase):
             self.assertEqual(image_only.parallel_group(image_only.grouped_tests("models")), 0)
         self.assertEqual(len(calls), len(image_only.grouped_tests("models")))
         self.assertEqual({call[-1] for call in calls}, set(image_only.grouped_tests("models")))
+        for call in calls:
+            self.assertNotIn("--group", call)
         self.assertIn("PROOFCI_IMAGE_TESTS_OK ran=4 skipped=0", out.getvalue())
+
+    def test_parallel_group_bounds_nested_compiler_fanout(self):
+        executors = []
+
+        class Executor:
+            def __init__(self, max_workers):
+                executors.append(max_workers)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def map(self, fn, values):
+                return [fn(value) for value in values]
+
+        def fake_run(command, capture_output, text):
+            return subprocess.CompletedProcess(command, 0, "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0\n", "")
+
+        with mock.patch.object(image_only, "ThreadPoolExecutor", Executor), \
+                mock.patch.object(image_only.subprocess, "run", side_effect=fake_run), redirect_stdout(io.StringIO()):
+            self.assertEqual(image_only.parallel_group(image_only.grouped_tests("models")), 0)
+        self.assertEqual(executors, [2])
 
     def test_models_group_rejects_a_missing_child_success_marker(self):
         def fake_run(command, capture_output, text):

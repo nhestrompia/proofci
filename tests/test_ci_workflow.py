@@ -92,21 +92,38 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_cold_path_builds_once_then_runs_the_same_sharded_matrix(self):
         build = self.workflow["jobs"]["toolchain-build"]
         self.assertEqual(build["if"], "needs.plan.outputs.cached != 'true'")
-        self.assertEqual(build["permissions"]["packages"], "write")
-        push_step = next(step for step in build["steps"] if step.get("name") == "Build and stage the toolchain base")
-        self.assertIn("name=${{ env.CI_REPO }}:run-${{ github.run_id }}", push_step["with"]["outputs"])
-        self.assertIn("push=true", push_step["with"]["outputs"])
+        self.assertNotIn("permissions", build, "the cold build must inherit read-only fork-safe permissions")
+        export_step = next(step for step in build["steps"] if step.get("name") == "Build and export the toolchain base")
+        self.assertIn("type=oci", export_step["with"]["outputs"])
+        self.assertIn("name=${{ env.CI_REPO }}:run-${{ github.run_id }}", export_step["with"]["outputs"])
+        self.assertNotIn("push=true", export_step["with"]["outputs"])
         self.assertNotIn("tests.run_scenarios", "\n".join(step.get("run", "") for step in build["steps"]))
+        upload = next(step for step in build["steps"] if step.get("id") == "base-artifact")
+        self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
+        self.assertEqual(upload["with"]["name"], "proofci-toolchain-base-${{ github.run_id }}-${{ matrix.arch }}")
+        self.assertEqual(upload["with"]["compression-level"], 0)
+        self.assertEqual(upload["with"]["retention-days"], 1)
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        receipt = next(step for step in build["steps"] if step.get("name") == "Require the immutable artifact receipt")
+        self.assertIn("artifact-digest", receipt["run"])
 
         for name in ("scenarios", "image-tests"):
             job = self.workflow["jobs"][name]
             self.assertIn("toolchain-build", job["needs"])
             self.assertIn("needs.plan.outputs.cached == 'true'", job["if"])
             self.assertIn("needs.toolchain-build.result == 'success'", job["if"])
-            pull = next(step for step in job["steps"] if step.get("name") == "Pull the toolchain base")["run"]
-            self.assertIn("$CI_REPO:run-${{ github.run_id }}", pull)
-            self.assertIn("$REPO:base-${{ needs.plan.outputs.hash }}", pull)
-
+            download = next(step for step in job["steps"] if step.get("name") == "Download the run-scoped toolchain artifact")
+            self.assertEqual(download["if"], "needs.plan.outputs.cached != 'true'")
+            self.assertEqual(download["with"]["name"], "proofci-toolchain-base-${{ github.run_id }}-${{ matrix.arch }}")
+            self.assertEqual(download["with"]["digest-mismatch"], "error")
+            selector = next(step for step in job["steps"] if step.get("name") == "Select and verify the toolchain base")
+            self.assertIn("prepare_toolchain_base.sh", selector["run"])
+            builds = [step["with"] for step in job["steps"] if step.get("uses", "").startswith("docker/build-push-action")]
+            self.assertTrue(builds, name)
+            for built in builds:
+                self.assertEqual(built["build-args"], "BASE=base")
+                self.assertEqual(built["build-contexts"], "base=${{ env.BASE_CONTEXT }}")
+            self.assertNotIn("$CI_REPO:run-${{ github.run_id }}", "\n".join(step.get("run", "") for step in job["steps"]))
     def test_required_image_tests_stay_fail_closed(self):
         steps = self.workflow["jobs"]["image-tests"]["steps"]
         matches = [step for step in steps if "tests.image_only" in step.get("run", "")]
@@ -117,27 +134,28 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("docker rm -f", command)
         self.assertIn("set -o pipefail", command)
         self.assertIn("PROOFCI_IMAGE_TESTS_OK", command)
-        self.assertIn("--group all", command)
+        self.assertIn("--group ${{ matrix.group }}", command)
+        self.assertNotIn("--group all", command)
         scenario_steps = self.workflow["jobs"]["scenarios"]["steps"]
         self.assertFalse([step for step in scenario_steps if "tests.image_only" in step.get("run", "")])
-
     def test_matrix_covers_both_architectures_and_all_scenario_shards(self):
         scenario_matrix = self.workflow["jobs"]["scenarios"]["strategy"]["matrix"]
         self.assertEqual(scenario_matrix["arch"], ["amd64", "arm64"])
-        self.assertEqual(scenario_matrix["shard"], list(range(1, 9)))
-        for name in ("image-tests", "toolchain-build"):
-            matrix = self.workflow["jobs"][name]["strategy"]["matrix"]
-            self.assertEqual(matrix["arch"], ["amd64", "arm64"], name)
-        self.assertNotIn("suite", self.workflow["jobs"]["image-tests"]["strategy"]["matrix"])
+        self.assertEqual(scenario_matrix["shard"], list(range(1, 8)))
+        image_matrix = self.workflow["jobs"]["image-tests"]["strategy"]["matrix"]
+        self.assertEqual(image_matrix["arch"], ["amd64", "arm64"])
+        self.assertEqual(image_matrix["group"], ["models", "examples"])
+        self.assertEqual(self.workflow["jobs"]["toolchain-build"]["strategy"]["matrix"]["arch"], ["amd64", "arm64"])
         scenario_command = next(step for step in self.workflow["jobs"]["scenarios"]["steps"] if "tests.run_scenarios" in step.get("run", ""))["run"]
-        self.assertIn("--capacities 1,1,1,1,1,1,1,1,0.3", scenario_command)
+        self.assertIn("--jobs 4", scenario_command)
+        self.assertIn("--capacities 1,1,1,1,1,1,1,0.3", scenario_command)
         tail = self.workflow["jobs"]["scenarios-tail"]
         self.assertIn("unit", tail["needs"])
-        self.assertEqual(tail["strategy"]["matrix"]["shard"], [9])
+        self.assertEqual(tail["strategy"]["matrix"]["shard"], [8])
         command = next(step for step in tail["steps"] if "tests.run_scenarios" in step.get("run", ""))["run"]
-        self.assertIn("--shard ${{ matrix.shard }}/9", command)
-        self.assertIn("--capacities 1,1,1,1,1,1,1,1,0.3", command)
-
+        self.assertIn("--shard ${{ matrix.shard }}/8", command)
+        self.assertIn("--jobs 4", command)
+        self.assertIn("--capacities 1,1,1,1,1,1,1,0.3", command)
     def test_verification_image_cache_reuses_only_narrow_trusted_inputs(self):
         dockerfile = (ROOT / "toolchain" / "Release.Dockerfile").read_text()
         self.assertLess(dockerfile.index("AS runtime-build"), dockerfile.index("\nFROM ${BASE}\n"))
@@ -178,13 +196,17 @@ class WorkflowShapeTests(unittest.TestCase):
 
         promote = self.workflow["jobs"]["toolchain-base-publish"]
         self.assertIn("needs.toolchain.result == 'success'", promote["if"])
+        self.assertEqual(promote["permissions"]["packages"], "write")
+        download = next(step for step in promote["steps"] if step.get("name") == "Download the run-scoped toolchain artifact")
+        self.assertEqual(download["with"]["digest-mismatch"], "error")
+        verify = next(step for step in promote["steps"] if step.get("name") == "Verify the downloaded image identity")
+        self.assertIn("prepare_toolchain_base.sh false", verify["run"])
         command = promote["steps"][-1]["run"]
-        self.assertIn("imagetools inspect", command)
-        self.assertIn("imagetools create", command)
+        self.assertIn("promoted digest", command)
+        self.assertIn("$BASE_DIGEST", command)
         self.assertIn("already exists; a concurrent verified run published it first", command)
         self.assertIn("$REPO:base-${{ needs.plan.outputs.hash }}", command)
-        self.assertIn("$CI_REPO:run-${{ github.run_id }}", command)
-
+        self.assertNotIn("$CI_REPO:run-${{ github.run_id }}", command)
     def test_publish_is_gated_by_the_aggregate_and_cold_base_promotion(self):
         job = self.workflow["jobs"]["publish"]
         self.assertIn("ci", job["needs"])
@@ -192,14 +214,16 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("needs.ci.result == 'success'", job["if"])
         self.assertIn("needs.toolchain-base-publish.result == 'success'", job["if"])
         release = next(step for step in job["steps"] if step.get("id") == "release")
-        self.assertEqual(release["with"]["build-args"], "BASE=${{ steps.base.outputs.image }}")
+        self.assertEqual(release["with"]["build-args"], "BASE=base")
+        self.assertEqual(release["with"]["build-contexts"], "base=${{ env.BASE_CONTEXT }}")
         steps = {step.get("name"): step for step in job["steps"]}
+        download = steps["Download the run-scoped toolchain artifact"]
+        self.assertEqual(download["if"], "needs.plan.outputs.cached != 'true'")
         selector = steps["Select the exact verified toolchain base"]["run"]
-        self.assertIn("$CI_REPO:run-${{ github.run_id }}", selector)
-        self.assertIn("$REPO:base-$HASH", selector)
+        self.assertIn("prepare_toolchain_base.sh", selector)
+        self.assertNotIn("$CI_REPO:run-${{ github.run_id }}", selector)
         self.assertNotIn("needs.scenarios.result", job["if"])
         self.assertNotIn("needs.toolchain.result", job["if"])
-
     def test_language_closures_are_built_from_the_exact_release_and_signed_per_variant(self):
         publish = self.workflow["jobs"]["publish"]
         steps = {step.get("name"): step for step in publish["steps"]}
@@ -224,17 +248,17 @@ class WorkflowShapeTests(unittest.TestCase):
             self.assertEqual(step["with"]["path"], "tests/fixtures/action-ledger-pass")
         self.assertEqual(failing["with"]["path"], "tests/fixtures/action-ledger-fail")
         self.assertTrue(failing["continue-on-error"])
-        self.assertNotIn("if", first)
-        self.assertEqual(second["if"], "matrix.arch == 'amd64'")
+        self.assertEqual(first["if"], "matrix.group == 'examples'")
+        self.assertIn("matrix.group == 'examples'", second["if"])
         self.assertIn("matrix.arch == 'amd64'", second["if"])
+        self.assertIn("matrix.group == 'examples'", failing["if"])
         self.assertIn("matrix.arch == 'amd64'", failing["if"])
         assertion = next(step for step in steps if step.get("name") == "Require fresh verdicts from repeated action invocations")
-        self.assertNotIn("if", assertion)
+        self.assertEqual(assertion["if"], "matrix.group == 'examples'")
         self.assertIn('steps.action-first.outputs.passed', assertion["run"])
         self.assertIn('steps.action-second.outputs.passed', assertion["run"])
         self.assertIn('steps.action-failing.outputs.passed', assertion["run"])
         self.assertIn('test -s "$FIRST"', assertion["run"])
-
 
 if __name__ == "__main__":
     unittest.main()

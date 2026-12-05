@@ -18,6 +18,10 @@ BANK = ROOT / "examples" / "bank"
 LOCKFILES = ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock")
 
 
+def example_worker_count(count):
+    return max(1, min(2, count))
+
+
 def guide_blocks():
     return re.findall(r"```(\w+)\n(.*?)```", GUIDE.read_text(), re.S)
 
@@ -30,6 +34,11 @@ class GuideMatchesExample(unittest.TestCase):
         self.assertEqual(yaml, [(BANK / "proofci.yaml").read_text()])
         self.assertIn((BANK / "proofci" / "Contract.lean").read_text(), lean)
         self.assertIn((BANK / "proofci" / "Proofs.lean").read_text(), lean)
+
+    def test_example_fanout_is_bounded_by_proofci_process_capacity(self):
+        self.assertEqual(example_worker_count(1), 1)
+        self.assertEqual(example_worker_count(2), 2)
+        self.assertEqual(example_worker_count(8), 2)
 
 
 @unittest.skipUnless(os.environ.get("PROOFCI_TOOLCHAIN"), "needs the ProofCI toolchain image")
@@ -51,7 +60,7 @@ class ExamplesVerify(unittest.TestCase):
 
         # Every check receives a fresh temporary report path; the examples
         # themselves are read-only inputs. Assertions stay in result order.
-        workers = max(1, min(4, len(examples), os.cpu_count() or 1))
+        workers = example_worker_count(len(examples))
         with ThreadPoolExecutor(max_workers=workers) as pool:
             results = list(pool.map(check, examples))
         for name, data, done in results:

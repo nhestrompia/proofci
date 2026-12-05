@@ -211,7 +211,7 @@ def check_one(path: Path, timeout, deadline=None):
     theorems = THEOREMS.findall(text)
     started = time.monotonic()
     result = sandbox.run(["lake", "env", "lean", str(path)], readable=[path.parent], writable=[],
-                         cwd=toolchain_dir(), timeout=timeout, deadline=deadline)
+                         cwd=toolchain_dir(), timeout=timeout, deadline=deadline, priority=True)
     seconds = round(time.monotonic() - started, 1)
     if getattr(result, "queued", False) or getattr(result, "deadline_exceeded", False):
         status, reason = TESTED, result.output

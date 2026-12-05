@@ -33,7 +33,7 @@ UNSUPPORTED = "unsupported"
 CONTRACT_STALE = "contract-stale"
 ERROR = "error"
 
-PARALLEL_JUDGES = int(os.environ.get("PROOFCI_PARALLEL_JUDGES") or resources.effective_cpus())
+PARALLEL_JUDGES = int(os.environ.get("PROOFCI_PARALLEL_JUDGES") or max(1, resources.effective_cpus() // 2))
 PIPELINE_WORKERS = int(os.environ.get("PROOFCI_PIPELINE_WORKERS") or min(4, resources.effective_cpus()))
 
 

@@ -56,12 +56,12 @@ def parallel_group(names):
     fail-closed runner for exactly one named test so a skip or crash cannot be
     hidden by another test's pass.
     """
-    command = [sys.executable, "-m", "tests.image_only", "--group", "models", "--test"]
+    command = [sys.executable, "-m", "tests.image_only", "--test"]
 
     def one(name):
         return name, subprocess.run(command + [name], capture_output=True, text=True)
 
-    with ThreadPoolExecutor(max_workers=max(1, len(names))) as pool:
+    with ThreadPoolExecutor(max_workers=max(1, min(2, len(names)))) as pool:
         results = list(pool.map(one, names))
     failures = 0
     for name, done in results:

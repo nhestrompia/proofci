@@ -77,9 +77,12 @@ jobs:
           echo "Toolchain base $HASH published: $cached"
           echo "cached=$cached" >> "$GITHUB_OUTPUT"
 
-  # Cold path: build each architecture once and stage it under a tag scoped to
-  # this workflow run. Only this job has package-write permission while running
-  # repository-controlled build input; the test jobs merely pull the staged image.
+  # Cold path: build each architecture once and hand it to this run as an
+  # immutable artifact. The job needs no package-write credential, so a forked
+  # pull request keeps the same read-only trust boundary as its test jobs. The
+  # artifact name is scoped to the unique workflow run and cannot be overwritten;
+  # omission of the attempt lets re-run-failed-jobs reuse the already verified
+  # artifact instead of requiring a second toolchain build.
   toolchain-build:
     needs: plan
     if: needs.plan.outputs.cached != 'true'
@@ -90,20 +93,12 @@ jobs:
     name: toolchain build (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 150
-    permissions:
-      contents: read
-      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and stage the toolchain base
+      - name: Build and export the toolchain base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -114,10 +109,25 @@ jobs:
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=toolchain-${{ matrix.arch }}
           cache-to: type=gha,scope=toolchain-${{ matrix.arch }},mode=max
-          outputs: type=image,name=${{ env.CI_REPO }}:run-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }},push=true,compression=zstd,compression-level=9,force-compression=true
+          outputs: type=oci,dest=${{ runner.temp }}/toolchain-base-oci,tar=false,name=${{ env.CI_REPO }}:run-${{ github.run_id }}-${{ matrix.arch }},compression=zstd,compression-level=9,force-compression=true
+      - name: Verify the exported image identity
+        run: |
+          digest=$(python3 .github/scripts/verify_oci_layout.py "$RUNNER_TEMP/toolchain-base-oci" "linux/${{ matrix.arch }}")
+          test -n "$digest"
+          echo "verified $digest"
+      - name: Stage the immutable run-scoped artifact
+        id: base-artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proofci-toolchain-base-${{ github.run_id }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/toolchain-base-oci
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Require the immutable artifact receipt
+        run: test -n "${{ steps.base-artifact.outputs.artifact-digest }}"
 
-  # Preserve the cold-path image-size evidence without running repository code
-  # in the package-write build job.
+  # Preserve the cold-path image-size evidence in a read-only artifact consumer.
   toolchain-measure:
     needs: [plan, toolchain-build]
     if: >-
@@ -135,15 +145,25 @@ jobs:
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Download the run-scoped toolchain artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proofci-toolchain-base-${{ github.run_id }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/toolchain-base-artifact
+          digest-mismatch: error
+      - name: Verify the downloaded image identity
+        run: bash .github/scripts/prepare_toolchain_base.sh false "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
       - name: Export the compressed release image for measurement
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          file: toolchain/Dockerfile
+          file: toolchain/Release.Dockerfile
           platforms: linux/${{ matrix.arch }}
           provenance: false
+          build-args: BASE=base
+          build-contexts: base=${{ env.BASE_CONTEXT }}
           outputs: type=oci,dest=${{ runner.temp }}/proofci-release.oci.tar,compression=zstd,compression-level=9,force-compression=true
-          cache-from: type=gha,scope=toolchain-${{ matrix.arch }}
+          cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
       - name: Measure compressed image bytes
         run: |
           python3 .github/scripts/measure_oci_image.py "$RUNNER_TEMP/proofci-release.oci.tar" "$RUNNER_TEMP/proofci-release-size.json"
@@ -156,14 +176,14 @@ jobs:
           path: ${{ runner.temp }}/proofci-release-size.json
           if-no-files-found: ignore
 
-  # Scenarios run over measured, capacity-weighted shards. Shards 1-8 start
+  # Scenarios run over measured, capacity-weighted shards. Shards 1-7 start
   # immediately. Together with unit, plan and the four image-test runners they
-  # exactly fill the twenty-runner hosted allowance: both required image-test
-  # groups share one runner per architecture, freeing two runners for an eighth
-  # immediate scenario shard. Shard 9 is light enough to finish in the capacity
-  # gap released by unit. Hosted queueing therefore does not add
-  # minutes to a heavyweight shard. On the fast path they pull the published
-  # base; on the cold path they pull this run's staged base.
+  # exactly fill the twenty-runner hosted allowance. Keeping the image-test
+  # groups on separate runners physically isolates their nested compiler fanout.
+  # Shard 8 is light enough to finish in the capacity gap released by unit.
+  # Hosted queueing therefore does not add minutes to a heavyweight shard. On the
+  # fast path BuildKit reads the published base; on the cold path it reads this
+  # run's verified artifact.
   scenarios:
     needs: [plan, toolchain-build]
     if: >-
@@ -173,8 +193,8 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
-    name: scenarios (${{ matrix.arch }} ${{ matrix.shard }}/9)
+        shard: [1, 2, 3, 4, 5, 6, 7]
+    name: scenarios (${{ matrix.arch }} ${{ matrix.shard }}/8)
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -183,21 +203,20 @@ jobs:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        if: needs.plan.outputs.cached == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Pull the toolchain base
-        run: |
-          set -euo pipefail
-          BASE="$REPO:base-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
-          if [ "${{ needs.plan.outputs.cached }}" != "true" ]; then
-            BASE="$CI_REPO:run-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}"
-          fi
-          echo "BASE=$BASE" >> "$GITHUB_ENV"
-          start=$(date +%s)
-          docker pull -q "$BASE"
-          echo "pulled in $(( $(date +%s) - start ))s"
+      - name: Download the run-scoped toolchain artifact
+        if: needs.plan.outputs.cached != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proofci-toolchain-base-${{ github.run_id }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/toolchain-base-artifact
+          digest-mismatch: error
+      - name: Select and verify the toolchain base
+        run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
       - name: Add ProofCI to the toolchain base (cache writer)
         if: matrix.shard == 1
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -206,7 +225,8 @@ jobs:
           file: toolchain/Release.Dockerfile
           load: true
           tags: proofci-toolchain:ci
-          build-args: BASE=${{ env.BASE }}
+          build-args: BASE=base
+          build-contexts: base=${{ env.BASE_CONTEXT }}
           provenance: false
           cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
           cache-to: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }},mode=max,ignore-error=true
@@ -218,12 +238,13 @@ jobs:
           file: toolchain/Release.Dockerfile
           load: true
           tags: proofci-toolchain:ci
-          build-args: BASE=${{ env.BASE }}
+          build-args: BASE=base
+          build-contexts: base=${{ env.BASE_CONTEXT }}
           provenance: false
           cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Scenarios (shard ${{ matrix.shard }} of 9)
+      - name: Scenarios (shard ${{ matrix.shard }} of 8)
         run: |
           mkdir -p "$RUNNER_TEMP/scenarios" && chmod 777 "$RUNNER_TEMP/scenarios"
           container="proofci-scenarios-${{ matrix.arch }}-${{ matrix.shard }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -235,8 +256,8 @@ jobs:
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard ${{ matrix.shard }}/9 --jobs 4 \
-            --capacities 1,1,1,1,1,1,1,1,0.3 --output /scenarios &
+            --shard ${{ matrix.shard }}/8 --jobs 4 \
+            --capacities 1,1,1,1,1,1,1,0.3 --output /scenarios &
           runner=$!
           set +e
           wait "$runner"
@@ -261,8 +282,8 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        shard: [9]
-    name: scenarios-tail (${{ matrix.arch }} ${{ matrix.shard }}/9)
+        shard: [8]
+    name: scenarios-tail (${{ matrix.arch }} ${{ matrix.shard }}/8)
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -271,21 +292,20 @@ jobs:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        if: needs.plan.outputs.cached == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Pull the toolchain base
-        run: |
-          set -euo pipefail
-          BASE="$REPO:base-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
-          if [ "${{ needs.plan.outputs.cached }}" != "true" ]; then
-            BASE="$CI_REPO:run-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}"
-          fi
-          echo "BASE=$BASE" >> "$GITHUB_ENV"
-          start=$(date +%s)
-          docker pull -q "$BASE"
-          echo "pulled in $(( $(date +%s) - start ))s"
+      - name: Download the run-scoped toolchain artifact
+        if: needs.plan.outputs.cached != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proofci-toolchain-base-${{ github.run_id }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/toolchain-base-artifact
+          digest-mismatch: error
+      - name: Select and verify the toolchain base
+        run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
       - name: Add ProofCI to the toolchain base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -293,12 +313,13 @@ jobs:
           file: toolchain/Release.Dockerfile
           load: true
           tags: proofci-toolchain:ci
-          build-args: BASE=${{ env.BASE }}
+          build-args: BASE=base
+          build-contexts: base=${{ env.BASE_CONTEXT }}
           provenance: false
           cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Scenarios (shard ${{ matrix.shard }} of 9)
+      - name: Scenarios (shard ${{ matrix.shard }} of 8)
         run: |
           mkdir -p "$RUNNER_TEMP/scenarios" && chmod 777 "$RUNNER_TEMP/scenarios"
           container="proofci-scenarios-${{ matrix.arch }}-${{ matrix.shard }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -310,8 +331,8 @@ jobs:
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard ${{ matrix.shard }}/9 --jobs 4 \
-            --capacities 1,1,1,1,1,1,1,1,0.3 --output /scenarios &
+            --shard ${{ matrix.shard }}/8 --jobs 4 \
+            --capacities 1,1,1,1,1,1,1,0.3 --output /scenarios &
           runner=$!
           set +e
           wait "$runner"
@@ -328,7 +349,7 @@ jobs:
           if-no-files-found: ignore
 
   # Required tests that only mean anything inside the toolchain image. The same
-  # job covers the published-base and run-staged cold-base paths.
+  # job covers the published-base and verified-artifact cold-base paths.
   # Action regression coverage rides in the examples leg: the repeated-invocation
   # check is specifically about runner-local state.
   image-tests:
@@ -340,7 +361,8 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-    name: image tests (${{ matrix.arch }})
+        group: [models, examples]
+    name: image tests (${{ matrix.arch }} ${{ matrix.group }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -349,21 +371,20 @@ jobs:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        if: needs.plan.outputs.cached == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Pull the toolchain base
-        run: |
-          set -euo pipefail
-          BASE="$REPO:base-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
-          if [ "${{ needs.plan.outputs.cached }}" != "true" ]; then
-            BASE="$CI_REPO:run-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}"
-          fi
-          echo "BASE=$BASE" >> "$GITHUB_ENV"
-          start=$(date +%s)
-          docker pull -q "$BASE"
-          echo "pulled in $(( $(date +%s) - start ))s"
+      - name: Download the run-scoped toolchain artifact
+        if: needs.plan.outputs.cached != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proofci-toolchain-base-${{ github.run_id }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/toolchain-base-artifact
+          digest-mismatch: error
+      - name: Select and verify the toolchain base
+        run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
       - name: Add ProofCI to the toolchain base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -371,12 +392,14 @@ jobs:
           file: toolchain/Release.Dockerfile
           load: true
           tags: proofci-toolchain:ci
-          build-args: BASE=${{ env.BASE }}
+          build-args: BASE=base
+          build-contexts: base=${{ env.BASE_CONTEXT }}
           provenance: false
           cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the action on dependency-bearing Rust (first invocation)
+        if: matrix.group == 'examples'
         id: action-first
         uses: ./
         with:
@@ -384,7 +407,7 @@ jobs:
           image: proofci-toolchain:ci
           base: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Run the action on dependency-bearing Rust (second invocation)
-        if: matrix.arch == 'amd64'
+        if: matrix.group == 'examples' && matrix.arch == 'amd64'
         id: action-second
         uses: ./
         with:
@@ -392,7 +415,7 @@ jobs:
           image: proofci-toolchain:ci
           base: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Run the action on defective dependency-bearing Rust
-        if: matrix.arch == 'amd64'
+        if: matrix.group == 'examples' && matrix.arch == 'amd64'
         id: action-failing
         continue-on-error: true
         uses: ./
@@ -401,6 +424,7 @@ jobs:
           image: proofci-toolchain:ci
           base: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Require fresh verdicts from repeated action invocations
+        if: matrix.group == 'examples'
         shell: bash
         env:
           FIRST: ${{ steps.action-first.outputs.report }}
@@ -429,7 +453,7 @@ jobs:
           docker run --rm --name "$container" --network none \
             --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
             -v "$PWD:/src:ro" -w /src -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_TOOLCHAIN=1 \
-            --entrypoint python3 proofci-toolchain:ci -m tests.image_only --group all 2>&1 | tee "$log" &
+            --entrypoint python3 proofci-toolchain:ci -m tests.image_only --group ${{ matrix.group }} 2>&1 | tee "$log" &
           runner=$!
           set +e
           wait "$runner"
@@ -472,26 +496,50 @@ jobs:
         arch: [amd64, arm64]
     name: publish base (${{ matrix.arch }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download the run-scoped toolchain artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proofci-toolchain-base-${{ github.run_id }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/toolchain-base-artifact
+          digest-mismatch: error
+      - name: Verify the downloaded image identity
+        run: bash .github/scripts/prepare_toolchain_base.sh false "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
       - name: Promote the tested base image
         run: |
+          set -euo pipefail
           target="$REPO:base-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
           if docker buildx imagetools inspect "$target" >/dev/null 2>&1; then
             echo "$target already exists; a concurrent verified run published it first"
           else
-            docker buildx imagetools create \
-              -t "$target" \
-              "$CI_REPO:run-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}"
+            promote="$RUNNER_TEMP/promote-base"
+            mkdir -p "$promote"
+            printf '%s\n' 'ARG BASE=base' 'FROM ${BASE}' > "$promote/Dockerfile"
+            docker buildx build "$promote" \
+              -f "$promote/Dockerfile" \
+              --provenance=false \
+              --build-arg BASE=base \
+              --build-context "base=$BASE_CONTEXT" \
+              --output "type=image,name=$target,push=true,compression=zstd,compression-level=9,force-compression=true,oci-mediatypes=true"
+            pushed=$(docker buildx imagetools inspect "$target" --format '{{json .Manifest}}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
+            if [ "$pushed" != "$BASE_DIGEST" ]; then
+              echo "::error::promoted digest $pushed does not match the tested artifact $BASE_DIGEST"
+              exit 1
+            fi
+            echo "promoted exact tested image $BASE_DIGEST"
           fi
 
   # One required, fail-closed status for the whole test matrix. `always()` lets
@@ -541,24 +589,23 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download the run-scoped toolchain artifact
+        if: needs.plan.outputs.cached != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proofci-toolchain-base-${{ github.run_id }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/toolchain-base-artifact
+          digest-mismatch: error
       - name: Select the exact verified toolchain base
-        id: base
-        env:
-          CACHED: ${{ needs.plan.outputs.cached }}
-          HASH: ${{ needs.plan.outputs.hash }}
-        run: |
-          if [ "$CACHED" = true ]; then
-            echo "image=$REPO:base-$HASH-${{ matrix.arch }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "image=$CI_REPO:run-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}" >> "$GITHUB_OUTPUT"
-          fi
+        run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
       - name: Publish ProofCI on top of the verified base
         id: release
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: toolchain/Release.Dockerfile
-          build-args: BASE=${{ steps.base.outputs.image }}
+          build-args: BASE=base
+          build-contexts: base=${{ env.BASE_CONTEXT }}
           platforms: linux/${{ matrix.arch }}
           provenance: false
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}

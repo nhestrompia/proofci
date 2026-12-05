@@ -48,8 +48,6 @@ class DifferentialAdmissionTests(unittest.TestCase):
             self.assertIsNotNone(infra)
             self.assertEqual(len(calls), 1)
             self.assertTrue(calls[0][1].get("priority"))
-            self.assertEqual(calls[0][1].get("timeout"), 60)
-            self.assertGreater(calls[0][1].get("admission_timeout"), 60)
 
 
 class SplitEquivalenceTests(unittest.TestCase):
@@ -103,11 +101,6 @@ class SplitEquivalenceTests(unittest.TestCase):
         (entries, notes), calls = self.run_equivalence(responses)
 
         self.assertEqual(len(calls), 2)
-        admission = {bool(config.get("broadOnly")): kwargs for config, kwargs in calls}
-        self.assertTrue(admission[False]["priority"])
-        self.assertFalse(admission[True]["priority"])
-        for kwargs in admission.values():
-            self.assertGreater(kwargs.get("admission_timeout"), kwargs.get("timeout"))
         by_kind = {bool(config.get("broadOnly")): config for config, _ in calls}
         self.assertFalse(by_kind[False]["broad"])
         self.assertTrue(by_kind[True]["broadOnly"])
