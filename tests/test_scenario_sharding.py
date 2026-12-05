@@ -59,6 +59,19 @@ class ScenarioShardingTests(unittest.TestCase):
         loads = [sum(float(weights.get(name, 60)) for name in shard) for shard in shards]
         self.assertLessEqual(max(loads) / (sum(loads) / len(loads)), 1.08)
 
+    def test_hosted_capacity_shape_protects_immediate_heavy_shards(self):
+        names = list(SCENARIOS)
+        weights = load_scenario_weights()
+        capacities = [1.0] * 7 + [0.5] * 3
+        shards = [choose_shard(names, index, 10, capacities=capacities) for index in range(1, 11)]
+        loads = [sum(weights[name] for name in shard) for shard in shards]
+        heavy, light = loads[:7], loads[7:]
+        self.assertLessEqual(max(heavy) / min(heavy), 1.05)
+        self.assertLessEqual(max(light) / min(light), 1.05)
+        self.assertGreaterEqual(min(heavy) / max(light), 1.8)
+        self.assertLessEqual(max(heavy) / max(light), 2.2)
+        self.assertEqual(sorted(name for shard in shards for name in shard), sorted(names))
+
     def test_capacity_list_must_match_the_shard_count(self):
         with self.assertRaises(ValueError):
             choose_shard(list(SCENARIOS), 1, 8, capacities=[1.0])
