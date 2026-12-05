@@ -120,7 +120,7 @@ class CpuBudget:
     Regular heavyweight work uses `lanes` shared lanes. Work admitted with
     `priority=True` may use those lanes plus one additional latency-critical
     lane, so long-running compiler traffic cannot occupy every regular lane
-    and starve a short comparison outright. Both classes remain bounded across
+    and starve verdict-critical work outright. Both classes remain bounded across
     processes.
     """
 

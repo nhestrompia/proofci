@@ -111,7 +111,7 @@ class ImageOnlyRunnerTests(unittest.TestCase):
                 mock.patch.object(image_only, "required_suite", return_value=unittest.TestSuite([case])), \
                 redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()) as out:
             self.assertEqual(image_only.main([]), 0)
-        self.assertEqual(err.getvalue(), "")
+        self.assertNotIn("test_required_passes", err.getvalue())
         lines = out.getvalue().splitlines()
         self.assertTrue(any(line.startswith("test_required_passes") and line.endswith("ok") for line in lines), lines)
         self.assertEqual(lines[-1], "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0")

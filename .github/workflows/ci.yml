@@ -176,11 +176,12 @@ jobs:
           path: ${{ runner.temp }}/proofci-release-size.json
           if-no-files-found: ignore
 
-  # Scenarios run over measured, capacity-weighted shards. Shards 1-7 start
-  # immediately. Together with unit, plan and the four image-test runners they
-  # exactly fill the twenty-runner hosted allowance. Keeping the image-test
-  # groups on separate runners physically isolates their nested compiler fanout.
-  # Shard 8 is light enough to finish in the capacity gap released by unit.
+  # Scenarios run over measured, capacity-weighted shards. Shards 1-8 start
+  # immediately. Together with unit, plan and the two image-test runners they
+  # exactly fill the twenty-runner hosted allowance. Inside each runner the CPU
+  # admission classes do the isolation: bulk comparison batches use regular
+  # lanes while deadline-critical bridge proofs may use the reserved lane.
+  # Shard 9 is light enough to finish in the capacity gap released by unit.
   # Hosted queueing therefore does not add minutes to a heavyweight shard. On the
   # fast path BuildKit reads the published base; on the cold path it reads this
   # run's verified artifact.
@@ -193,8 +194,8 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        shard: [1, 2, 3, 4, 5, 6, 7]
-    name: scenarios (${{ matrix.arch }} ${{ matrix.shard }}/8)
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    name: scenarios (${{ matrix.arch }} ${{ matrix.shard }}/9)
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -244,7 +245,7 @@ jobs:
           cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Scenarios (shard ${{ matrix.shard }} of 8)
+      - name: Scenarios (shard ${{ matrix.shard }} of 9)
         run: |
           mkdir -p "$RUNNER_TEMP/scenarios" && chmod 777 "$RUNNER_TEMP/scenarios"
           container="proofci-scenarios-${{ matrix.arch }}-${{ matrix.shard }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -256,8 +257,8 @@ jobs:
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard ${{ matrix.shard }}/8 --jobs 4 \
-            --capacities 1,1,1,1,1,1,1,0.3 --output /scenarios &
+            --shard ${{ matrix.shard }}/9 --jobs 4 \
+            --capacities 1,1,1,1,1,1,1,1,0.3 --output /scenarios &
           runner=$!
           set +e
           wait "$runner"
@@ -282,8 +283,8 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        shard: [8]
-    name: scenarios-tail (${{ matrix.arch }} ${{ matrix.shard }}/8)
+        shard: [9]
+    name: scenarios-tail (${{ matrix.arch }} ${{ matrix.shard }}/9)
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -319,7 +320,7 @@ jobs:
           cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Scenarios (shard ${{ matrix.shard }} of 8)
+      - name: Scenarios (shard ${{ matrix.shard }} of 9)
         run: |
           mkdir -p "$RUNNER_TEMP/scenarios" && chmod 777 "$RUNNER_TEMP/scenarios"
           container="proofci-scenarios-${{ matrix.arch }}-${{ matrix.shard }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -331,8 +332,8 @@ jobs:
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard ${{ matrix.shard }}/8 --jobs 4 \
-            --capacities 1,1,1,1,1,1,1,0.3 --output /scenarios &
+            --shard ${{ matrix.shard }}/9 --jobs 4 \
+            --capacities 1,1,1,1,1,1,1,1,0.3 --output /scenarios &
           runner=$!
           set +e
           wait "$runner"
@@ -361,8 +362,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        group: [models, examples]
-    name: image tests (${{ matrix.arch }} ${{ matrix.group }})
+    name: image tests (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -399,7 +399,6 @@ jobs:
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the action on dependency-bearing Rust (first invocation)
-        if: matrix.group == 'examples'
         id: action-first
         uses: ./
         with:
@@ -407,7 +406,7 @@ jobs:
           image: proofci-toolchain:ci
           base: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Run the action on dependency-bearing Rust (second invocation)
-        if: matrix.group == 'examples' && matrix.arch == 'amd64'
+        if: matrix.arch == 'amd64'
         id: action-second
         uses: ./
         with:
@@ -415,7 +414,7 @@ jobs:
           image: proofci-toolchain:ci
           base: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Run the action on defective dependency-bearing Rust
-        if: matrix.group == 'examples' && matrix.arch == 'amd64'
+        if: matrix.arch == 'amd64'
         id: action-failing
         continue-on-error: true
         uses: ./
@@ -424,7 +423,6 @@ jobs:
           image: proofci-toolchain:ci
           base: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Require fresh verdicts from repeated action invocations
-        if: matrix.group == 'examples'
         shell: bash
         env:
           FIRST: ${{ steps.action-first.outputs.report }}
@@ -453,7 +451,7 @@ jobs:
           docker run --rm --name "$container" --network none \
             --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
             -v "$PWD:/src:ro" -w /src -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_TOOLCHAIN=1 \
-            --entrypoint python3 proofci-toolchain:ci -m tests.image_only --group ${{ matrix.group }} 2>&1 | tee "$log" &
+            --entrypoint python3 proofci-toolchain:ci -m tests.image_only --group all 2>&1 | tee "$log" &
           runner=$!
           set +e
           wait "$runner"

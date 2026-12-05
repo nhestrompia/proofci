@@ -64,7 +64,7 @@ def run(argv, *, writable, cwd, readable=(), binds=(), env=None, timeout=600, ne
     `network` keeps the host network (only for downloading dependencies).
     `timeout` is execution time after admission. `deadline` is an absolute
     monotonic wall deadline shared by admission and execution. `priority` is
-    only for short comparisons whose verdict deadline cannot absorb compiler
+    only for verdict-critical work whose deadline cannot absorb compiler
     queueing; it uses the bounded latency-critical CPU lane."""
     if _cpu_heavy(argv) and deadline is not None and float(deadline) <= time.monotonic():
         return _deadline_result()

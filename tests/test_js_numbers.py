@@ -224,7 +224,7 @@ class Numbers(unittest.TestCase):
                 batch = work / f"batch-{start}"
                 batch.mkdir()
                 return start, typescript.differential(package.parent, "package", batch, ws,
-                                                      view, cases=500, timeout=300)
+                                                      view, cases=500, timeout=300, priority=False)
 
             workers = max(1, min(4, len(starts), os.cpu_count() or 1))
             with ThreadPoolExecutor(max_workers=workers) as pool:

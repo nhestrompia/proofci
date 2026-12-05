@@ -67,7 +67,7 @@ class EffectDefects(unittest.TestCase):
             batch = work / "batch"
             batch.mkdir()
             differ, notes, infra = typescript.differential(checkout, "package", batch, ws,
-                                                           extraction, cases=20, timeout=300)
+                                                           extraction, cases=20, timeout=300, priority=False)
             self.assertIsNone(infra, notes)
             self.assertEqual(differ, [])
             summary = re.search(r"(\d+) results agree, (\d+) inputs left", notes[-1])
