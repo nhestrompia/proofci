@@ -37,10 +37,12 @@ type ociManifest struct {
 }
 
 type registryClient struct {
-	repo   string
-	client *http.Client
-	token  string
-	mu     sync.Mutex
+	repo        string
+	client      *http.Client
+	redirectURL string
+	redirectMu  sync.Mutex
+	token       string
+	mu          sync.Mutex
 }
 
 func digestHex(digest string) string {
@@ -75,6 +77,19 @@ func (rc *registryClient) pullToken() (string, error) {
 	return body.Token, nil
 }
 
+func (rc *registryClient) readResponse(req *http.Request) ([]byte, int, http.Header, error) {
+	resp, err := rc.client.Do(req)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, resp.StatusCode, nil, err
+	}
+	return body, resp.StatusCode, resp.Header, nil
+}
+
 func (rc *registryClient) get(url string, rangeHeader string) ([]byte, int, error) {
 	token, err := rc.pullToken()
 	if err != nil {
@@ -88,11 +103,66 @@ func (rc *registryClient) get(url string, rangeHeader string) ([]byte, int, erro
 	if rangeHeader != "" {
 		req.Header.Set("Range", rangeHeader)
 	}
-	resp, err := rc.client.Do(req)
+	body, status, _, err := rc.readResponse(req)
+	return body, status, err
+}
+
+func (rc *registryClient) rangeGet(url string, rangeHeader string) ([]byte, int, error) {
+	if rc.redirectURL != "" && strings.HasPrefix(url, "https://ghcr.io/v2/") {
+		rc.redirectMu.Lock()
+		direct := rc.redirectURL
+		rc.redirectMu.Unlock()
+		if direct != "" {
+			req, err := http.NewRequest("GET", direct, nil)
+			if err == nil {
+				req.Header.Set("Range", rangeHeader)
+				body, status, _, err := rc.readResponse(req)
+				if err == nil && status == 206 {
+					return body, status, nil
+				}
+				if err == nil && status != 403 && status != 401 {
+					return body, status, nil
+				}
+			}
+			rc.redirectMu.Lock()
+			rc.redirectURL = ""
+			rc.redirectMu.Unlock()
+		}
+	}
+
+	token, err := rc.pullToken()
+	if err != nil {
+		return nil, 0, err
+	}
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Range", rangeHeader)
+	client := *rc.client
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
+	if (resp.StatusCode == 307 || resp.StatusCode == 308) && resp.Header.Get("Location") != "" {
+		location := resp.Header.Get("Location")
+		_, _ = io.Copy(io.Discard, resp.Body)
+		rc.redirectMu.Lock()
+		rc.redirectURL = location
+		rc.redirectMu.Unlock()
+		direct, err := http.NewRequest("GET", location, nil)
+		if err != nil {
+			return nil, 0, err
+		}
+		direct.Header.Set("Range", rangeHeader)
+		body, status, _, err := rc.readResponse(direct)
+		return body, status, err
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, resp.StatusCode, err
@@ -247,7 +317,7 @@ func (lfs *lazyFS) fetchRange(offset, length int64) ([]byte, error) {
 	url := "https://ghcr.io/v2/" + lfs.rc.repo + "/blobs/" + lfs.packDigest
 	rangeHeader := fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)
 	for attempt := 0; attempt < 3; attempt++ {
-		body, status, err := lfs.rc.get(url, rangeHeader)
+		body, status, err := lfs.rc.rangeGet(url, rangeHeader)
 		if err == nil && status == 206 && int64(len(body)) == length {
 			lfs.addStats(0, 0, length, 0, 0, 1)
 			return body, nil
@@ -731,7 +801,10 @@ func mountMain(args []string) error {
 	if err := os.MkdirAll(*cache, 0755); err != nil {
 		return err
 	}
-	rc := &registryClient{repo: *repo, client: &http.Client{Timeout: 60 * time.Second}}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 256
+	transport.MaxIdleConnsPerHost = 256
+	rc := &registryClient{repo: *repo, client: &http.Client{Timeout: 60 * time.Second, Transport: transport}}
 	var manifest *Manifest
 	var packDigest string
 	if localTest {
