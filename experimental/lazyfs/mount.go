@@ -1,6 +1,7 @@
 package main
 
 import (
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -161,6 +163,16 @@ type inflightChunk struct {
 	err  error
 }
 
+type inflightBlock struct {
+	done chan struct{}
+	err  error
+}
+
+type packChunk struct {
+	hash string
+	meta Chunk
+}
+
 type prefetchRequest struct {
 	hash string
 }
@@ -171,17 +183,29 @@ type lazyFS struct {
 	packDigest string
 	packFile   string
 	cacheDir   string
+	blockSize  int64
+	packSize   int64
+	offsets    []int64
+	byOffset   map[int64]packChunk
+	memLimit   int64
 
-	mu       sync.Mutex
-	inflight map[string]*inflightChunk
-	queue    chan prefetchRequest
-	queued   sync.Map
-	statsMu  sync.Mutex
-	stats    runtimeStats
+	memMu     sync.Mutex
+	memChunks map[string]*list.Element
+	memBytes  int64
+	memOrder  *list.List
+
+	mu            sync.Mutex
+	inflight      map[string]*inflightChunk
+	blockInflight map[int64]*inflightBlock
+	queue         chan prefetchRequest
+	queued        sync.Map
+	statsMu       sync.Mutex
+	stats         runtimeStats
 }
 
 type runtimeStats struct {
 	ChunksFetched   int64 `json:"chunks_fetched"`
+	BlocksFetched   int64 `json:"blocks_fetched"`
 	CompressedBytes int64 `json:"compressed_bytes"`
 	RawBytes        int64 `json:"raw_bytes"`
 	CacheHits       int64 `json:"cache_hits"`
@@ -189,9 +213,10 @@ type runtimeStats struct {
 	Requests        int64 `json:"requests"`
 }
 
-func (lfs *lazyFS) addStats(fetched, compressed, raw, hits, requests int64) {
+func (lfs *lazyFS) addStats(fetched, blocks, compressed, raw, hits, requests int64) {
 	lfs.statsMu.Lock()
 	lfs.stats.ChunksFetched += fetched
+	lfs.stats.BlocksFetched += blocks
 	lfs.stats.CompressedBytes += compressed
 	lfs.stats.RawBytes += raw
 	lfs.stats.CacheHits += hits
@@ -224,7 +249,7 @@ func (lfs *lazyFS) fetchRange(offset, length int64) ([]byte, error) {
 	for attempt := 0; attempt < 3; attempt++ {
 		body, status, err := lfs.rc.get(url, rangeHeader)
 		if err == nil && status == 206 && int64(len(body)) == length {
-			lfs.addStats(0, 0, 0, 0, 1)
+			lfs.addStats(0, 0, length, 0, 0, 1)
 			return body, nil
 		}
 		if err == nil {
@@ -238,7 +263,60 @@ func (lfs *lazyFS) fetchRange(offset, length int64) ([]byte, error) {
 	panic("unreachable")
 }
 
+type memoryChunk struct {
+	key  string
+	data []byte
+}
+
+func (lfs *lazyFS) memoryGet(key string) ([]byte, bool) {
+	lfs.memMu.Lock()
+	defer lfs.memMu.Unlock()
+	if lfs.memChunks == nil || lfs.memOrder == nil {
+		return nil, false
+	}
+	element := lfs.memChunks[key]
+	if element == nil {
+		return nil, false
+	}
+	lfs.memOrder.MoveToFront(element)
+	return element.Value.(memoryChunk).data, true
+}
+
+func (lfs *lazyFS) memoryPut(key string, data []byte) {
+	if lfs.memLimit <= 0 || int64(len(data)) > lfs.memLimit {
+		return
+	}
+	lfs.memMu.Lock()
+	defer lfs.memMu.Unlock()
+	if lfs.memChunks == nil {
+		lfs.memChunks = map[string]*list.Element{}
+	}
+	if lfs.memOrder == nil {
+		lfs.memOrder = list.New()
+	}
+	if element := lfs.memChunks[key]; element != nil {
+		lfs.memOrder.MoveToFront(element)
+		return
+	}
+	element := lfs.memOrder.PushFront(memoryChunk{key: key, data: data})
+	lfs.memChunks[key] = element
+	lfs.memBytes += int64(len(data))
+	for lfs.memBytes > lfs.memLimit {
+		oldest := lfs.memOrder.Back()
+		if oldest == nil {
+			break
+		}
+		chunk := oldest.Value.(memoryChunk)
+		lfs.memBytes -= int64(len(chunk.data))
+		delete(lfs.memChunks, chunk.key)
+		lfs.memOrder.Remove(oldest)
+	}
+}
+
 func (lfs *lazyFS) readCache(key string, rawLen int64) ([]byte, bool) {
+	if data, ok := lfs.memoryGet(key); ok && int64(len(data)) == rawLen {
+		return data, true
+	}
 	path := filepath.Join(lfs.cacheDir, key)
 	data, err := os.ReadFile(path)
 	if err != nil || int64(len(data)) != rawLen {
@@ -252,19 +330,7 @@ func (lfs *lazyFS) readCache(key string, rawLen int64) ([]byte, bool) {
 	return data, true
 }
 
-func (lfs *lazyFS) fetchAndCache(key string) ([]byte, error) {
-	meta, ok := lfs.manifest.Chunks[key]
-	if !ok {
-		return nil, fmt.Errorf("chunk %s missing from authenticated manifest", key)
-	}
-	if data, ok := lfs.readCache(key, meta.Raw); ok {
-		lfs.addStats(0, 0, 0, 1, 0)
-		return data, nil
-	}
-	compressed, err := lfs.fetchRange(meta.Offset, meta.Length)
-	if err != nil {
-		return nil, err
-	}
+func (lfs *lazyFS) decodeAndCache(key string, meta Chunk, compressed []byte) ([]byte, error) {
 	decoder, err := zstd.NewReader(nil)
 	if err != nil {
 		return nil, err
@@ -281,6 +347,7 @@ func (lfs *lazyFS) fetchAndCache(key string) ([]byte, error) {
 	if hex.EncodeToString(sum[:]) != key {
 		return nil, fmt.Errorf("chunk %s content hash mismatch", key)
 	}
+	lfs.memoryPut(key, data)
 	tmp := filepath.Join(lfs.cacheDir, ".tmp-"+key)
 	if err := os.WriteFile(tmp, data, 0644); err != nil {
 		return nil, err
@@ -288,8 +355,107 @@ func (lfs *lazyFS) fetchAndCache(key string) ([]byte, error) {
 	if err := os.Rename(tmp, filepath.Join(lfs.cacheDir, key)); err != nil {
 		return nil, err
 	}
-	lfs.addStats(1, meta.Length, meta.Raw, 0, 0)
+	lfs.addStats(1, 0, 0, meta.Raw, 0, 0)
 	return data, nil
+}
+
+func (lfs *lazyFS) blockMarker(index int64) string {
+	return filepath.Join(lfs.cacheDir, fmt.Sprintf(".block-%012x", index))
+}
+
+func (lfs *lazyFS) blockChunks(start, end int64) []packChunk {
+	first := sort.Search(len(lfs.offsets), func(i int) bool { return lfs.offsets[i] >= start })
+	chunks := []packChunk{}
+	for i := first; i < len(lfs.offsets); i++ {
+		offset := lfs.offsets[i]
+		if offset >= end {
+			break
+		}
+		chunk := lfs.byOffset[offset]
+		if offset+chunk.meta.Length <= end {
+			chunks = append(chunks, chunk)
+		}
+	}
+	return chunks
+}
+
+func (lfs *lazyFS) fetchBlock(index int64) error {
+	start := index * lfs.blockSize
+	end := start + lfs.blockSize
+	if end > lfs.packSize {
+		end = lfs.packSize
+	}
+	if start < 0 || start >= end {
+		return fmt.Errorf("pack block %d outside authenticated pack", index)
+	}
+	body, err := lfs.fetchRange(start, end-start)
+	if err != nil {
+		return err
+	}
+	for _, chunk := range lfs.blockChunks(start, end) {
+		compressedBegin := chunk.meta.Offset - start
+		compressedEnd := compressedBegin + chunk.meta.Length
+		if compressedBegin < 0 || compressedEnd > int64(len(body)) {
+			return fmt.Errorf("chunk %s escapes pack block %d", chunk.hash, index)
+		}
+		if _, err := lfs.decodeAndCache(chunk.hash, chunk.meta, body[compressedBegin:compressedEnd]); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(lfs.blockMarker(index), []byte("done\n"), 0644); err != nil {
+		return err
+	}
+	lfs.addStats(0, 1, 0, 0, 0, 0)
+	return nil
+}
+
+func (lfs *lazyFS) ensureBlock(index int64) error {
+	if _, err := os.Stat(lfs.blockMarker(index)); err == nil {
+		return nil
+	}
+	lfs.mu.Lock()
+	if existing := lfs.blockInflight[index]; existing != nil {
+		lfs.mu.Unlock()
+		<-existing.done
+		return existing.err
+	}
+	flight := &inflightBlock{done: make(chan struct{})}
+	lfs.blockInflight[index] = flight
+	lfs.mu.Unlock()
+	flight.err = lfs.fetchBlock(index)
+	lfs.mu.Lock()
+	delete(lfs.blockInflight, index)
+	lfs.mu.Unlock()
+	close(flight.done)
+	return flight.err
+}
+
+func (lfs *lazyFS) fetchAndCache(key string) ([]byte, error) {
+	meta, ok := lfs.manifest.Chunks[key]
+	if !ok {
+		return nil, fmt.Errorf("chunk %s missing from authenticated manifest", key)
+	}
+	if data, ok := lfs.readCache(key, meta.Raw); ok {
+		lfs.addStats(0, 0, 0, 0, 1, 0)
+		return data, nil
+	}
+	firstBlock := meta.Offset / lfs.blockSize
+	lastBlock := (meta.Offset + meta.Length - 1) / lfs.blockSize
+	if firstBlock == lastBlock {
+		if err := lfs.ensureBlock(firstBlock); err != nil {
+			return nil, err
+		}
+		if data, ok := lfs.readCache(key, meta.Raw); ok {
+			lfs.addStats(0, 0, 0, 0, 1, 0)
+			return data, nil
+		}
+		return nil, fmt.Errorf("chunk %s missing after authenticated pack block fetch", key)
+	}
+	compressed, err := lfs.fetchRange(meta.Offset, meta.Length)
+	if err != nil {
+		return nil, err
+	}
+	return lfs.decodeAndCache(key, meta, compressed)
 }
 
 func (lfs *lazyFS) chunk(key string) ([]byte, error) {
@@ -469,6 +635,27 @@ func (n *lazyNode) Read(ctx context.Context, f fs.FileHandle, dest []byte, off i
 	return fuse.ReadResultData(out), 0
 }
 
+func indexChunks(manifest *Manifest) (int64, []int64, map[int64]packChunk, error) {
+	byOffset := map[int64]packChunk{}
+	var offsets []int64
+	var packSize int64
+	for hash, meta := range manifest.Chunks {
+		if meta.Offset < 0 || meta.Length <= 0 || meta.Raw <= 0 {
+			return 0, nil, nil, fmt.Errorf("chunk %s has invalid pack geometry", hash)
+		}
+		if _, exists := byOffset[meta.Offset]; exists {
+			return 0, nil, nil, fmt.Errorf("chunk %s duplicates pack offset %d", hash, meta.Offset)
+		}
+		byOffset[meta.Offset] = packChunk{hash: hash, meta: meta}
+		offsets = append(offsets, meta.Offset)
+		if end := meta.Offset + meta.Length; end > packSize {
+			packSize = end
+		}
+	}
+	sort.Slice(offsets, func(i, j int) bool { return offsets[i] < offsets[j] })
+	return packSize, offsets, byOffset, nil
+}
+
 func loadManifest(rc *registryClient, artifactDigest, sourceDigest string) (*Manifest, string, error) {
 	artifact, err := rc.artifact(artifactDigest)
 	if err != nil {
@@ -528,6 +715,8 @@ func mountMain(args []string) error {
 	packFile := flags.String("pack-file", "", "integration test only: read chunks from a local pack file")
 	debug := flags.Bool("debug", false, "debug FUSE traffic")
 	workers := flags.Int("workers", 12, "parallel chunk prefetch workers")
+	blockSize := flags.Int64("block", 4*1024*1024, "compressed pack prefetch block size in bytes")
+	memoryCache := flags.Int64("memory-cache", 512*1024*1024, "authenticated in-memory chunk cache bytes")
 	flags.Parse(args)
 	if *mountpoint == "" || *cache == "" {
 		return errors.New("mount requires -mountpoint and -cache")
@@ -574,9 +763,22 @@ func mountMain(args []string) error {
 			return err
 		}
 	}
+	packSize, offsets, byOffset, err := indexChunks(manifest)
+	if err != nil {
+		return err
+	}
+	if *blockSize < 256*1024 || *blockSize > 64*1024*1024 {
+		return fmt.Errorf("unsafe pack block size %d", *blockSize)
+	}
+	if *memoryCache < 0 || *memoryCache > 2*1024*1024*1024 {
+		return fmt.Errorf("unsafe memory cache size %d", *memoryCache)
+	}
 	lfs := &lazyFS{
 		manifest: manifest, rc: rc, packDigest: packDigest, packFile: *packFile, cacheDir: *cache,
-		inflight: map[string]*inflightChunk{}, queue: make(chan prefetchRequest, 4096),
+		blockSize: *blockSize, packSize: packSize, offsets: offsets, byOffset: byOffset,
+		memLimit: *memoryCache, memChunks: map[string]*list.Element{}, memOrder: list.New(),
+		inflight: map[string]*inflightChunk{}, blockInflight: map[int64]*inflightBlock{},
+		queue: make(chan prefetchRequest, 4096),
 	}
 	for i := 0; i < *workers; i++ {
 		go lfs.prefetchWorker()
