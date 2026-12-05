@@ -122,16 +122,18 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("--network none", command)
         self.assertIn("set -o pipefail", command)
         self.assertIn("PROOFCI_IMAGE_TESTS_OK", command)
+        self.assertIn("--group ${{ matrix.suite }}", command)
         scenario_steps = self.workflow["jobs"]["scenarios"]["steps"]
         self.assertFalse([step for step in scenario_steps if "tests.image_only" in step.get("run", "")])
 
     def test_matrix_covers_both_architectures_and_all_scenario_shards(self):
         matrix = self.workflow["jobs"]["scenarios"]["strategy"]["matrix"]
         self.assertEqual(matrix["arch"], ["amd64", "arm64"])
-        self.assertEqual(matrix["shard"], list(range(1, 8)))
+        self.assertEqual(matrix["shard"], list(range(1, 9)))
         for name in ("image-tests", "toolchain-build"):
             matrix = self.workflow["jobs"][name]["strategy"]["matrix"]
             self.assertEqual(matrix["arch"], ["amd64", "arm64"], name)
+        self.assertEqual(self.workflow["jobs"]["image-tests"]["strategy"]["matrix"]["suite"], ["models", "examples"])
 
     def test_cold_aggregate_and_base_promotion_are_ordered_after_tests(self):
         aggregate = self.workflow["jobs"]["toolchain"]

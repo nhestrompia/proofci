@@ -29,6 +29,13 @@ class ImageOnlyRunnerTests(unittest.TestCase):
                             if isinstance(entry, dict) and str(entry.get("resolved", "")).startswith("http"))
             self.assertEqual(remote, [], f"{lock}: registry downloads would skip or fail in the offline image")
 
+    def test_parallel_groups_partition_the_required_tests(self):
+        models = image_only.grouped_tests("models")
+        examples = image_only.grouped_tests("examples")
+        self.assertEqual(tuple(image_only.REQUIRED_TESTS), models + examples)
+        self.assertTrue(models)
+        self.assertTrue(examples)
+
     def test_every_named_test_loads(self):
         found = {test.id() for test in image_only.flatten(image_only.required_suite())}
         self.assertEqual(set(image_only.REQUIRED_TESTS), found)
@@ -49,13 +56,13 @@ class ImageOnlyRunnerTests(unittest.TestCase):
                     mock.patch.object(image_only, "REQUIRED_TESTS", (case.id(),)), \
                     mock.patch.object(image_only, "required_suite", return_value=unittest.TestSuite([case])), \
                     redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(image_only.main(), 1)
+                self.assertEqual(image_only.main([]), 1)
                 self.assertNotIn("PROOFCI_IMAGE_TESTS_OK", out.getvalue())
 
     def test_without_the_image_marker_it_fails_before_running_tests(self):
         out = io.StringIO()
         with mock.patch.dict(os.environ, {}, clear=True), redirect_stdout(out):
-            self.assertEqual(image_only.main(), 2)
+            self.assertEqual(image_only.main([]), 2)
         self.assertIn("PROOFCI_IMAGE_TESTS_FAILED", out.getvalue())
         self.assertIn("PROOFCI_TOOLCHAIN", out.getvalue())
 
