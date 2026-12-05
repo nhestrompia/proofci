@@ -171,7 +171,6 @@ type lazyFS struct {
 	packDigest string
 	packFile   string
 	cacheDir   string
-	decoder    *zstd.Decoder
 
 	mu       sync.Mutex
 	inflight map[string]*inflightChunk
@@ -266,7 +265,12 @@ func (lfs *lazyFS) fetchAndCache(key string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := lfs.decoder.DecodeAll(compressed, nil)
+	decoder, err := zstd.NewReader(nil)
+	if err != nil {
+		return nil, err
+	}
+	data, err := decoder.DecodeAll(compressed, nil)
+	decoder.Close()
 	if err != nil {
 		return nil, fmt.Errorf("chunk %s does not decompress: %w", key, err)
 	}
@@ -567,13 +571,9 @@ func mountMain(args []string) error {
 			return err
 		}
 	}
-	decoder, err := zstd.NewReader(nil)
-	if err != nil {
-		return err
-	}
 	lfs := &lazyFS{
 		manifest: manifest, rc: rc, packDigest: packDigest, packFile: *packFile, cacheDir: *cache,
-		decoder: decoder, inflight: map[string]*inflightChunk{}, queue: make(chan prefetchRequest, 4096),
+		inflight: map[string]*inflightChunk{}, queue: make(chan prefetchRequest, 4096),
 	}
 	for i := 0; i < *workers; i++ {
 		go lfs.prefetchWorker()
