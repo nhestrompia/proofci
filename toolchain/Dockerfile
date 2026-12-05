@@ -197,3 +197,5 @@ RUN /tmp/bridge-install.sh && python3 /tmp/runtime_prune.py /opt/proofci/spike/c
 COPY spike/core/lower.mjs spike/core/bridge3.mjs spike/core/abridge.mjs spike/core/action_bridge.mjs /opt/proofci/spike/core/
 RUN chmod -R a+rX /opt/proofci/spike
 USER 1000:1000
+
+# Matched cold-path baseline: this comment intentionally changes the pinned toolchain hash.
