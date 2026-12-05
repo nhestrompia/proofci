@@ -202,9 +202,26 @@ runs:
           provenance=verified
         fi
         start=$(date +%s)
-        docker image inspect "$ref" >/dev/null 2>&1 || docker pull -q "$ref"
+        run_ref="$ref"
+        if ! docker image inspect "$ref" >/dev/null 2>&1; then
+          fastdir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/proofci-image.XXXXXX")
+          fast=false
+          if [ "$provenance" = verified ] && python3 "$GITHUB_ACTION_PATH/action/fast_pull.py" download "$ref" "$fastdir"; then
+            digest_hex="${digest#sha256:}"
+            local_tag="proofci-toolchain-fast:$digest_hex"
+            if python3 "$GITHUB_ACTION_PATH/action/fast_pull.py" load "$fastdir" "$local_tag"; then
+              run_ref="$local_tag"
+              fast=true
+            fi
+          fi
+          rm -rf -- "$fastdir"
+          if [ "$fast" != true ]; then
+            echo "::notice::Parallel verified retrieval was unavailable; using Docker's pull path."
+            docker pull -q "$ref"
+          fi
+        fi
         echo "Pulled toolchain in $(( $(date +%s) - start ))s"
-        echo "image=$ref" >> "$GITHUB_OUTPUT"
+        echo "image=$run_ref" >> "$GITHUB_OUTPUT"
         echo "digest=$ref" >> "$GITHUB_OUTPUT"
         echo "provenance=$provenance" >> "$GITHUB_OUTPUT"
         echo "variant=$variant" >> "$GITHUB_OUTPUT"
