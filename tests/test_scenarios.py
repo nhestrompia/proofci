@@ -2494,23 +2494,29 @@ def load_scenario_weights(path=ROOT / "tests" / "scenario-weights.json"):
     return data.get("seconds") if isinstance(data.get("seconds"), dict) else {}
 
 
-def choose_shard(names, index, count, weights=None, unknown_weight=60):
+def choose_shard(names, index, count, weights=None, unknown_weight=60, capacities=None):
     """Assign whole scenarios to duration-balanced shards.
 
     Every runner evaluates the same deterministic longest-processing-time
     assignment, then runs only its own bin. Unknown or new scenarios receive a
     conservative default and are still distributed rather than concatenated.
+    `capacities` deliberately skews bins whose runner starts later, without
+    dropping or duplicating a scenario.
     """
     if not 1 <= index <= count:
         raise ValueError(f"shard must be in 1..{count}: {index}")
     if count == 1:
         return list(names)
     weights = load_scenario_weights() if weights is None else weights
+    if capacities is None:
+        capacities = [1.0] * count
+    if len(capacities) != count or any(float(capacity) <= 0 for capacity in capacities):
+        raise ValueError("capacities must contain one positive value per shard")
     bins = [[] for _ in range(count)]
     loads = [0.0] * count
     weighted = sorted(names, key=lambda name: (-float(weights.get(name, unknown_weight)), name))
     for name in weighted:
-        target = min(range(count), key=lambda shard: (loads[shard], shard))
+        target = min(range(count), key=lambda shard: (loads[shard] / float(capacities[shard]), loads[shard], shard))
         bins[target].append(name)
         loads[target] += float(weights.get(name, unknown_weight))
     return bins[index - 1]
@@ -2525,11 +2531,13 @@ def main(argv=None):
     parser.add_argument("--shard", default="1/1", help="run the i-th of n duration-balanced shards")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     parser.add_argument("--output", default=os.environ.get("PROOFCI_SCENARIO_OUTPUT"))
+    parser.add_argument("--capacities", default="", help="comma-separated relative shard capacities")
     parser.add_argument("names", nargs="*")
     args = parser.parse_args(argv)
     index, count = map(int, args.shard.split("/"))
     names = args.names or list(SCENARIOS)
-    names = choose_shard(names, index, count)
+    capacities = [float(value) for value in args.capacities.split(",") if value] or None
+    names = choose_shard(names, index, count, capacities=capacities)
 
     def one(name):
         started = time.monotonic()

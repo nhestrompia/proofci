@@ -168,7 +168,7 @@ jobs:
       matrix:
         arch: [amd64, arm64]
         shard: [1, 2, 3, 4, 5, 6, 7]
-    name: scenarios (${{ matrix.arch }} ${{ matrix.shard }}/7)
+    name: scenarios (${{ matrix.arch }} ${{ matrix.shard }}/8)
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -193,7 +193,7 @@ jobs:
           docker build -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci .
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Scenarios (shard ${{ matrix.shard }} of 7)
+      - name: Scenarios (shard ${{ matrix.shard }} of 8)
         run: |
           mkdir -p "$RUNNER_TEMP/scenarios" && chmod 777 "$RUNNER_TEMP/scenarios"
           container="proofci-scenarios-${{ matrix.arch }}-${{ matrix.shard }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -205,7 +205,7 @@ jobs:
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard ${{ matrix.shard }}/7 --jobs 6 --output /scenarios &
+            --shard ${{ matrix.shard }}/8 --jobs 4 --capacities 1,1,1,1,1,1,1,0.65 --output /scenarios &
           runner=$!
           set +e
           wait "$runner"
@@ -221,11 +221,74 @@ jobs:
           path: ${{ runner.temp }}/scenarios/
           if-no-files-found: ignore
 
+  scenarios-tail:
+    needs: [unit, plan, toolchain-build]
+    if: >-
+      always() && needs.unit.result == 'success' && needs.plan.result == 'success'
+      && (needs.plan.outputs.cached == 'true' || needs.toolchain-build.result == 'success')
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    name: scenarios-tail (${{ matrix.arch }} 8/8)
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull the toolchain base and add ProofCI
+        run: |
+          set -euo pipefail
+          BASE="$REPO:base-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
+          if [ "${{ needs.plan.outputs.cached }}" != "true" ]; then
+            BASE="$CI_REPO:run-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}"
+          fi
+          start=$(date +%s)
+          docker pull -q "$BASE"
+          echo "pulled in $(( $(date +%s) - start ))s"
+          docker build -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci .
+      - name: Allow nested sandboxes on this disposable runner
+        run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Scenarios (delayed shard 8 of 8)
+        run: |
+          mkdir -p "$RUNNER_TEMP/scenarios" && chmod 777 "$RUNNER_TEMP/scenarios"
+          container="proofci-scenarios-${{ matrix.arch }}-tail-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
+          trap 'cleanup; exit 130' INT TERM
+          trap cleanup EXIT
+          docker run --rm --name "$container" --network none \
+            --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
+            -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
+            -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
+            --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
+            --shard 8/8 --jobs 4 --capacities 1,1,1,1,1,1,1,0.65 --output /scenarios &
+          runner=$!
+          set +e
+          wait "$runner"
+          status=$?
+          set -e
+          trap - INT TERM EXIT
+          exit "$status"
+      - name: Scenario reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scenario-reports-${{ matrix.arch }}-8
+          path: ${{ runner.temp }}/scenarios/
+          if-no-files-found: ignore
+
   # Required tests that only mean anything inside the toolchain image. The same
   # job covers the published-base and run-staged cold-base paths.
   # Action regression coverage rides in the examples leg: the repeated-invocation
-  # check is specifically about runner-local state, and folding it here keeps the
-  # whole required fast-path matrix within the hosted twenty-job allowance.
+  # check is specifically about runner-local state. The core matrix plus unit and
+  # plan exactly fills hosted capacity; the smaller tail shards start when unit
+  # frees its two runners rather than creating a second queued wave.
   image-tests:
     needs: [plan, toolchain-build]
     if: >-
@@ -329,7 +392,7 @@ jobs:
   # The cold path's fail-closed aggregate. It runs even when a dependency fails,
   # so a failure or cancellation is a failure rather than an inherited skip.
   toolchain:
-    needs: [plan, toolchain-build, toolchain-measure, scenarios, image-tests]
+    needs: [plan, toolchain-build, toolchain-measure, scenarios, scenarios-tail, image-tests]
     if: always() && needs.plan.outputs.cached != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -342,6 +405,7 @@ jobs:
           BUILD: ${{ needs.toolchain-build.result }}
           MEASURE: ${{ needs.toolchain-measure.result }}
           SCENARIOS: ${{ needs.scenarios.result }}
+          SCENARIOS_TAIL: ${{ needs.scenarios-tail.result }}
           IMAGE_TESTS: ${{ needs.image-tests.result }}
         run: python3 .github/scripts/toolchain_gate.py
 
@@ -383,7 +447,7 @@ jobs:
   # One required, fail-closed status for the whole test matrix. `always()` lets
   # it judge failed or cancelled dependencies instead of inheriting their skip.
   ci:
-    needs: [unit, plan, scenarios, image-tests, toolchain]
+    needs: [unit, plan, scenarios, scenarios-tail, image-tests, toolchain]
     if: always() && !startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -397,6 +461,7 @@ jobs:
           PLAN: ${{ needs.plan.result }}
           CACHED: ${{ needs.plan.outputs.cached }}
           SCENARIOS: ${{ needs.scenarios.result }}
+          SCENARIOS_TAIL: ${{ needs.scenarios-tail.result }}
           IMAGE_TESTS: ${{ needs.image-tests.result }}
           TOOLCHAIN: ${{ needs.toolchain.result }}
         run: python3 .github/scripts/ci_gate.py
