@@ -1090,7 +1090,8 @@ def _comparison_process(config, out, checkout, base_staged, extraction, base_bin
     node = sandbox.run(["node", *node_args, str(program), str(path)],
                        readable=[checkout, base_staged, program.parent],
                        binds=[*getattr(extraction, "binds", ()), *base_binds],
-                       writable=[out], cwd=out, timeout=timeout, deadline=deadline)
+                       writable=[out], cwd=out, timeout=timeout, deadline=deadline,
+                       priority=not config.get("broadOnly"))
     return node, time.monotonic() - started
 
 

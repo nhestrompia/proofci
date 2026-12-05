@@ -172,7 +172,7 @@ class RunTests(unittest.TestCase):
 
 
 class CheckOneAdmissionTests(unittest.TestCase):
-    def test_bridge_proofs_use_the_latency_critical_cpu_lane(self):
+    def test_bridge_proofs_use_regular_cpu_admission(self):
         result = SimpleNamespace(status=0, output=NO_AXIOMS, timed_out=False, queued=False, deadline_exceeded=False)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "B0.lean"
@@ -180,7 +180,7 @@ class CheckOneAdmissionTests(unittest.TestCase):
             with mock.patch.object(bridge.sandbox, "run", return_value=result) as run:
                 status, _, _ = bridge.check_one(path, 120)
         self.assertEqual(status, bridge.PROVED)
-        self.assertTrue(run.call_args.kwargs["priority"])
+        self.assertNotIn("priority", run.call_args.kwargs)
         self.assertEqual(run.call_args.kwargs["timeout"], 120)
 
 

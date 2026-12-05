@@ -136,6 +136,10 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("set -o pipefail", command)
         self.assertIn("PROOFCI_IMAGE_TESTS_OK", command)
         self.assertIn("--group all", command)
+        self.assertIn("image_inner=$((lanes / 2))", command)
+        self.assertIn('-e PROOFCI_PARALLEL_JUDGES="$image_inner"', command)
+        self.assertIn('-e PROOFCI_PIPELINE_WORKERS="$image_inner"', command)
+        self.assertIn('-e PROOFCI_BRIDGE_JOBS="$image_inner"', command)
         scenario_steps = self.workflow["jobs"]["scenarios"]["steps"]
         self.assertFalse([step for step in scenario_steps if "tests.image_only" in step.get("run", "")])
     def test_long_matrix_jobs_do_not_ignore_cancellation(self):
@@ -158,8 +162,13 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("--capacities 1,1,0.5,1,1,1,1,1,0.3", scenario_command)
         self.assertIn('-e PROOFCI_PARALLEL_JUDGES="$judges"', scenario_command)
         self.assertIn('if [ "${{ matrix.shard }}" = 3 ]; then', scenario_command)
-        self.assertIn('workers=2', scenario_command)
-        self.assertIn('judges=2', scenario_command)
+        self.assertIn('workers=$(( (workers + 1) / 2 ))', scenario_command)
+        self.assertIn('inner=$((lanes / workers))', scenario_command)
+        self.assertIn('judges="$inner"', scenario_command)
+        self.assertIn('bridge_jobs="$inner"', scenario_command)
+        self.assertIn('pipeline=2', scenario_command)
+        self.assertIn('-e PROOFCI_PIPELINE_WORKERS="$pipeline"', scenario_command)
+        self.assertIn('-e PROOFCI_BRIDGE_JOBS="$bridge_jobs"', scenario_command)
         tail = self.workflow["jobs"]["scenarios-tail"]
         self.assertIn("unit", tail["needs"])
         self.assertEqual(tail["strategy"]["matrix"]["shard"], [9])
@@ -169,6 +178,9 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn('--jobs "$workers"', command)
         self.assertIn("--capacities 1,1,0.5,1,1,1,1,1,0.3", command)
         self.assertIn('-e PROOFCI_PARALLEL_JUDGES="$judges"', command)
+        self.assertIn('inner=$((lanes / workers))', command)
+        self.assertIn('-e PROOFCI_PIPELINE_WORKERS="$pipeline"', command)
+        self.assertIn('-e PROOFCI_BRIDGE_JOBS="$bridge_jobs"', command)
     def test_verification_image_cache_reuses_only_narrow_trusted_inputs(self):
         dockerfile = (ROOT / "toolchain" / "Release.Dockerfile").read_text()
         self.assertLess(dockerfile.index("AS runtime-build"), dockerfile.index("\nFROM ${BASE}\n"))

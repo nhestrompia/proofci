@@ -255,16 +255,35 @@ jobs:
           cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
           trap 'cleanup; exit 130' INT TERM
           trap cleanup EXIT
+          lanes=$(nproc)
           workers=4
-          judges=1
-          if [ "${{ matrix.shard }}" = 3 ]; then
-            workers=2
-            judges=2
+          if [ "$lanes" -lt "$workers" ]; then
+            workers="$lanes"
           fi
+          if [ "${{ matrix.shard }}" = 3 ]; then
+            workers=$(( (workers + 1) / 2 ))
+          fi
+          if [ "$workers" -lt 1 ]; then
+            workers=1
+          fi
+          inner=$((lanes / workers))
+          if [ "$inner" -lt 1 ]; then
+            inner=1
+          fi
+          judges="$inner"
+          pipeline=2
+          if [ "$lanes" -lt "$pipeline" ]; then
+            pipeline="$lanes"
+          fi
+          if [ "$pipeline" -lt 1 ]; then
+            pipeline=1
+          fi
+          bridge_jobs="$inner"
           docker run --rm --name "$container" --network none \
             --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
-            -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_PARALLEL_JUDGES="$judges" \
+            -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
+            -e PROOFCI_PARALLEL_JUDGES="$judges" -e PROOFCI_PIPELINE_WORKERS="$pipeline" -e PROOFCI_BRIDGE_JOBS="$bridge_jobs" \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
             --shard ${{ matrix.shard }}/9 --jobs "$workers" \
             --capacities 1,1,0.5,1,1,1,1,1,0.3 --output /scenarios &
@@ -336,16 +355,35 @@ jobs:
           cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
           trap 'cleanup; exit 130' INT TERM
           trap cleanup EXIT
+          lanes=$(nproc)
           workers=4
-          judges=1
-          if [ "${{ matrix.shard }}" = 3 ]; then
-            workers=2
-            judges=2
+          if [ "$lanes" -lt "$workers" ]; then
+            workers="$lanes"
           fi
+          if [ "${{ matrix.shard }}" = 3 ]; then
+            workers=$(( (workers + 1) / 2 ))
+          fi
+          if [ "$workers" -lt 1 ]; then
+            workers=1
+          fi
+          inner=$((lanes / workers))
+          if [ "$inner" -lt 1 ]; then
+            inner=1
+          fi
+          judges="$inner"
+          pipeline=2
+          if [ "$lanes" -lt "$pipeline" ]; then
+            pipeline="$lanes"
+          fi
+          if [ "$pipeline" -lt 1 ]; then
+            pipeline=1
+          fi
+          bridge_jobs="$inner"
           docker run --rm --name "$container" --network none \
             --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
-            -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_PARALLEL_JUDGES="$judges" \
+            -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
+            -e PROOFCI_PARALLEL_JUDGES="$judges" -e PROOFCI_PIPELINE_WORKERS="$pipeline" -e PROOFCI_BRIDGE_JOBS="$bridge_jobs" \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
             --shard ${{ matrix.shard }}/9 --jobs "$workers" \
             --capacities 1,1,0.5,1,1,1,1,1,0.3 --output /scenarios &
@@ -506,6 +544,11 @@ jobs:
       - name: Required toolchain-image tests run without skipping
         run: |
           set -o pipefail
+          lanes=$(nproc)
+          image_inner=$((lanes / 2))
+          if [ "$image_inner" -lt 1 ]; then
+            image_inner=1
+          fi
           log="$RUNNER_TEMP/proofci-image-tests.log"
           container="proofci-image-${{ matrix.arch }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
@@ -514,6 +557,7 @@ jobs:
           docker run --rm --name "$container" --network none \
             --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
             -v "$PWD:/src:ro" -w /src -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_TOOLCHAIN=1 \
+            -e PROOFCI_PARALLEL_JUDGES="$image_inner" -e PROOFCI_PIPELINE_WORKERS="$image_inner" -e PROOFCI_BRIDGE_JOBS="$image_inner" \
             --entrypoint python3 proofci-toolchain:ci -m tests.image_only --group all 2>&1 | tee "$log" &
           runner=$!
           set +e

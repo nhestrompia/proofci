@@ -121,6 +121,11 @@ class SplitEquivalenceTests(unittest.TestCase):
         (entries, notes), calls = self.run_equivalence(responses)
 
         self.assertEqual(len(calls), 2)
+        admission = {bool(config.get("broadOnly")): kwargs for config, kwargs in calls}
+        self.assertTrue(admission[False]["priority"])
+        self.assertFalse(admission[True]["priority"])
+        self.assertNotIn("admission_timeout", admission[False])
+        self.assertNotIn("admission_timeout", admission[True])
         by_kind = {bool(config.get("broadOnly")): config for config, _ in calls}
         self.assertFalse(by_kind[False]["broad"])
         self.assertTrue(by_kind[True]["broadOnly"])
