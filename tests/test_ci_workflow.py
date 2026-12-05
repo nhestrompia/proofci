@@ -137,7 +137,7 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertNotIn("unit", tail["needs"])
         command = next(step for step in tail["steps"] if "tests.run_scenarios" in step.get("run", ""))["run"]
         self.assertIn("--shard 8/8", command)
-        self.assertIn("1,1,1,1,1,1,1,0.65", command)
+        self.assertNotIn("--capacities", command)
 
     def test_verification_image_cache_reuses_only_narrow_trusted_inputs(self):
         dockerfile = (ROOT / "toolchain" / "Release.Dockerfile").read_text()

@@ -229,7 +229,7 @@ jobs:
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard ${{ matrix.shard }}/8 --jobs 4 --capacities 1,1,1,1,1,1,1,0.65 --output /scenarios &
+            --shard ${{ matrix.shard }}/8 --jobs 4 --output /scenarios &
           runner=$!
           set +e
           wait "$runner"
@@ -302,7 +302,7 @@ jobs:
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard 8/8 --jobs 4 --capacities 1,1,1,1,1,1,1,0.65 --output /scenarios &
+            --shard 8/8 --jobs 4 --output /scenarios &
           runner=$!
           set +e
           wait "$runner"

@@ -50,16 +50,14 @@ class ScenarioShardingTests(unittest.TestCase):
         self.assertEqual(data["schema"], "proofci-scenario-weights-v1")
         self.assertIn("source", data)
 
-    def test_delayed_tail_shard_is_smaller_and_still_partitioned(self):
-        capacities = [1.0] * 7 + [0.65]
-        shards = [set(choose_shard(list(SCENARIOS), index, 8, capacities=capacities)) for index in range(1, 9)]
+    def test_eight_equal_shards_are_partitioned_and_balanced(self):
+        shards = [set(choose_shard(list(SCENARIOS), index, 8)) for index in range(1, 9)]
         self.assertEqual(len(set.union(*shards)), len(SCENARIOS))
         self.assertEqual(sum(len(shard) for shard in shards), len(SCENARIOS))
         self.assertTrue(all(shards))
         weights = load_scenario_weights()
         loads = [sum(float(weights.get(name, 60)) for name in shard) for shard in shards]
-        self.assertLess(loads[-1], min(loads[:-1]))
-        self.assertGreater(loads[-1], min(loads[:-1]) * 0.45)
+        self.assertLessEqual(max(loads) / (sum(loads) / len(loads)), 1.08)
 
     def test_capacity_list_must_match_the_shard_count(self):
         with self.assertRaises(ValueError):
