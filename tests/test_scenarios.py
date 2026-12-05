@@ -2484,20 +2484,52 @@ for _name in SCENARIOS:
     setattr(Scenarios, "test_" + _name.replace("-", "_"), _make(_name))
 
 
+def load_scenario_weights(path=ROOT / "tests" / "scenario-weights.json"):
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if data.get("schema") != "proofci-scenario-weights-v1":
+        return {}
+    return data.get("seconds") if isinstance(data.get("seconds"), dict) else {}
+
+
+def choose_shard(names, index, count, weights=None, unknown_weight=60):
+    """Assign whole scenarios to duration-balanced shards.
+
+    Every runner evaluates the same deterministic longest-processing-time
+    assignment, then runs only its own bin. Unknown or new scenarios receive a
+    conservative default and are still distributed rather than concatenated.
+    """
+    if not 1 <= index <= count:
+        raise ValueError(f"shard must be in 1..{count}: {index}")
+    if count == 1:
+        return list(names)
+    weights = load_scenario_weights() if weights is None else weights
+    bins = [[] for _ in range(count)]
+    loads = [0.0] * count
+    weighted = sorted(names, key=lambda name: (-float(weights.get(name, unknown_weight)), name))
+    for name in weighted:
+        target = min(range(count), key=lambda shard: (loads[shard], shard))
+        bins[target].append(name)
+        loads[target] += float(weights.get(name, unknown_weight))
+    return bins[index - 1]
+
+
 def main(argv=None):
     """Run scenarios in parallel (see tests/run_scenarios.py)."""
     import argparse
     import time
     from concurrent.futures import ThreadPoolExecutor
     parser = argparse.ArgumentParser()
-    parser.add_argument("--shard", default="1/1", help="run the i-th of n interleaved shards")
+    parser.add_argument("--shard", default="1/1", help="run the i-th of n duration-balanced shards")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     parser.add_argument("--output", default=os.environ.get("PROOFCI_SCENARIO_OUTPUT"))
     parser.add_argument("names", nargs="*")
     args = parser.parse_args(argv)
     index, count = map(int, args.shard.split("/"))
     names = args.names or list(SCENARIOS)
-    names = names[index - 1::count]
+    names = choose_shard(names, index, count)
 
     def one(name):
         started = time.monotonic()

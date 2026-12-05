@@ -12,6 +12,8 @@ import os
 import re
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 from proofci import lean, typescript
@@ -208,17 +210,27 @@ class Numbers(unittest.TestCase):
                                work / "lean-src", work / "lean-src")
             self.assertIsNone(lean.build_translation(ws))
             # Lean slows down badly on one huge file, so compare in batches.
+            # Each batch has its own output tree and gets its own extraction
+            # view; the shared Lean workspace is only read during replay.
             signatures = list(extraction.signatures.items())
-            for start in range(0, len(signatures), BATCH):
-                extraction.signatures = dict(signatures[start:start + BATCH])
+            starts = list(range(0, len(signatures), BATCH))
+
+            def compare(start):
+                view = replace(extraction, signatures=dict(signatures[start:start + BATCH]))
                 batch = work / f"batch-{start}"
                 batch.mkdir()
-                differ, notes, infra = typescript.differential(package.parent, "package", batch, ws,
-                                                               extraction, cases=500, timeout=300)
-                self.assertIsNone(infra)
-                self.assertEqual(differ[:5], [])
-                self.assertIn("compared with Node", notes[-1])
-                print(notes[-1])
+                return start, typescript.differential(package.parent, "package", batch, ws,
+                                                      view, cases=500, timeout=300)
+
+            workers = max(1, min(4, len(starts), os.cpu_count() or 1))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(compare, starts))
+            for start, (differ, notes, infra) in results:
+                with self.subTest(batch=start):
+                    self.assertIsNone(infra)
+                    self.assertEqual(differ[:5], [])
+                    self.assertIn("compared with Node", notes[-1])
+                    print(notes[-1])
 
     def test_asserted_undefined_leaves_the_model(self):
         # `(a as number)` on `a: number | undefined` emits `Js.unwrap`: an
