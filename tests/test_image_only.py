@@ -100,6 +100,35 @@ class ImageOnlyRunnerTests(unittest.TestCase):
             self.assertEqual(image_only.parallel_group(image_only.grouped_tests("models")), 0)
         self.assertEqual(executors, [2])
 
+    def test_single_test_verbose_output_and_marker_stay_on_stdout_in_order(self):
+        class Required(unittest.TestCase):
+            def test_required_passes(self):
+                pass
+
+        case = Required("test_required_passes")
+        with mock.patch.dict(os.environ, PROOFCI_TOOLCHAIN="1"), \
+                mock.patch.object(image_only, "REQUIRED_TESTS", (case.id(),)), \
+                mock.patch.object(image_only, "required_suite", return_value=unittest.TestSuite([case])), \
+                redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(image_only.main([]), 0)
+        self.assertEqual(err.getvalue(), "")
+        lines = out.getvalue().splitlines()
+        self.assertTrue(any(line.startswith("test_required_passes") and line.endswith("ok") for line in lines), lines)
+        self.assertEqual(lines[-1], "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0")
+
+    def test_parallel_child_streams_are_replayed_before_the_parent_marker(self):
+        def fake_run(command, capture_output, text):
+            return subprocess.CompletedProcess(
+                command, 0, "test_required_passes ... ok\nPROOFCI_IMAGE_TESTS_OK ran=1 skipped=0\n", "compiler warning\n")
+
+        with mock.patch.object(image_only.subprocess, "run", side_effect=fake_run), \
+                redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(image_only.parallel_group(image_only.grouped_tests("models")[:1]), 0)
+        self.assertEqual(err.getvalue(), "")
+        lines = out.getvalue().splitlines()
+        self.assertLess(lines.index("compiler warning"), len(lines) - 1)
+        self.assertEqual(lines[-1], "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0")
+
     def test_models_group_rejects_a_missing_child_success_marker(self):
         def fake_run(command, capture_output, text):
             return subprocess.CompletedProcess(command, 0, "", "")
@@ -119,7 +148,7 @@ class ImageOnlyRunnerTests(unittest.TestCase):
                 mock.patch.object(image_only, "REQUIRED_TESTS", (case.id(),)), \
                 mock.patch.object(image_only, "required_suite", return_value=unittest.TestSuite([case])), \
                 mock.patch("builtins.print") as mocked_print, \
-                redirect_stderr(io.StringIO()):
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             self.assertEqual(image_only.main([]), 0)
         mocked_print.assert_any_call("PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0", flush=True)
 

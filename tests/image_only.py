@@ -65,10 +65,12 @@ def parallel_group(names):
         results = list(pool.map(one, names))
     failures = 0
     for name, done in results:
-        if done.stdout:
-            sys.stdout.write(done.stdout)
-        if done.stderr:
-            sys.stderr.write(done.stderr)
+        for captured in (done.stdout, done.stderr):
+            if captured:
+                sys.stdout.write(captured)
+                if not captured.endswith("\n"):
+                    sys.stdout.write("\n")
+        sys.stdout.flush()
         marker = "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0"
         if done.returncode != 0 or marker not in done.stdout.splitlines():
             failures += 1
@@ -99,7 +101,7 @@ def main(argv=None):
         print("PROOFCI_IMAGE_TESTS_FAILED missing required tests: " + ", ".join(missing), flush=True)
         return 2
 
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2).run(suite)
     skipped = sorted(test.id() for test, _ in result.skipped)
     failures = len(result.failures)
     errors = len(result.errors)
