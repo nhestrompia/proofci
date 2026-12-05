@@ -137,6 +137,19 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
       run: |
         set -euo pipefail
+        fastdir=""
+        fastpid=""
+        fast_cleanup() {
+          if [ -n "$fastpid" ]; then
+            kill "$fastpid" 2>/dev/null || true
+            wait "$fastpid" 2>/dev/null || true
+            fastpid=""
+          fi
+          if [ -n "$fastdir" ]; then
+            rm -rf -- "$fastdir" "$fastdir.log"
+            fastdir=""
+          fi
+        }
         if [ -n "$IMAGE" ]; then
           if [[ ! "$IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]{0,499}$ ]]; then
             echo "::error::The toolchain image input is not a safe image reference."
@@ -168,19 +181,6 @@ runs:
           # ambiguous inputs and for any commit whose language image is absent.
           digest_for() {
             docker buildx imagetools inspect "$repo:$1" --format '{{json .Manifest}}' 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])'
-          }
-          fastdir=""
-          fastpid=""
-          fast_cleanup() {
-            if [ -n "$fastpid" ]; then
-              kill "$fastpid" 2>/dev/null || true
-              wait "$fastpid" 2>/dev/null || true
-              fastpid=""
-            fi
-            if [ -n "$fastdir" ]; then
-              rm -rf -- "$fastdir" "$fastdir.log"
-              fastdir=""
-            fi
           }
           start_fast_download() {
             fast_cleanup
@@ -231,18 +231,21 @@ runs:
         run_ref="$ref"
         if ! docker image inspect "$ref" >/dev/null 2>&1; then
           fast=false
-          if [ "$provenance" = verified ] && [ -n "${fastpid:-}" ] && wait "$fastpid"; then
+          if [ -z "${fastpid:-}" ]; then
+            fastdir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/proofci-image.XXXXXX")
+            python3 "$GITHUB_ACTION_PATH/action/fast_pull.py" download "$ref" "$fastdir" >"$fastdir.log" 2>&1 &
+            fastpid=$!
+          fi
+          if wait "$fastpid"; then
             cat "$fastdir.log" || true
-            digest_hex="${digest#sha256:}"
-            local_tag="proofci-toolchain-fast:$digest_hex"
+            digest_hex="${ref##*sha256:}"
+            local_tag="localhost/proofci-toolchain-fast:$digest_hex"
             if python3 "$GITHUB_ACTION_PATH/action/fast_pull.py" load "$fastdir" "$local_tag"; then
               run_ref="$local_tag"
               fast=true
             fi
           fi
-          if [ "$provenance" = verified ]; then
-            fast_cleanup
-          fi
+          fast_cleanup
           if [ "$fast" != true ]; then
             echo "::notice::Parallel verified retrieval was unavailable; using Docker's pull path."
             docker pull -q "$ref"

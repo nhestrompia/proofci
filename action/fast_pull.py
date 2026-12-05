@@ -289,7 +289,10 @@ def load(directory, tag):
                     "mediaType": state.get("manifest_media_type") or "application/vnd.oci.image.manifest.v1+json",
                     "digest": "sha256:" + state["manifest_digest"],
                     "size": len(state["manifest"].encode()),
-                    "annotations": {"org.opencontainers.image.ref.name": tag},
+                    "annotations": {
+                        "io.containerd.image.name": tag,
+                        "org.opencontainers.image.ref.name": tag.rsplit(":", 1)[-1],
+                    },
                 }],
             }
             add_bytes(tar, "index.json", json.dumps(index, separators=(",", ":")).encode())
