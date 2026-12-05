@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -108,26 +109,24 @@ func (rc *registryClient) get(url string, rangeHeader string) ([]byte, int, erro
 }
 
 func (rc *registryClient) rangeGet(url string, rangeHeader string) ([]byte, int, error) {
-	if rc.redirectURL != "" && strings.HasPrefix(url, "https://ghcr.io/v2/") {
-		rc.redirectMu.Lock()
-		direct := rc.redirectURL
-		rc.redirectMu.Unlock()
-		if direct != "" {
-			req, err := http.NewRequest("GET", direct, nil)
-			if err == nil {
-				req.Header.Set("Range", rangeHeader)
-				body, status, _, err := rc.readResponse(req)
-				if err == nil && status == 206 {
-					return body, status, nil
-				}
-				if err == nil && status != 403 && status != 401 {
-					return body, status, nil
-				}
+	rc.redirectMu.Lock()
+	direct := rc.redirectURL
+	rc.redirectMu.Unlock()
+	if direct != "" && strings.HasPrefix(url, "https://ghcr.io/v2/") {
+		req, err := http.NewRequest("GET", direct, nil)
+		if err == nil {
+			req.Header.Set("Range", rangeHeader)
+			body, status, _, err := rc.readResponse(req)
+			if err == nil && status == 206 {
+				return body, status, nil
 			}
-			rc.redirectMu.Lock()
-			rc.redirectURL = ""
-			rc.redirectMu.Unlock()
+			if err == nil && status != 403 && status != 401 {
+				return body, status, nil
+			}
 		}
+		rc.redirectMu.Lock()
+		rc.redirectURL = ""
+		rc.redirectMu.Unlock()
 	}
 
 	token, err := rc.pullToken()
@@ -570,6 +569,22 @@ func (lfs *lazyFS) prefetchWorker() {
 	}
 }
 
+func (lfs *lazyFS) prefetchPack(workers int) {
+	blocks := (lfs.packSize + lfs.blockSize - 1) / lfs.blockSize
+	var next atomic.Int64
+	for worker := 0; worker < workers; worker++ {
+		go func() {
+			for {
+				index := next.Add(1) - 1
+				if index >= blocks {
+					return
+				}
+				_ = lfs.ensureBlock(index)
+			}
+		}()
+	}
+}
+
 type lazyNode struct {
 	fs.Inode
 	entry  ManifestEntry
@@ -787,6 +802,7 @@ func mountMain(args []string) error {
 	workers := flags.Int("workers", 12, "parallel chunk prefetch workers")
 	blockSize := flags.Int64("block", 4*1024*1024, "compressed pack prefetch block size in bytes")
 	memoryCache := flags.Int64("memory-cache", 512*1024*1024, "authenticated in-memory chunk cache bytes")
+	backgroundWorkers := flags.Int("background-workers", 0, "parallel whole-pack background prefetch workers")
 	flags.Parse(args)
 	if *mountpoint == "" || *cache == "" {
 		return errors.New("mount requires -mountpoint and -cache")
@@ -855,6 +871,9 @@ func mountMain(args []string) error {
 	}
 	for i := 0; i < *workers; i++ {
 		go lfs.prefetchWorker()
+	}
+	if *backgroundWorkers > 0 {
+		lfs.prefetchPack(*backgroundWorkers)
 	}
 	root := &lazyRoot{lazyNode: lazyNode{entry: ManifestEntry{Path: "/", Type: "dir", Mode: 040755}, owners: lfs}}
 	sec := time.Second
