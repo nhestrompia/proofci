@@ -137,19 +137,9 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
       run: |
         set -euo pipefail
-        fastdir=""
-        fastpid=""
-        fast_cleanup() {
-          if [ -n "$fastpid" ]; then
-            kill "$fastpid" 2>/dev/null || true
-            wait "$fastpid" 2>/dev/null || true
-            fastpid=""
-          fi
-          if [ -n "$fastdir" ]; then
-            rm -rf -- "$fastdir" "$fastdir.log"
-            fastdir=""
-          fi
-        }
+        setup_log=$(mktemp "${RUNNER_TEMP:-/tmp}/proofci-containerd.XXXXXX")
+        python3 "$GITHUB_ACTION_PATH/action/containerd_store.py" >"$setup_log" 2>&1 &
+        setup_pid=$!
         if [ -n "$IMAGE" ]; then
           if [[ ! "$IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]{0,499}$ ]]; then
             echo "::error::The toolchain image input is not a safe image reference."
@@ -182,21 +172,8 @@ runs:
           digest_for() {
             docker buildx imagetools inspect "$repo:$1" --format '{{json .Manifest}}' 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])'
           }
-          start_fast_download() {
-            fast_cleanup
-            fastdir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/proofci-image.XXXXXX")
-            python3 "$GITHUB_ACTION_PATH/action/fast_pull.py" download "$repo@$1" "$fastdir" >"$fastdir.log" 2>&1 &
-            fastpid=$!
-          }
           verifies() {
-            # Blob bytes are inert content-addressed data while provenance is
-            # checked. They are never extracted or executed unless verification passes.
-            start_fast_download "$1"
-            if gh attestation verify "oci://$repo@$1" --repo "$ACTION_REPOSITORY" --signer-workflow "$ACTION_REPOSITORY/.github/workflows/ci.yml" --source-ref refs/heads/main --source-digest "$commit" >/dev/null 2>&1; then
-              return 0
-            fi
-            fast_cleanup
-            return 1
+            gh attestation verify "oci://$repo@$1" --repo "$ACTION_REPOSITORY" --signer-workflow "$ACTION_REPOSITORY/.github/workflows/ci.yml" --source-ref refs/heads/main --source-digest "$commit" >/dev/null 2>&1
           }
 
           digest=""
@@ -229,28 +206,19 @@ runs:
         fi
         start=$(date +%s)
         run_ref="$ref"
-        if ! docker image inspect "$ref" >/dev/null 2>&1; then
-          fast=false
-          if [ -z "${fastpid:-}" ]; then
-            fastdir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/proofci-image.XXXXXX")
-            python3 "$GITHUB_ACTION_PATH/action/fast_pull.py" download "$ref" "$fastdir" >"$fastdir.log" 2>&1 &
-            fastpid=$!
-          fi
-          if wait "$fastpid"; then
-            cat "$fastdir.log" || true
-            digest_hex="${ref##*sha256:}"
-            local_tag="localhost/proofci-toolchain-fast:$digest_hex"
-            if python3 "$GITHUB_ACTION_PATH/action/fast_pull.py" load "$fastdir" "$local_tag"; then
-              run_ref="$local_tag"
-              fast=true
-            fi
-          fi
-          fast_cleanup
-          if [ "$fast" != true ]; then
-            echo "::notice::Parallel verified retrieval was unavailable; using Docker's pull path."
-            docker pull -q "$ref"
-          fi
+        if wait "$setup_pid"; then
+          cat "$setup_log"
+          containerd_ready=true
+        else
+          cat "$setup_log"
+          echo "::notice::Docker's containerd image store was unavailable; using Docker's default pull path."
+          containerd_ready=false
         fi
+        rm -f -- "$setup_log"
+        if ! docker image inspect "$ref" >/dev/null 2>&1; then
+          docker pull -q "$ref"
+        fi
+        echo "containerd_image_store=$containerd_ready"
         echo "Pulled toolchain in $(( $(date +%s) - start ))s"
         echo "image=$run_ref" >> "$GITHUB_OUTPUT"
         echo "digest=$ref" >> "$GITHUB_OUTPUT"
