@@ -522,6 +522,7 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           provenance: false
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
           outputs: type=image,name=${{ env.REPO }}:${{ github.sha }}-${{ matrix.arch }},push=true,compression=zstd,compression-level=9
 
       - name: Publish the Rust toolchain closure

@@ -159,6 +159,9 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn('if [ "${{ matrix.shard }}" = "1" ]', scenario_build)
         self.assertIn("--cache-to", scenario_build)
         self.assertNotIn("--cache-to", tail_build)
+        publish = next(step["with"] for step in self.workflow["jobs"]["publish"]["steps"]
+                       if step.get("name") == "Publish ProofCI on top of the verified base")
+        self.assertIn("scope=release-", publish["cache-from"])
 
     def test_cold_aggregate_and_base_promotion_are_ordered_after_tests(self):
         aggregate = self.workflow["jobs"]["toolchain"]
