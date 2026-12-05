@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import subprocess
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -58,6 +59,29 @@ class ImageOnlyRunnerTests(unittest.TestCase):
                     redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(image_only.main([]), 1)
                 self.assertNotIn("PROOFCI_IMAGE_TESTS_OK", out.getvalue())
+
+    def test_models_group_runs_each_required_test_as_a_fail_closed_process(self):
+        calls = []
+
+        def fake_run(command, capture_output, text):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0, "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0\n", "")
+
+        with mock.patch.object(image_only.subprocess, "run", side_effect=fake_run), \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(image_only.parallel_group(image_only.grouped_tests("models")), 0)
+        self.assertEqual(len(calls), len(image_only.grouped_tests("models")))
+        self.assertEqual({call[-1] for call in calls}, set(image_only.grouped_tests("models")))
+        self.assertIn("PROOFCI_IMAGE_TESTS_OK ran=4 skipped=0", out.getvalue())
+
+    def test_models_group_rejects_a_missing_child_success_marker(self):
+        def fake_run(command, capture_output, text):
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with mock.patch.object(image_only.subprocess, "run", side_effect=fake_run), \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(image_only.parallel_group(image_only.grouped_tests("models")), 1)
+        self.assertIn("PROOFCI_IMAGE_TESTS_FAILED", out.getvalue())
 
     def test_success_marker_is_flushed_onto_its_own_log_line(self):
         class Required(unittest.TestCase):

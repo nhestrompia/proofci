@@ -8,7 +8,10 @@ one of them ran without skipping.
 
 import argparse
 import os
+import subprocess
+import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 REQUIRED_TESTS = (
     "tests.test_models.DifferentialTests.test_models_agree_with_rust",
@@ -45,15 +48,49 @@ def required_suite(names=None):
     return suite
 
 
+def parallel_group(names):
+    """Run independent required tests in separate processes inside this image.
+
+    The tests use disjoint temporary directories, while ProofCI's container-wide
+    CPU admission keeps their compiler lanes bounded. Each child reruns this
+    fail-closed runner for exactly one named test so a skip or crash cannot be
+    hidden by another test's pass.
+    """
+    command = [sys.executable, "-m", "tests.image_only", "--group", "models", "--test"]
+
+    def one(name):
+        return name, subprocess.run(command + [name], capture_output=True, text=True)
+
+    with ThreadPoolExecutor(max_workers=max(1, len(names))) as pool:
+        results = list(pool.map(one, names))
+    failures = 0
+    for name, done in results:
+        if done.stdout:
+            sys.stdout.write(done.stdout)
+        if done.stderr:
+            sys.stderr.write(done.stderr)
+        marker = "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0"
+        if done.returncode != 0 or marker not in done.stdout.splitlines():
+            failures += 1
+    if failures:
+        print(f"PROOFCI_IMAGE_TESTS_FAILED parallel_failures={failures}", flush=True)
+        return 1
+    print(f"PROOFCI_IMAGE_TESTS_OK ran={len(names)} skipped=0", flush=True)
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--group", choices=TEST_GROUPS, default="all")
+    parser.add_argument("--test", choices=REQUIRED_TESTS)
     args = parser.parse_args(argv)
     if not os.environ.get("PROOFCI_TOOLCHAIN"):
         print("PROOFCI_IMAGE_TESTS_FAILED PROOFCI_TOOLCHAIN is not set; required image tests would skip", flush=True)
         return 2
 
-    required = grouped_tests(args.group)
+    if args.test is None and args.group == "models":
+        return parallel_group(grouped_tests("models"))
+    required = (args.test,) if args.test is not None else grouped_tests(args.group)
     suite = required_suite(required)
     cases = list(flatten(suite))
     found = {test.id() for test in cases}
