@@ -158,10 +158,11 @@ jobs:
 
   # Scenarios run over measured, capacity-weighted shards. Shards 1-7 start
   # immediately. Together with unit, plan and the four image-test runners they
-  # exactly fill the twenty-runner hosted allowance. Shards 8-10 are lighter and
-  # wait for the short unit runner, so hosted queueing does not add minutes to a
-  # heavyweight shard. On the fast path they pull the published base; on the
-  # cold path they pull this run's staged base.
+  # exactly fill the twenty-runner hosted allowance. Shard 8 is medium weight
+  # and takes the two runners released by plan and unit; shard 9 is light enough
+  # to finish in the next capacity gap. Hosted queueing therefore does not add
+  # minutes to a heavyweight shard. On the fast path they pull the published
+  # base; on the cold path they pull this run's staged base.
   scenarios:
     needs: [plan, toolchain-build]
     if: >-
@@ -172,7 +173,7 @@ jobs:
       matrix:
         arch: [amd64, arm64]
         shard: [1, 2, 3, 4, 5, 6, 7]
-    name: scenarios (${{ matrix.arch }} ${{ matrix.shard }}/10)
+    name: scenarios (${{ matrix.arch }} ${{ matrix.shard }}/9)
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -221,7 +222,7 @@ jobs:
           cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Scenarios (shard ${{ matrix.shard }} of 10)
+      - name: Scenarios (shard ${{ matrix.shard }} of 9)
         run: |
           mkdir -p "$RUNNER_TEMP/scenarios" && chmod 777 "$RUNNER_TEMP/scenarios"
           container="proofci-scenarios-${{ matrix.arch }}-${{ matrix.shard }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -233,8 +234,8 @@ jobs:
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard ${{ matrix.shard }}/10 --jobs 4 \
-            --capacities 1,1,1,1,1,1,1,0.5,0.5,0.5 --output /scenarios &
+            --shard ${{ matrix.shard }}/9 --jobs 4 \
+            --capacities 1,1,1,1,1,1,1,0.7,0.3 --output /scenarios &
           runner=$!
           set +e
           wait "$runner"
@@ -259,8 +260,8 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        shard: [8, 9, 10]
-    name: scenarios-tail (${{ matrix.arch }} ${{ matrix.shard }}/10)
+        shard: [8, 9]
+    name: scenarios-tail (${{ matrix.arch }} ${{ matrix.shard }}/9)
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -296,7 +297,7 @@ jobs:
           cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Scenarios (shard ${{ matrix.shard }} of 10)
+      - name: Scenarios (shard ${{ matrix.shard }} of 9)
         run: |
           mkdir -p "$RUNNER_TEMP/scenarios" && chmod 777 "$RUNNER_TEMP/scenarios"
           container="proofci-scenarios-${{ matrix.arch }}-${{ matrix.shard }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -308,8 +309,8 @@ jobs:
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard ${{ matrix.shard }}/10 --jobs 4 \
-            --capacities 1,1,1,1,1,1,1,0.5,0.5,0.5 --output /scenarios &
+            --shard ${{ matrix.shard }}/9 --jobs 4 \
+            --capacities 1,1,1,1,1,1,1,0.7,0.3 --output /scenarios &
           runner=$!
           set +e
           wait "$runner"

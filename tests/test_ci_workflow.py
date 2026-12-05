@@ -130,13 +130,13 @@ class WorkflowShapeTests(unittest.TestCase):
             self.assertEqual(matrix["arch"], ["amd64", "arm64"], name)
         self.assertEqual(self.workflow["jobs"]["image-tests"]["strategy"]["matrix"]["suite"], ["models", "examples"])
         scenario_command = next(step for step in self.workflow["jobs"]["scenarios"]["steps"] if "tests.run_scenarios" in step.get("run", ""))["run"]
-        self.assertIn("--capacities 1,1,1,1,1,1,1,0.5,0.5,0.5", scenario_command)
+        self.assertIn("--capacities 1,1,1,1,1,1,1,0.7,0.3", scenario_command)
         tail = self.workflow["jobs"]["scenarios-tail"]
         self.assertIn("unit", tail["needs"])
-        self.assertEqual(tail["strategy"]["matrix"]["shard"], [8, 9, 10])
+        self.assertEqual(tail["strategy"]["matrix"]["shard"], [8, 9])
         command = next(step for step in tail["steps"] if "tests.run_scenarios" in step.get("run", ""))["run"]
-        self.assertIn("--shard ${{ matrix.shard }}/10", command)
-        self.assertIn("--capacities 1,1,1,1,1,1,1,0.5,0.5,0.5", command)
+        self.assertIn("--shard ${{ matrix.shard }}/9", command)
+        self.assertIn("--capacities 1,1,1,1,1,1,1,0.7,0.3", command)
 
     def test_verification_image_cache_reuses_only_narrow_trusted_inputs(self):
         dockerfile = (ROOT / "toolchain" / "Release.Dockerfile").read_text()
