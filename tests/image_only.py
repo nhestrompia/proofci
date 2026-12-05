@@ -88,8 +88,8 @@ def main(argv=None):
         print("PROOFCI_IMAGE_TESTS_FAILED PROOFCI_TOOLCHAIN is not set; required image tests would skip", flush=True)
         return 2
 
-    if args.test is None and args.group == "models":
-        return parallel_group(grouped_tests("models"))
+    if args.test is None and args.group in ("models", "all"):
+        return parallel_group(grouped_tests(args.group))
     required = (args.test,) if args.test is not None else grouped_tests(args.group)
     suite = required_suite(required)
     cases = list(flatten(suite))

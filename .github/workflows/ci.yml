@@ -156,11 +156,12 @@ jobs:
           path: ${{ runner.temp }}/proofci-release-size.json
           if-no-files-found: ignore
 
-  # Scenarios run over measured, capacity-weighted shards. Shards 1-7 start
+  # Scenarios run over measured, capacity-weighted shards. Shards 1-8 start
   # immediately. Together with unit, plan and the four image-test runners they
-  # exactly fill the twenty-runner hosted allowance. Shard 8 is medium weight
-  # and takes the two runners released by plan and unit; shard 9 is light enough
-  # to finish in the next capacity gap. Hosted queueing therefore does not add
+  # exactly fill the twenty-runner hosted allowance: both required image-test
+  # groups share one runner per architecture, freeing two runners for an eighth
+  # immediate scenario shard. Shard 9 is light enough to finish in the capacity
+  # gap released by unit. Hosted queueing therefore does not add
   # minutes to a heavyweight shard. On the fast path they pull the published
   # base; on the cold path they pull this run's staged base.
   scenarios:
@@ -172,7 +173,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     name: scenarios (${{ matrix.arch }} ${{ matrix.shard }}/9)
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
@@ -235,7 +236,7 @@ jobs:
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
             --shard ${{ matrix.shard }}/9 --jobs 4 \
-            --capacities 1,1,1,1,1,1,1,0.7,0.3 --output /scenarios &
+            --capacities 1,1,1,1,1,1,1,1,0.3 --output /scenarios &
           runner=$!
           set +e
           wait "$runner"
@@ -260,7 +261,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        shard: [8, 9]
+        shard: [9]
     name: scenarios-tail (${{ matrix.arch }} ${{ matrix.shard }}/9)
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
@@ -310,7 +311,7 @@ jobs:
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
             --shard ${{ matrix.shard }}/9 --jobs 4 \
-            --capacities 1,1,1,1,1,1,1,0.7,0.3 --output /scenarios &
+            --capacities 1,1,1,1,1,1,1,1,0.3 --output /scenarios &
           runner=$!
           set +e
           wait "$runner"
@@ -339,8 +340,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        suite: [models, examples]
-    name: image tests (${{ matrix.arch }} ${{ matrix.suite }})
+    name: image tests (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -377,7 +377,6 @@ jobs:
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the action on dependency-bearing Rust (first invocation)
-        if: matrix.suite == 'examples'
         id: action-first
         uses: ./
         with:
@@ -385,7 +384,7 @@ jobs:
           image: proofci-toolchain:ci
           base: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Run the action on dependency-bearing Rust (second invocation)
-        if: matrix.suite == 'examples' && matrix.arch == 'amd64'
+        if: matrix.arch == 'amd64'
         id: action-second
         uses: ./
         with:
@@ -393,7 +392,7 @@ jobs:
           image: proofci-toolchain:ci
           base: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Run the action on defective dependency-bearing Rust
-        if: matrix.suite == 'examples' && matrix.arch == 'amd64'
+        if: matrix.arch == 'amd64'
         id: action-failing
         continue-on-error: true
         uses: ./
@@ -402,7 +401,6 @@ jobs:
           image: proofci-toolchain:ci
           base: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Require fresh verdicts from repeated action invocations
-        if: matrix.suite == 'examples'
         shell: bash
         env:
           FIRST: ${{ steps.action-first.outputs.report }}
@@ -424,14 +422,14 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/proofci-image-tests.log"
-          container="proofci-image-${{ matrix.arch }}-${{ matrix.suite }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          container="proofci-image-${{ matrix.arch }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
           trap 'cleanup; exit 130' INT TERM
           trap cleanup EXIT
           docker run --rm --name "$container" --network none \
             --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
             -v "$PWD:/src:ro" -w /src -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_TOOLCHAIN=1 \
-            --entrypoint python3 proofci-toolchain:ci -m tests.image_only --group ${{ matrix.suite }} 2>&1 | tee "$log" &
+            --entrypoint python3 proofci-toolchain:ci -m tests.image_only --group all 2>&1 | tee "$log" &
           runner=$!
           set +e
           wait "$runner"

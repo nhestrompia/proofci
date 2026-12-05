@@ -117,26 +117,26 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("docker rm -f", command)
         self.assertIn("set -o pipefail", command)
         self.assertIn("PROOFCI_IMAGE_TESTS_OK", command)
-        self.assertIn("--group ${{ matrix.suite }}", command)
+        self.assertIn("--group all", command)
         scenario_steps = self.workflow["jobs"]["scenarios"]["steps"]
         self.assertFalse([step for step in scenario_steps if "tests.image_only" in step.get("run", "")])
 
     def test_matrix_covers_both_architectures_and_all_scenario_shards(self):
         scenario_matrix = self.workflow["jobs"]["scenarios"]["strategy"]["matrix"]
         self.assertEqual(scenario_matrix["arch"], ["amd64", "arm64"])
-        self.assertEqual(scenario_matrix["shard"], list(range(1, 8)))
+        self.assertEqual(scenario_matrix["shard"], list(range(1, 9)))
         for name in ("image-tests", "toolchain-build"):
             matrix = self.workflow["jobs"][name]["strategy"]["matrix"]
             self.assertEqual(matrix["arch"], ["amd64", "arm64"], name)
-        self.assertEqual(self.workflow["jobs"]["image-tests"]["strategy"]["matrix"]["suite"], ["models", "examples"])
+        self.assertNotIn("suite", self.workflow["jobs"]["image-tests"]["strategy"]["matrix"])
         scenario_command = next(step for step in self.workflow["jobs"]["scenarios"]["steps"] if "tests.run_scenarios" in step.get("run", ""))["run"]
-        self.assertIn("--capacities 1,1,1,1,1,1,1,0.7,0.3", scenario_command)
+        self.assertIn("--capacities 1,1,1,1,1,1,1,1,0.3", scenario_command)
         tail = self.workflow["jobs"]["scenarios-tail"]
         self.assertIn("unit", tail["needs"])
-        self.assertEqual(tail["strategy"]["matrix"]["shard"], [8, 9])
+        self.assertEqual(tail["strategy"]["matrix"]["shard"], [9])
         command = next(step for step in tail["steps"] if "tests.run_scenarios" in step.get("run", ""))["run"]
         self.assertIn("--shard ${{ matrix.shard }}/9", command)
-        self.assertIn("--capacities 1,1,1,1,1,1,1,0.7,0.3", command)
+        self.assertIn("--capacities 1,1,1,1,1,1,1,1,0.3", command)
 
     def test_verification_image_cache_reuses_only_narrow_trusted_inputs(self):
         dockerfile = (ROOT / "toolchain" / "Release.Dockerfile").read_text()
@@ -224,12 +224,12 @@ class WorkflowShapeTests(unittest.TestCase):
             self.assertEqual(step["with"]["path"], "tests/fixtures/action-ledger-pass")
         self.assertEqual(failing["with"]["path"], "tests/fixtures/action-ledger-fail")
         self.assertTrue(failing["continue-on-error"])
-        self.assertEqual(first["if"], "matrix.suite == 'examples'")
-        self.assertIn("matrix.suite == 'examples'", second["if"])
+        self.assertNotIn("if", first)
+        self.assertEqual(second["if"], "matrix.arch == 'amd64'")
         self.assertIn("matrix.arch == 'amd64'", second["if"])
         self.assertIn("matrix.arch == 'amd64'", failing["if"])
         assertion = next(step for step in steps if step.get("name") == "Require fresh verdicts from repeated action invocations")
-        self.assertEqual(assertion["if"], "matrix.suite == 'examples'")
+        self.assertNotIn("if", assertion)
         self.assertIn('steps.action-first.outputs.passed', assertion["run"])
         self.assertIn('steps.action-second.outputs.passed', assertion["run"])
         self.assertIn('steps.action-failing.outputs.passed', assertion["run"])
