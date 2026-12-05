@@ -131,7 +131,7 @@ jobs:
   toolchain-measure:
     needs: [plan, toolchain-build]
     if: >-
-      always() && needs.plan.outputs.cached != 'true'
+      !cancelled() && needs.plan.outputs.cached != 'true'
       && needs.toolchain-build.result == 'success'
     strategy:
       fail-fast: false
@@ -189,7 +189,7 @@ jobs:
   scenarios:
     needs: [plan, toolchain-build]
     if: >-
-      always() && needs.plan.result == 'success'
+      !cancelled() && needs.plan.result == 'success'
       && (needs.plan.outputs.cached == 'true' || needs.toolchain-build.result == 'success')
     strategy:
       fail-fast: false
@@ -278,7 +278,7 @@ jobs:
   scenarios-tail:
     needs: [plan, toolchain-build, unit]
     if: >-
-      always() && needs.plan.result == 'success'
+      !cancelled() && needs.plan.result == 'success'
       && (needs.plan.outputs.cached == 'true' || needs.toolchain-build.result == 'success')
     strategy:
       fail-fast: false
@@ -357,7 +357,7 @@ jobs:
   action-tests:
     needs: [plan, toolchain-build, unit]
     if: >-
-      always() && needs.plan.result == 'success'
+      !cancelled() && needs.plan.result == 'success'
       && (needs.plan.outputs.cached == 'true' || needs.toolchain-build.result == 'success')
     strategy:
       fail-fast: false
@@ -447,7 +447,7 @@ jobs:
   image-tests:
     needs: [plan, toolchain-build]
     if: >-
-      always() && needs.plan.result == 'success'
+      !cancelled() && needs.plan.result == 'success'
       && (needs.plan.outputs.cached == 'true' || needs.toolchain-build.result == 'success')
     strategy:
       fail-fast: false

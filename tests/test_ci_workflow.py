@@ -138,6 +138,12 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("--group all", command)
         scenario_steps = self.workflow["jobs"]["scenarios"]["steps"]
         self.assertFalse([step for step in scenario_steps if "tests.image_only" in step.get("run", "")])
+    def test_long_matrix_jobs_do_not_ignore_cancellation(self):
+        for name in ("toolchain-measure", "scenarios", "scenarios-tail", "action-tests", "image-tests"):
+            condition = self.workflow["jobs"][name]["if"]
+            self.assertTrue(condition.startswith("!cancelled()"), (name, condition))
+            self.assertNotIn("always()", condition, name)
+
     def test_matrix_covers_both_architectures_and_all_scenario_shards(self):
         scenario_matrix = self.workflow["jobs"]["scenarios"]["strategy"]["matrix"]
         self.assertEqual(scenario_matrix["arch"], ["amd64", "arm64"])
