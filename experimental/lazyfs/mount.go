@@ -421,11 +421,14 @@ func (n *lazyNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint3
 	if flags&syscall.O_ACCMODE != syscall.O_RDONLY {
 		return nil, 0, syscall.EROFS
 	}
+	for i := int64(0); i < int64(len(n.entry.Chunks)) && i < 8; i++ {
+		n.owners.prefetch(n.entry.Chunks[i])
+	}
 	return nil, fuse.FOPEN_KEEP_CACHE, 0
 }
 
 func (n *lazyNode) prefetchAhead(fromChunk int64) {
-	for i := int64(1); i <= 4; i++ {
+	for i := int64(1); i <= 16; i++ {
 		idx := fromChunk + i
 		if idx >= int64(len(n.entry.Chunks)) {
 			break
