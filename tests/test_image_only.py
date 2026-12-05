@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import subprocess
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -29,6 +30,13 @@ class ImageOnlyRunnerTests(unittest.TestCase):
                             if isinstance(entry, dict) and str(entry.get("resolved", "")).startswith("http"))
             self.assertEqual(remote, [], f"{lock}: registry downloads would skip or fail in the offline image")
 
+    def test_parallel_groups_partition_the_required_tests(self):
+        models = image_only.grouped_tests("models")
+        examples = image_only.grouped_tests("examples")
+        self.assertEqual(tuple(image_only.REQUIRED_TESTS), models + examples)
+        self.assertTrue(models)
+        self.assertTrue(examples)
+
     def test_every_named_test_loads(self):
         found = {test.id() for test in image_only.flatten(image_only.required_suite())}
         self.assertEqual(set(image_only.REQUIRED_TESTS), found)
@@ -49,13 +57,105 @@ class ImageOnlyRunnerTests(unittest.TestCase):
                     mock.patch.object(image_only, "REQUIRED_TESTS", (case.id(),)), \
                     mock.patch.object(image_only, "required_suite", return_value=unittest.TestSuite([case])), \
                     redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(image_only.main(), 1)
+                self.assertEqual(image_only.main([]), 1)
                 self.assertNotIn("PROOFCI_IMAGE_TESTS_OK", out.getvalue())
+
+    def test_models_group_runs_each_required_test_as_a_fail_closed_process(self):
+        calls = []
+
+        def fake_run(command, capture_output, text):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0, "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0\n", "")
+
+        with mock.patch.object(image_only.subprocess, "run", side_effect=fake_run), \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(image_only.parallel_group(image_only.grouped_tests("models")), 0)
+        self.assertEqual(len(calls), len(image_only.grouped_tests("models")))
+        self.assertEqual({call[-1] for call in calls}, set(image_only.grouped_tests("models")))
+        for call in calls:
+            self.assertNotIn("--group", call)
+        self.assertIn("PROOFCI_IMAGE_TESTS_OK ran=4 skipped=0", out.getvalue())
+
+    def test_parallel_group_bounds_nested_compiler_fanout(self):
+        executors = []
+
+        class Executor:
+            def __init__(self, max_workers):
+                executors.append(max_workers)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def map(self, fn, values):
+                return [fn(value) for value in values]
+
+        def fake_run(command, capture_output, text):
+            return subprocess.CompletedProcess(command, 0, "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0\n", "")
+
+        with mock.patch.object(image_only, "ThreadPoolExecutor", Executor), \
+                mock.patch.object(image_only.subprocess, "run", side_effect=fake_run), redirect_stdout(io.StringIO()):
+            self.assertEqual(image_only.parallel_group(image_only.grouped_tests("models")), 0)
+        self.assertEqual(executors, [2])
+
+    def test_single_test_verbose_output_and_marker_stay_on_stdout_in_order(self):
+        class Required(unittest.TestCase):
+            def test_required_passes(self):
+                pass
+
+        case = Required("test_required_passes")
+        with mock.patch.dict(os.environ, PROOFCI_TOOLCHAIN="1"), \
+                mock.patch.object(image_only, "REQUIRED_TESTS", (case.id(),)), \
+                mock.patch.object(image_only, "required_suite", return_value=unittest.TestSuite([case])), \
+                redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(image_only.main([]), 0)
+        self.assertNotIn("test_required_passes", err.getvalue())
+        lines = out.getvalue().splitlines()
+        self.assertTrue(any(line.startswith("test_required_passes") and line.endswith("ok") for line in lines), lines)
+        self.assertEqual(lines[-1], "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0")
+
+    def test_parallel_child_streams_are_replayed_before_the_parent_marker(self):
+        def fake_run(command, capture_output, text):
+            return subprocess.CompletedProcess(
+                command, 0, "test_required_passes ... ok\nPROOFCI_IMAGE_TESTS_OK ran=1 skipped=0\n", "compiler warning\n")
+
+        with mock.patch.object(image_only.subprocess, "run", side_effect=fake_run), \
+                redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(image_only.parallel_group(image_only.grouped_tests("models")[:1]), 0)
+        self.assertEqual(err.getvalue(), "")
+        lines = out.getvalue().splitlines()
+        self.assertLess(lines.index("compiler warning"), len(lines) - 1)
+        self.assertEqual(lines[-1], "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0")
+
+    def test_models_group_rejects_a_missing_child_success_marker(self):
+        def fake_run(command, capture_output, text):
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with mock.patch.object(image_only.subprocess, "run", side_effect=fake_run), \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(image_only.parallel_group(image_only.grouped_tests("models")), 1)
+        self.assertIn("PROOFCI_IMAGE_TESTS_FAILED", out.getvalue())
+
+    def test_success_marker_is_flushed_onto_its_own_log_line(self):
+        class Required(unittest.TestCase):
+            def test_required_passes(self):
+                pass
+
+        case = Required("test_required_passes")
+        with mock.patch.dict(os.environ, PROOFCI_TOOLCHAIN="1"), \
+                mock.patch.object(image_only, "REQUIRED_TESTS", (case.id(),)), \
+                mock.patch.object(image_only, "required_suite", return_value=unittest.TestSuite([case])), \
+                mock.patch("builtins.print") as mocked_print, \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(image_only.main([]), 0)
+        mocked_print.assert_any_call("PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0", flush=True)
 
     def test_without_the_image_marker_it_fails_before_running_tests(self):
         out = io.StringIO()
         with mock.patch.dict(os.environ, {}, clear=True), redirect_stdout(out):
-            self.assertEqual(image_only.main(), 2)
+            self.assertEqual(image_only.main([]), 2)
         self.assertIn("PROOFCI_IMAGE_TESTS_FAILED", out.getvalue())
         self.assertIn("PROOFCI_TOOLCHAIN", out.getvalue())
 

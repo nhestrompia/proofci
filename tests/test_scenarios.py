@@ -625,8 +625,12 @@ def function_problems(data, options):
     return problems
 
 
-def run_scenario(name, out_dir=None):
-    """Run one scenario. Returns a list of mismatches (empty when it passed)."""
+def run_scenario(name, out_dir=None, timings=None):
+    """Run one scenario. Returns a list of mismatches (empty when it passed).
+
+    When `timings` is a dict, it receives the report's phase timings so the
+    parallel runner can profile initialization, judging and mutation work.
+    """
     mutate, expected, expected_exit, *rest = SCENARIOS[name]
     options = rest[0] if rest else {}
     example = (Path(options["example"]) if options.get("example") else
@@ -662,6 +666,8 @@ def run_scenario(name, out_dir=None):
         if out_dir:
             Path(out_dir).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(report, Path(out_dir) / f"{name}.json")
+    if timings is not None:
+        timings.update(data.get("timings_seconds") or {})
     statuses = {f"{g['target']}/{g['guarantee']}": g["status"] for g in data["guarantees"]}
     problems = []
     if statuses != expected:
@@ -708,6 +714,12 @@ def run_scenario(name, out_dir=None):
         got = {k: n for k, n in (data.get("mutant_counts") or {}).items() if n}
         if got != options["mutants"]:
             problems.append(f"committed mutants {got} != expected {options['mutants']}: {data.get('mutants')}")
+    if "mutant_outcomes" in options:
+        got = {m["mutant"]: m["outcome"] for m in data.get("mutants") or []}
+        for mutant, outcome in options["mutant_outcomes"].items():
+            if got.get(mutant) != outcome:
+                problems.append(f"committed mutant {mutant} is {got.get(mutant)!r}, "
+                                f"expected {outcome!r}: {data.get('mutants')}")
     if "escapes" in options:
         got = sorted(e["guarantee"] for e in data.get("escapes") or [])
         if got != sorted(options["escapes"]):
@@ -2439,12 +2451,15 @@ SCENARIOS.update({
     # (a) Every committed mutant breaks a proof: killed, and the run verifies.
     "ts-committed-mutants-killed": (ts_text_mutants, TS_TEXT_ALL, 0, {
         "example": TS_TEXT_EXAMPLE, "mutants": {"killed": 2}, "escapes": [],
+        "mutant_outcomes": {"src/text.ts::take/off-by-one": "killed",
+                            "src/text.ts::rejoin/wrong-separator": "killed"},
         "stdout": ["Committed mutants", "src/text.ts:"]}),
     # (b) A guarantee too weak to rule out a committed mutant: the mutant
     #     survives, is an escape, and `require_strength` blocks.
     "ts-committed-mutant-survives": (ts_text_mutant_survives,
         {"roundtrip/identity": V, "take/bounded": V, "tax/pointwise": V}, 1, {
         "example": TS_TEXT_EXAMPLE, "mutants": {"survived": 1}, "escapes": ["take/bounded"],
+        "mutant_outcomes": {"src/text.ts::take/empty": "survived"},
         "stdout": ["committed mutant `empty`", "s.slice(0, 0)", "src/text.ts line", "`require_strength` is set"],
         "stdout_not": [".lean", "Js."]}),
     # A canary lemma that fails against the mutant does not kill it: only a
@@ -2452,7 +2467,9 @@ SCENARIOS.update({
     "ts-committed-mutant-canary": (ts_text_mutant_canary,
         {"roundtrip/identity": V, "take/bounded": V, "tax/pointwise": V}, 1, {
         "example": TS_TEXT_EXAMPLE, "mutants": {"survived": 1}, "escapes": ["take/bounded"],
-        "stdout": ["committed mutant `empty`", "`require_strength` is set"]}),
+        "mutant_outcomes": {"src/text.ts::take/empty": "survived"},
+        "stdout": ["committed mutant `empty`", "s.slice(0, 0)", "src/text.ts line",
+                   "`require_strength` is set"]}),
     # (c) Deleting a base mutant is a policy change; under the protected policy
     #     the base mutant still runs.
     "ts-committed-mutant-deleted": (ts_text_mutant_deleted, TS_TEXT_ALL, 1, {
@@ -2484,38 +2501,103 @@ for _name in SCENARIOS:
     setattr(Scenarios, "test_" + _name.replace("-", "_"), _make(_name))
 
 
+def load_scenario_weights(path=ROOT / "tests" / "scenario-weights.json"):
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if data.get("schema") != "proofci-scenario-weights-v1":
+        return {}
+    return data.get("seconds") if isinstance(data.get("seconds"), dict) else {}
+
+
+def choose_shard(names, index, count, weights=None, unknown_weight=60, capacities=None, pins=None):
+    """Assign whole scenarios to duration-balanced shards.
+
+    Every runner evaluates the same deterministic longest-processing-time
+    assignment, then runs only its own bin. Unknown or new scenarios receive a
+    conservative default and are still distributed rather than concatenated.
+    `capacities` deliberately skews bins whose runner starts later, without
+    dropping or duplicating a scenario.
+    """
+    if not 1 <= index <= count:
+        raise ValueError(f"shard must be in 1..{count}: {index}")
+    if count == 1:
+        return list(names)
+    weights = load_scenario_weights() if weights is None else weights
+    if capacities is None:
+        capacities = [1.0] * count
+    if len(capacities) != count or any(float(capacity) <= 0 for capacity in capacities):
+        raise ValueError("capacities must contain one positive value per shard")
+    bins = [[] for _ in range(count)]
+    loads = [0.0] * count
+    pinned = set()
+    for name, shard in (pins or {}).items():
+        if name not in names:
+            continue
+        if not 1 <= shard <= count:
+            raise ValueError(f"pinned shard must be in 1..{count}: {shard}")
+        bins[shard - 1].append(name)
+        loads[shard - 1] += float(weights.get(name, unknown_weight))
+        pinned.add(name)
+    weighted = sorted((name for name in names if name not in pinned),
+                      key=lambda name: (-float(weights.get(name, unknown_weight)), name))
+    for name in weighted:
+        target = min(range(count), key=lambda shard: (loads[shard] / float(capacities[shard]), loads[shard], shard))
+        bins[target].append(name)
+        loads[target] += float(weights.get(name, unknown_weight))
+    return bins[index - 1]
+
+
 def main(argv=None):
     """Run scenarios in parallel (see tests/run_scenarios.py)."""
     import argparse
     import time
     from concurrent.futures import ThreadPoolExecutor
     parser = argparse.ArgumentParser()
-    parser.add_argument("--shard", default="1/1", help="run the i-th of n interleaved shards")
+    parser.add_argument("--shard", default="1/1", help="run the i-th of n duration-balanced shards")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     parser.add_argument("--output", default=os.environ.get("PROOFCI_SCENARIO_OUTPUT"))
+    parser.add_argument("--capacities", default="", help="comma-separated relative shard capacities")
+    parser.add_argument("--pin", action="append", default=[], help="pin NAME:SHARD before balancing")
     parser.add_argument("names", nargs="*")
     args = parser.parse_args(argv)
     index, count = map(int, args.shard.split("/"))
     names = args.names or list(SCENARIOS)
-    names = names[index - 1::count]
+    capacities = [float(value) for value in args.capacities.split(",") if value] or None
+    pins = {}
+    for value in args.pin:
+        name, separator, shard = value.rpartition(":")
+        if not separator or not name:
+            raise ValueError(f"pin must be NAME:SHARD: {value}")
+        pins[name] = int(shard)
+    names = choose_shard(names, index, count, capacities=capacities, pins=pins)
 
     def one(name):
         started = time.monotonic()
-        return name, run_scenario(name, args.output), time.monotonic() - started
+        phases = {}
+        return name, run_scenario(name, args.output, timings=phases), time.monotonic() - started, phases
+
+    def profile(phases):
+        if not phases:
+            return ""
+        order = ("extract", "equivalence", "bridge", "ratchet", "contract", "vacuity", "proofs", "mutation", "total")
+        parts = [f"{key}={phases[key]:.0f}s" for key in order if key in phases]
+        return " [" + " ".join(parts) + "]" if parts else ""
 
     failed = 0
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        for name, problems, seconds in pool.map(one, names):
+        for name, problems, seconds, phases in pool.map(one, names):
             if name in KNOWN_GAPS:
                 # A planted case the check does not block yet: expected to
                 # fail, and its unexpected pass must be noticed.
                 if problems:
-                    print(f"gap  {name} ({seconds:.0f}s) — known non-blocking case", flush=True)
+                    print(f"gap  {name} ({seconds:.0f}s){profile(phases)} — known non-blocking case", flush=True)
                 else:
                     failed += 1
-                    print(f"FAIL {name} ({seconds:.0f}s) — now blocks: remove from KNOWN_GAPS", flush=True)
+                    print(f"FAIL {name} ({seconds:.0f}s){profile(phases)} — now blocks: remove from KNOWN_GAPS", flush=True)
                 continue
-            print(f"{'ok  ' if not problems else 'FAIL'} {name} ({seconds:.0f}s)", flush=True)
+            print(f"{'ok  ' if not problems else 'FAIL'} {name} ({seconds:.0f}s){profile(phases)}", flush=True)
             if problems:
                 failed += 1
                 print("\n".join("     " + line for line in "\n".join(problems).splitlines()), flush=True)

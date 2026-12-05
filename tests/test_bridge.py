@@ -171,6 +171,19 @@ class RunTests(unittest.TestCase):
         self.assertIsNotNone(seen[0][1])
 
 
+class CheckOneAdmissionTests(unittest.TestCase):
+    def test_bridge_proofs_use_regular_cpu_admission(self):
+        result = SimpleNamespace(status=0, output=NO_AXIOMS, timed_out=False, queued=False, deadline_exceeded=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "B0.lean"
+            path.write_text("theorem src_ledger_transfer_bridge := by proofci\n#print axioms src_ledger_transfer_bridge\n")
+            with mock.patch.object(bridge.sandbox, "run", return_value=result) as run:
+                status, _, _ = bridge.check_one(path, 120)
+        self.assertEqual(status, bridge.PROVED)
+        self.assertNotIn("priority", run.call_args.kwargs)
+        self.assertEqual(run.call_args.kwargs["timeout"], 120)
+
+
 MANIFEST = b"""
 version: 1
 language: typescript

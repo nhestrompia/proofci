@@ -1,4 +1,5 @@
 import itertools
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -502,6 +503,43 @@ class RejectedByTest(unittest.TestCase):
         # A comparator that could not run is no verdict on the mutant.
         broken = lean.Verdict(False, "comparator timed out", "")
         self.assertIsNone(self.judge(clean, verdicts=[broken])[0])
+
+    def test_the_mutant_view_is_written_into_the_comparator_workspace(self):
+        tmp = Path(tempfile.mkdtemp())
+        original_root = tmp / "original"
+        build_root = tmp / "build"
+        for root in (original_root, build_root):
+            root.mkdir()
+            (root / "Proofs.lean").write_text(self.PROOFS)
+        (original_root / "Model.lean").write_text("-- original model\n")
+        mutant_view = "-- mutant model\n"
+        (build_root / "Model.lean").write_text(mutant_view)
+        ws = SimpleNamespace(root=original_root, crate_module="Model")
+        build = SimpleNamespace(root=build_root, crate_module="Model")
+        evidence = {}
+
+        def clone(source, dest, proofs_from=None):
+            dest.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(source.root, dest, dirs_exist_ok=True)
+            evidence["proofs_from"] = proofs_from
+            return SimpleNamespace(root=dest, crate_module="Model")
+
+        def comparator(solution, names, **kwargs):
+            evidence["solution"] = solution
+            evidence["model"] = (solution.root / "Model.lean").read_text()
+            evidence["kwargs"] = kwargs
+            return lean.Verdict(True, "", "")
+
+        with patch.object(lean, "_lake", return_value=sandbox.Result(0, "", False)), \
+             patch.object(lean, "clone", side_effect=clone), \
+             patch.object(lean, "comparator", side_effect=comparator):
+            result = mutation.rejected_by(ws, build, ["t"], tmp / "judge", 60)
+
+        self.assertEqual(result, [])
+        self.assertEqual(evidence["model"], mutant_view)
+        self.assertIs(evidence["proofs_from"], build)
+        self.assertNotIn("challenge_export", evidence["kwargs"])
+        self.assertNotIn("controller_ws", evidence["kwargs"])
 
     def test_rejection_is_attributed_per_guarantee(self):
         sorry = lean.Verdict(False, "a proof uses `sorry`", "")

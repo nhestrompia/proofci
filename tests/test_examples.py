@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +16,10 @@ BANK = ROOT / "examples" / "bank"
 
 
 LOCKFILES = ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock")
+
+
+def example_worker_count(count):
+    return max(1, min(2, count))
 
 
 def guide_blocks():
@@ -30,12 +35,19 @@ class GuideMatchesExample(unittest.TestCase):
         self.assertIn((BANK / "proofci" / "Contract.lean").read_text(), lean)
         self.assertIn((BANK / "proofci" / "Proofs.lean").read_text(), lean)
 
+    def test_example_fanout_is_bounded_by_proofci_process_capacity(self):
+        self.assertEqual(example_worker_count(1), 1)
+        self.assertEqual(example_worker_count(2), 2)
+        self.assertEqual(example_worker_count(8), 2)
+
 
 @unittest.skipUnless(os.environ.get("PROOFCI_TOOLCHAIN"), "needs the ProofCI toolchain image")
 class ExamplesVerify(unittest.TestCase):
     def test_every_example_passes(self):
-        for example in sorted(p for p in (ROOT / "examples").iterdir() if (p / "proofci.yaml").exists()):
-            with self.subTest(example=example.name), tempfile.TemporaryDirectory() as tmp:
+        examples = sorted(p for p in (ROOT / "examples").iterdir() if (p / "proofci.yaml").exists())
+
+        def check(example):
+            with tempfile.TemporaryDirectory() as tmp:
                 # The committed package examples use vendored tarballs, so `--fetch` must
                 # work even in CI's offline image; a skip here is a missing verification.
                 packages = any((example / name).exists() for name in LOCKFILES)
@@ -44,7 +56,15 @@ class ExamplesVerify(unittest.TestCase):
                     [sys.executable, "-m", "proofci", "check", "--base", example, "--head", example,
                      "--report", report] + (["--fetch"] if packages else []),
                     cwd=ROOT, capture_output=True, text=True, timeout=1800)
-                data = json.loads(report.read_text())
+                return example.name, json.loads(report.read_text()), done
+
+        # Every check receives a fresh temporary report path; the examples
+        # themselves are read-only inputs. Assertions stay in result order.
+        workers = example_worker_count(len(examples))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(check, examples))
+        for name, data, done in results:
+            with self.subTest(example=name):
                 self.assertTrue(data["passed"], done.stdout)
                 # The excluded-input label is informational: preconditions
                 # (bounds, finiteness) legitimately rule out boundary values.
