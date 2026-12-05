@@ -118,6 +118,7 @@ class WorkflowShapeTests(unittest.TestCase):
         command = matches[0]["run"]
         self.assertIn("PROOFCI_TOOLCHAIN=1", command)
         self.assertIn("--network none", command)
+        self.assertIn("docker rm -f", command)
         self.assertIn("set -o pipefail", command)
         self.assertIn("PROOFCI_IMAGE_TESTS_OK", command)
         self.assertIn("--group ${{ matrix.suite }}", command)

@@ -196,12 +196,23 @@ jobs:
       - name: Scenarios (shard ${{ matrix.shard }} of 7)
         run: |
           mkdir -p "$RUNNER_TEMP/scenarios" && chmod 777 "$RUNNER_TEMP/scenarios"
-          docker run --rm --network none \
+          container="proofci-scenarios-${{ matrix.arch }}-${{ matrix.shard }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
+          trap 'cleanup; exit 130' INT TERM
+          trap cleanup EXIT
+          docker run --rm --name "$container" --network none \
             --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard ${{ matrix.shard }}/7 --jobs 6 --output /scenarios
+            --shard ${{ matrix.shard }}/7 --jobs 6 --output /scenarios &
+          runner=$!
+          set +e
+          wait "$runner"
+          status=$?
+          set -e
+          trap - INT TERM EXIT
+          exit "$status"
       - name: Scenario reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -298,10 +309,21 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/proofci-image-tests.log"
-          docker run --rm --network none \
+          container="proofci-image-${{ matrix.arch }}-${{ matrix.suite }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
+          trap 'cleanup; exit 130' INT TERM
+          trap cleanup EXIT
+          docker run --rm --name "$container" --network none \
             --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
             -v "$PWD:/src:ro" -w /src -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_TOOLCHAIN=1 \
-            --entrypoint python3 proofci-toolchain:ci -m tests.image_only --group ${{ matrix.suite }} 2>&1 | tee "$log"
+            --entrypoint python3 proofci-toolchain:ci -m tests.image_only --group ${{ matrix.suite }} 2>&1 | tee "$log" &
+          runner=$!
+          set +e
+          wait "$runner"
+          status=$?
+          set -e
+          trap - INT TERM EXIT
+          test "$status" -eq 0
           grep -E '^PROOFCI_IMAGE_TESTS_OK ran=[1-9][0-9]* skipped=0$' "$log"
 
   # The cold path's fail-closed aggregate. It runs even when a dependency fails,
