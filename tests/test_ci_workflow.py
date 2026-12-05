@@ -148,6 +148,7 @@ class WorkflowShapeTests(unittest.TestCase):
         scenario_command = next(step for step in self.workflow["jobs"]["scenarios"]["steps"] if "tests.run_scenarios" in step.get("run", ""))["run"]
         self.assertIn("--jobs 4", scenario_command)
         self.assertIn("--capacities 1,1,1,1,1,1,1,1,0.3", scenario_command)
+        self.assertIn("-e PROOFCI_PARALLEL_JUDGES=1", scenario_command)
         tail = self.workflow["jobs"]["scenarios-tail"]
         self.assertIn("unit", tail["needs"])
         self.assertEqual(tail["strategy"]["matrix"]["shard"], [9])
@@ -155,6 +156,7 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("--shard ${{ matrix.shard }}/9", command)
         self.assertIn("--jobs 4", command)
         self.assertIn("--capacities 1,1,1,1,1,1,1,1,0.3", command)
+        self.assertIn("-e PROOFCI_PARALLEL_JUDGES=1", command)
     def test_verification_image_cache_reuses_only_narrow_trusted_inputs(self):
         dockerfile = (ROOT / "toolchain" / "Release.Dockerfile").read_text()
         self.assertLess(dockerfile.index("AS runtime-build"), dockerfile.index("\nFROM ${BASE}\n"))

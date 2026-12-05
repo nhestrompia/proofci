@@ -255,7 +255,7 @@ jobs:
           docker run --rm --name "$container" --network none \
             --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
-            -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
+            -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_PARALLEL_JUDGES=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
             --shard ${{ matrix.shard }}/9 --jobs 4 \
             --capacities 1,1,1,1,1,1,1,1,0.3 --output /scenarios &
@@ -330,7 +330,7 @@ jobs:
           docker run --rm --name "$container" --network none \
             --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
-            -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
+            -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_PARALLEL_JUDGES=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
             --shard ${{ matrix.shard }}/9 --jobs 4 \
             --capacities 1,1,1,1,1,1,1,1,0.3 --output /scenarios &
