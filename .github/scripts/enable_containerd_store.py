@@ -9,6 +9,7 @@ import json
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 DAEMON_JSON = "/etc/docker/daemon.json"
 WAIT_SECONDS = 15
@@ -42,10 +43,10 @@ def containerd_active():
 
 
 def read_daemon_json():
-    result = run(["sudo", "-n", "cat", DAEMON_JSON])
-    if result.returncode == 0:
-        return result.stdout
-    return ""
+    try:
+        return Path(DAEMON_JSON).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
 
 
 def enable():
