@@ -178,11 +178,11 @@ jobs:
 
   # Scenarios run once per architecture, but not in symmetric shard counts:
   # hosted measurements repeatedly show the same scenario work taking about a
-  # third longer on amd64 than arm64. Eight amd64 shards and seven arm64 shards
-  # therefore use the twenty-runner hosted allowance where the critical work
-  # actually is, while every shard starts immediately. Together with unit,
-  # plan and the four split image-test runners the matrix is one over the
-  # allowance only until plan finishes seconds later. Inside each runner the
+  # third longer on amd64 than arm64. Eleven amd64 shards and eight arm64
+  # shards therefore use nineteen scenario runners; after plan finishes, unit
+  # fills the twentieth hosted slot. The four split image-test runners wait
+  # for unit rather than displacing scenario capacity at the start, then use
+  # capacity released by the shorter shards. Inside each runner the
   # CPU admission classes do the isolation: broad comparison sweeps and long
   # bridge proofs use regular lanes while required Node comparisons may use
   # the reserved lane. Four outer workers may each fan parallel sweeps into
@@ -204,64 +204,80 @@ jobs:
         include:
           - arch: amd64
             shard: 1
+            count: 11
+            capacities: "1,1,0.5,1,1,1,1,1,1,1,1"
+          - arch: amd64
+            shard: 2
+            count: 11
+            capacities: "1,1,0.5,1,1,1,1,1,1,1,1"
+          - arch: amd64
+            shard: 3
+            count: 11
+            capacities: "1,1,0.5,1,1,1,1,1,1,1,1"
+          - arch: amd64
+            shard: 4
+            count: 11
+            capacities: "1,1,0.5,1,1,1,1,1,1,1,1"
+          - arch: amd64
+            shard: 5
+            count: 11
+            capacities: "1,1,0.5,1,1,1,1,1,1,1,1"
+          - arch: amd64
+            shard: 6
+            count: 11
+            capacities: "1,1,0.5,1,1,1,1,1,1,1,1"
+          - arch: amd64
+            shard: 7
+            count: 11
+            capacities: "1,1,0.5,1,1,1,1,1,1,1,1"
+          - arch: amd64
+            shard: 8
+            count: 11
+            capacities: "1,1,0.5,1,1,1,1,1,1,1,1"
+          - arch: amd64
+            shard: 9
+            count: 11
+            capacities: "1,1,0.5,1,1,1,1,1,1,1,1"
+          - arch: amd64
+            shard: 10
+            count: 11
+            capacities: "1,1,0.5,1,1,1,1,1,1,1,1"
+          - arch: amd64
+            shard: 11
+            count: 11
+            capacities: "1,1,0.5,1,1,1,1,1,1,1,1"
+          - arch: arm64
+            shard: 1
             count: 8
             capacities: "1,1,0.5,1,1,1,1,1"
-          - arch: amd64
+          - arch: arm64
             shard: 2
             count: 8
             capacities: "1,1,0.5,1,1,1,1,1"
-          - arch: amd64
+          - arch: arm64
             shard: 3
             count: 8
             capacities: "1,1,0.5,1,1,1,1,1"
-          - arch: amd64
+          - arch: arm64
             shard: 4
             count: 8
             capacities: "1,1,0.5,1,1,1,1,1"
-          - arch: amd64
+          - arch: arm64
             shard: 5
             count: 8
             capacities: "1,1,0.5,1,1,1,1,1"
-          - arch: amd64
+          - arch: arm64
             shard: 6
             count: 8
             capacities: "1,1,0.5,1,1,1,1,1"
-          - arch: amd64
+          - arch: arm64
             shard: 7
             count: 8
             capacities: "1,1,0.5,1,1,1,1,1"
-          - arch: amd64
+          - arch: arm64
             shard: 8
             count: 8
             capacities: "1,1,0.5,1,1,1,1,1"
-          - arch: arm64
-            shard: 1
-            count: 7
-            capacities: "1,1,0.5,1,1,1,1"
-          - arch: arm64
-            shard: 2
-            count: 7
-            capacities: "1,1,0.5,1,1,1,1"
-          - arch: arm64
-            shard: 3
-            count: 7
-            capacities: "1,1,0.5,1,1,1,1"
-          - arch: arm64
-            shard: 4
-            count: 7
-            capacities: "1,1,0.5,1,1,1,1"
-          - arch: arm64
-            shard: 5
-            count: 7
-            capacities: "1,1,0.5,1,1,1,1"
-          - arch: arm64
-            shard: 6
-            count: 7
-            capacities: "1,1,0.5,1,1,1,1"
-          - arch: arm64
-            shard: 7
-            count: 7
-            capacities: "1,1,0.5,1,1,1,1"
     name: scenarios (${{ matrix.arch }} ${{ matrix.shard }}/${{ matrix.count }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
@@ -501,9 +517,10 @@ jobs:
   # shorter model checks. The same split covers the published-base and
   # verified-artifact cold-base paths.
   image-tests:
-    needs: [plan, toolchain-build]
+    needs: [plan, toolchain-build, unit]
     if: >-
       !cancelled() && needs.plan.result == 'success'
+      && needs.unit.result == 'success'
       && (needs.plan.outputs.cached == 'true' || needs.toolchain-build.result == 'success')
     strategy:
       fail-fast: false

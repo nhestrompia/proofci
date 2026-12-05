@@ -150,16 +150,16 @@ class WorkflowShapeTests(unittest.TestCase):
 
     def test_matrix_covers_both_architectures_and_all_scenario_shards(self):
         rows = self.workflow["jobs"]["scenarios"]["strategy"]["matrix"]["include"]
-        self.assertEqual(len(rows), 15)
-        self.assertEqual(len({(row["arch"], row["shard"]) for row in rows}), 15)
+        self.assertEqual(len(rows), 19)
+        self.assertEqual(len({(row["arch"], row["shard"]) for row in rows}), 19)
         amd64 = [row for row in rows if row["arch"] == "amd64"]
         arm64 = [row for row in rows if row["arch"] == "arm64"]
-        self.assertEqual([row["shard"] for row in amd64], list(range(1, 9)))
-        self.assertEqual([row["shard"] for row in arm64], list(range(1, 8)))
-        self.assertTrue(all(row["count"] == 8 for row in amd64))
-        self.assertTrue(all(row["count"] == 7 for row in arm64))
-        self.assertTrue(all(row["capacities"] == "1,1,0.5,1,1,1,1,1" for row in amd64))
-        self.assertTrue(all(row["capacities"] == "1,1,0.5,1,1,1,1" for row in arm64))
+        self.assertEqual([row["shard"] for row in amd64], list(range(1, 12)))
+        self.assertEqual([row["shard"] for row in arm64], list(range(1, 9)))
+        self.assertTrue(all(row["count"] == 11 for row in amd64))
+        self.assertTrue(all(row["count"] == 8 for row in arm64))
+        self.assertTrue(all(row["capacities"] == "1,1,0.5,1,1,1,1,1,1,1,1" for row in amd64))
+        self.assertTrue(all(row["capacities"] == "1,1,0.5,1,1,1,1,1" for row in arm64))
         image_matrix = self.workflow["jobs"]["image-tests"]["strategy"]["matrix"]
         self.assertEqual(image_matrix["arch"], ["amd64", "arm64"])
         self.assertEqual(image_matrix["group"], ["models", "examples"])

@@ -66,7 +66,7 @@ class ScenarioShardingTests(unittest.TestCase):
     def test_architecture_specific_immediate_shards_are_partitioned_and_balanced(self):
         names = list(SCENARIOS)
         weights = load_scenario_weights()
-        for count in (8, 7):
+        for count in (11, 8):
             with self.subTest(count=count):
                 capacities = hosted_capacities(count)
                 shards = [choose_shard(names, index, count, capacities=capacities,
@@ -79,12 +79,12 @@ class ScenarioShardingTests(unittest.TestCase):
 
     def test_capacity_list_must_match_the_shard_count(self):
         with self.assertRaises(ValueError):
-            choose_shard(list(SCENARIOS), 1, 8, capacities=[1.0])
+            choose_shard(list(SCENARIOS), 1, 11, capacities=[1.0])
 
     def test_mutation_heavy_scenarios_are_isolated_in_half_capacity_shard_three(self):
         weights = load_scenario_weights()
         names = sorted(weights)
-        for count in (8, 7):
+        for count in (11, 8):
             with self.subTest(count=count):
                 capacities = hosted_capacities(count)
                 shards = [choose_shard(names, index, count, capacities=capacities,
