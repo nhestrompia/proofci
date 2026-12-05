@@ -135,7 +135,7 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("docker rm -f", command)
         self.assertIn("set -o pipefail", command)
         self.assertIn("PROOFCI_IMAGE_TESTS_OK", command)
-        self.assertIn("--group all", command)
+        self.assertIn("--group ${{ matrix.group }}", command)
         self.assertIn("image_inner=$((lanes / 2))", command)
         self.assertIn('-e PROOFCI_PARALLEL_JUDGES="$image_inner"', command)
         self.assertIn('-e PROOFCI_PIPELINE_WORKERS="$image_inner"', command)
@@ -151,15 +151,15 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_matrix_covers_both_architectures_and_all_scenario_shards(self):
         scenario_matrix = self.workflow["jobs"]["scenarios"]["strategy"]["matrix"]
         self.assertEqual(scenario_matrix["arch"], ["amd64", "arm64"])
-        self.assertEqual(scenario_matrix["shard"], list(range(1, 9)))
+        self.assertEqual(scenario_matrix["shard"], list(range(1, 8)))
         image_matrix = self.workflow["jobs"]["image-tests"]["strategy"]["matrix"]
         self.assertEqual(image_matrix["arch"], ["amd64", "arm64"])
-        self.assertNotIn("group", image_matrix)
+        self.assertEqual(image_matrix["group"], ["models", "examples"])
         self.assertEqual(self.workflow["jobs"]["toolchain-build"]["strategy"]["matrix"]["arch"], ["amd64", "arm64"])
         scenario_command = next(step for step in self.workflow["jobs"]["scenarios"]["steps"] if "tests.run_scenarios" in step.get("run", ""))["run"]
         self.assertIn("workers=4", scenario_command)
         self.assertIn('--jobs "$workers"', scenario_command)
-        self.assertIn("--capacities 1,1,0.5,1,1,1,1,1,0.3", scenario_command)
+        self.assertIn("--capacities 1,1,0.4,1,1,1,1,0.7,0.3 --pin ts-weak-guarantees:3", scenario_command)
         self.assertIn('-e PROOFCI_PARALLEL_JUDGES="$judges"', scenario_command)
         self.assertIn('if [ "${{ matrix.shard }}" = 3 ]; then', scenario_command)
         self.assertIn('workers=$(( (workers + 1) / 2 ))', scenario_command)
@@ -171,12 +171,12 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn('-e PROOFCI_BRIDGE_JOBS="$bridge_jobs"', scenario_command)
         tail = self.workflow["jobs"]["scenarios-tail"]
         self.assertIn("unit", tail["needs"])
-        self.assertEqual(tail["strategy"]["matrix"]["shard"], [9])
+        self.assertEqual(tail["strategy"]["matrix"]["shard"], [8, 9])
         command = next(step for step in tail["steps"] if "tests.run_scenarios" in step.get("run", ""))["run"]
         self.assertIn("--shard ${{ matrix.shard }}/9", command)
         self.assertIn("workers=4", command)
         self.assertIn('--jobs "$workers"', command)
-        self.assertIn("--capacities 1,1,0.5,1,1,1,1,1,0.3", command)
+        self.assertIn("--capacities 1,1,0.4,1,1,1,1,0.7,0.3 --pin ts-weak-guarantees:3", command)
         self.assertIn('-e PROOFCI_PARALLEL_JUDGES="$judges"', command)
         self.assertIn('inner=$((lanes / workers))', command)
         self.assertIn('-e PROOFCI_PIPELINE_WORKERS="$pipeline"', command)

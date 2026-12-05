@@ -10,7 +10,8 @@ artifact_root=$4
 if [ "$cached" = true ]; then
   test -n "${REPO:?REPO is required}"
   ref="$REPO:base-$hash-$arch"
-  docker pull -q "$ref" >/dev/null
+  # The containerized BuildKit builder has its own image store; pulling the
+  # same large image into the host daemon first duplicates every layer.
   echo "BASE_CONTEXT=docker-image://$ref" >> "$GITHUB_ENV"
   echo "BASE_REF=$ref" >> "$GITHUB_ENV"
   exit 0

@@ -2494,7 +2494,7 @@ def load_scenario_weights(path=ROOT / "tests" / "scenario-weights.json"):
     return data.get("seconds") if isinstance(data.get("seconds"), dict) else {}
 
 
-def choose_shard(names, index, count, weights=None, unknown_weight=60, capacities=None):
+def choose_shard(names, index, count, weights=None, unknown_weight=60, capacities=None, pins=None):
     """Assign whole scenarios to duration-balanced shards.
 
     Every runner evaluates the same deterministic longest-processing-time
@@ -2514,7 +2514,17 @@ def choose_shard(names, index, count, weights=None, unknown_weight=60, capacitie
         raise ValueError("capacities must contain one positive value per shard")
     bins = [[] for _ in range(count)]
     loads = [0.0] * count
-    weighted = sorted(names, key=lambda name: (-float(weights.get(name, unknown_weight)), name))
+    pinned = set()
+    for name, shard in (pins or {}).items():
+        if name not in names:
+            continue
+        if not 1 <= shard <= count:
+            raise ValueError(f"pinned shard must be in 1..{count}: {shard}")
+        bins[shard - 1].append(name)
+        loads[shard - 1] += float(weights.get(name, unknown_weight))
+        pinned.add(name)
+    weighted = sorted((name for name in names if name not in pinned),
+                      key=lambda name: (-float(weights.get(name, unknown_weight)), name))
     for name in weighted:
         target = min(range(count), key=lambda shard: (loads[shard] / float(capacities[shard]), loads[shard], shard))
         bins[target].append(name)
@@ -2532,12 +2542,19 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     parser.add_argument("--output", default=os.environ.get("PROOFCI_SCENARIO_OUTPUT"))
     parser.add_argument("--capacities", default="", help="comma-separated relative shard capacities")
+    parser.add_argument("--pin", action="append", default=[], help="pin NAME:SHARD before balancing")
     parser.add_argument("names", nargs="*")
     args = parser.parse_args(argv)
     index, count = map(int, args.shard.split("/"))
     names = args.names or list(SCENARIOS)
     capacities = [float(value) for value in args.capacities.split(",") if value] or None
-    names = choose_shard(names, index, count, capacities=capacities)
+    pins = {}
+    for value in args.pin:
+        name, separator, shard = value.rpartition(":")
+        if not separator or not name:
+            raise ValueError(f"pin must be NAME:SHARD: {value}")
+        pins[name] = int(shard)
+    names = choose_shard(names, index, count, capacities=capacities, pins=pins)
 
     def one(name):
         started = time.monotonic()
