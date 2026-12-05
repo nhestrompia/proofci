@@ -50,7 +50,7 @@ def main(argv=None):
     parser.add_argument("--group", choices=TEST_GROUPS, default="all")
     args = parser.parse_args(argv)
     if not os.environ.get("PROOFCI_TOOLCHAIN"):
-        print("PROOFCI_IMAGE_TESTS_FAILED PROOFCI_TOOLCHAIN is not set; required image tests would skip")
+        print("PROOFCI_IMAGE_TESTS_FAILED PROOFCI_TOOLCHAIN is not set; required image tests would skip", flush=True)
         return 2
 
     required = grouped_tests(args.group)
@@ -59,7 +59,7 @@ def main(argv=None):
     found = {test.id() for test in cases}
     missing = sorted(set(required) - found)
     if missing:
-        print("PROOFCI_IMAGE_TESTS_FAILED missing required tests: " + ", ".join(missing))
+        print("PROOFCI_IMAGE_TESTS_FAILED missing required tests: " + ", ".join(missing), flush=True)
         return 2
 
     result = unittest.TextTestRunner(verbosity=2).run(suite)
@@ -69,7 +69,7 @@ def main(argv=None):
     wrong_count = result.testsRun != len(required)
     if skipped or not result.wasSuccessful() or result.expectedFailures or wrong_count:
         detail = f"ran={result.testsRun - len(skipped)} skipped={len(skipped)} failures={failures} errors={errors}"
-        print(f"PROOFCI_IMAGE_TESTS_FAILED {detail}")
+        print(f"PROOFCI_IMAGE_TESTS_FAILED {detail}", flush=True)
         for test, _ in result.expectedFailures:
             print(f"required test failed as expected: {test.id()}")
         for test in result.unexpectedSuccesses:
@@ -80,7 +80,7 @@ def main(argv=None):
             print("skipped required tests: " + ", ".join(skipped))
         return 1
 
-    print(f"PROOFCI_IMAGE_TESTS_OK ran={result.testsRun} skipped=0")
+    print(f"PROOFCI_IMAGE_TESTS_OK ran={result.testsRun} skipped=0", flush=True)
     return 0
 
 

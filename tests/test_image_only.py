@@ -59,6 +59,20 @@ class ImageOnlyRunnerTests(unittest.TestCase):
                 self.assertEqual(image_only.main([]), 1)
                 self.assertNotIn("PROOFCI_IMAGE_TESTS_OK", out.getvalue())
 
+    def test_success_marker_is_flushed_onto_its_own_log_line(self):
+        class Required(unittest.TestCase):
+            def test_required_passes(self):
+                pass
+
+        case = Required("test_required_passes")
+        with mock.patch.dict(os.environ, PROOFCI_TOOLCHAIN="1"), \
+                mock.patch.object(image_only, "REQUIRED_TESTS", (case.id(),)), \
+                mock.patch.object(image_only, "required_suite", return_value=unittest.TestSuite([case])), \
+                mock.patch("builtins.print") as mocked_print, \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(image_only.main([]), 0)
+        mocked_print.assert_any_call("PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0", flush=True)
+
     def test_without_the_image_marker_it_fails_before_running_tests(self):
         out = io.StringIO()
         with mock.patch.dict(os.environ, {}, clear=True), redirect_stdout(out):
