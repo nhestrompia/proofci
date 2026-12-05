@@ -181,12 +181,11 @@ jobs:
   # they exactly fill the twenty-runner hosted allowance. Inside each runner the
   # CPU admission classes do the isolation: bulk comparison batches use regular
   # lanes while deadline-critical bridge proofs may use the reserved lane.
-  # Shard 3 uses half the outer workers for mutation-heavy TypeScript scenarios:
-  # two workers with two judge lanes each use the same four lanes without
-  # serializing planted-defect evidence behind unrelated scenarios. Action
-  # regression coverage and shards 8-9 wait for unit, then reuse released
-  # capacity. Hosted queueing therefore does not add minutes to a heavyweight
-  # shard. On the fast path BuildKit reads the published base; on the cold path
+  # Shard 3 deliberately receives half a shard of work but the same outer
+  # worker count. It finishes early and releases a hosted runner for the
+  # delayed tail batch instead of stretching mutation-heavy work across the
+  # critical path. Action regression coverage and shards 8-9 wait for unit,
+  # then reuse released capacity. On the fast path BuildKit reads the published base; on the cold path
   # it reads this run's verified artifact.
   scenarios:
     needs: [plan, toolchain-build]
@@ -222,8 +221,16 @@ jobs:
           digest-mismatch: error
       - name: Select and verify the toolchain base
         run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
+      - id: release-cache-key
+        run: echo "key=$(python3 .github/scripts/release_cache_key.py '${{ needs.plan.outputs.hash }}' '${{ matrix.arch }}')" >> "$GITHUB_OUTPUT"
+      - name: Restore the atomic release-build cache
+        id: release-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/proofci-release-buildx-cache
+          key: ${{ steps.release-cache-key.outputs.key }}
       - name: Add ProofCI to the toolchain base (cache writer)
-        if: matrix.shard == 1
+        if: matrix.shard == 3
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -233,10 +240,16 @@ jobs:
           build-args: BASE=base
           build-contexts: base=${{ env.BASE_CONTEXT }}
           provenance: false
-          cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
-          cache-to: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }},mode=max,ignore-error=true
+          cache-from: type=local,src=${{ runner.temp }}/proofci-release-buildx-cache
+          cache-to: type=local,dest=${{ runner.temp }}/proofci-release-buildx-cache-out,mode=max,ignore-error=true
+      - name: Save the atomic release-build cache
+        if: matrix.shard == 3 && steps.release-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/proofci-release-buildx-cache-out
+          key: ${{ steps.release-cache-key.outputs.key }}
       - name: Add ProofCI to the toolchain base
-        if: matrix.shard != 1
+        if: matrix.shard != 3
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -246,7 +259,7 @@ jobs:
           build-args: BASE=base
           build-contexts: base=${{ env.BASE_CONTEXT }}
           provenance: false
-          cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
+          cache-from: type=local,src=${{ runner.temp }}/proofci-release-buildx-cache
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Scenarios (shard ${{ matrix.shard }} of 9)
@@ -260,9 +273,6 @@ jobs:
           workers=4
           if [ "$lanes" -lt "$workers" ]; then
             workers="$lanes"
-          fi
-          if [ "${{ matrix.shard }}" = 3 ]; then
-            workers=$(( (workers + 1) / 2 ))
           fi
           if [ "$workers" -lt 1 ]; then
             workers=1
@@ -287,7 +297,7 @@ jobs:
             -e PROOFCI_PARALLEL_JUDGES="$judges" -e PROOFCI_PIPELINE_WORKERS="$pipeline" -e PROOFCI_BRIDGE_JOBS="$bridge_jobs" \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
             --shard ${{ matrix.shard }}/9 --jobs "$workers" \
-            --capacities 1,1,0.4,1,1,1,1,0.7,0.3 --pin ts-weak-guarantees:3 --output /scenarios &
+            --capacities 1,1,0.5,1,1,1,1,0.4,0.4 --pin ts-weak-guarantees:3 --output /scenarios &
           runner=$!
           set +e
           wait "$runner"
@@ -337,6 +347,14 @@ jobs:
           digest-mismatch: error
       - name: Select and verify the toolchain base
         run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
+      - id: release-cache-key
+        run: echo "key=$(python3 .github/scripts/release_cache_key.py '${{ needs.plan.outputs.hash }}' '${{ matrix.arch }}')" >> "$GITHUB_OUTPUT"
+      - name: Restore the atomic release-build cache
+        id: release-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/proofci-release-buildx-cache
+          key: ${{ steps.release-cache-key.outputs.key }}
       - name: Add ProofCI to the toolchain base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -347,7 +365,7 @@ jobs:
           build-args: BASE=base
           build-contexts: base=${{ env.BASE_CONTEXT }}
           provenance: false
-          cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
+          cache-from: type=local,src=${{ runner.temp }}/proofci-release-buildx-cache
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Scenarios (shard ${{ matrix.shard }} of 9)
@@ -361,9 +379,6 @@ jobs:
           workers=4
           if [ "$lanes" -lt "$workers" ]; then
             workers="$lanes"
-          fi
-          if [ "${{ matrix.shard }}" = 3 ]; then
-            workers=$(( (workers + 1) / 2 ))
           fi
           if [ "$workers" -lt 1 ]; then
             workers=1
@@ -388,7 +403,7 @@ jobs:
             -e PROOFCI_PARALLEL_JUDGES="$judges" -e PROOFCI_PIPELINE_WORKERS="$pipeline" -e PROOFCI_BRIDGE_JOBS="$bridge_jobs" \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
             --shard ${{ matrix.shard }}/9 --jobs "$workers" \
-            --capacities 1,1,0.4,1,1,1,1,0.7,0.3 --pin ts-weak-guarantees:3 --output /scenarios &
+            --capacities 1,1,0.5,1,1,1,1,0.4,0.4 --pin ts-weak-guarantees:3 --output /scenarios &
           runner=$!
           set +e
           wait "$runner"
@@ -441,6 +456,14 @@ jobs:
           digest-mismatch: error
       - name: Select and verify the toolchain base
         run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
+      - id: release-cache-key
+        run: echo "key=$(python3 .github/scripts/release_cache_key.py '${{ needs.plan.outputs.hash }}' '${{ matrix.arch }}')" >> "$GITHUB_OUTPUT"
+      - name: Restore the atomic release-build cache
+        id: release-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/proofci-release-buildx-cache
+          key: ${{ steps.release-cache-key.outputs.key }}
       - name: Add ProofCI to the toolchain base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -451,7 +474,7 @@ jobs:
           build-args: BASE=base
           build-contexts: base=${{ env.BASE_CONTEXT }}
           provenance: false
-          cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
+          cache-from: type=local,src=${{ runner.temp }}/proofci-release-buildx-cache
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the action on dependency-bearing Rust (first invocation)
@@ -536,6 +559,14 @@ jobs:
           digest-mismatch: error
       - name: Select and verify the toolchain base
         run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
+      - id: release-cache-key
+        run: echo "key=$(python3 .github/scripts/release_cache_key.py '${{ needs.plan.outputs.hash }}' '${{ matrix.arch }}')" >> "$GITHUB_OUTPUT"
+      - name: Restore the atomic release-build cache
+        id: release-cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/proofci-release-buildx-cache
+          key: ${{ steps.release-cache-key.outputs.key }}
       - name: Add ProofCI to the toolchain base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -546,7 +577,7 @@ jobs:
           build-args: BASE=base
           build-contexts: base=${{ env.BASE_CONTEXT }}
           provenance: false
-          cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
+          cache-from: type=local,src=${{ runner.temp }}/proofci-release-buildx-cache
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Required toolchain-image tests run without skipping

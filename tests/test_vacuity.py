@@ -503,6 +503,34 @@ class RejectedByTest(unittest.TestCase):
         broken = lean.Verdict(False, "comparator timed out", "")
         self.assertIsNone(self.judge(clean, verdicts=[broken])[0])
 
+    def test_export_mode_reuses_the_mutant_proof_build(self):
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "Model.lean").write_text(VIEW)
+        (tmp / "Proofs.lean").write_text(self.PROOFS)
+        controller_root = tmp / "controller"
+        controller_root.mkdir()
+        ws = SimpleNamespace(root=tmp, crate_module="Model")
+        controller = SimpleNamespace(root=controller_root, crate_module="Model")
+        export = tmp / "contract.export"
+        export.write_text("export")
+        calls = []
+
+        def comparator(solution, names, **kwargs):
+            calls.append((solution, names, kwargs))
+            return lean.Verdict(True, "", "")
+
+        with patch.object(lean, "_lake", return_value=sandbox.Result(0, "", False)), \
+             patch.object(lean, "clone", side_effect=AssertionError("full clone")), \
+             patch.object(lean, "clone_comparator_controller", return_value=controller), \
+             patch.object(lean, "comparator", side_effect=comparator):
+            result = mutation.rejected_by(ws, ws, ["t"], tmp / "judge", 60,
+                                          challenge_export=export)
+        self.assertEqual(result, [])
+        self.assertEqual(calls[0][0], ws)
+        self.assertIs(calls[0][2]["controller_ws"], controller)
+        self.assertEqual(calls[0][2]["challenge_export"], export)
+        self.assertEqual((controller_root / "Model.lean").read_text(), VIEW)
+
     def test_rejection_is_attributed_per_guarantee(self):
         sorry = lean.Verdict(False, "a proof uses `sorry`", "")
         ok = lean.Verdict(True, "", "")

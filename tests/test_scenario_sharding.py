@@ -62,14 +62,17 @@ class ScenarioShardingTests(unittest.TestCase):
     def test_hosted_capacity_shape_protects_immediate_heavy_shards(self):
         names = list(SCENARIOS)
         weights = load_scenario_weights()
-        capacities = [1.0, 1.0, 0.4, 1.0, 1.0, 1.0, 1.0, 0.7, 0.3]
-        shards = [choose_shard(names, index, 9, capacities=capacities) for index in range(1, 10)]
+        capacities = [1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0, 0.4, 0.4]
+        shards = [choose_shard(names, index, 9, capacities=capacities,
+                               pins={"ts-weak-guarantees": 3}) for index in range(1, 10)]
         loads = [sum(weights[name] for name in shard) for shard in shards]
         immediate, tail = loads[:2] + loads[3:7], loads[7:]
         self.assertLessEqual(max(immediate) / min(immediate), 1.05)
-        self.assertGreaterEqual(min(immediate) / max(tail), 1.35)
-        self.assertGreaterEqual(min(immediate) / min(tail), 2.5)
-        self.assertLessEqual(max(immediate) / min(tail), 3.8)
+        self.assertGreaterEqual((loads[2] / 0.5) / min(immediate), 0.9)
+        self.assertLessEqual((loads[2] / 0.5) / max(immediate), 1.1)
+        for load in tail:
+            self.assertGreaterEqual(load / min(immediate), 0.35)
+            self.assertLessEqual(load / min(immediate), 0.45)
         self.assertEqual(sorted(name for shard in shards for name in shard), sorted(names))
 
     def test_capacity_list_must_match_the_shard_count(self):
@@ -80,14 +83,14 @@ class ScenarioShardingTests(unittest.TestCase):
     def test_mutation_heavy_scenarios_are_isolated_in_half_capacity_shard_three(self):
         weights = load_scenario_weights()
         names = sorted(weights)
-        capacities = [1.0, 1.0, 0.4, 1.0, 1.0, 1.0, 1.0, 0.7, 0.3]
+        capacities = [1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0, 0.4, 0.4]
         shards = [choose_shard(names, index, 9, capacities=capacities,
                                pins={"ts-weak-guarantees": 3}) for index in range(1, 10)]
         self.assertIn("ts-weak-guarantees", shards[2])
         load = sum(weights[name] for name in shards[2])
         heavy = [sum(weights[name] for name in shard) for shard in shards[:2] + shards[3:8]]
         self.assertLessEqual(load, max(heavy) * 0.56)
-        self.assertLessEqual(len(shards[2]), 10)
+        self.assertLessEqual(len(shards[2]), 12)
 
 if __name__ == "__main__":
     unittest.main()

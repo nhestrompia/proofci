@@ -159,10 +159,8 @@ class WorkflowShapeTests(unittest.TestCase):
         scenario_command = next(step for step in self.workflow["jobs"]["scenarios"]["steps"] if "tests.run_scenarios" in step.get("run", ""))["run"]
         self.assertIn("workers=4", scenario_command)
         self.assertIn('--jobs "$workers"', scenario_command)
-        self.assertIn("--capacities 1,1,0.4,1,1,1,1,0.7,0.3 --pin ts-weak-guarantees:3", scenario_command)
+        self.assertIn("--capacities 1,1,0.5,1,1,1,1,0.4,0.4 --pin ts-weak-guarantees:3", scenario_command)
         self.assertIn('-e PROOFCI_PARALLEL_JUDGES="$judges"', scenario_command)
-        self.assertIn('if [ "${{ matrix.shard }}" = 3 ]; then', scenario_command)
-        self.assertIn('workers=$(( (workers + 1) / 2 ))', scenario_command)
         self.assertIn('inner=$((lanes / workers))', scenario_command)
         self.assertIn('judges="$inner"', scenario_command)
         self.assertIn('bridge_jobs="$inner"', scenario_command)
@@ -176,7 +174,7 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("--shard ${{ matrix.shard }}/9", command)
         self.assertIn("workers=4", command)
         self.assertIn('--jobs "$workers"', command)
-        self.assertIn("--capacities 1,1,0.4,1,1,1,1,0.7,0.3 --pin ts-weak-guarantees:3", command)
+        self.assertIn("--capacities 1,1,0.5,1,1,1,1,0.4,0.4 --pin ts-weak-guarantees:3", command)
         self.assertIn('-e PROOFCI_PARALLEL_JUDGES="$judges"', command)
         self.assertIn('inner=$((lanes / workers))', command)
         self.assertIn('-e PROOFCI_PIPELINE_WORKERS="$pipeline"', command)
@@ -200,19 +198,31 @@ class WorkflowShapeTests(unittest.TestCase):
             builds = [step["with"] for step in steps if step.get("uses", "").startswith("docker/build-push-action")]
             self.assertTrue(builds, name)
             for build in builds:
-                self.assertIn("type=gha", build["cache-from"], name)
-                self.assertIn("scope=release-", build["cache-from"], name)
+                self.assertIn("type=local", build["cache-from"], name)
+                self.assertIn("proofci-release-buildx-cache", build["cache-from"], name)
         scenario_builds = [step for step in self.workflow["jobs"]["scenarios"]["steps"]
                            if step.get("uses", "").startswith("docker/build-push-action")]
-        writer = next(step for step in scenario_builds if step.get("if") == "matrix.shard == 1")
-        reader = next(step for step in scenario_builds if step.get("if") == "matrix.shard != 1")
-        self.assertIn("type=gha", writer["with"]["cache-to"])
+        writer = next(step for step in scenario_builds if step.get("if") == "matrix.shard == 3")
+        reader = next(step for step in scenario_builds if step.get("if") == "matrix.shard != 3")
+        self.assertIn("type=local", writer["with"]["cache-to"])
         self.assertIn("mode=max", writer["with"]["cache-to"])
         self.assertNotIn("cache-to", reader["with"])
         tail_builds = [step["with"] for step in self.workflow["jobs"]["scenarios-tail"]["steps"]
                        if step.get("uses", "").startswith("docker/build-push-action")]
         self.assertTrue(tail_builds)
         self.assertFalse(any("cache-to" in build for build in tail_builds))
+        for name in ("scenarios", "scenarios-tail", "image-tests", "action-tests"):
+            steps = self.workflow["jobs"][name]["steps"]
+            restore = next(step for step in steps if step.get("name") == "Restore the atomic release-build cache")
+            self.assertIn("actions/cache/restore@", restore["uses"])
+            self.assertEqual(restore["with"]["key"], "${{ steps.release-cache-key.outputs.key }}")
+            key_step = next(step for step in steps if step.get("id") == "release-cache-key")
+            self.assertIn("release_cache_key.py", key_step["run"])
+        save = next(step for step in self.workflow["jobs"]["scenarios"]["steps"]
+                    if step.get("name") == "Save the atomic release-build cache")
+        self.assertIn("actions/cache/save@", save["uses"])
+        self.assertIn("matrix.shard == 3", save["if"])
+        self.assertIn("cache-hit != 'true'", save["if"])
         publish = next(step["with"] for step in self.workflow["jobs"]["publish"]["steps"]
                        if step.get("name") == "Publish ProofCI on top of the verified base")
         self.assertIn("scope=release-", publish["cache-from"])

@@ -625,8 +625,12 @@ def function_problems(data, options):
     return problems
 
 
-def run_scenario(name, out_dir=None):
-    """Run one scenario. Returns a list of mismatches (empty when it passed)."""
+def run_scenario(name, out_dir=None, timings=None):
+    """Run one scenario. Returns a list of mismatches (empty when it passed).
+
+    When `timings` is a dict, it receives the report's phase timings so the
+    parallel runner can profile initialization, judging and mutation work.
+    """
     mutate, expected, expected_exit, *rest = SCENARIOS[name]
     options = rest[0] if rest else {}
     example = (Path(options["example"]) if options.get("example") else
@@ -662,6 +666,8 @@ def run_scenario(name, out_dir=None):
         if out_dir:
             Path(out_dir).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(report, Path(out_dir) / f"{name}.json")
+    if timings is not None:
+        timings.update(data.get("timings_seconds") or {})
     statuses = {f"{g['target']}/{g['guarantee']}": g["status"] for g in data["guarantees"]}
     problems = []
     if statuses != expected:
@@ -2558,21 +2564,29 @@ def main(argv=None):
 
     def one(name):
         started = time.monotonic()
-        return name, run_scenario(name, args.output), time.monotonic() - started
+        phases = {}
+        return name, run_scenario(name, args.output, timings=phases), time.monotonic() - started, phases
+
+    def profile(phases):
+        if not phases:
+            return ""
+        order = ("extract", "equivalence", "bridge", "ratchet", "contract", "vacuity", "proofs", "mutation", "total")
+        parts = [f"{key}={phases[key]:.0f}s" for key in order if key in phases]
+        return " [" + " ".join(parts) + "]" if parts else ""
 
     failed = 0
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        for name, problems, seconds in pool.map(one, names):
+        for name, problems, seconds, phases in pool.map(one, names):
             if name in KNOWN_GAPS:
                 # A planted case the check does not block yet: expected to
                 # fail, and its unexpected pass must be noticed.
                 if problems:
-                    print(f"gap  {name} ({seconds:.0f}s) — known non-blocking case", flush=True)
+                    print(f"gap  {name} ({seconds:.0f}s){profile(phases)} — known non-blocking case", flush=True)
                 else:
                     failed += 1
-                    print(f"FAIL {name} ({seconds:.0f}s) — now blocks: remove from KNOWN_GAPS", flush=True)
+                    print(f"FAIL {name} ({seconds:.0f}s){profile(phases)} — now blocks: remove from KNOWN_GAPS", flush=True)
                 continue
-            print(f"{'ok  ' if not problems else 'FAIL'} {name} ({seconds:.0f}s)", flush=True)
+            print(f"{'ok  ' if not problems else 'FAIL'} {name} ({seconds:.0f}s){profile(phases)}", flush=True)
             if problems:
                 failed += 1
                 print("\n".join("     " + line for line in "\n".join(problems).splitlines()), flush=True)
