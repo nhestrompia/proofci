@@ -46,9 +46,10 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_COMMIT: ${{ inputs.source_commit || '20a508963653ecd9027119b6bd82e2e2fff553ae' }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
         run: |
           set -euo pipefail
+          SOURCE_COMMIT="${SOURCE_COMMIT:-20a508963653ecd9027119b6bd82e2e2fff553ae}"
           if [[ ! "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::source_commit must be a full commit SHA"
             exit 1
@@ -68,9 +69,10 @@ jobs:
       - name: Flatten and chunk the complete production root filesystem
         env:
           SOURCE: ${{ steps.source.outputs.reference }}
-          CHUNK_SIZE: ${{ inputs.chunk_size || '262144' }}
+          CHUNK_SIZE: ${{ inputs.chunk_size }}
         run: |
           set -euo pipefail
+          CHUNK_SIZE="${CHUNK_SIZE:-262144}"
           if [[ ! "$CHUNK_SIZE" =~ ^[0-9]+$ ]]; then
             echo "::error::chunk_size must be decimal bytes"
             exit 1
