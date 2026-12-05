@@ -48,6 +48,8 @@ class DifferentialAdmissionTests(unittest.TestCase):
             self.assertIsNotNone(infra)
             self.assertEqual(len(calls), 1)
             self.assertTrue(calls[0][1].get("priority"))
+            self.assertEqual(calls[0][1].get("timeout"), 60)
+            self.assertGreater(calls[0][1].get("admission_timeout"), 60)
 
 
 class SplitEquivalenceTests(unittest.TestCase):
