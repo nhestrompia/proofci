@@ -190,9 +190,11 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertNotIn("COPY proofci /opt/proofci/proofci", runtime_stage)
         self.assertIn("COPY --from=runtime-build /opt/proofci/lean-runtime-cache", dockerfile)
 
-        for name in ("scenarios", "scenarios-tail", "image-tests"):
+        for name in ("scenarios", "scenarios-tail", "image-tests", "action-tests"):
             steps = self.workflow["jobs"][name]["steps"]
             self.assertTrue(any(step.get("uses", "").startswith("docker/setup-buildx-action") for step in steps), name)
+            prime = next(step for step in steps if step.get("name") == "Prime the builder with the exact toolchain base")
+            self.assertIn("prime_buildkit_base.sh", prime["run"])
             builds = [step["with"] for step in steps if step.get("uses", "").startswith("docker/build-push-action")]
             self.assertTrue(builds, name)
             for build in builds:

@@ -221,6 +221,8 @@ jobs:
           digest-mismatch: error
       - name: Select and verify the toolchain base
         run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
+      - name: Prime the builder with the exact toolchain base
+        run: bash .github/scripts/prime_buildkit_base.sh
       - name: Add ProofCI to the toolchain base (cache writer)
         if: matrix.shard == 1
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -335,6 +337,8 @@ jobs:
           digest-mismatch: error
       - name: Select and verify the toolchain base
         run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
+      - name: Prime the builder with the exact toolchain base
+        run: bash .github/scripts/prime_buildkit_base.sh
       - name: Add ProofCI to the toolchain base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -438,6 +442,8 @@ jobs:
           digest-mismatch: error
       - name: Select and verify the toolchain base
         run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
+      - name: Prime the builder with the exact toolchain base
+        run: bash .github/scripts/prime_buildkit_base.sh
       - name: Add ProofCI to the toolchain base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -532,6 +538,8 @@ jobs:
           digest-mismatch: error
       - name: Select and verify the toolchain base
         run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
+      - name: Prime the builder with the exact toolchain base
+        run: bash .github/scripts/prime_buildkit_base.sh
       - name: Add ProofCI to the toolchain base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
