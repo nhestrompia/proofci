@@ -294,6 +294,19 @@ class LanguageSelectionTests(unittest.TestCase):
         self.assertIn('echo "variant=$variant" >> "$GITHUB_OUTPUT"', image["run"])
 
 
+    def test_signed_pull_overlap_still_gates_execution_on_verified_provenance(self):
+        self.require_yaml()
+        import yaml
+        action = yaml.safe_load(Path(__file__).parents[1].joinpath("action.yml").read_text())
+        step = next(step for step in action["runs"]["steps"] if step.get("id") == "image")
+        script = step["run"]
+        self.assertLess(script.index('start_pull "$1"'), script.index('gh attestation verify'))
+        self.assertIn('cancel_pull', script)
+        self.assertIn('if ! verifies "$candidate"; then', script)
+        self.assertIn('finish_pull', script)
+        self.assertNotIn('docker run', script)
+
+
 class BridgeLimitTests(unittest.TestCase):
     def test_limits_reach_the_container_only_when_set(self):
         with mock.patch.dict(os.environ, {"PROOFCI_BRIDGE_TIMEOUT": "30", "PROOFCI_BRIDGE_BUDGET": ""}):
