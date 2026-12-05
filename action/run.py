@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
 
@@ -90,7 +91,9 @@ def fetch(base, head, policy, vendor):
         "-v", f"{base}:/base:ro", "-v", f"{head}:/head:ro", "-v", f"{vendor}:/vendor",
         os.environ["IMAGE"], "fetch", "--base", "/base", "--head", "/head", "--policy", policy, "--out", "/vendor",
     ]
+    started = time.monotonic()
     status = subprocess.run(command).returncode
+    print(f"proofci-runner fetch_seconds={time.monotonic() - started:.3f}")
     if status != 0:
         reason = ("the dependencies pinned by the lockfile (Cargo.lock, package-lock.json, pnpm-lock.yaml or "
                   "yarn.lock) could not be downloaded"
@@ -145,7 +148,9 @@ def run_image(base, head, policy, out):
         os.environ["IMAGE"], "check", "--base", "/base", "--head", "/head", "--vendor", "/vendor",
         "--policy", policy, "--report", "/out/report.json", "--summary", "/out/summary.md",
     ]
+    started = time.monotonic()
     status = subprocess.run(command).returncode
+    print(f"proofci-runner check_seconds={time.monotonic() - started:.3f}")
     report = out / "report.json"
     return status, (json.loads(report.read_text()) if report.exists() else None)
 
