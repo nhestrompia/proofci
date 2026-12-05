@@ -2,6 +2,9 @@ name: lazyfs experimental artifact
 on:
   push:
     branches: [t3/trace-cold-consumer-ci]
+    paths:
+      - .github/workflows/lazyfs-artifact.yml
+      - experimental/lazyfs/**
   workflow_dispatch:
     inputs:
       source_commit:
