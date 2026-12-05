@@ -228,9 +228,9 @@ jobs:
           if-no-files-found: ignore
 
   scenarios-tail:
-    needs: [unit, plan, toolchain-build]
+    needs: [plan, toolchain-build]
     if: >-
-      always() && needs.unit.result == 'success' && needs.plan.result == 'success'
+      always() && needs.plan.result == 'success'
       && (needs.plan.outputs.cached == 'true' || needs.toolchain-build.result == 'success')
     strategy:
       fail-fast: false
@@ -295,8 +295,8 @@ jobs:
   # job covers the published-base and run-staged cold-base paths.
   # Action regression coverage rides in the examples leg: the repeated-invocation
   # check is specifically about runner-local state. The core matrix plus unit and
-  # plan exactly fills hosted capacity; the smaller tail shards start when unit
-  # frees its two runners rather than creating a second queued wave.
+  # plan exactly fills hosted capacity; the smaller tail shards are queued from
+  # the start and fill the short-lived plan and unit runners as they finish.
   image-tests:
     needs: [plan, toolchain-build]
     if: >-

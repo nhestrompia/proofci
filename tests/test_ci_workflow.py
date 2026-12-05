@@ -134,7 +134,7 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertEqual(initial_slots, 20)
         self.assertEqual(sustained_long_slots, 20)
         tail = self.workflow["jobs"]["scenarios-tail"]
-        self.assertIn("unit", tail["needs"])
+        self.assertNotIn("unit", tail["needs"])
         command = next(step for step in tail["steps"] if "tests.run_scenarios" in step.get("run", ""))["run"]
         self.assertIn("--shard 8/8", command)
         self.assertIn("1,1,1,1,1,1,1,0.65", command)
