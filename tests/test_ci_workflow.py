@@ -215,12 +215,14 @@ class WorkflowShapeTests(unittest.TestCase):
             steps = self.workflow["jobs"][name]["steps"]
             restore = next(step for step in steps if step.get("name") == "Restore the atomic release-build cache")
             self.assertIn("actions/cache/restore@", restore["uses"])
+            self.assertTrue(restore["continue-on-error"])
             self.assertEqual(restore["with"]["key"], "${{ steps.release-cache-key.outputs.key }}")
             key_step = next(step for step in steps if step.get("id") == "release-cache-key")
             self.assertIn("release_cache_key.py", key_step["run"])
         save = next(step for step in self.workflow["jobs"]["scenarios"]["steps"]
                     if step.get("name") == "Save the atomic release-build cache")
         self.assertIn("actions/cache/save@", save["uses"])
+        self.assertTrue(save["continue-on-error"])
         self.assertIn("matrix.shard == 3", save["if"])
         self.assertIn("cache-hit != 'true'", save["if"])
         publish = next(step["with"] for step in self.workflow["jobs"]["publish"]["steps"]

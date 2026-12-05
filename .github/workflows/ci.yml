@@ -226,6 +226,7 @@ jobs:
       - name: Restore the atomic release-build cache
         id: release-cache
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        continue-on-error: true
         with:
           path: ${{ runner.temp }}/proofci-release-buildx-cache
           key: ${{ steps.release-cache-key.outputs.key }}
@@ -245,6 +246,7 @@ jobs:
       - name: Save the atomic release-build cache
         if: matrix.shard == 3 && steps.release-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        continue-on-error: true
         with:
           path: ${{ runner.temp }}/proofci-release-buildx-cache-out
           key: ${{ steps.release-cache-key.outputs.key }}
@@ -352,6 +354,7 @@ jobs:
       - name: Restore the atomic release-build cache
         id: release-cache
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        continue-on-error: true
         with:
           path: ${{ runner.temp }}/proofci-release-buildx-cache
           key: ${{ steps.release-cache-key.outputs.key }}
@@ -461,6 +464,7 @@ jobs:
       - name: Restore the atomic release-build cache
         id: release-cache
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        continue-on-error: true
         with:
           path: ${{ runner.temp }}/proofci-release-buildx-cache
           key: ${{ steps.release-cache-key.outputs.key }}
@@ -564,6 +568,7 @@ jobs:
       - name: Restore the atomic release-build cache
         id: release-cache
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        continue-on-error: true
         with:
           path: ${{ runner.temp }}/proofci-release-buildx-cache
           key: ${{ steps.release-cache-key.outputs.key }}
