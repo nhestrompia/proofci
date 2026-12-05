@@ -1825,20 +1825,22 @@ def fetch(base_checkout: Path, head_checkout: Path, vendor_dir: Path, policy="ba
         # The base's packages go under `base/` too — a pull request that upgrades a
         # dependency must not have the base compared under the upgraded package.
         with tempfile.TemporaryDirectory(prefix="proofci-fetch-", dir=vendor_dir) as tmp:
-            typescript.install(head_checkout, active.crate, vendor_dir, Path(tmp))
-            # The base's packages go under `base/` too — a pull request that upgrades a
-            # dependency must not have the base compared under the upgraded package. A
-            # base that cannot be installed (a stale lockfile the pull request repairs)
-            # is recorded rather than blocking the check: equivalence then reports its
-            # package-importing targets as uncomparable instead of running the base
-            # under the pull request's own packages.
-            try:
-                base = _manifest_or_none(base_checkout)
-                typescript.install(base_checkout, (base or active).crate, vendor_dir / "base", Path(tmp) / "base")
-            except Exception:
-                shutil.rmtree(vendor_dir / "base", ignore_errors=True)
-                (vendor_dir / "base").mkdir(parents=True, exist_ok=True)
-                (vendor_dir / "base" / typescript.INDEX).write_text(json.dumps({"error": "dependencies could not be installed"}))
+            tmp = Path(tmp)
+
+            def install_base():
+                try:
+                    base = _manifest_or_none(base_checkout)
+                    typescript.install(base_checkout, (base or active).crate, vendor_dir / "base", tmp / "base")
+                except Exception:
+                    shutil.rmtree(vendor_dir / "base", ignore_errors=True)
+                    (vendor_dir / "base").mkdir(parents=True, exist_ok=True)
+                    (vendor_dir / "base" / typescript.INDEX).write_text(json.dumps({"error": "dependencies could not be installed"}))
+
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="proofci-fetch") as installs:
+                head_install = installs.submit(typescript.install, head_checkout, active.crate, vendor_dir, tmp)
+                base_install = installs.submit(install_base)
+                head_install.result()
+                base_install.result()
         return
     with tempfile.TemporaryDirectory(prefix="proofci-fetch-") as tmp:
         extract.fetch(head_checkout, active.crate, vendor_dir, Path(tmp))
