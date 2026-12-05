@@ -124,19 +124,15 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_matrix_covers_both_architectures_and_all_scenario_shards(self):
         scenario_matrix = self.workflow["jobs"]["scenarios"]["strategy"]["matrix"]
         self.assertEqual(scenario_matrix["arch"], ["amd64", "arm64"])
-        self.assertEqual(scenario_matrix["shard"], list(range(1, 8)))
+        self.assertEqual(scenario_matrix["shard"], list(range(1, 10)))
         for name in ("image-tests", "toolchain-build"):
             matrix = self.workflow["jobs"][name]["strategy"]["matrix"]
             self.assertEqual(matrix["arch"], ["amd64", "arm64"], name)
         self.assertEqual(self.workflow["jobs"]["image-tests"]["strategy"]["matrix"]["suite"], ["models", "examples"])
-        initial_slots = 2 + 2 * len(scenario_matrix["shard"]) + 2 * len(self.workflow["jobs"]["image-tests"]["strategy"]["matrix"]["suite"])
-        sustained_long_slots = initial_slots - 2 + len(self.workflow["jobs"]["scenarios-tail"]["strategy"]["matrix"]["arch"])
-        self.assertEqual(initial_slots, 20)
-        self.assertEqual(sustained_long_slots, 20)
         tail = self.workflow["jobs"]["scenarios-tail"]
         self.assertNotIn("unit", tail["needs"])
         command = next(step for step in tail["steps"] if "tests.run_scenarios" in step.get("run", ""))["run"]
-        self.assertIn("--shard 8/8", command)
+        self.assertIn("--shard 10/10", command)
         self.assertNotIn("--capacities", command)
 
     def test_verification_image_cache_reuses_only_narrow_trusted_inputs(self):

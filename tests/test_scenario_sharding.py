@@ -50,8 +50,8 @@ class ScenarioShardingTests(unittest.TestCase):
         self.assertEqual(data["schema"], "proofci-scenario-weights-v1")
         self.assertIn("source", data)
 
-    def test_eight_equal_shards_are_partitioned_and_balanced(self):
-        shards = [set(choose_shard(list(SCENARIOS), index, 8)) for index in range(1, 9)]
+    def test_ten_equal_shards_are_partitioned_and_balanced(self):
+        shards = [set(choose_shard(list(SCENARIOS), index, 10)) for index in range(1, 11)]
         self.assertEqual(len(set.union(*shards)), len(SCENARIOS))
         self.assertEqual(sum(len(shard) for shard in shards), len(SCENARIOS))
         self.assertTrue(all(shards))
