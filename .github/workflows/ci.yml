@@ -228,7 +228,7 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         continue-on-error: true
         with:
-          path: ${{ runner.temp }}/proofci-release-buildx-cache
+          path: ${{ runner.temp }}/proofci-release-buildx-cache-out
           key: ${{ steps.release-cache-key.outputs.key }}
       - name: Add ProofCI to the toolchain base (cache writer)
         if: matrix.shard == 3
@@ -241,10 +241,23 @@ jobs:
           build-args: BASE=base
           build-contexts: base=${{ env.BASE_CONTEXT }}
           provenance: false
-          cache-from: type=local,src=${{ runner.temp }}/proofci-release-buildx-cache
-          cache-to: type=local,dest=${{ runner.temp }}/proofci-release-buildx-cache-out,mode=max,ignore-error=true
-      - name: Save the atomic release-build cache
+          cache-from: type=local,src=${{ runner.temp }}/proofci-release-buildx-cache-out
+          cache-to: type=local,dest=${{ runner.temp }}/proofci-release-buildx-cache-next,mode=max,ignore-error=true
+      - name: Stage the atomic release-build cache
         if: matrix.shard == 3 && steps.release-cache.outputs.cache-hit != 'true'
+        id: stage-release-cache
+        run: |
+          cache_next="${{ runner.temp }}/proofci-release-buildx-cache-next"
+          cache_out="${{ runner.temp }}/proofci-release-buildx-cache-out"
+          staged=false
+          if [ -f "$cache_next/index.json" ]; then
+            rm -rf "$cache_out"
+            mv "$cache_next" "$cache_out"
+            staged=true
+          fi
+          echo "staged=$staged" >> "$GITHUB_OUTPUT"
+      - name: Save the atomic release-build cache
+        if: matrix.shard == 3 && steps.release-cache.outputs.cache-hit != 'true' && steps.stage-release-cache.outputs.staged == 'true'
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         continue-on-error: true
         with:
@@ -261,7 +274,7 @@ jobs:
           build-args: BASE=base
           build-contexts: base=${{ env.BASE_CONTEXT }}
           provenance: false
-          cache-from: type=local,src=${{ runner.temp }}/proofci-release-buildx-cache
+          cache-from: type=local,src=${{ runner.temp }}/proofci-release-buildx-cache-out
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Scenarios (shard ${{ matrix.shard }} of 9)
@@ -356,7 +369,7 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         continue-on-error: true
         with:
-          path: ${{ runner.temp }}/proofci-release-buildx-cache
+          path: ${{ runner.temp }}/proofci-release-buildx-cache-out
           key: ${{ steps.release-cache-key.outputs.key }}
       - name: Add ProofCI to the toolchain base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -368,7 +381,7 @@ jobs:
           build-args: BASE=base
           build-contexts: base=${{ env.BASE_CONTEXT }}
           provenance: false
-          cache-from: type=local,src=${{ runner.temp }}/proofci-release-buildx-cache
+          cache-from: type=local,src=${{ runner.temp }}/proofci-release-buildx-cache-out
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Scenarios (shard ${{ matrix.shard }} of 9)
@@ -466,7 +479,7 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         continue-on-error: true
         with:
-          path: ${{ runner.temp }}/proofci-release-buildx-cache
+          path: ${{ runner.temp }}/proofci-release-buildx-cache-out
           key: ${{ steps.release-cache-key.outputs.key }}
       - name: Add ProofCI to the toolchain base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -478,7 +491,7 @@ jobs:
           build-args: BASE=base
           build-contexts: base=${{ env.BASE_CONTEXT }}
           provenance: false
-          cache-from: type=local,src=${{ runner.temp }}/proofci-release-buildx-cache
+          cache-from: type=local,src=${{ runner.temp }}/proofci-release-buildx-cache-out
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the action on dependency-bearing Rust (first invocation)
@@ -570,7 +583,7 @@ jobs:
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         continue-on-error: true
         with:
-          path: ${{ runner.temp }}/proofci-release-buildx-cache
+          path: ${{ runner.temp }}/proofci-release-buildx-cache-out
           key: ${{ steps.release-cache-key.outputs.key }}
       - name: Add ProofCI to the toolchain base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -582,7 +595,7 @@ jobs:
           build-args: BASE=base
           build-contexts: base=${{ env.BASE_CONTEXT }}
           provenance: false
-          cache-from: type=local,src=${{ runner.temp }}/proofci-release-buildx-cache
+          cache-from: type=local,src=${{ runner.temp }}/proofci-release-buildx-cache-out
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Required toolchain-image tests run without skipping

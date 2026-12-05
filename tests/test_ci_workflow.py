@@ -206,6 +206,7 @@ class WorkflowShapeTests(unittest.TestCase):
         reader = next(step for step in scenario_builds if step.get("if") == "matrix.shard != 3")
         self.assertIn("type=local", writer["with"]["cache-to"])
         self.assertIn("mode=max", writer["with"]["cache-to"])
+        self.assertIn("proofci-release-buildx-cache-next", writer["with"]["cache-to"])
         self.assertNotIn("cache-to", reader["with"])
         tail_builds = [step["with"] for step in self.workflow["jobs"]["scenarios-tail"]["steps"]
                        if step.get("uses", "").startswith("docker/build-push-action")]
@@ -219,12 +220,22 @@ class WorkflowShapeTests(unittest.TestCase):
             self.assertEqual(restore["with"]["key"], "${{ steps.release-cache-key.outputs.key }}")
             key_step = next(step for step in steps if step.get("id") == "release-cache-key")
             self.assertIn("release_cache_key.py", key_step["run"])
-        save = next(step for step in self.workflow["jobs"]["scenarios"]["steps"]
+        scenario_steps = self.workflow["jobs"]["scenarios"]["steps"]
+        scenario_restore = next(step for step in scenario_steps
+                                if step.get("name") == "Restore the atomic release-build cache")
+        stage = next(step for step in scenario_steps
+                     if step.get("name") == "Stage the atomic release-build cache")
+        self.assertEqual(stage["id"], "stage-release-cache")
+        self.assertIn("index.json", stage["run"])
+        save = next(step for step in scenario_steps
                     if step.get("name") == "Save the atomic release-build cache")
         self.assertIn("actions/cache/save@", save["uses"])
         self.assertTrue(save["continue-on-error"])
+        self.assertEqual(save["with"]["path"], scenario_restore["with"]["path"])
+        self.assertNotEqual(writer["with"]["cache-to"], save["with"]["path"])
         self.assertIn("matrix.shard == 3", save["if"])
         self.assertIn("cache-hit != 'true'", save["if"])
+        self.assertIn("steps.stage-release-cache.outputs.staged == 'true'", save["if"])
         publish = next(step["with"] for step in self.workflow["jobs"]["publish"]["steps"]
                        if step.get("name") == "Publish ProofCI on top of the verified base")
         self.assertIn("scope=release-", publish["cache-from"])
