@@ -181,7 +181,8 @@ jobs:
   # exactly fill the twenty-runner hosted allowance. Inside each runner the CPU
   # admission classes do the isolation: bulk comparison batches use regular
   # lanes while deadline-critical bridge proofs may use the reserved lane.
-  # Shard 9 is light enough to finish in the capacity gap released by unit.
+  # Action regression coverage and shard 9 wait for unit, then reuse the
+  # capacity it releases instead of extending the image-test critical path.
   # Hosted queueing therefore does not add minutes to a heavyweight shard. On the
   # fast path BuildKit reads the published base; on the cold path it reads this
   # run's verified artifact.
@@ -349,12 +350,12 @@ jobs:
           path: ${{ runner.temp }}/scenarios/
           if-no-files-found: ignore
 
-  # Required tests that only mean anything inside the toolchain image. The same
-  # job covers the published-base and verified-artifact cold-base paths.
-  # Action regression coverage rides in the examples leg: the repeated-invocation
-  # check is specifically about runner-local state.
-  image-tests:
-    needs: [plan, toolchain-build]
+  # Action regression coverage stays on one runner per architecture (the
+  # repeated-invocation check is specifically about runner-local state). It waits
+  # for unit so the initial matrix exactly fills, but never exceeds, hosted
+  # capacity; these short jobs then reuse the released runner capacity.
+  action-tests:
+    needs: [plan, toolchain-build, unit]
     if: >-
       always() && needs.plan.result == 'success'
       && (needs.plan.outputs.cached == 'true' || needs.toolchain-build.result == 'success')
@@ -362,9 +363,9 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-    name: image tests (${{ matrix.arch }})
+    name: action tests (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -440,6 +441,54 @@ jobs:
             test "$repeated" = true
             jq -e '.passed == false and any(.guarantees[]; .guarantee == "zero-amount" and .status == "unproven")' "$DEFECT"
           fi
+
+  # Required tests that only mean anything inside the toolchain image. The same
+  # job covers the published-base and verified-artifact cold-base paths.
+  image-tests:
+    needs: [plan, toolchain-build]
+    if: >-
+      always() && needs.plan.result == 'success'
+      && (needs.plan.outputs.cached == 'true' || needs.toolchain-build.result == 'success')
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    name: image tests (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        if: needs.plan.outputs.cached == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download the run-scoped toolchain artifact
+        if: needs.plan.outputs.cached != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proofci-toolchain-base-${{ github.run_id }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/toolchain-base-artifact
+          digest-mismatch: error
+      - name: Select and verify the toolchain base
+        run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
+      - name: Add ProofCI to the toolchain base
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: toolchain/Release.Dockerfile
+          load: true
+          tags: proofci-toolchain:ci
+          build-args: BASE=base
+          build-contexts: base=${{ env.BASE_CONTEXT }}
+          provenance: false
+          cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
+      - name: Allow nested sandboxes on this disposable runner
+        run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Required toolchain-image tests run without skipping
         run: |
           set -o pipefail
@@ -464,7 +513,7 @@ jobs:
   # The cold path's fail-closed aggregate. It runs even when a dependency fails,
   # so a failure or cancellation is a failure rather than an inherited skip.
   toolchain:
-    needs: [plan, toolchain-build, toolchain-measure, scenarios, scenarios-tail, image-tests]
+    needs: [plan, toolchain-build, toolchain-measure, scenarios, scenarios-tail, image-tests, action-tests]
     if: always() && needs.plan.outputs.cached != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -479,6 +528,7 @@ jobs:
           SCENARIOS: ${{ needs.scenarios.result }}
           SCENARIOS_TAIL: ${{ needs.scenarios-tail.result }}
           IMAGE_TESTS: ${{ needs.image-tests.result }}
+          ACTION_TESTS: ${{ needs.action-tests.result }}
         run: python3 .github/scripts/toolchain_gate.py
 
   # Only after the cold matrix passes may main promote the exact tested image to
@@ -543,7 +593,7 @@ jobs:
   # One required, fail-closed status for the whole test matrix. `always()` lets
   # it judge failed or cancelled dependencies instead of inheriting their skip.
   ci:
-    needs: [unit, plan, scenarios, scenarios-tail, image-tests, toolchain]
+    needs: [unit, plan, scenarios, scenarios-tail, image-tests, action-tests, toolchain]
     if: always() && !startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -559,6 +609,7 @@ jobs:
           SCENARIOS: ${{ needs.scenarios.result }}
           SCENARIOS_TAIL: ${{ needs.scenarios-tail.result }}
           IMAGE_TESTS: ${{ needs.image-tests.result }}
+          ACTION_TESTS: ${{ needs.action-tests.result }}
           TOOLCHAIN: ${{ needs.toolchain.result }}
         run: python3 .github/scripts/ci_gate.py
 

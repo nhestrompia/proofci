@@ -21,15 +21,15 @@ def load_script(name):
 ci_gate = load_script("ci_gate")
 toolchain_gate = load_script("toolchain_gate")
 
-FAST_PASS = ("success", "success", "true", "success", "success", "success", "skipped")
-SLOW_PASS = ("success", "success", "false", "success", "success", "success", "success")
+FAST_PASS = ("success", "success", "true", "success", "success", "success", "success", "skipped")
+SLOW_PASS = ("success", "success", "false", "success", "success", "success", "success", "success")
 
 
 class AggregateGateTests(unittest.TestCase):
     def test_fast_path_passes_only_when_jobs_pass_and_toolchain_skips(self):
         self.assertIsNone(ci_gate.problem(*FAST_PASS))
         env = {"UNIT": "success", "PLAN": "success", "CACHED": "true", "SCENARIOS": "success", "SCENARIOS_TAIL": "success",
-               "IMAGE_TESTS": "success", "TOOLCHAIN": "skipped"}
+               "IMAGE_TESTS": "success", "ACTION_TESTS": "success", "TOOLCHAIN": "skipped"}
         with redirect_stdout(io.StringIO()):
             self.assertEqual(ci_gate.main(env), 0)
 
@@ -44,22 +44,22 @@ class AggregateGateTests(unittest.TestCase):
 
     def test_wrong_or_missing_toolchain_path_is_rejected(self):
         for values in (
-            ("success", "success", "", "success", "success", "success", "skipped"),
-            ("success", "success", "true", "success", "success", "success", "success"),
-            ("success", "success", "false", "success", "success", "success", "skipped"),
+            ("success", "success", "", "success", "success", "success", "success", "skipped"),
+            ("success", "success", "true", "success", "success", "success", "success", "success"),
+            ("success", "success", "false", "success", "success", "success", "success", "skipped"),
         ):
             self.assertIsNotNone(ci_gate.problem(*values), values)
 
     def test_success_prints_positive_proof(self):
         out = io.StringIO()
         env = {"UNIT": "success", "PLAN": "success", "CACHED": "true", "SCENARIOS": "success", "SCENARIOS_TAIL": "success",
-               "IMAGE_TESTS": "success", "TOOLCHAIN": "skipped"}
+               "IMAGE_TESTS": "success", "ACTION_TESTS": "success", "TOOLCHAIN": "skipped"}
         with redirect_stdout(out):
             self.assertEqual(ci_gate.main(env), 0)
         self.assertIn("PROOFCI_CI_AGGREGATE_OK path=published-base", out.getvalue())
 
     def test_toolchain_aggregate_fails_closed(self):
-        passing = ("success", "success", "success", "success", "success")
+        passing = ("success", "success", "success", "success", "success", "success")
         self.assertIsNone(toolchain_gate.problem(*passing))
         for index in range(len(passing)):
             values = list(passing)
@@ -79,7 +79,7 @@ class WorkflowShapeTests(unittest.TestCase):
 
     def test_aggregate_is_always_evaluated_and_needs_the_whole_matrix(self):
         job = self.workflow["jobs"]["ci"]
-        self.assertEqual(set(job["needs"]), {"unit", "plan", "scenarios", "scenarios-tail", "image-tests", "toolchain"})
+        self.assertEqual(set(job["needs"]), {"unit", "plan", "scenarios", "scenarios-tail", "image-tests", "action-tests", "toolchain"})
         self.assertEqual(job["if"], "always() && !startsWith(github.ref, 'refs/tags/')")
         env = job["steps"][1]["env"]
         self.assertEqual(env["UNIT"], "${{ needs.unit.result }}")
@@ -87,6 +87,7 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertEqual(env["SCENARIOS"], "${{ needs.scenarios.result }}")
         self.assertEqual(env["SCENARIOS_TAIL"], "${{ needs.scenarios-tail.result }}")
         self.assertEqual(env["IMAGE_TESTS"], "${{ needs.image-tests.result }}")
+        self.assertEqual(env["ACTION_TESTS"], "${{ needs.action-tests.result }}")
         self.assertEqual(env["TOOLCHAIN"], "${{ needs.toolchain.result }}")
 
     def test_cold_path_builds_once_then_runs_the_same_sharded_matrix(self):
@@ -191,7 +192,7 @@ class WorkflowShapeTests(unittest.TestCase):
 
     def test_cold_aggregate_and_base_promotion_are_ordered_after_tests(self):
         aggregate = self.workflow["jobs"]["toolchain"]
-        self.assertEqual(set(aggregate["needs"]), {"plan", "toolchain-build", "toolchain-measure", "scenarios", "scenarios-tail", "image-tests"})
+        self.assertEqual(set(aggregate["needs"]), {"plan", "toolchain-build", "toolchain-measure", "scenarios", "scenarios-tail", "image-tests", "action-tests"})
         self.assertIn("always()", aggregate["if"])
         self.assertIn("toolchain_gate.py", aggregate["steps"][1]["run"])
 
@@ -240,8 +241,10 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertEqual(release["permissions"]["id-token"], "write")
         self.assertEqual(release["permissions"]["attestations"], "write")
 
-    def test_action_repeat_regression_runs_in_the_examples_image_job(self):
-        steps = self.workflow["jobs"]["image-tests"]["steps"]
+    def test_action_repeat_regression_reuses_released_capacity(self):
+        job = self.workflow["jobs"]["action-tests"]
+        self.assertIn("unit", job["needs"])
+        steps = job["steps"]
         action_steps = [step for step in steps if step.get("uses") == "./"]
         self.assertEqual([step.get("id") for step in action_steps], ["action-first", "action-second", "action-failing"])
         first, second, failing = action_steps
@@ -258,6 +261,8 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn('steps.action-second.outputs.passed', assertion["run"])
         self.assertIn('steps.action-failing.outputs.passed', assertion["run"])
         self.assertIn('test -s "$FIRST"', assertion["run"])
+        image_steps = self.workflow["jobs"]["image-tests"]["steps"]
+        self.assertFalse([step for step in image_steps if step.get("uses") == "./"])
 
 if __name__ == "__main__":
     unittest.main()

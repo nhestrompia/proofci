@@ -13,7 +13,7 @@ SUCCESS = "success"
 SKIPPED = "skipped"
 
 
-def problem(unit, plan, cached, scenarios, scenarios_tail, image_tests, toolchain):
+def problem(unit, plan, cached, scenarios, scenarios_tail, image_tests, action_tests, toolchain):
     if unit != SUCCESS:
         return f"unit result is {unit!r}"
     if plan != SUCCESS:
@@ -24,6 +24,8 @@ def problem(unit, plan, cached, scenarios, scenarios_tail, image_tests, toolchai
         return f"tail scenarios result is {scenarios_tail!r}"
     if image_tests != SUCCESS:
         return f"image tests result is {image_tests!r}"
+    if action_tests != SUCCESS:
+        return f"action tests result is {action_tests!r}"
     if cached == "true":
         if toolchain != SKIPPED:
             return f"cold-path toolchain result is {toolchain!r}, not skipped"
@@ -41,9 +43,9 @@ def path_for(cached):
 
 def main(env=None):
     env = os.environ if env is None else env
-    values = {name: env.get(name, "") for name in ("UNIT", "PLAN", "CACHED", "SCENARIOS", "SCENARIOS_TAIL", "IMAGE_TESTS", "TOOLCHAIN")}
-    print("unit={UNIT} plan={PLAN} cached={CACHED} scenarios={SCENARIOS} tail_scenarios={SCENARIOS_TAIL} image_tests={IMAGE_TESTS} toolchain={TOOLCHAIN}".format(**values))
-    reason = problem(values["UNIT"], values["PLAN"], values["CACHED"], values["SCENARIOS"], values["SCENARIOS_TAIL"], values["IMAGE_TESTS"], values["TOOLCHAIN"])
+    values = {name: env.get(name, "") for name in ("UNIT", "PLAN", "CACHED", "SCENARIOS", "SCENARIOS_TAIL", "IMAGE_TESTS", "ACTION_TESTS", "TOOLCHAIN")}
+    print("unit={UNIT} plan={PLAN} cached={CACHED} scenarios={SCENARIOS} tail_scenarios={SCENARIOS_TAIL} image_tests={IMAGE_TESTS} action_tests={ACTION_TESTS} toolchain={TOOLCHAIN}".format(**values))
+    reason = problem(values["UNIT"], values["PLAN"], values["CACHED"], values["SCENARIOS"], values["SCENARIOS_TAIL"], values["IMAGE_TESTS"], values["ACTION_TESTS"], values["TOOLCHAIN"])
     if reason:
         print("PROOFCI_CI_AGGREGATE_FAILED " + reason)
         return 1
