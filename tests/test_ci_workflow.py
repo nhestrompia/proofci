@@ -139,6 +139,27 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("--shard 8/8", command)
         self.assertIn("1,1,1,1,1,1,1,0.65", command)
 
+    def test_verification_image_cache_reuses_only_narrow_trusted_inputs(self):
+        dockerfile = (ROOT / "toolchain" / "Release.Dockerfile").read_text()
+        self.assertLess(dockerfile.index("AS runtime-build"), dockerfile.index("\nFROM ${BASE}\n"))
+        runtime_stage = dockerfile.split("AS runtime-build", 1)[1].rsplit("FROM ${BASE}", 1)[0]
+        self.assertIn("proofci/lean_warmup.py", runtime_stage)
+        self.assertIn("spike/core/Spike/Tac.lean", runtime_stage)
+        self.assertNotIn("COPY proofci /opt/proofci/proofci", runtime_stage)
+        self.assertIn("COPY --from=runtime-build /opt/proofci/lean-runtime-cache", dockerfile)
+
+        for name in ("scenarios", "scenarios-tail", "image-tests"):
+            steps = self.workflow["jobs"][name]["steps"]
+            self.assertTrue(any(step.get("uses", "").startswith("docker/setup-buildx-action") for step in steps), name)
+            build = next(step["run"] for step in steps if "buildx build" in step.get("run", ""))
+            self.assertIn("--cache-from", build, name)
+            self.assertIn("scope=release-", build, name)
+        scenario_build = next(step["run"] for step in self.workflow["jobs"]["scenarios"]["steps"] if "buildx build" in step.get("run", ""))
+        tail_build = next(step["run"] for step in self.workflow["jobs"]["scenarios-tail"]["steps"] if "buildx build" in step.get("run", ""))
+        self.assertIn('if [ "${{ matrix.shard }}" = "1" ]', scenario_build)
+        self.assertIn("--cache-to", scenario_build)
+        self.assertNotIn("--cache-to", tail_build)
+
     def test_cold_aggregate_and_base_promotion_are_ordered_after_tests(self):
         aggregate = self.workflow["jobs"]["toolchain"]
         self.assertEqual(set(aggregate["needs"]), {"plan", "toolchain-build", "toolchain-measure", "scenarios", "scenarios-tail", "image-tests"})

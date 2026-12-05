@@ -175,6 +175,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ghcr.io
@@ -190,7 +191,12 @@ jobs:
           start=$(date +%s)
           docker pull -q "$BASE"
           echo "pulled in $(( $(date +%s) - start ))s"
-          docker build -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci .
+          cache="type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
+          cache_args=(--cache-from "$cache")
+          if [ "${{ matrix.shard }}" = "1" ]; then
+            cache_args+=(--cache-to "$cache,mode=max")
+          fi
+          docker buildx build --load -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci "${cache_args[@]}" .
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Scenarios (shard ${{ matrix.shard }} of 8)
@@ -237,6 +243,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ghcr.io
@@ -252,7 +259,8 @@ jobs:
           start=$(date +%s)
           docker pull -q "$BASE"
           echo "pulled in $(( $(date +%s) - start ))s"
-          docker build -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci .
+          cache="type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
+          docker buildx build --load -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci --cache-from "$cache" .
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Scenarios (delayed shard 8 of 8)
@@ -306,6 +314,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ghcr.io
@@ -321,7 +330,8 @@ jobs:
           start=$(date +%s)
           docker pull -q "$BASE"
           echo "pulled in $(( $(date +%s) - start ))s"
-          docker build -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci .
+          cache="type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
+          docker buildx build --load -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci --cache-from "$cache" .
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the action on dependency-bearing Rust (first invocation)
