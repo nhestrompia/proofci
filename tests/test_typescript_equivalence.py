@@ -49,6 +49,26 @@ class DifferentialAdmissionTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertTrue(calls[0][1].get("priority"))
 
+    def test_image_only_batches_can_use_regular_admission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout = root / "checkout"
+            checkout.mkdir()
+            work = root / "work"
+            work.mkdir()
+            extraction = SimpleNamespace(
+                checkout=checkout, assumed={}, module="Generated", signatures={TARGET: signature()},
+                files=[], imports={}, effect_list=[], service_list=[], effects={}, binds=[])
+            calls = []
+
+            def fake_run(argv, **kwargs):
+                calls.append(kwargs)
+                return sandbox.Result(1, "node failed")
+
+            with mock.patch.object(sandbox, "run", side_effect=fake_run):
+                typescript.differential(checkout, ".", work, SimpleNamespace(root=root), extraction, cases=1, priority=False)
+            self.assertFalse(calls[0].get("priority"))
+
 
 class SplitEquivalenceTests(unittest.TestCase):
     def setUp(self):
@@ -101,6 +121,11 @@ class SplitEquivalenceTests(unittest.TestCase):
         (entries, notes), calls = self.run_equivalence(responses)
 
         self.assertEqual(len(calls), 2)
+        admission = {bool(config.get("broadOnly")): kwargs for config, kwargs in calls}
+        self.assertTrue(admission[False]["priority"])
+        self.assertFalse(admission[True]["priority"])
+        self.assertNotIn("admission_timeout", admission[False])
+        self.assertNotIn("admission_timeout", admission[True])
         by_kind = {bool(config.get("broadOnly")): config for config, _ in calls}
         self.assertFalse(by_kind[False]["broad"])
         self.assertTrue(by_kind[True]["broadOnly"])

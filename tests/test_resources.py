@@ -321,6 +321,21 @@ class CpuBudgetTests(unittest.TestCase):
         finally:
             budget._semaphore.release()
 
+    @unittest.skipUnless(resources.fcntl is not None, "file lane locks need fcntl")
+    def test_fallback_holder_counts_against_later_file_admission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fallback = resources.CpuBudget(1, directory=tmp)
+            file_budget = resources.CpuBudget(1, directory=tmp)
+            fallback._file_error = True
+            with fallback.lane():
+                with self.assertRaises(resources.CpuAdmissionTimeout):
+                    with file_budget.lane(timeout=0.05):
+                        self.fail("regular work exceeded the one-lane budget")
+                with file_budget.lane(timeout=1, priority=True):
+                    self.assertEqual(file_budget._process.active_priority, 1)
+            with file_budget.lane(timeout=1):
+                self.assertEqual(file_budget._process.active_regular, 1)
+
     def test_mixed_file_and_fallback_lanes_keep_the_process_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
             first = resources.CpuBudget(1, directory=tmp)
@@ -392,6 +407,121 @@ class CpuBudgetTests(unittest.TestCase):
             out, err = process.communicate(timeout=5)
             self.assertEqual(process.returncode, 0, err)
             self.assertIn("acquired", out)
+
+    @unittest.skipUnless(resources.fcntl is not None, "file lane locks need fcntl")
+    def test_a_regular_waiter_is_not_overtaken_by_a_later_thread(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            budget = resources.CpuBudget(1, directory=tmp)
+            holder_entered = threading.Event()
+            release_holder = threading.Event()
+            order = []
+            errors = []
+
+            def holder():
+                with budget.lane(timeout=2):
+                    holder_entered.set()
+                    release_holder.wait(2)
+
+            def waiter(name):
+                try:
+                    with budget.lane(timeout=2):
+                        order.append(name)
+                        time.sleep(0.02)
+                except Exception as error:
+                    errors.append(error)
+
+            holding = threading.Thread(target=holder)
+            holding.start()
+            self.assertTrue(holder_entered.wait(1))
+            first = threading.Thread(target=waiter, args=("first",))
+            first.start()
+            deadline = time.monotonic() + 1
+            while not list(Path(tmp).glob("ticket-*")) and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertTrue(list(Path(tmp).glob("ticket-*")), "the first waiter did not queue")
+            second = threading.Thread(target=waiter, args=("second",))
+            second.start()
+            release_holder.set()
+            holding.join(2)
+            first.join(2)
+            second.join(2)
+            self.assertFalse(errors)
+            self.assertFalse(any(thread.is_alive() for thread in (holding, first, second)))
+            self.assertEqual(order[:2], ["first", "second"])
+
+    @unittest.skipUnless(resources.fcntl is not None, "file lane locks need fcntl")
+    def test_a_crashed_waiters_ticket_does_not_block_admission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            child = (
+                "import os, sys\n"
+                "from proofci.resources import CpuBudget\n"
+                "CpuBudget(1, directory=sys.argv[1])._create_admission_ticket(False)\n"
+                "os._exit(0)\n"
+            )
+            env = dict(os.environ)
+            root = str(Path(__file__).resolve().parents[1])
+            env["PYTHONPATH"] = root + os.pathsep + env.get("PYTHONPATH", "")
+            process = subprocess.run([sys.executable, "-c", child, tmp], env=env,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=5)
+            self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+            self.assertTrue(list(Path(tmp).glob("ticket-*")))
+            with resources.CpuBudget(1, directory=tmp).lane(timeout=1):
+                pass
+            self.assertFalse(list(Path(tmp).glob("ticket-*")))
+
+    @unittest.skipUnless(resources.fcntl is not None, "file lane locks need fcntl")
+    def test_regular_file_lanes_are_fifo_across_processes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            child = (
+                "import sys, time\n"
+                "from proofci.resources import CpuBudget\n"
+                "with CpuBudget(1, directory=sys.argv[1]).lane(timeout=3):\n"
+                "    with open(sys.argv[2], 'a') as out:\n"
+                "        out.write(sys.argv[3] + '\\n')\n"
+                "    time.sleep(0.03)\n"
+            )
+            env = dict(os.environ)
+            root = str(Path(__file__).resolve().parents[1])
+            env["PYTHONPATH"] = root + os.pathsep + env.get("PYTHONPATH", "")
+            order_path = Path(tmp) / "order.txt"
+            budget = resources.CpuBudget(1, directory=tmp)
+            holder_entered = threading.Event()
+            release_holder = threading.Event()
+
+            def holder():
+                with budget.lane(timeout=3):
+                    holder_entered.set()
+                    release_holder.wait(3)
+
+            holding = threading.Thread(target=holder)
+            holding.start()
+            self.assertTrue(holder_entered.wait(1))
+
+            def spawn(name):
+                return subprocess.Popen([sys.executable, "-c", child, tmp, str(order_path), name],
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        text=True, env=env)
+
+            def queued(count):
+                deadline = time.monotonic() + 1
+                while time.monotonic() < deadline:
+                    if len(list(Path(tmp).glob("ticket-*"))) >= count:
+                        return True
+                    time.sleep(0.005)
+                return False
+
+            waiter = spawn("waiter")
+            self.assertTrue(queued(1), "the cross-process waiter did not queue")
+            competitor = spawn("competitor")
+            self.assertTrue(queued(2), "the cross-process competitor did not queue")
+            release_holder.set()
+            waiter_out, waiter_err = waiter.communicate(timeout=5)
+            competitor_out, competitor_err = competitor.communicate(timeout=5)
+            holding.join(2)
+            self.assertFalse(holding.is_alive())
+            self.assertEqual(waiter.returncode, 0, waiter_out + waiter_err)
+            self.assertEqual(competitor.returncode, 0, competitor_out + competitor_err)
+            self.assertEqual(order_path.read_text().splitlines(), ["waiter", "competitor"])
 
 
 class SandboxClassificationTests(unittest.TestCase):

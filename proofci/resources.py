@@ -1,5 +1,6 @@
 """Effective CPU detection and admission for heavyweight verifier tools."""
 
+import itertools
 import os
 import threading
 import time
@@ -120,8 +121,10 @@ class CpuBudget:
     Regular heavyweight work uses `lanes` shared lanes. Work admitted with
     `priority=True` may use those lanes plus one additional latency-critical
     lane, so long-running compiler traffic cannot occupy every regular lane
-    and starve a short comparison outright. Both classes remain bounded across
-    processes.
+    and starve verdict-critical work outright. Admission is first-come,
+    first-served within each class across threads and cooperating processes,
+    so a finished holder requeues behind existing waiters instead of
+    reacquiring ahead of them. Both classes remain bounded across processes.
     """
 
     def __init__(self, lanes, directory=None):
@@ -172,29 +175,110 @@ class CpuBudget:
                 self._process.active_regular -= 1
             self._process.condition.notify_all()
 
+    _ticket_counter = itertools.count()
+
+    def _create_admission_ticket(self, priority):
+        stamp = time.monotonic_ns()
+        identity = (f"{stamp:020d}-{'p' if priority else 'r'}-{os.getpid()}-"
+                    f"{threading.get_ident()}-{next(self._ticket_counter)}")
+        pending = self.directory / f".pending-{identity}"
+        path = self.directory / f"ticket-{identity}"
+        descriptor = os.open(pending, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.rename(pending, path)
+            return path, descriptor
+        except BaseException:
+            try:
+                os.close(descriptor)
+            finally:
+                for stale in (pending, path):
+                    try:
+                        stale.unlink()
+                    except FileNotFoundError:
+                        pass
+            raise
+
+    def _discard_admission_ticket(self, path, descriptor):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        os.close(descriptor)
+
+    def _oldest_ticket(self, priority):
+        """The oldest live ticket in this admission class, or None.
+
+        A waiter keeps its ticket locked until it is admitted, times out, or
+        dies. A process death releases that lock, so an unlocked ticket is
+        stale and can be removed without ever skipping a live waiter.
+        """
+        kind = "p" if priority else "r"
+        try:
+            entries = list(self.directory.iterdir())
+        except FileNotFoundError:
+            return None
+        candidates = []
+        for path in entries:
+            parts = path.name.split("-", 3)
+            if len(parts) != 4 or parts[0] != "ticket" or parts[2] != kind:
+                continue
+            try:
+                candidates.append((int(parts[1]), path.name))
+            except ValueError:
+                continue
+        for _, name in sorted(candidates):
+            path = self.directory / name
+            probe = None
+            try:
+                probe = os.open(path, os.O_RDWR)
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return name
+            except FileNotFoundError:
+                continue
+            else:
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            finally:
+                if probe is not None:
+                    os.close(probe)
+        return None
+
     def _acquire_file_lane(self, limit, deadline_bound, wait, priority=False):
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         start = (os.getpid() + threading.get_ident()) % self.lanes
         regular = [(start + offset) % self.lanes for offset in range(self.lanes)]
         indexes = [self.lanes, *regular] if priority else regular
-        while True:
-            remaining = limit - time.monotonic()
-            if remaining <= 0:
-                raise CpuAdmissionTimeout(wait, deadline_bound)
-            for index in indexes:
-                descriptor = None
-                try:
-                    descriptor = self._open_lane_file(index)
-                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    return descriptor
-                except BlockingIOError:
-                    if descriptor is not None:
-                        os.close(descriptor)
-                except OSError:
-                    if descriptor is not None:
-                        os.close(descriptor)
-                    raise
-            time.sleep(min(0.02, max(0.0, limit - time.monotonic())))
+        ticket_path, ticket_descriptor = self._create_admission_ticket(priority)
+        ticket_open = True
+        try:
+            while True:
+                remaining = limit - time.monotonic()
+                if remaining <= 0:
+                    raise CpuAdmissionTimeout(wait, deadline_bound)
+                if self._oldest_ticket(priority) == ticket_path.name:
+                    for index in indexes:
+                        descriptor = None
+                        try:
+                            descriptor = self._open_lane_file(index)
+                            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            self._discard_admission_ticket(ticket_path, ticket_descriptor)
+                            ticket_open = False
+                            return descriptor
+                        except BlockingIOError:
+                            if descriptor is not None:
+                                os.close(descriptor)
+                        except OSError:
+                            if descriptor is not None:
+                                os.close(descriptor)
+                            raise
+                time.sleep(min(0.002, max(0.0, limit - time.monotonic())))
+        finally:
+            if ticket_open:
+                self._discard_admission_ticket(ticket_path, ticket_descriptor)
 
     def _acquire_fallback_lane(self, limit, deadline_bound, wait, priority=False):
         semaphore = self._priority_semaphore if priority else self._semaphore
@@ -204,19 +288,28 @@ class CpuBudget:
 
     def _acquire(self, timeout=None, deadline=None, priority=False):
         limit, deadline_bound, wait = self._admission_limit(timeout, deadline)
-        self._reserve_process_slot(limit, deadline_bound, wait, priority=priority)
-        try:
-            if fcntl is None or self._file_error:
-                self._acquire_fallback_lane(limit, deadline_bound, wait, priority=priority)
-                return None, priority
+        if fcntl is not None and not self._file_error:
             try:
-                return self._acquire_file_lane(limit, deadline_bound, wait, priority=priority), priority
+                descriptor = self._acquire_file_lane(limit, deadline_bound, wait, priority=priority)
             except CpuAdmissionTimeout:
                 raise
+            except BlockingIOError:
+                raise CpuAdmissionTimeout(wait, deadline_bound) from None
             except OSError:
                 self._file_error = True
-                self._acquire_fallback_lane(limit, deadline_bound, wait, priority=priority)
-                return None, priority
+            else:
+                # A fallback holder can already occupy this process's capacity.
+                # Reserve after FIFO admission so new arrivals cannot bypass the queue.
+                try:
+                    self._reserve_process_slot(limit, deadline_bound, wait, priority=priority)
+                except BaseException:
+                    os.close(descriptor)
+                    raise
+                return descriptor, priority
+        self._reserve_process_slot(limit, deadline_bound, wait, priority=priority)
+        try:
+            self._acquire_fallback_lane(limit, deadline_bound, wait, priority=priority)
+            return None, priority
         except BaseException:
             self._release_process_slot(priority)
             raise

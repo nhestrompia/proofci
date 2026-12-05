@@ -6,8 +6,12 @@ This runner names the required tests explicitly and succeeds only when every
 one of them ran without skipping.
 """
 
+import argparse
 import os
+import subprocess
+import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 REQUIRED_TESTS = (
     "tests.test_models.DifferentialTests.test_models_agree_with_rust",
@@ -16,6 +20,16 @@ REQUIRED_TESTS = (
     "tests.test_effect_defects.EffectDefects.test_model_limit_before_a_node_defect_is_not_agreement",
     "tests.test_examples.ExamplesVerify.test_every_example_passes",
 )
+
+TEST_GROUPS = ("all", "models", "examples")
+
+
+def grouped_tests(group):
+    if group == "models":
+        return tuple(REQUIRED_TESTS[:4])
+    if group == "examples":
+        return tuple(REQUIRED_TESTS[4:])
+    return tuple(REQUIRED_TESTS)
 
 
 def flatten(suite):
@@ -26,46 +40,86 @@ def flatten(suite):
             yield test
 
 
-def required_suite():
+def required_suite(names=None):
     loader = unittest.defaultTestLoader
     suite = unittest.TestSuite()
-    for name in REQUIRED_TESTS:
+    for name in REQUIRED_TESTS if names is None else names:
         suite.addTest(loader.loadTestsFromName(name))
     return suite
 
 
-def main():
+def parallel_group(names):
+    """Run independent required tests in separate processes inside this image.
+
+    The tests use disjoint temporary directories, while ProofCI's container-wide
+    CPU admission keeps their compiler lanes bounded. Each child reruns this
+    fail-closed runner for exactly one named test so a skip or crash cannot be
+    hidden by another test's pass.
+    """
+    command = [sys.executable, "-m", "tests.image_only", "--test"]
+
+    def one(name):
+        return name, subprocess.run(command + [name], capture_output=True, text=True)
+
+    with ThreadPoolExecutor(max_workers=max(1, min(2, len(names)))) as pool:
+        results = list(pool.map(one, names))
+    failures = 0
+    for name, done in results:
+        for captured in (done.stdout, done.stderr):
+            if captured:
+                sys.stdout.write(captured)
+                if not captured.endswith("\n"):
+                    sys.stdout.write("\n")
+        sys.stdout.flush()
+        marker = "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0"
+        if done.returncode != 0 or marker not in done.stdout.splitlines():
+            failures += 1
+    if failures:
+        print(f"PROOFCI_IMAGE_TESTS_FAILED parallel_failures={failures}", flush=True)
+        return 1
+    print(f"PROOFCI_IMAGE_TESTS_OK ran={len(names)} skipped=0", flush=True)
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--group", choices=TEST_GROUPS, default="all")
+    parser.add_argument("--test", choices=REQUIRED_TESTS)
+    args = parser.parse_args(argv)
     if not os.environ.get("PROOFCI_TOOLCHAIN"):
-        print("PROOFCI_IMAGE_TESTS_FAILED PROOFCI_TOOLCHAIN is not set; required image tests would skip")
+        print("PROOFCI_IMAGE_TESTS_FAILED PROOFCI_TOOLCHAIN is not set; required image tests would skip", flush=True)
         return 2
 
-    suite = required_suite()
+    required = (args.test,) if args.test is not None else grouped_tests(args.group)
+    if args.test is None and len(required) > 1:
+        return parallel_group(required)
+    suite = required_suite(required)
     cases = list(flatten(suite))
     found = {test.id() for test in cases}
-    missing = sorted(set(REQUIRED_TESTS) - found)
+    missing = sorted(set(required) - found)
     if missing:
-        print("PROOFCI_IMAGE_TESTS_FAILED missing required tests: " + ", ".join(missing))
+        print("PROOFCI_IMAGE_TESTS_FAILED missing required tests: " + ", ".join(missing), flush=True)
         return 2
 
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2).run(suite)
     skipped = sorted(test.id() for test, _ in result.skipped)
     failures = len(result.failures)
     errors = len(result.errors)
-    wrong_count = result.testsRun != len(REQUIRED_TESTS)
+    wrong_count = result.testsRun != len(required)
     if skipped or not result.wasSuccessful() or result.expectedFailures or wrong_count:
         detail = f"ran={result.testsRun - len(skipped)} skipped={len(skipped)} failures={failures} errors={errors}"
-        print(f"PROOFCI_IMAGE_TESTS_FAILED {detail}")
+        print(f"PROOFCI_IMAGE_TESTS_FAILED {detail}", flush=True)
         for test, _ in result.expectedFailures:
             print(f"required test failed as expected: {test.id()}")
         for test in result.unexpectedSuccesses:
             print(f"required test unexpectedly succeeded: {test.id()}")
         if wrong_count:
-            print(f"expected {len(REQUIRED_TESTS)} required tests to run, unittest counted {result.testsRun}")
+            print(f"expected {len(required)} required tests to run, unittest counted {result.testsRun}")
         if skipped:
             print("skipped required tests: " + ", ".join(skipped))
         return 1
 
-    print(f"PROOFCI_IMAGE_TESTS_OK ran={result.testsRun} skipped=0")
+    print(f"PROOFCI_IMAGE_TESTS_OK ran={result.testsRun} skipped=0", flush=True)
     return 0
 
 
