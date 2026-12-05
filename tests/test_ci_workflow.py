@@ -103,7 +103,7 @@ class WorkflowShapeTests(unittest.TestCase):
             self.assertIn("toolchain-build", job["needs"])
             self.assertIn("needs.plan.outputs.cached == 'true'", job["if"])
             self.assertIn("needs.toolchain-build.result == 'success'", job["if"])
-            pull = next(step for step in job["steps"] if step.get("name") == "Pull the toolchain base and add ProofCI")["run"]
+            pull = next(step for step in job["steps"] if step.get("name") == "Pull the toolchain base")["run"]
             self.assertIn("$CI_REPO:run-${{ github.run_id }}", pull)
             self.assertIn("$REPO:base-${{ needs.plan.outputs.hash }}", pull)
 
@@ -151,15 +151,22 @@ class WorkflowShapeTests(unittest.TestCase):
         for name in ("scenarios", "scenarios-tail", "image-tests"):
             steps = self.workflow["jobs"][name]["steps"]
             self.assertTrue(any(step.get("uses", "").startswith("docker/setup-buildx-action") for step in steps), name)
-            build = next(step["run"] for step in steps if "buildx build" in step.get("run", ""))
-            self.assertIn("--progress=plain", build, name)
-            self.assertIn("--cache-from", build, name)
-            self.assertIn("scope=release-", build, name)
-        scenario_build = next(step["run"] for step in self.workflow["jobs"]["scenarios"]["steps"] if "buildx build" in step.get("run", ""))
-        tail_build = next(step["run"] for step in self.workflow["jobs"]["scenarios-tail"]["steps"] if "buildx build" in step.get("run", ""))
-        self.assertIn('if [ "${{ matrix.shard }}" = "1" ]', scenario_build)
-        self.assertIn("--cache-to", scenario_build)
-        self.assertNotIn("--cache-to", tail_build)
+            builds = [step["with"] for step in steps if step.get("uses", "").startswith("docker/build-push-action")]
+            self.assertTrue(builds, name)
+            for build in builds:
+                self.assertIn("type=gha", build["cache-from"], name)
+                self.assertIn("scope=release-", build["cache-from"], name)
+        scenario_builds = [step for step in self.workflow["jobs"]["scenarios"]["steps"]
+                           if step.get("uses", "").startswith("docker/build-push-action")]
+        writer = next(step for step in scenario_builds if step.get("if") == "matrix.shard == 1")
+        reader = next(step for step in scenario_builds if step.get("if") == "matrix.shard != 1")
+        self.assertIn("type=gha", writer["with"]["cache-to"])
+        self.assertIn("mode=max", writer["with"]["cache-to"])
+        self.assertNotIn("cache-to", reader["with"])
+        tail_builds = [step["with"] for step in self.workflow["jobs"]["scenarios-tail"]["steps"]
+                       if step.get("uses", "").startswith("docker/build-push-action")]
+        self.assertTrue(tail_builds)
+        self.assertFalse(any("cache-to" in build for build in tail_builds))
         publish = next(step["with"] for step in self.workflow["jobs"]["publish"]["steps"]
                        if step.get("name") == "Publish ProofCI on top of the verified base")
         self.assertIn("scope=release-", publish["cache-from"])

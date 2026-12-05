@@ -181,22 +181,40 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Pull the toolchain base and add ProofCI
+      - name: Pull the toolchain base
         run: |
           set -euo pipefail
           BASE="$REPO:base-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
           if [ "${{ needs.plan.outputs.cached }}" != "true" ]; then
             BASE="$CI_REPO:run-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}"
           fi
+          echo "BASE=$BASE" >> "$GITHUB_ENV"
           start=$(date +%s)
           docker pull -q "$BASE"
           echo "pulled in $(( $(date +%s) - start ))s"
-          cache="type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
-          cache_args=(--cache-from "$cache")
-          if [ "${{ matrix.shard }}" = "1" ]; then
-            cache_args+=(--cache-to "$cache,mode=max")
-          fi
-          docker buildx build --load --progress=plain -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci "${cache_args[@]}" .
+      - name: Add ProofCI to the toolchain base (cache writer)
+        if: matrix.shard == 1
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: toolchain/Release.Dockerfile
+          load: true
+          tags: proofci-toolchain:ci
+          build-args: BASE=${{ env.BASE }}
+          provenance: false
+          cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
+          cache-to: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }},mode=max,ignore-error=true
+      - name: Add ProofCI to the toolchain base
+        if: matrix.shard != 1
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: toolchain/Release.Dockerfile
+          load: true
+          tags: proofci-toolchain:ci
+          build-args: BASE=${{ env.BASE }}
+          provenance: false
+          cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Scenarios (shard ${{ matrix.shard }} of 8)
@@ -249,18 +267,27 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Pull the toolchain base and add ProofCI
+      - name: Pull the toolchain base
         run: |
           set -euo pipefail
           BASE="$REPO:base-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
           if [ "${{ needs.plan.outputs.cached }}" != "true" ]; then
             BASE="$CI_REPO:run-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}"
           fi
+          echo "BASE=$BASE" >> "$GITHUB_ENV"
           start=$(date +%s)
           docker pull -q "$BASE"
           echo "pulled in $(( $(date +%s) - start ))s"
-          cache="type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
-          docker buildx build --load --progress=plain -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci --cache-from "$cache" .
+      - name: Add ProofCI to the toolchain base
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: toolchain/Release.Dockerfile
+          load: true
+          tags: proofci-toolchain:ci
+          build-args: BASE=${{ env.BASE }}
+          provenance: false
+          cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Scenarios (delayed shard 8 of 8)
@@ -320,18 +347,27 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Pull the toolchain base and add ProofCI
+      - name: Pull the toolchain base
         run: |
           set -euo pipefail
           BASE="$REPO:base-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
           if [ "${{ needs.plan.outputs.cached }}" != "true" ]; then
             BASE="$CI_REPO:run-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}"
           fi
+          echo "BASE=$BASE" >> "$GITHUB_ENV"
           start=$(date +%s)
           docker pull -q "$BASE"
           echo "pulled in $(( $(date +%s) - start ))s"
-          cache="type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
-          docker buildx build --load --progress=plain -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci --cache-from "$cache" .
+      - name: Add ProofCI to the toolchain base
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: toolchain/Release.Dockerfile
+          load: true
+          tags: proofci-toolchain:ci
+          build-args: BASE=${{ env.BASE }}
+          provenance: false
+          cache-from: type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the action on dependency-bearing Rust (first invocation)
