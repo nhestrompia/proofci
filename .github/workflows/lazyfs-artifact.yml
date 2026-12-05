@@ -1,0 +1,156 @@
+name: lazyfs experimental artifact
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: ProofCI commit whose signed production toolchain is flattened
+        required: true
+        default: "20a508963653ecd9027119b6bd82e2e2fff553ae"
+      chunk_size:
+        description: Uncompressed chunk size in bytes
+        required: true
+        default: "262144"
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+env:
+  PRODUCTION_REPO: ghcr.io/nhestrompia/proofci-toolchain
+  ARTIFACT_REPO: nhestrompia/proofci-toolchain
+
+jobs:
+  build-amd64:
+    name: build authenticated lazyfs artifact (amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the static lazyfs tool
+        run: |
+          set -euo pipefail
+          mkdir -p artifact
+          cd experimental/lazyfs
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o ../../artifact/lazyfs .
+          file ../../artifact/lazyfs
+          sha256sum ../../artifact/lazyfs | tee ../../artifact/lazyfs.sha256
+
+      - name: Verify and pull the signed production image
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::source_commit must be a full commit SHA"
+            exit 1
+          fi
+          index_json=$(docker buildx imagetools inspect "$PRODUCTION_REPO:$SOURCE_COMMIT" --format '{{json .Manifest}}')
+          index_digest=$(printf '%s' "$index_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
+          gh attestation verify "oci://$PRODUCTION_REPO@$index_digest" --repo nhestrompia/proofci \
+            --signer-workflow nhestrompia/proofci/.github/workflows/ci.yml \
+            --source-ref refs/heads/main --source-digest "$SOURCE_COMMIT" >/dev/null
+          echo "Verified production provenance for $PRODUCTION_REPO@$index_digest"
+          start=$(date +%s)
+          docker pull -q "$PRODUCTION_REPO:$SOURCE_COMMIT" >/dev/null
+          echo "pulled production amd64 image in $(( $(date +%s) - start ))s"
+          echo "index_digest=$index_digest" >> "$GITHUB_OUTPUT"
+          echo "reference=$PRODUCTION_REPO@$index_digest" >> "$GITHUB_OUTPUT"
+
+      - name: Flatten and chunk the complete production root filesystem
+        env:
+          SOURCE: ${{ steps.source.outputs.reference }}
+          CHUNK_SIZE: ${{ inputs.chunk_size }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$CHUNK_SIZE" =~ ^[0-9]+$ ]]; then
+            echo "::error::chunk_size must be decimal bytes"
+            exit 1
+          fi
+          container=$(docker create "$PRODUCTION_REPO:$SOURCE_COMMIT")
+          cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          start=$(date +%s)
+          docker export "$container" | artifact/lazyfs chunk \
+            -manifest artifact/manifest.json.zst \
+            -pack artifact/pack.bin \
+            -source-image "$SOURCE" \
+            -tool-binary artifact/lazyfs \
+            -chunk-size "$CHUNK_SIZE" | tee artifact/chunk.log
+          echo "flattened and chunked in $(( $(date +%s) - start ))s"
+          ls -lh artifact/pack.bin artifact/manifest.json.zst artifact/lazyfs
+
+      - name: Create the small authenticated root description
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json
+          def digest(path):
+              h=hashlib.sha256()
+              with open(path,'rb') as f:
+                  for block in iter(lambda:f.read(8<<20),b''): h.update(block)
+              return h.hexdigest()
+          root={
+            "schema":"proofci-lazyfs-root-v1",
+            "manifest_zstd_sha256":digest("artifact/manifest.json.zst"),
+            "pack_sha256":digest("artifact/pack.bin"),
+            "lazyfs_sha256":digest("artifact/lazyfs"),
+            "source_image":"${{ steps.source.outputs.reference }}",
+            "artifact_format":"oci-layer-title:v1",
+          }
+          with open("artifact/root.json","w") as f:
+              json.dump(root,f,indent=2)
+              f.write("\n")
+          print(json.dumps(root,indent=2))
+          PY
+
+      - name: Push immutable content-addressed artifact blobs
+        id: push
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="lazyfs-experiment-${{ github.sha }}-amd64"
+          python3 experimental/lazyfs/push_oci.py \
+            --repo "$ARTIFACT_REPO" --tag "$tag" --out artifact/artifact.json \
+            --file root.json=artifact/root.json \
+            --file manifest.json.zst=artifact/manifest.json.zst \
+            --file lazyfs=artifact/lazyfs \
+            --file pack.bin=artifact/pack.bin
+          cat artifact/artifact.json
+          digest=$(python3 -c 'import json; print(json.load(open("artifact/artifact.json"))["digest"])')
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Attest the lazyfs root description
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: artifact/root.json
+
+      - name: Record artifact coordinates
+        run: |
+          set -euo pipefail
+          cat artifact/artifact.json >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "artifact_reference=$(python3 -c 'import json; print(json.load(open("artifact/artifact.json"))["reference"])')"
+            echo "artifact_digest=${{ steps.push.outputs.digest }}"
+            echo "artifact_tag=${{ steps.push.outputs.tag }}"
+            echo "artifact_builder_commit=${{ github.sha }}"
+            echo "source_image=${{ steps.source.outputs.reference }}"
+          } | tee artifact/coordinates.env
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lazyfs-artifact-coordinates-${{ github.sha }}-amd64
+          path: |
+            artifact/coordinates.env
+            artifact/chunk.log
+            artifact/root.json
+          if-no-files-found: error
