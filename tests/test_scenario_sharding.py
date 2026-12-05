@@ -62,10 +62,10 @@ class ScenarioShardingTests(unittest.TestCase):
     def test_hosted_capacity_shape_protects_immediate_heavy_shards(self):
         names = list(SCENARIOS)
         weights = load_scenario_weights()
-        capacities = [1.0] * 8 + [0.3]
+        capacities = [1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0, 0.3]
         shards = [choose_shard(names, index, 9, capacities=capacities) for index in range(1, 10)]
         loads = [sum(weights[name] for name in shard) for shard in shards]
-        heavy, light = loads[:8], loads[8]
+        heavy, light = loads[:2] + loads[3:8], loads[8]
         self.assertLessEqual(max(heavy) / min(heavy), 1.05)
         self.assertGreaterEqual(min(heavy) / light, 2.5)
         self.assertLessEqual(max(heavy) / light, 3.8)
@@ -75,6 +75,17 @@ class ScenarioShardingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             choose_shard(list(SCENARIOS), 1, 8, capacities=[1.0])
 
+
+    def test_mutation_heavy_scenarios_are_isolated_in_half_capacity_shard_three(self):
+        weights = load_scenario_weights()
+        names = sorted(weights)
+        capacities = [1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0, 0.3]
+        shards = [choose_shard(names, index, 9, capacities=capacities) for index in range(1, 10)]
+        self.assertIn("ts-weak-guarantees", shards[2])
+        load = sum(weights[name] for name in shards[2])
+        heavy = [sum(weights[name] for name in shard) for shard in shards[:2] + shards[3:8]]
+        self.assertLessEqual(load, max(heavy) * 0.56)
+        self.assertLessEqual(len(shards[2]), 10)
 
 if __name__ == "__main__":
     unittest.main()

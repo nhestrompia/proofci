@@ -181,8 +181,10 @@ jobs:
   # exactly fill the twenty-runner hosted allowance. Inside each runner the CPU
   # admission classes do the isolation: bulk comparison batches use regular
   # lanes while deadline-critical bridge proofs may use the reserved lane.
-  # Action regression coverage and shard 9 wait for unit, then reuse the
-  # capacity it releases instead of extending the image-test critical path.
+  # Shard 3 is reserved at half weight for mutation-heavy TypeScript scenarios:
+  # two outer workers with two judge lanes each use the same four lanes without
+  # serializing planted-defect evidence behind unrelated scenarios. Action
+  # regression coverage and shard 9 wait for unit, then reuse released capacity.
   # Hosted queueing therefore does not add minutes to a heavyweight shard. On the
   # fast path BuildKit reads the published base; on the cold path it reads this
   # run's verified artifact.
@@ -253,13 +255,19 @@ jobs:
           cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
           trap 'cleanup; exit 130' INT TERM
           trap cleanup EXIT
+          workers=4
+          judges=1
+          if [ "${{ matrix.shard }}" = 3 ]; then
+            workers=2
+            judges=2
+          fi
           docker run --rm --name "$container" --network none \
             --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
-            -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_PARALLEL_JUDGES=1 \
+            -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_PARALLEL_JUDGES="$judges" \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard ${{ matrix.shard }}/9 --jobs 4 \
-            --capacities 1,1,1,1,1,1,1,1,0.3 --output /scenarios &
+            --shard ${{ matrix.shard }}/9 --jobs "$workers" \
+            --capacities 1,1,0.5,1,1,1,1,1,0.3 --output /scenarios &
           runner=$!
           set +e
           wait "$runner"
@@ -328,13 +336,19 @@ jobs:
           cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
           trap 'cleanup; exit 130' INT TERM
           trap cleanup EXIT
+          workers=4
+          judges=1
+          if [ "${{ matrix.shard }}" = 3 ]; then
+            workers=2
+            judges=2
+          fi
           docker run --rm --name "$container" --network none \
             --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,mode=1777 --security-opt seccomp=action/seccomp.json --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
-            -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_PARALLEL_JUDGES=1 \
+            -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e PROOFCI_PARALLEL_JUDGES="$judges" \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard ${{ matrix.shard }}/9 --jobs 4 \
-            --capacities 1,1,1,1,1,1,1,1,0.3 --output /scenarios &
+            --shard ${{ matrix.shard }}/9 --jobs "$workers" \
+            --capacities 1,1,0.5,1,1,1,1,1,0.3 --output /scenarios &
           runner=$!
           set +e
           wait "$runner"

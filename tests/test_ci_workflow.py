@@ -153,17 +153,22 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertNotIn("group", image_matrix)
         self.assertEqual(self.workflow["jobs"]["toolchain-build"]["strategy"]["matrix"]["arch"], ["amd64", "arm64"])
         scenario_command = next(step for step in self.workflow["jobs"]["scenarios"]["steps"] if "tests.run_scenarios" in step.get("run", ""))["run"]
-        self.assertIn("--jobs 4", scenario_command)
-        self.assertIn("--capacities 1,1,1,1,1,1,1,1,0.3", scenario_command)
-        self.assertIn("-e PROOFCI_PARALLEL_JUDGES=1", scenario_command)
+        self.assertIn("workers=4", scenario_command)
+        self.assertIn('--jobs "$workers"', scenario_command)
+        self.assertIn("--capacities 1,1,0.5,1,1,1,1,1,0.3", scenario_command)
+        self.assertIn('-e PROOFCI_PARALLEL_JUDGES="$judges"', scenario_command)
+        self.assertIn('if [ "${{ matrix.shard }}" = 3 ]; then', scenario_command)
+        self.assertIn('workers=2', scenario_command)
+        self.assertIn('judges=2', scenario_command)
         tail = self.workflow["jobs"]["scenarios-tail"]
         self.assertIn("unit", tail["needs"])
         self.assertEqual(tail["strategy"]["matrix"]["shard"], [9])
         command = next(step for step in tail["steps"] if "tests.run_scenarios" in step.get("run", ""))["run"]
         self.assertIn("--shard ${{ matrix.shard }}/9", command)
-        self.assertIn("--jobs 4", command)
-        self.assertIn("--capacities 1,1,1,1,1,1,1,1,0.3", command)
-        self.assertIn("-e PROOFCI_PARALLEL_JUDGES=1", command)
+        self.assertIn("workers=4", command)
+        self.assertIn('--jobs "$workers"', command)
+        self.assertIn("--capacities 1,1,0.5,1,1,1,1,1,0.3", command)
+        self.assertIn('-e PROOFCI_PARALLEL_JUDGES="$judges"', command)
     def test_verification_image_cache_reuses_only_narrow_trusted_inputs(self):
         dockerfile = (ROOT / "toolchain" / "Release.Dockerfile").read_text()
         self.assertLess(dockerfile.index("AS runtime-build"), dockerfile.index("\nFROM ${BASE}\n"))
