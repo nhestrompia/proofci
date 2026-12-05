@@ -196,7 +196,7 @@ jobs:
           if [ "${{ matrix.shard }}" = "1" ]; then
             cache_args+=(--cache-to "$cache,mode=max")
           fi
-          docker buildx build --load -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci "${cache_args[@]}" .
+          docker buildx build --load --progress=plain -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci "${cache_args[@]}" .
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Scenarios (shard ${{ matrix.shard }} of 8)
@@ -260,7 +260,7 @@ jobs:
           docker pull -q "$BASE"
           echo "pulled in $(( $(date +%s) - start ))s"
           cache="type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
-          docker buildx build --load -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci --cache-from "$cache" .
+          docker buildx build --load --progress=plain -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci --cache-from "$cache" .
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Scenarios (delayed shard 8 of 8)
@@ -331,7 +331,7 @@ jobs:
           docker pull -q "$BASE"
           echo "pulled in $(( $(date +%s) - start ))s"
           cache="type=gha,scope=release-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
-          docker buildx build --load -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci --cache-from "$cache" .
+          docker buildx build --load --progress=plain -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci --cache-from "$cache" .
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the action on dependency-bearing Rust (first invocation)

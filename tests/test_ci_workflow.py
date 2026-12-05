@@ -152,6 +152,7 @@ class WorkflowShapeTests(unittest.TestCase):
             steps = self.workflow["jobs"][name]["steps"]
             self.assertTrue(any(step.get("uses", "").startswith("docker/setup-buildx-action") for step in steps), name)
             build = next(step["run"] for step in steps if "buildx build" in step.get("run", ""))
+            self.assertIn("--progress=plain", build, name)
             self.assertIn("--cache-from", build, name)
             self.assertIn("scope=release-", build, name)
         scenario_build = next(step["run"] for step in self.workflow["jobs"]["scenarios"]["steps"] if "buildx build" in step.get("run", ""))
