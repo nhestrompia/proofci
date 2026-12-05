@@ -205,7 +205,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Enable Docker's containerd image store
+        run: python3 .github/scripts/enable_containerd_store.py
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         if: needs.plan.outputs.cached == 'true'
         with:
@@ -221,8 +222,6 @@ jobs:
           digest-mismatch: error
       - name: Select and verify the toolchain base
         run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
-      - name: Prime the builder with the exact toolchain base
-        run: bash .github/scripts/prime_buildkit_base.sh
       - name: Add ProofCI to the toolchain base (cache writer)
         if: matrix.shard == 1
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -321,7 +320,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Enable Docker's containerd image store
+        run: python3 .github/scripts/enable_containerd_store.py
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         if: needs.plan.outputs.cached == 'true'
         with:
@@ -337,8 +337,6 @@ jobs:
           digest-mismatch: error
       - name: Select and verify the toolchain base
         run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
-      - name: Prime the builder with the exact toolchain base
-        run: bash .github/scripts/prime_buildkit_base.sh
       - name: Add ProofCI to the toolchain base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -426,7 +424,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Enable Docker's containerd image store
+        run: python3 .github/scripts/enable_containerd_store.py
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         if: needs.plan.outputs.cached == 'true'
         with:
@@ -442,8 +441,6 @@ jobs:
           digest-mismatch: error
       - name: Select and verify the toolchain base
         run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
-      - name: Prime the builder with the exact toolchain base
-        run: bash .github/scripts/prime_buildkit_base.sh
       - name: Add ProofCI to the toolchain base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -522,7 +519,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Enable Docker's containerd image store
+        run: python3 .github/scripts/enable_containerd_store.py
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         if: needs.plan.outputs.cached == 'true'
         with:
@@ -538,8 +536,6 @@ jobs:
           digest-mismatch: error
       - name: Select and verify the toolchain base
         run: bash .github/scripts/prepare_toolchain_base.sh "${{ needs.plan.outputs.cached }}" "${{ needs.plan.outputs.hash }}" "${{ matrix.arch }}" "$RUNNER_TEMP/toolchain-base-artifact"
-      - name: Prime the builder with the exact toolchain base
-        run: bash .github/scripts/prime_buildkit_base.sh
       - name: Add ProofCI to the toolchain base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:

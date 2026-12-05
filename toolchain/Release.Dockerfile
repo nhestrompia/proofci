@@ -19,10 +19,6 @@ RUN /tmp/bridge-install.sh && python3 /tmp/runtime_prune.py /opt/proofci/spike/c
  && rm /tmp/bridge-lakefile.lean /tmp/bridge-install.sh /tmp/runtime_prune.py
 
 FROM ${BASE}
-COPY proofci /opt/proofci/proofci
-COPY action/seccomp.json /opt/proofci/action/seccomp.json
-COPY typescript/translate.mjs typescript/probe.mjs typescript/differential.mjs typescript/effect.mjs typescript/remeda.mjs typescript/paths.mjs typescript/hazard.mjs typescript/narrow.mjs typescript/hints.mjs typescript/regex.mjs typescript/mutant.mjs typescript/lean-tokens.json typescript/effect-4.1.5.manifest.json typescript/remeda-2.62.4.manifest.json typescript/bignumber.mjs typescript/bignumber-11.1.5.manifest.json /opt/proofci/typescript/
-
 # Copy the trusted Lean artifacts built above. Runtime source validation in
 # proofci.lean ignores and rebuilds any artifact whose inputs have changed, so
 # cache reuse cannot make verification accept stale trusted code.
@@ -31,4 +27,7 @@ COPY --from=runtime-build /opt/proofci/lean-runtime-cache /opt/proofci/lean-runt
 COPY --from=runtime-build /opt/proofci/spike/core /opt/proofci/spike/core
 COPY spike/core/lower.mjs spike/core/bridge3.mjs spike/core/abridge.mjs spike/core/action_bridge.mjs /opt/proofci/spike/core/
 RUN chmod -R a+rX /opt/proofci/spike /opt/proofci/lean-runtime-cache
+COPY proofci /opt/proofci/proofci
+COPY action/seccomp.json /opt/proofci/action/seccomp.json
+COPY typescript/translate.mjs typescript/probe.mjs typescript/differential.mjs typescript/effect.mjs typescript/remeda.mjs typescript/paths.mjs typescript/hazard.mjs typescript/narrow.mjs typescript/hints.mjs typescript/regex.mjs typescript/mutant.mjs typescript/lean-tokens.json typescript/effect-4.1.5.manifest.json typescript/remeda-2.62.4.manifest.json typescript/bignumber.mjs typescript/bignumber-11.1.5.manifest.json /opt/proofci/typescript/
 USER 1000:1000
