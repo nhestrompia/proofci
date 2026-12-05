@@ -129,7 +129,7 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_matrix_covers_both_architectures_and_all_scenario_shards(self):
         matrix = self.workflow["jobs"]["scenarios"]["strategy"]["matrix"]
         self.assertEqual(matrix["arch"], ["amd64", "arm64"])
-        self.assertEqual(matrix["shard"], list(range(1, 9)))
+        self.assertEqual(matrix["shard"], list(range(1, 7)))
         for name in ("image-tests", "toolchain-build"):
             matrix = self.workflow["jobs"][name]["strategy"]["matrix"]
             self.assertEqual(matrix["arch"], ["amd64", "arm64"], name)

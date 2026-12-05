@@ -167,8 +167,8 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
-    name: scenarios (${{ matrix.arch }} ${{ matrix.shard }}/8)
+        shard: [1, 2, 3, 4, 5, 6]
+    name: scenarios (${{ matrix.arch }} ${{ matrix.shard }}/6)
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -193,7 +193,7 @@ jobs:
           docker build -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci .
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Scenarios (shard ${{ matrix.shard }} of 8)
+      - name: Scenarios (shard ${{ matrix.shard }} of 6)
         run: |
           mkdir -p "$RUNNER_TEMP/scenarios" && chmod 777 "$RUNNER_TEMP/scenarios"
           docker run --rm --network none \
@@ -201,7 +201,7 @@ jobs:
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard ${{ matrix.shard }}/8 --jobs 6 --output /scenarios
+            --shard ${{ matrix.shard }}/6 --jobs 6 --output /scenarios
       - name: Scenario reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
