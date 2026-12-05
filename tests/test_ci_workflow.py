@@ -128,7 +128,7 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_matrix_covers_both_architectures_and_all_scenario_shards(self):
         matrix = self.workflow["jobs"]["scenarios"]["strategy"]["matrix"]
         self.assertEqual(matrix["arch"], ["amd64", "arm64"])
-        self.assertEqual(matrix["shard"], list(range(1, 11)))
+        self.assertEqual(matrix["shard"], list(range(1, 8)))
         for name in ("image-tests", "toolchain-build"):
             matrix = self.workflow["jobs"][name]["strategy"]["matrix"]
             self.assertEqual(matrix["arch"], ["amd64", "arm64"], name)
@@ -142,7 +142,9 @@ class WorkflowShapeTests(unittest.TestCase):
         promote = self.workflow["jobs"]["toolchain-base-publish"]
         self.assertIn("needs.toolchain.result == 'success'", promote["if"])
         command = promote["steps"][-1]["run"]
+        self.assertIn("imagetools inspect", command)
         self.assertIn("imagetools create", command)
+        self.assertIn("already exists; a concurrent verified run published it first", command)
         self.assertIn("$REPO:base-${{ needs.plan.outputs.hash }}", command)
         self.assertIn("$CI_REPO:run-${{ github.run_id }}", command)
 
@@ -152,6 +154,12 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("toolchain-base-publish", job["needs"])
         self.assertIn("needs.ci.result == 'success'", job["if"])
         self.assertIn("needs.toolchain-base-publish.result == 'success'", job["if"])
+        release = next(step for step in job["steps"] if step.get("id") == "release")
+        self.assertEqual(release["with"]["build-args"], "BASE=${{ steps.base.outputs.image }}")
+        steps = {step.get("name"): step for step in job["steps"]}
+        selector = steps["Select the exact verified toolchain base"]["run"]
+        self.assertIn("$CI_REPO:run-${{ github.run_id }}", selector)
+        self.assertIn("$REPO:base-$HASH", selector)
         self.assertNotIn("needs.scenarios.result", job["if"])
         self.assertNotIn("needs.toolchain.result", job["if"])
 

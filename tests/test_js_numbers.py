@@ -13,7 +13,7 @@ import re
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from copy import copy
 from pathlib import Path
 
 from proofci import lean, typescript
@@ -216,7 +216,11 @@ class Numbers(unittest.TestCase):
             starts = list(range(0, len(signatures), BATCH))
 
             def compare(start):
-                view = replace(extraction, signatures=dict(signatures[start:start + BATCH]))
+                # copy(), not dataclasses.replace(): TypeScript extraction carries
+                # runtime fields (for example service_list) outside the dataclass
+                # constructor, and the differential comparator requires them.
+                view = copy(extraction)
+                view.signatures = dict(signatures[start:start + BATCH])
                 batch = work / f"batch-{start}"
                 batch.mkdir()
                 return start, typescript.differential(package.parent, "package", batch, ws,
