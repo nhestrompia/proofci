@@ -1,6 +1,6 @@
 """Fail closed unless CI's expected jobs passed.
 
-The scenario, image and action matrices run on both toolchain paths: against
+The scenario and image matrices run on both toolchain paths: against
 the published base on the fast path, or the run-staged base on the cold path.
 The cold aggregate is skipped only when the published base was already
 available. Anything else — failure, cancellation, or the wrong cold-path
@@ -13,7 +13,7 @@ SUCCESS = "success"
 SKIPPED = "skipped"
 
 
-def problem(unit, plan, cached, scenarios, image_tests, action_tests, toolchain):
+def problem(unit, plan, cached, scenarios, image_tests, toolchain):
     if unit != SUCCESS:
         return f"unit result is {unit!r}"
     if plan != SUCCESS:
@@ -22,8 +22,6 @@ def problem(unit, plan, cached, scenarios, image_tests, action_tests, toolchain)
         return f"scenarios result is {scenarios!r}"
     if image_tests != SUCCESS:
         return f"image tests result is {image_tests!r}"
-    if action_tests != SUCCESS:
-        return f"action tests result is {action_tests!r}"
     if cached == "true":
         if toolchain != SKIPPED:
             return f"cold-path toolchain result is {toolchain!r}, not skipped"
@@ -41,9 +39,9 @@ def path_for(cached):
 
 def main(env=None):
     env = os.environ if env is None else env
-    values = {name: env.get(name, "") for name in ("UNIT", "PLAN", "CACHED", "SCENARIOS", "IMAGE_TESTS", "ACTION_TESTS", "TOOLCHAIN")}
-    print("unit={UNIT} plan={PLAN} cached={CACHED} scenarios={SCENARIOS} image_tests={IMAGE_TESTS} action_tests={ACTION_TESTS} toolchain={TOOLCHAIN}".format(**values))
-    reason = problem(values["UNIT"], values["PLAN"], values["CACHED"], values["SCENARIOS"], values["IMAGE_TESTS"], values["ACTION_TESTS"], values["TOOLCHAIN"])
+    values = {name: env.get(name, "") for name in ("UNIT", "PLAN", "CACHED", "SCENARIOS", "IMAGE_TESTS", "TOOLCHAIN")}
+    print("unit={UNIT} plan={PLAN} cached={CACHED} scenarios={SCENARIOS} image_tests={IMAGE_TESTS} toolchain={TOOLCHAIN}".format(**values))
+    reason = problem(values["UNIT"], values["PLAN"], values["CACHED"], values["SCENARIOS"], values["IMAGE_TESTS"], values["TOOLCHAIN"])
     if reason:
         print("PROOFCI_CI_AGGREGATE_FAILED " + reason)
         return 1

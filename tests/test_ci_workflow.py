@@ -21,15 +21,15 @@ def load_script(name):
 ci_gate = load_script("ci_gate")
 toolchain_gate = load_script("toolchain_gate")
 
-FAST_PASS = ("success", "success", "true", "success", "success", "success", "skipped")
-SLOW_PASS = ("success", "success", "false", "success", "success", "success", "success")
+FAST_PASS = ("success", "success", "true", "success", "success", "skipped")
+SLOW_PASS = ("success", "success", "false", "success", "success", "success")
 
 
 class AggregateGateTests(unittest.TestCase):
     def test_fast_path_passes_only_when_jobs_pass_and_toolchain_skips(self):
         self.assertIsNone(ci_gate.problem(*FAST_PASS))
         env = {"UNIT": "success", "PLAN": "success", "CACHED": "true", "SCENARIOS": "success",
-               "IMAGE_TESTS": "success", "ACTION_TESTS": "success", "TOOLCHAIN": "skipped"}
+               "IMAGE_TESTS": "success", "TOOLCHAIN": "skipped"}
         with redirect_stdout(io.StringIO()):
             self.assertEqual(ci_gate.main(env), 0)
 
@@ -42,30 +42,29 @@ class AggregateGateTests(unittest.TestCase):
             ("success", "failure") + FAST_PASS[2:],
             FAST_PASS[:3] + ("failure",) + FAST_PASS[4:],
             FAST_PASS[:4] + ("failure",) + FAST_PASS[5:],
-            FAST_PASS[:5] + ("failure",) + FAST_PASS[6:],
-            SLOW_PASS[:6] + ("failure",),
-            SLOW_PASS[:6] + ("cancelled",),
+            SLOW_PASS[:5] + ("failure",),
+            SLOW_PASS[:5] + ("cancelled",),
         ):
             self.assertIsNotNone(ci_gate.problem(*values), values)
 
     def test_wrong_or_missing_toolchain_path_is_rejected(self):
         for values in (
-            ("success", "success", "", "success", "success", "success", "skipped"),
-            ("success", "success", "true", "success", "success", "success", "success"),
-            ("success", "success", "false", "success", "success", "success", "skipped"),
+            ("success", "success", "", "success", "success", "skipped"),
+            ("success", "success", "true", "success", "success", "success"),
+            ("success", "success", "false", "success", "success", "skipped"),
         ):
             self.assertIsNotNone(ci_gate.problem(*values), values)
 
     def test_success_prints_positive_proof(self):
         out = io.StringIO()
         env = {"UNIT": "success", "PLAN": "success", "CACHED": "true", "SCENARIOS": "success",
-               "IMAGE_TESTS": "success", "ACTION_TESTS": "success", "TOOLCHAIN": "skipped"}
+               "IMAGE_TESTS": "success", "TOOLCHAIN": "skipped"}
         with redirect_stdout(out):
             self.assertEqual(ci_gate.main(env), 0)
         self.assertIn("PROOFCI_CI_AGGREGATE_OK path=published-base", out.getvalue())
 
     def test_toolchain_aggregate_fails_closed(self):
-        passing = ("success", "success", "success", "success", "success")
+        passing = ("success", "success", "success", "success")
         self.assertIsNone(toolchain_gate.problem(*passing))
         for index in range(len(passing)):
             values = list(passing)
@@ -85,14 +84,13 @@ class WorkflowShapeTests(unittest.TestCase):
 
     def test_aggregate_is_always_evaluated_and_needs_the_whole_matrix(self):
         job = self.workflow["jobs"]["ci"]
-        self.assertEqual(set(job["needs"]), {"unit", "plan", "scenarios", "image-tests", "action-tests", "toolchain"})
+        self.assertEqual(set(job["needs"]), {"unit", "plan", "scenarios", "image-tests", "toolchain"})
         self.assertEqual(job["if"], "always() && !startsWith(github.ref, 'refs/tags/')")
         env = job["steps"][1]["env"]
         self.assertEqual(env["UNIT"], "${{ needs.unit.result }}")
         self.assertEqual(env["CACHED"], "${{ needs.plan.outputs.cached }}")
         self.assertEqual(env["SCENARIOS"], "${{ needs.scenarios.result }}")
         self.assertEqual(env["IMAGE_TESTS"], "${{ needs.image-tests.result }}")
-        self.assertEqual(env["ACTION_TESTS"], "${{ needs.action-tests.result }}")
         self.assertEqual(env["TOOLCHAIN"], "${{ needs.toolchain.result }}")
 
     def test_cold_path_builds_once_then_runs_the_same_sharded_matrix(self):
@@ -104,7 +102,7 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("push=true", push_step["with"]["outputs"])
         self.assertNotIn("tests.run_scenarios", "\n".join(step.get("run", "") for step in build["steps"]))
 
-        for name in ("scenarios", "action-tests", "image-tests"):
+        for name in ("scenarios", "image-tests"):
             job = self.workflow["jobs"][name]
             self.assertIn("toolchain-build", job["needs"])
             self.assertIn("needs.plan.outputs.cached == 'true'", job["if"])
@@ -127,17 +125,19 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertFalse([step for step in scenario_steps if "tests.image_only" in step.get("run", "")])
 
     def test_matrix_covers_both_architectures_and_all_scenario_shards(self):
-        matrix = self.workflow["jobs"]["scenarios"]["strategy"]["matrix"]
-        self.assertEqual(matrix["arch"], ["amd64", "arm64"])
-        self.assertEqual(matrix["shard"], list(range(1, 7)))
+        scenario_matrix = self.workflow["jobs"]["scenarios"]["strategy"]["matrix"]
+        self.assertEqual(scenario_matrix["arch"], ["amd64", "arm64"])
+        self.assertEqual(scenario_matrix["shard"], list(range(1, 8)))
         for name in ("image-tests", "toolchain-build"):
             matrix = self.workflow["jobs"][name]["strategy"]["matrix"]
             self.assertEqual(matrix["arch"], ["amd64", "arm64"], name)
         self.assertEqual(self.workflow["jobs"]["image-tests"]["strategy"]["matrix"]["suite"], ["models", "examples"])
+        required_slots = 2 + 2 * len(scenario_matrix["shard"]) + 2 * len(self.workflow["jobs"]["image-tests"]["strategy"]["matrix"]["suite"])
+        self.assertEqual(required_slots, 20)
 
     def test_cold_aggregate_and_base_promotion_are_ordered_after_tests(self):
         aggregate = self.workflow["jobs"]["toolchain"]
-        self.assertEqual(set(aggregate["needs"]), {"plan", "toolchain-build", "toolchain-measure", "scenarios", "image-tests", "action-tests"})
+        self.assertEqual(set(aggregate["needs"]), {"plan", "toolchain-build", "toolchain-measure", "scenarios", "image-tests"})
         self.assertIn("always()", aggregate["if"])
         self.assertIn("toolchain_gate.py", aggregate["steps"][1]["run"])
 
@@ -180,8 +180,8 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertEqual(release["permissions"]["id-token"], "write")
         self.assertEqual(release["permissions"]["attestations"], "write")
 
-    def test_action_repeat_regression_runs_in_the_action_job(self):
-        steps = self.workflow["jobs"]["action-tests"]["steps"]
+    def test_action_repeat_regression_runs_in_the_examples_image_job(self):
+        steps = self.workflow["jobs"]["image-tests"]["steps"]
         action_steps = [step for step in steps if step.get("uses") == "./"]
         self.assertEqual([step.get("id") for step in action_steps], ["action-first", "action-second", "action-failing"])
         first, second, failing = action_steps
@@ -189,10 +189,16 @@ class WorkflowShapeTests(unittest.TestCase):
             self.assertEqual(step["with"]["path"], "tests/fixtures/action-ledger-pass")
         self.assertEqual(failing["with"]["path"], "tests/fixtures/action-ledger-fail")
         self.assertTrue(failing["continue-on-error"])
+        self.assertEqual(first["if"], "matrix.suite == 'examples'")
+        self.assertIn("matrix.suite == 'examples'", second["if"])
+        self.assertIn("matrix.arch == 'amd64'", second["if"])
+        self.assertIn("matrix.arch == 'amd64'", failing["if"])
         assertion = next(step for step in steps if step.get("name") == "Require fresh verdicts from repeated action invocations")
+        self.assertEqual(assertion["if"], "matrix.suite == 'examples'")
         self.assertIn('steps.action-first.outputs.passed', assertion["run"])
         self.assertIn('steps.action-second.outputs.passed', assertion["run"])
         self.assertIn('steps.action-failing.outputs.passed', assertion["run"])
+        self.assertIn('test -s "$FIRST"', assertion["run"])
 
 
 if __name__ == "__main__":

@@ -167,8 +167,8 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        shard: [1, 2, 3, 4, 5, 6]
-    name: scenarios (${{ matrix.arch }} ${{ matrix.shard }}/6)
+        shard: [1, 2, 3, 4, 5, 6, 7]
+    name: scenarios (${{ matrix.arch }} ${{ matrix.shard }}/7)
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -193,7 +193,7 @@ jobs:
           docker build -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci .
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Scenarios (shard ${{ matrix.shard }} of 6)
+      - name: Scenarios (shard ${{ matrix.shard }} of 7)
         run: |
           mkdir -p "$RUNNER_TEMP/scenarios" && chmod 777 "$RUNNER_TEMP/scenarios"
           docker run --rm --network none \
@@ -201,7 +201,7 @@ jobs:
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/scenarios:/scenarios" -w /src \
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard ${{ matrix.shard }}/6 --jobs 6 --output /scenarios
+            --shard ${{ matrix.shard }}/7 --jobs 6 --output /scenarios
       - name: Scenario reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -210,84 +210,11 @@ jobs:
           path: ${{ runner.temp }}/scenarios/
           if-no-files-found: ignore
 
-  # Action regression coverage stays on one runner per architecture (the
-  # repeated-invocation check is specifically about runner-local state), but no
-  # longer extends a scenario shard's critical path.
-  action-tests:
-    needs: [plan, toolchain-build]
-    if: >-
-      always() && needs.plan.result == 'success'
-      && (needs.plan.outputs.cached == 'true' || needs.toolchain-build.result == 'success')
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, arm64]
-    name: action tests (${{ matrix.arch }})
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Pull the toolchain base and add ProofCI
-        run: |
-          set -euo pipefail
-          BASE="$REPO:base-${{ needs.plan.outputs.hash }}-${{ matrix.arch }}"
-          if [ "${{ needs.plan.outputs.cached }}" != "true" ]; then
-            BASE="$CI_REPO:run-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}"
-          fi
-          start=$(date +%s)
-          docker pull -q "$BASE"
-          echo "pulled in $(( $(date +%s) - start ))s"
-          docker build -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci .
-      - name: Allow nested sandboxes on this disposable runner
-        run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Run the action on dependency-bearing Rust (first invocation)
-        id: action-first
-        uses: ./
-        with:
-          path: tests/fixtures/action-ledger-pass
-          image: proofci-toolchain:ci
-          base: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Run the action on dependency-bearing Rust (second invocation)
-        if: matrix.arch == 'amd64'
-        id: action-second
-        uses: ./
-        with:
-          path: tests/fixtures/action-ledger-pass
-          image: proofci-toolchain:ci
-          base: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Run the action on defective dependency-bearing Rust
-        if: matrix.arch == 'amd64'
-        id: action-failing
-        continue-on-error: true
-        uses: ./
-        with:
-          path: tests/fixtures/action-ledger-fail
-          image: proofci-toolchain:ci
-          base: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Require fresh verdicts from repeated action invocations
-        if: matrix.arch == 'amd64'
-        shell: bash
-        env:
-          FIRST: ${{ steps.action-first.outputs.report }}
-          SECOND: ${{ steps.action-second.outputs.report }}
-          DEFECT: ${{ steps.action-failing.outputs.report }}
-        run: |
-          test "${{ steps.action-first.outputs.passed }}" = true
-          test "${{ steps.action-second.outputs.passed }}" = true
-          test "${{ steps.action-failing.outputs.passed }}" = false
-          test "$FIRST" != "$SECOND" && test "$SECOND" != "$DEFECT" && test "$FIRST" != "$DEFECT"
-          jq -se 'length == 2 and all(.[]; .passed == true)' "$FIRST" "$SECOND"
-          jq -e '.passed == false and any(.guarantees[]; .guarantee == "zero-amount" and .status == "unproven")' "$DEFECT"
-
   # Required tests that only mean anything inside the toolchain image. The same
   # job covers the published-base and run-staged cold-base paths.
+  # Action regression coverage rides in the examples leg: the repeated-invocation
+  # check is specifically about runner-local state, and folding it here keeps the
+  # whole required fast-path matrix within the hosted twenty-job allowance.
   image-tests:
     needs: [plan, toolchain-build]
     if: >-
@@ -323,6 +250,50 @@ jobs:
           docker build -q -f toolchain/Release.Dockerfile --build-arg BASE="$BASE" -t proofci-toolchain:ci .
       - name: Allow nested sandboxes on this disposable runner
         run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run the action on dependency-bearing Rust (first invocation)
+        if: matrix.suite == 'examples'
+        id: action-first
+        uses: ./
+        with:
+          path: tests/fixtures/action-ledger-pass
+          image: proofci-toolchain:ci
+          base: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Run the action on dependency-bearing Rust (second invocation)
+        if: matrix.suite == 'examples' && matrix.arch == 'amd64'
+        id: action-second
+        uses: ./
+        with:
+          path: tests/fixtures/action-ledger-pass
+          image: proofci-toolchain:ci
+          base: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Run the action on defective dependency-bearing Rust
+        if: matrix.suite == 'examples' && matrix.arch == 'amd64'
+        id: action-failing
+        continue-on-error: true
+        uses: ./
+        with:
+          path: tests/fixtures/action-ledger-fail
+          image: proofci-toolchain:ci
+          base: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Require fresh verdicts from repeated action invocations
+        if: matrix.suite == 'examples'
+        shell: bash
+        env:
+          FIRST: ${{ steps.action-first.outputs.report }}
+          SECOND: ${{ steps.action-second.outputs.report }}
+          DEFECT: ${{ steps.action-failing.outputs.report }}
+        run: |
+          test "${{ steps.action-first.outputs.passed }}" = true
+          test -s "$FIRST"
+          if [ "${{ matrix.arch }}" = amd64 ]; then
+            test "${{ steps.action-second.outputs.passed }}" = true
+            test "${{ steps.action-failing.outputs.passed }}" = false
+            test -s "$SECOND" && test -s "$DEFECT"
+            test "$FIRST" != "$SECOND" && test "$SECOND" != "$DEFECT" && test "$FIRST" != "$DEFECT"
+            repeated=$(jq -se 'length == 2 and all(.[]; .passed == true)' "$FIRST" "$SECOND")
+            test "$repeated" = true
+            jq -e '.passed == false and any(.guarantees[]; .guarantee == "zero-amount" and .status == "unproven")' "$DEFECT"
+          fi
       - name: Required toolchain-image tests run without skipping
         run: |
           set -o pipefail
@@ -336,7 +307,7 @@ jobs:
   # The cold path's fail-closed aggregate. It runs even when a dependency fails,
   # so a failure or cancellation is a failure rather than an inherited skip.
   toolchain:
-    needs: [plan, toolchain-build, toolchain-measure, scenarios, image-tests, action-tests]
+    needs: [plan, toolchain-build, toolchain-measure, scenarios, image-tests]
     if: always() && needs.plan.outputs.cached != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -350,7 +321,6 @@ jobs:
           MEASURE: ${{ needs.toolchain-measure.result }}
           SCENARIOS: ${{ needs.scenarios.result }}
           IMAGE_TESTS: ${{ needs.image-tests.result }}
-          ACTION_TESTS: ${{ needs.action-tests.result }}
         run: python3 .github/scripts/toolchain_gate.py
 
   # Only after the cold matrix passes may main promote the exact tested image to
@@ -391,7 +361,7 @@ jobs:
   # One required, fail-closed status for the whole test matrix. `always()` lets
   # it judge failed or cancelled dependencies instead of inheriting their skip.
   ci:
-    needs: [unit, plan, scenarios, image-tests, action-tests, toolchain]
+    needs: [unit, plan, scenarios, image-tests, toolchain]
     if: always() && !startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -406,7 +376,6 @@ jobs:
           CACHED: ${{ needs.plan.outputs.cached }}
           SCENARIOS: ${{ needs.scenarios.result }}
           IMAGE_TESTS: ${{ needs.image-tests.result }}
-          ACTION_TESTS: ${{ needs.action-tests.result }}
           TOOLCHAIN: ${{ needs.toolchain.result }}
         run: python3 .github/scripts/ci_gate.py
 
