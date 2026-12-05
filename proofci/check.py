@@ -1320,14 +1320,6 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                   and inputs_file.is_file() else {})
         deadline = time.monotonic() + mutation.BUDGET
         committed_escapes = {}
-        mutation_challenge_export = None
-        if challenge_export_future is not None:
-            try:
-                exported_contract = challenge_export_future.result()
-            except Exception:
-                exported_contract = None
-            if exported_contract and Path(exported_contract).is_file():
-                mutation_challenge_export = Path(exported_contract)
         if verified and active.language == "typescript" and extraction is not None:
             # Committed mutants run first, on the shared mutation budget.
             chosen = mutants_mod.active(
@@ -1344,7 +1336,7 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                     ws=ws, extraction=extraction, functions=functions, verified=by_function,
                     policy_checkout=policy_checkout, assumes=active.assumes, effects=active.effects,
                     vendor_dir=vendor_dir, proofs_from=clean_proofs, jobs=PARALLEL_JUDGES,
-                    literals=_literals(report.outcomes), challenge_export=mutation_challenge_export)
+                    literals=_literals(report.outcomes))
                 ctx.work.mkdir()
                 report.mutants = mutants_mod.run(chosen, ctx, deadline)
                 for m in report.mutants:
@@ -1379,8 +1371,7 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 escaped, planted = mutation.check(ws, work, module_text, inputs, defs,
                                                   PARALLEL_JUDGES, suspects, verified,
                                                   sigs=extraction.signatures,
-                                                  deadline=deadline, skipped=skipped,
-                                                  challenge_export=mutation_challenge_export)
+                                                  deadline=deadline, skipped=skipped)
                 for function, count in sorted(collections.Counter(skipped).items()):
                     report.notes.append(f"the mutation budget (PROOFCI_MUTATION_BUDGET) ran out "
                                         f"before {count} planted defects in `{function}` were tried")

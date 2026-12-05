@@ -535,7 +535,7 @@ def _failed_declarations(root, output):
 _REJECTIONS = ("uses `sorry`", "forbidden axiom", "kernel rejects")
 
 
-def rejected_by(ws, build, theorems, judge_dir, timeout, deadline=None, challenge_export=None):
+def rejected_by(ws, build, theorems, judge_dir, timeout, deadline=None):
     """Which of `theorems` (the verified guarantees of the mutated function)
     reject the mutant whose view is already written into `build`, a clone of
     the trusted `ws` holding the proofs under test.
@@ -573,29 +573,14 @@ def rejected_by(ws, build, theorems, judge_dir, timeout, deadline=None, challeng
         if hit:
             return hit
     view = (build.root / f"{build.crate_module}.lean").read_text()
-    controller = None
-    if challenge_export is not None:
-        # The proof build above already ran in `build`. Export mode can reuse
-        # those artifacts incrementally instead of compiling the same proofs a
-        # second time in a fresh clone. The comparator still launches from a
-        # pristine controller: it has the mutant source but none of the
-        # artifacts produced while candidate proof code ran.
-        controller = lean.clone_comparator_controller(ws, judge_dir.with_name(f"{judge_dir.name}-controller"),
-                                                      proofs_from=build)
-        (controller.root / f"{controller.crate_module}.lean").write_text(view)
 
     def judge(names, dest):
         left = int(overall_deadline - time.monotonic())
         if left <= 0:
             return None
-        if challenge_export is not None:
-            verdict = lean.comparator(build, names, timeout=max(30, left),
-                                      challenge_export=challenge_export, controller_ws=controller,
-                                      deadline=overall_deadline)
-        else:
-            copy = lean.clone(ws, dest, proofs_from=build)
-            (copy.root / f"{copy.crate_module}.lean").write_text(view)
-            verdict = lean.comparator(copy, names, timeout=max(30, left), deadline=overall_deadline)
+        copy = lean.clone(ws, dest, proofs_from=build)
+        (copy.root / f"{copy.crate_module}.lean").write_text(view)
+        verdict = lean.comparator(copy, names, timeout=max(30, left), deadline=overall_deadline)
         if verdict.accepted:
             return True
         return False if any(r in verdict.reason for r in _REJECTIONS) else None
@@ -612,7 +597,7 @@ def rejected_by(ws, build, theorems, judge_dir, timeout, deadline=None, challeng
 
 
 def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, sigs=None,
-          deadline=None, skipped=None, challenge_export=None):
+          deadline=None, skipped=None):
     """`inputs`: {function: [arg terms]} from the comparison with Node;
     `names`: {function: lean def name}; `candidates`: the guarantees under
     test; `all_outcomes`: every verified guarantee (a mutant is rejected when
@@ -676,7 +661,7 @@ def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, 
                 and not kind.startswith("trivial-")):
             return None  # equivalent mutant: changes no observable behaviour
         rejected = rejected_by(ws, copy, guarantees[f], work / f"mutant-{i}-judge",
-                               max(30, int(left)), deadline=deadline, challenge_export=challenge_export)
+                               max(30, int(left)), deadline=deadline)
         # A mutant we cannot judge (timeout, sandbox error, an error outside
         # any declaration) is not evidence of escape: drop it.
         if rejected is None:

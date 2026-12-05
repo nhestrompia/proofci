@@ -123,7 +123,6 @@ class Context:
     proofs_from: object = None  # workspace whose Proofs build clean, when the submitted ones don't
     literals: dict = None       # contract-named literals per function, for the input generator
     jobs: int = 1
-    challenge_export: object = None  # immutable exported contract the comparator may reuse
 
 
 def _entry(m, outcome, reason="", **extra):
@@ -245,8 +244,7 @@ def _one(m, ctx, index, deadline):
         return _entry(m, INVALID, "the contract does not elaborate against the mutant's translation "
                       "(a type or the number mode changed): " + lean._errors(contract.output)[:600], **where)
     rejected = mutation.rejected_by(ctx.ws, copy, ctx.verified[m.function], sub / "judge",
-                                    max(30, int(deadline - time.monotonic())), deadline=deadline,
-                                    challenge_export=ctx.challenge_export)
+                                    max(30, int(deadline - time.monotonic())), deadline=deadline)
     if rejected is None:
         return _entry(m, ERROR, "the proofs could not be judged against the mutant "
                       "(timeout, tooling error, or a failure outside any declaration)", **where)

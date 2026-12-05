@@ -714,6 +714,12 @@ def run_scenario(name, out_dir=None, timings=None):
         got = {k: n for k, n in (data.get("mutant_counts") or {}).items() if n}
         if got != options["mutants"]:
             problems.append(f"committed mutants {got} != expected {options['mutants']}: {data.get('mutants')}")
+    if "mutant_outcomes" in options:
+        got = {m["mutant"]: m["outcome"] for m in data.get("mutants") or []}
+        for mutant, outcome in options["mutant_outcomes"].items():
+            if got.get(mutant) != outcome:
+                problems.append(f"committed mutant {mutant} is {got.get(mutant)!r}, "
+                                f"expected {outcome!r}: {data.get('mutants')}")
     if "escapes" in options:
         got = sorted(e["guarantee"] for e in data.get("escapes") or [])
         if got != sorted(options["escapes"]):
@@ -2445,12 +2451,15 @@ SCENARIOS.update({
     # (a) Every committed mutant breaks a proof: killed, and the run verifies.
     "ts-committed-mutants-killed": (ts_text_mutants, TS_TEXT_ALL, 0, {
         "example": TS_TEXT_EXAMPLE, "mutants": {"killed": 2}, "escapes": [],
+        "mutant_outcomes": {"src/text.ts::take/off-by-one": "killed",
+                            "src/text.ts::rejoin/wrong-separator": "killed"},
         "stdout": ["Committed mutants", "src/text.ts:"]}),
     # (b) A guarantee too weak to rule out a committed mutant: the mutant
     #     survives, is an escape, and `require_strength` blocks.
     "ts-committed-mutant-survives": (ts_text_mutant_survives,
         {"roundtrip/identity": V, "take/bounded": V, "tax/pointwise": V}, 1, {
         "example": TS_TEXT_EXAMPLE, "mutants": {"survived": 1}, "escapes": ["take/bounded"],
+        "mutant_outcomes": {"src/text.ts::take/empty": "survived"},
         "stdout": ["committed mutant `empty`", "s.slice(0, 0)", "src/text.ts line", "`require_strength` is set"],
         "stdout_not": [".lean", "Js."]}),
     # A canary lemma that fails against the mutant does not kill it: only a
@@ -2458,7 +2467,9 @@ SCENARIOS.update({
     "ts-committed-mutant-canary": (ts_text_mutant_canary,
         {"roundtrip/identity": V, "take/bounded": V, "tax/pointwise": V}, 1, {
         "example": TS_TEXT_EXAMPLE, "mutants": {"survived": 1}, "escapes": ["take/bounded"],
-        "stdout": ["committed mutant `empty`", "`require_strength` is set"]}),
+        "mutant_outcomes": {"src/text.ts::take/empty": "survived"},
+        "stdout": ["committed mutant `empty`", "s.slice(0, 0)", "src/text.ts line",
+                   "`require_strength` is set"]}),
     # (c) Deleting a base mutant is a policy change; under the protected policy
     #     the base mutant still runs.
     "ts-committed-mutant-deleted": (ts_text_mutant_deleted, TS_TEXT_ALL, 1, {
