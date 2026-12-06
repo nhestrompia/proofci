@@ -48,13 +48,96 @@ def environment_match(path: str, project) -> bool:
     )
 
 
-def file_entries(sample):
-    for entry in sample["changed_files"]:
-        yield entry["filename"], entry
+VALID_FILE_STATUSES = {"added", "modified", "removed", "renamed", "copied", "changed"}
+PROSPECTIVE_WHOLE_INPUT_OVERLAP = "prospective_whole_input_overlap"
+INPUT_EQUIVALENCE_HIT = "input_equivalence_hit"
+PER_GUARANTEE_CANDIDATE = "per_guarantee_candidate_conditional"
+UNKNOWN = "unknown_requires_full_verification"
+
+
+def unique_in_order(values):
+    out = []
+    seen = set()
+    for value in values:
+        if value not in seen:
+            seen.add(value)
+            out.append(value)
+    return out
+
+
+def changed_input_paths(sample):
+    """Return every observable input path and conservative input-integrity issues.
+
+    GitHub represents a rename with the new path in filename and the old path in
+    previous_filename. Both sides are verification inputs: the old object was
+    removed from its prior protected or dependency path, and the new object was
+    added at the new path. Deletions likewise count because filename is the
+    removed object, not an irrelevant nonexistent path.
+    """
+    paths = []
+    issues = []
+    entries = sample.get("changed_files")
+    if not isinstance(entries, list):
+        return [], ["changed_files is missing or is not a list"]
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            issues.append(f"changed_files[{index}] is not an object")
+            continue
+        filename = entry.get("filename")
+        status = entry.get("status")
+        if not isinstance(filename, str) or not filename:
+            issues.append(f"changed_files[{index}] has no filename")
+        else:
+            paths.append(filename)
+        if status not in VALID_FILE_STATUSES:
+            issues.append(f"changed_files[{index}] has unknown status {status!r}")
+        previous = entry.get("previous_filename")
+        if status == "renamed":
+            if not isinstance(previous, str) or not previous:
+                issues.append(f"changed_files[{index}] is a rename without previous_filename")
+            else:
+                paths.append(previous)
+        elif isinstance(previous, str) and previous:
+            paths.append(previous)
+    return unique_in_order(paths), issues
+
+
+def changed_file_integrity(sample, entries_count, input_path_count):
+    issues = []
+    completeness = sample.get("changed_file_completeness")
+    if not isinstance(completeness, dict):
+        issues.append("missing changed_file_completeness metadata")
+        completeness = {}
+    if completeness.get("status") != "verified":
+        issues.append(f"changed-file completeness is {completeness.get('status', 'missing')!r}, not verified")
+    if completeness.get("verified_at_revisions") is not True:
+        issues.append("changed-file list was not verified at the frozen base/head revisions")
+    for key in ("api_changed_files", "manifest_entries", "git_diff_entries"):
+        value = completeness.get(key)
+        if not isinstance(value, int) or value < 0:
+            issues.append(f"changed-file completeness has invalid {key}")
+    if isinstance(completeness.get("api_changed_files"), int) and completeness["api_changed_files"] != entries_count:
+        issues.append(f"API changed-file count {completeness['api_changed_files']} does not match manifest entries {entries_count}")
+    if isinstance(completeness.get("manifest_entries"), int) and completeness["manifest_entries"] != entries_count:
+        issues.append(f"recorded manifest entry count {completeness['manifest_entries']} does not match entries {entries_count}")
+    if isinstance(completeness.get("git_diff_entries"), int) and completeness["git_diff_entries"] != entries_count:
+        issues.append(f"frozen-revision git diff count {completeness['git_diff_entries']} does not match manifest entries {entries_count}")
+    return {
+        "complete": not issues,
+        "issues": issues,
+        "entries": entries_count,
+        "input_paths": input_path_count,
+        "completeness": completeness,
+    }
 
 
 def classify_sample(sample, project, global_rules):
-    paths = [path for path, _ in file_entries(sample)]
+    paths, malformed_input_issues = changed_input_paths(sample)
+    entries = sample.get("changed_files") if isinstance(sample.get("changed_files"), list) else []
+    integrity = changed_file_integrity(sample, len(entries), len(paths))
+    integrity["issues"] = malformed_input_issues + integrity["issues"]
+    integrity["complete"] = not integrity["issues"]
+
     policy_hits = [p for p in paths if any_match(p, global_rules["policy_prefixes"])]
     proof_hits = [p for p in paths if any_match(p, global_rules["proof_prefixes"])]
     environment_hits = [p for p in paths if environment_match(p, project)]
@@ -62,11 +145,8 @@ def classify_sample(sample, project, global_rules):
     verification_hits = [p for p in paths if any_match(p, project["verification_input_prefixes"])]
 
     unit_overlap = {}
-    unit_paths = {}
     for unit in project["target_units"]:
-        hits = [p for p in paths if any_match(p, unit["paths"])]
-        unit_overlap[unit["id"]] = hits
-        unit_paths[unit["id"]] = list(unit["paths"])
+        unit_overlap[unit["id"]] = [p for p in paths if any_match(p, unit["paths"])]
 
     dependency_hit_set = set(dependency_hits)
     direct_hit_set = set(p for hits in unit_overlap.values() for p in hits)
@@ -75,20 +155,26 @@ def classify_sample(sample, project, global_rules):
     affected_units = sorted(unit for unit, hits in unit_overlap.items() if hits)
     verification_only_hits = sorted(set(verification_hits) - dependency_hit_set)
 
+    whole_overlay_clear = not (global_blocker_hits or dependency_hits or verification_hits)
+    exact_observable_inputs_match = sample.get("exact_observable_inputs_match") is True
+    input_unknown = not integrity["complete"]
+
     guarantee_rows = []
-    whole_pr = not (global_blocker_hits or dependency_hits or verification_hits)
     for unit in project["target_units"]:
-        unit_unknown = bool(global_blocker_hits or shared_dependency_hits or unit_overlap[unit["id"]])
+        unit_unknown = input_unknown or bool(global_blocker_hits or shared_dependency_hits or unit_overlap[unit["id"]])
         # A dependency entry that is not assigned to one unit is shared evidence:
         # without compiler/proof dependency evidence it contaminates every guarantee.
         if unit_unknown:
-            status = "unknown_requires_full_verification"
-            reason = "target, shared dependency, policy, proof, or runtime input changed"
-        elif whole_pr:
-            status = "whole_input_hit_input_equivalence"
-            reason = "no changed file in the conservative verification-input overlay"
+            status = UNKNOWN
+            reason = "input completeness, target, shared dependency, policy, proof, or runtime input is unknown or changed"
+        elif whole_overlay_clear and exact_observable_inputs_match:
+            status = INPUT_EQUIVALENCE_HIT
+            reason = "exact observable inputs match"
+        elif whole_overlay_clear:
+            status = PROSPECTIVE_WHOLE_INPUT_OVERLAP
+            reason = "no changed file in the conservative path overlay; exact observable input evidence is absent"
         else:
-            status = "per_guarantee_candidate_conditional"
+            status = PER_GUARANTEE_CANDIDATE
             reason = "guarantee dependency overlay unchanged, but other verification inputs changed"
         guarantee_rows.append({
             "unit": unit["id"],
@@ -98,16 +184,19 @@ def classify_sample(sample, project, global_rules):
             "direct_overlap": unit_overlap[unit["id"]],
         })
 
-    candidate_guarantees = sum(row["guarantees"] for row in guarantee_rows if row["status"] == "per_guarantee_candidate_conditional")
-    whole_guarantees = sum(row["guarantees"] for row in guarantee_rows if row["status"] == "whole_input_hit_input_equivalence")
-    unknown_guarantees = sum(row["guarantees"] for row in guarantee_rows if row["status"] == "unknown_requires_full_verification")
+    candidate_guarantees = sum(row["guarantees"] for row in guarantee_rows if row["status"] == PER_GUARANTEE_CANDIDATE)
+    prospective_guarantees = sum(row["guarantees"] for row in guarantee_rows if row["status"] == PROSPECTIVE_WHOLE_INPUT_OVERLAP)
+    exact_guarantees = sum(row["guarantees"] for row in guarantee_rows if row["status"] == INPUT_EQUIVALENCE_HIT)
+    unknown_guarantees = sum(row["guarantees"] for row in guarantee_rows if row["status"] == UNKNOWN)
 
-    if global_blocker_hits or dependency_hits:
-        sample_class = "unknown_requires_full_verification"
+    if input_unknown or global_blocker_hits or dependency_hits:
+        sample_class = UNKNOWN
     elif verification_hits:
-        sample_class = "per_guarantee_candidate_conditional"
+        sample_class = PER_GUARANTEE_CANDIDATE
+    elif exact_observable_inputs_match:
+        sample_class = INPUT_EQUIVALENCE_HIT
     else:
-        sample_class = "conservative_whole_input_hit_input_equivalence"
+        sample_class = PROSPECTIVE_WHOLE_INPUT_OVERLAP
 
     return {
         "id": sample["id"],
@@ -121,9 +210,14 @@ def classify_sample(sample, project, global_rules):
         "edit_class": sample["edit_class"],
         "control_role": sample["control_role"],
         "selection": sample["selection"],
+        "cohort": sample.get("cohort", "legacy_unseparated"),
+        "sample_kind": sample.get("sample_kind", "evaluation"),
         "classification": sample_class,
-        "image_avoidance_upper_bound": whole_pr,
-        "changed_file_count": len(paths),
+        "prospective_whole_input_overlap": sample_class in {PROSPECTIVE_WHOLE_INPUT_OVERLAP, INPUT_EQUIVALENCE_HIT},
+        "exact_observable_inputs_match": exact_observable_inputs_match,
+        "input_integrity": integrity,
+        "changed_file_count": len(entries),
+        "input_path_count": len(paths),
         "policy_hits": policy_hits,
         "proof_hits": proof_hits,
         "environment_hits": environment_hits,
@@ -133,9 +227,10 @@ def classify_sample(sample, project, global_rules):
         "affected_units": affected_units,
         "guarantees": guarantee_rows,
         "guarantee_status_counts": {
-            "whole_input_hit_input_equivalence": whole_guarantees,
-            "per_guarantee_candidate_conditional": candidate_guarantees,
-            "unknown_requires_full_verification": unknown_guarantees,
+            INPUT_EQUIVALENCE_HIT: exact_guarantees,
+            PROSPECTIVE_WHOLE_INPUT_OVERLAP: prospective_guarantees,
+            PER_GUARANTEE_CANDIDATE: candidate_guarantees,
+            UNKNOWN: unknown_guarantees,
         },
         "trusted_record": {
             "signed_per_guarantee_record_available": False,
@@ -206,21 +301,111 @@ def validate_controls(manifest, evidence_dir, rows):
     return results
 
 
-def sample_upper_bounds(row, cost):
+def sample_estimates(row, cost):
+    """Return screening ceilings and explicitly modeled estimates for one row.
+
+    Guarantee-count weighting is a model, never a provable upper bound: guarantee
+    rows are not known to have equal cost, and overlapping TypeScript lanes mean
+    removing one row need not move the critical path.
+    """
     total_units = sum(x["guarantees"] for x in row["guarantees"])
-    candidate_fraction = row["guarantee_status_counts"]["per_guarantee_candidate_conditional"] / total_units if total_units else 0
-    if row["classification"] == "conservative_whole_input_hit_input_equivalence":
-        return {
-            "strict_input_verifier": cost["median_verifier_seconds"],
-            "optimistic_verifier": cost["median_verifier_seconds"],
-            "whole_image_action": cost["median_action_seconds"],
-            "proof_lane_ceiling": 0.0,
-        }
+    candidate_fraction = row["guarantee_status_counts"][PER_GUARANTEE_CANDIDATE] / total_units if total_units else 0
+    whole_overlay = row["classification"] in {PROSPECTIVE_WHOLE_INPUT_OVERLAP, INPUT_EQUIVALENCE_HIT}
     return {
-        "strict_input_verifier": 0.0,
-        "optimistic_verifier": cost["median_verifier_seconds"] * candidate_fraction,
-        "whole_image_action": 0.0,
-        "proof_lane_ceiling": cost["phase_medians_seconds"].get("proofs", 0.0) * candidate_fraction,
+        "whole_sample_verifier_ceiling": cost["median_verifier_seconds"] if whole_overlay else 0.0,
+        "whole_sample_action_ceiling": cost["median_action_seconds"] if whole_overlay else 0.0,
+        "modeled_guarantee_weighted_verifier": (cost["median_verifier_seconds"] if whole_overlay else 0.0) + cost["median_verifier_seconds"] * candidate_fraction,
+        "modeled_guarantee_weighted_proof_lane": (cost["phase_medians_seconds"].get("proofs", 0.0) if whole_overlay else 0.0) + cost["phase_medians_seconds"].get("proofs", 0.0) * candidate_fraction,
+    }
+
+
+def percent(part, whole):
+    return round(100 * part / whole, 1) if whole else 0.0
+
+
+def wilson_interval(successes, total, z=1.959963984540054):
+    if total == 0:
+        return [0.0, 0.0]
+    p = successes / total
+    z2 = z * z
+    center = (p + z2 / (2 * total)) / (1 + z2 / total)
+    margin = z * ((p * (1 - p) / total + z2 / (4 * total * total)) ** 0.5) / (1 + z2 / total)
+    return [round(max(0.0, center - margin), 3), round(min(1.0, center + margin), 3)]
+
+
+def summarize_rows(rows, cost):
+    sample_counts = Counter(row["classification"] for row in rows)
+    guarantee_counts = Counter()
+    for row in rows:
+        guarantee_counts.update(row["guarantee_status_counts"])
+    n = len(rows)
+    baseline_verifier = n * cost["median_verifier_seconds"]
+    baseline_action = n * cost["median_action_seconds"]
+    whole_verifier = 0.0
+    whole_action = 0.0
+    modeled_verifier = 0.0
+    modeled_proof_lane = 0.0
+    for row in rows:
+        estimate = sample_estimates(row, cost)
+        whole_verifier += estimate["whole_sample_verifier_ceiling"]
+        whole_action += estimate["whole_sample_action_ceiling"]
+        modeled_verifier += estimate["modeled_guarantee_weighted_verifier"]
+        modeled_proof_lane += estimate["modeled_guarantee_weighted_proof_lane"]
+    prospective = sample_counts.get(PROSPECTIVE_WHOLE_INPUT_OVERLAP, 0)
+    exact = sample_counts.get(INPUT_EQUIVALENCE_HIT, 0)
+    overlap = prospective + exact
+    verified_completeness = sum(1 for row in rows if row["input_integrity"]["complete"])
+    return {
+        "samples": n,
+        "sample_classification_counts": dict(sample_counts),
+        "guarantee_rows": sum(guarantee_counts.values()),
+        "guarantee_status_counts": dict(guarantee_counts),
+        "verified_changed_file_completeness": verified_completeness,
+        "prospective_whole_input_overlaps": prospective,
+        "exact_input_equivalence_hits": exact,
+        "whole_input_overlap_rate": round(overlap / n, 3) if n else 0.0,
+        "whole_input_overlap_wilson95": wilson_interval(overlap, n),
+        "baseline_verifier_seconds": round(baseline_verifier, 1),
+        "baseline_action_seconds": round(baseline_action, 1),
+        "absolute_verifier_ceiling_window_seconds": round(baseline_verifier, 1),
+        "absolute_verifier_ceiling_per_cold_action_seconds": round(cost["median_verifier_seconds"], 1),
+        "absolute_action_ceiling_window_seconds": round(baseline_action, 1),
+        "absolute_action_ceiling_per_cold_action_seconds": round(cost["median_action_seconds"], 1),
+        "whole_sample_verifier_ceiling_window_seconds": round(whole_verifier, 1),
+        "whole_sample_verifier_ceiling_per_cold_action_seconds": round(whole_verifier / n, 1) if n else 0.0,
+        "whole_sample_verifier_ceiling_percent_of_cold": percent(whole_verifier, baseline_verifier),
+        "whole_sample_action_ceiling_window_seconds": round(whole_action, 1),
+        "whole_sample_action_ceiling_per_cold_action_seconds": round(whole_action / n, 1) if n else 0.0,
+        "whole_sample_action_ceiling_percent_of_cold": percent(whole_action, baseline_action),
+        "modeled_guarantee_weighted_verifier_window_seconds": round(modeled_verifier, 1),
+        "modeled_guarantee_weighted_verifier_per_cold_action_seconds": round(modeled_verifier / n, 1) if n else 0.0,
+        "modeled_guarantee_weighted_verifier_percent_of_cold": percent(modeled_verifier, baseline_verifier),
+        "modeled_guarantee_weighted_proof_lane_window_seconds": round(modeled_proof_lane, 1),
+        "modeled_guarantee_weighted_proof_lane_per_cold_action_seconds": round(modeled_proof_lane / n, 1) if n else 0.0,
+        "conservative_realized_seconds_today": 0.0,
+        "signed_trusted_record_availability_percent": 0.0,
+    }
+
+
+def pilot_verdict(summary, manifest):
+    rule = {}
+    plan_path = manifest.get("real_history_window_plan_file")
+    if plan_path:
+        try:
+            rule = json.loads((ROOT / plan_path).read_text()).get("pilot_decision_rule_predeclared", {})
+        except OSError:
+            rule = {}
+    required_completeness = 19 if summary["samples"] == 20 else summary["samples"]
+    checks = {
+        "changed_file_completeness_at_least_19_of_20": summary["verified_changed_file_completeness"] >= required_completeness,
+        "prospective_overlap_at_least_20_percent": summary["whole_input_overlap_rate"] >= 0.20,
+        "modeled_verifier_estimate_at_least_10_percent_of_cold": summary["modeled_guarantee_weighted_verifier_percent_of_cold"] >= 10.0,
+    }
+    return {
+        "verdict": "GO" if all(checks.values()) else "NO-GO",
+        "checks": checks,
+        "rule": rule.get("rule", "predeclared rule unavailable"),
+        "rationale": rule.get("why", ""),
     }
 
 
@@ -230,84 +415,33 @@ def aggregate(rows, projects, costs):
     for row in rows:
         guarantee_counts.update(row["guarantee_status_counts"])
 
-    per_language = {}
-    for language in ("rust", "typescript"):
-        lang_rows = [r for r in rows if r["language"] == language]
-        gc = Counter()
-        for row in lang_rows:
-            gc.update(row["guarantee_status_counts"])
-        total_guarantee_rows = sum(gc.values())
-        cost = costs[language]
-        strict_input_verifier = 0.0
-        optimistic_verifier = 0.0
-        optimistic_action_image_avoidance = 0.0
-        phase_attributed_ceiling = 0.0
-        for row in lang_rows:
-            upper = sample_upper_bounds(row, cost)
-            strict_input_verifier += upper["strict_input_verifier"]
-            optimistic_verifier += upper["optimistic_verifier"]
-            optimistic_action_image_avoidance += upper["whole_image_action"]
-            phase_attributed_ceiling += upper["proof_lane_ceiling"]
-        baseline_verifier = len(lang_rows) * cost["median_verifier_seconds"]
-        baseline_action = len(lang_rows) * cost["median_action_seconds"]
-        per_language[language] = {
-            "samples": len(lang_rows),
-            "sample_classification_counts": dict(Counter(r["classification"] for r in lang_rows)),
-            "guarantee_rows": total_guarantee_rows,
-            "guarantee_status_counts": dict(gc),
-            "cost": cost,
-            "baseline_verifier_seconds": round(baseline_verifier, 1),
-            "baseline_action_seconds": round(baseline_action, 1),
-            "strict_input_verifier_seconds": round(strict_input_verifier, 1),
-            "strict_input_verifier_percent": round(100 * strict_input_verifier / baseline_verifier, 1) if baseline_verifier else 0.0,
-            "optimistic_upper_bound_verifier_seconds": round(optimistic_verifier, 1),
-            "optimistic_upper_bound_verifier_percent": round(100 * optimistic_verifier / baseline_verifier, 1) if baseline_verifier else 0.0,
-            "optimistic_upper_bound_whole_image_action_seconds": round(optimistic_action_image_avoidance, 1),
-            "optimistic_upper_bound_whole_image_action_percent": round(100 * optimistic_action_image_avoidance / baseline_action, 1) if baseline_action else 0.0,
-            "phase_attributed_proof_lane_ceiling_seconds": round(phase_attributed_ceiling, 1),
-            "conservative_realized_seconds_today": 0.0,
-            "conservative_realized_percent_today": 0.0,
-            "signed_trusted_record_availability_percent": 0.0,
-        }
-
-    by_edit_class = {}
     grouped = defaultdict(list)
     for row in rows:
-        grouped[(row["language"], row["edit_class"])].append(row)
-    for (language, edit_class), items in sorted(grouped.items()):
-        gc = Counter()
-        cost = costs[language]
-        strict_input_verifier = 0.0
-        optimistic_verifier = 0.0
-        whole_image_action = 0.0
-        for row in items:
-            gc.update(row["guarantee_status_counts"])
-            upper = sample_upper_bounds(row, cost)
-            strict_input_verifier += upper["strict_input_verifier"]
-            optimistic_verifier += upper["optimistic_verifier"]
-            whole_image_action += upper["whole_image_action"]
-        baseline_verifier = len(items) * cost["median_verifier_seconds"]
-        baseline_action = len(items) * cost["median_action_seconds"]
-        by_edit_class[f"{language}/{edit_class}"] = {
-            "samples": len(items),
-            "sample_classifications": dict(Counter(r["classification"] for r in items)),
-            "guarantee_status_counts": dict(gc),
-            "image_avoidance_upper_bound_samples": sum(1 for r in items if r["image_avoidance_upper_bound"]),
-            "strict_input_verifier_seconds": round(strict_input_verifier, 1),
-            "strict_input_verifier_percent": round(100 * strict_input_verifier / baseline_verifier, 1) if baseline_verifier else 0.0,
-            "optimistic_verifier_seconds": round(optimistic_verifier, 1),
-            "optimistic_verifier_percent": round(100 * optimistic_verifier / baseline_verifier, 1) if baseline_verifier else 0.0,
-            "whole_image_action_seconds": round(whole_image_action, 1),
-            "whole_image_action_percent": round(100 * whole_image_action / baseline_action, 1) if baseline_action else 0.0,
-            "conservative_realized_seconds_today": 0.0,
-        }
+        grouped[(row.get("cohort", "legacy_unseparated"), row["language"])].append(row)
+    by_cohort_language = {}
+    for (cohort, language), items in sorted(grouped.items()):
+        by_cohort_language[f"{cohort}/{language}"] = summarize_rows(items, costs[language])
+
+    real_history = {}
+    for language in ("rust", "typescript"):
+        items = [r for r in rows if r["language"] == language and r.get("cohort") == "real_history_consecutive_window"]
+        real_history[language] = summarize_rows(items, costs[language])
+
+    by_edit_class = {}
+    edit_grouped = defaultdict(list)
+    for row in rows:
+        edit_grouped[(row["language"], row["edit_class"])].append(row)
+    for (language, edit_class), items in sorted(edit_grouped.items()):
+        by_edit_class[f"{language}/{edit_class}"] = summarize_rows(items, costs[language])
 
     return {
         "sample_classification_counts": dict(sample_counts),
         "guarantee_status_counts": dict(guarantee_counts),
-        "per_language": per_language,
+        "real_history_per_language": real_history,
+        "by_cohort_language": by_cohort_language,
         "by_language_edit_class": by_edit_class,
     }
+
 
 def missing_inputs(rows, projects):
     ts_rows = [row for row in rows if row["language"] == "typescript"]
@@ -323,76 +457,160 @@ def missing_inputs(rows, projects):
         "approved-recheck trust evidence for exact-head policy transitions": (len(rows), len(all_projects)),
         "action step decomposition (checkout/provenance/pull/verify/upload)": (len(rows), len(all_projects)),
         "merge-queue merge-commit context versus PR head snapshot": (len(rows), len(all_projects)),
+        "upstream-specific cold verification cost": (len(rows), len(all_projects)),
     }
     return {
         "counts": {key: {"samples": value[0], "projects": value[1]} for key, value in entries.items()},
         "project_limitations": {p["id"]: list(p["evidence_limitations"]) for p in projects},
     }
 
+
+def cost_row(costs, language):
+    return costs[language]
+
+
 def render_report(results, manifest):
     agg = results["aggregate"]
+    real = agg["real_history_per_language"]
+    costs = results["costs"]
     lines = []
+    cohort_counts = Counter(s.get("cohort", "legacy_unseparated") for s in manifest["samples"])
+    project_repositories = {p["id"]: p["repository"] for p in manifest["projects"]}
+    sample_key = lambda s: (s.get("repository") or project_repositories.get(s.get("project")), s.get("pr"))
+    real_keys = {sample_key(s) for s in manifest["samples"] if s.get("cohort") == "real_history_consecutive_window"}
+    legacy_keys = {sample_key(s) for s in manifest["samples"] if s.get("cohort") == "purposive_typescript_edge_enriched"}
+    cohort_overlap = len(real_keys & legacy_keys)
     lines += [
         "# Retrospective pilot: trusted per-guarantee verification records",
         "",
-        "This is an offline, read-only retrospective against ProofCI v0.3.2 evidence. It does not implement reuse, write a cache, fork a project, add a service, or activate a production gate.",
+        "This is an offline, read-only retrospective against frozen public history and ProofCI v0.3.2 cost evidence. It does not implement reuse, write a cache, fork a project, add a service, activate a production gate, or do proof-bundle work.",
         "",
         "## Verdict",
         "",
-        "Reusable per-guarantee records cannot be justified from the historical evidence as it exists today. The input-overlap analysis finds a small upper-bound opportunity, but the conservative realized saving is **0 seconds** because none of the v0.3.2 artifacts is a signed trusted per-guarantee verification record with the input digests needed to rely on it. The pilot does **not** support a 70% saving claim.",
+        "Reusable per-guarantee records still cannot be justified from existing artifacts: signed trusted records are absent, so conservative realized saving is **0 seconds**. The new consecutive real-history windows are screening evidence only. Path-disjoint rows are **prospective overlaps**, not input-equivalence hits, because no exact observable input digest exists to compare.",
         "",
-        "## Frozen sample",
+        "## Frozen sample and separation",
         "",
-        f"- Frozen at: `{manifest['frozen_at_utc']}`",
-        f"- Samples: {len(manifest['samples'])} real PR base/head pairs ({sum(len(s['changed_files']) for s in manifest['samples'])} changed-file entries), using exact commit IDs in `sample-manifest.json`.",
-        "- Rust: owned proofci-demo PRs 1-4 only. These are controls, not representative upstream history.",
-        "- TypeScript: 22 purposively stratified PRs across umami, t3code, Uniswap/sdks, actualbudget/actual, date-fns, and remeda — upstreams represented by owned benchmark fixtures.",
-        "- The upstream sample is intentionally enriched for target, dependency, runtime, caller-surface, and helper edits. It is useful for edge-class coverage, not for a population hit-rate estimate.",
+        f"- Frozen at: `{manifest['frozen_at_utc']}`; original purposive sample freeze: `{manifest.get('original_frozen_at_utc', 'unknown')}`.",
+        f"- Rows: {len(manifest['samples'])} total = {cohort_counts.get('real_history_consecutive_window', 0)} predeclared consecutive real-history rows + {cohort_counts.get('purposive_typescript_edge_enriched', 0)} legacy purposive TypeScript edge rows + {cohort_counts.get('owned_rust_control', 0)} owned Rust controls + {cohort_counts.get('upstream_negative_control', 0)} separated upstream negative-control row.",
+        f"- Real-history rows are reported only per language. Legacy purposive rows and controls are preserved but separated; they are not population evidence. {cohort_overlap} remeda PRs naturally appear both in the consecutive window and the preserved purposive legacy cohort; cohorts are never pooled, so they are not double-counted.",
+        "- Every row carries exact base/head commit IDs. Changed-file lists are complete only when the paginated GitHub PR file entries, the PR `changed_files` count, and a frozen-revision git diff count all agree.",
         "",
-        "## Method",
+        "## Predeclared consecutive windows",
         "",
-        "The classifier is intentionally conservative. A changed policy, contract/proof module, runtime/build/lockfile input, target file, or broad dependency prefix makes the affected guarantee unknown. A dependency change that cannot be assigned to one target is treated as shared and contaminates every guarantee because exact transitive call/type/macro/compiler evidence is unavailable. Tests and caller-side source edits remain verification inputs; they are not assumed irrelevant. A whole-input input-equivalence case requires that no changed file intersect this overlay. Path-only equality is never enough for a real hit: the signed record and exact input digests are still missing.",
+        "Window membership was fixed in `real-history-window-plan.json` before file hits were classified: the 20 most recently merged non-draft PRs at or before `2026-12-06T22:00:00Z`, in merge order, with no hit-based exclusion or substitution.",
         "",
-        "## Classification",
-        "",
-        "| classification | PR samples | guarantee rows |",
-        "|---|---:|---:|",
+        "| language | upstream | overlay version | merged range | consecutive cross-check | PRs |",
+        "|---|---|---|---|---|---|",
     ]
-    total_samples = sum(agg["sample_classification_counts"].values())
-    total_guarantees = sum(agg["guarantee_status_counts"].values())
-    for sample_key, guarantee_key in (
-        ("conservative_whole_input_hit_input_equivalence", "whole_input_hit_input_equivalence"),
-        ("per_guarantee_candidate_conditional", "per_guarantee_candidate_conditional"),
-        ("unknown_requires_full_verification", "unknown_requires_full_verification"),
-    ):
-        lines.append(f"| `{sample_key}` | {agg['sample_classification_counts'].get(sample_key, 0)}/{total_samples} | {agg['guarantee_status_counts'].get(guarantee_key, 0)}/{total_guarantees} |")
-    lines += [
-        "",
-        "`conservative_whole_input_hit_input_equivalence` means only that no changed file intersects the conservative input overlay. It is not a reusable hit today: signed trusted records are absent. `per_guarantee_candidate_conditional` means the guarantee overlay appears unchanged, but the verdict still needs full verification for caller/coverage/strength controls or another affected guarantee; reuse would be conditional on exact dependency evidence that was not recorded.",
-        "",
-        "## Cost evidence and bounds",
-        "",
-        "The benchmarked v0.3.2 action commit is `66e5e8d6673b5c4627584f3e1f96884cfc751c95`; release tag commit `c6820b0ea57ae553edd53a35c52b1ee18211a905` is the immediately following version-pin commit. v0.3.2 overlaps TypeScript verification lanes, so phase durations are evidence about work performed, not additive wall time. This analysis uses only the report critical-path `total` for verifier cost and never sums overlapping phase durations. `Action − verifier` is reported as unattributed delivery plus shared work; the artifacts do not decompose checkout, provenance verification, image pull, verification startup, or report upload.",
-        "",
-        "| language | cold miss: median Action s | cold miss: median verifier s | median unattributed Action−verifier s | failing median verifier s | strict-input verifier s (%) | optimistic verifier upper bound s (%) | whole-image upper bound Action s (%) | conservative realized s today | signed trusted records |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
-    ]
-    for language in ("rust", "typescript"):
-        row = agg["per_language"][language]
-        cost = row["cost"]
+    for window in manifest.get("real_history_windows", []):
+        overlay_project = next(p for p in manifest["projects"] if p["repository"] == window["repository"] and p["language"] == window["language"])
         lines.append(
-            f"| {language} | {fmt(cost['median_action_seconds'])} | {fmt(cost['median_verifier_seconds'])} | "
-            f"{fmt(cost['median_unattributed_action_minus_verifier_seconds'])} | {fmt(cost['failing_median_verifier_seconds'])} | "
-            f"{fmt(row['strict_input_verifier_seconds'])} ({row['strict_input_verifier_percent']}%) | "
-            f"{fmt(row['optimistic_upper_bound_verifier_seconds'])} ({row['optimistic_upper_bound_verifier_percent']}%) | "
-            f"{fmt(row['optimistic_upper_bound_whole_image_action_seconds'])} ({row['optimistic_upper_bound_whole_image_action_percent']}%) | "
-            f"{fmt(row['conservative_realized_seconds_today'])} | 0/{row['samples']} |"
+            f"| {window['language']} | `{window['repository']}` | `{overlay_project.get('protected_overlay', {}).get('overlay_version', 'legacy')}` | "
+            f"`{window['selected_merge_range'][0]}` … `{window['selected_merge_range'][1]}` | "
+            f"{'PASS' if window.get('consecutive_verified') else 'FAIL'} | {', '.join(str(x) for x in window['selected_prs'])} |"
         )
     lines += [
         "",
-        "The optimistic verifier upper bound counts the full critical-path verifier total for whole-input equivalence cases and a guarantee-weighted fraction of that total for conditional candidates. It is deliberately generous: for TypeScript the proof, bridge, contract, vacuity, equivalence, and mutation lanes overlap, so eliminating one lane may not shorten the critical path at all. The whole-image upper bound is even more generous and uses full median Action time for input-equivalence cases; a real record validator would still need checkout/provenance/input validation work whose cost is missing. The strict-input column counts only whole-input equivalence cases and gives conditional per-guarantee candidates zero; it is the strict input-overlap estimate if a correct trusted-record mechanism existed, not a realizable v0.3.2 saving.",
+        "The Rust upstream is `serde-rs/json` at fixture ref `v1.0.156` / commit `bbb495a07e53941da7a80032f1e873dc6ea95872`. The TypeScript upstream is `remeda/remeda` at fixture ref `v2.62.4` / commit `b7d47c0acee6a7ae55f1e2312d275e50a0612e73`, reusing the versioned purry fixture overlay. These are counterfactual protected overlays: upstream never adopted ProofCI. The consecutive cross-check passes only when an independent GitHub merged-date search over the window date range reproduces exactly the same top-20 merge sequence; its query and URLs are frozen in `sample-manifest.json`.",
         "",
-        "Percentages divide those totals by the full cold-cost baseline for the rows in scope: TypeScript is 22 × median cost (612.7 verifier seconds, 1694.0 Action seconds); Rust is 4 × median cost (116.2 verifier seconds, 374.0 Action seconds). Every unknown sample pays the full cold miss cost in this model. In the edit-class table the denominator is only the rows in that edit class, so a 100% upper bound inside a one-sample hit class is not a population saving estimate.",
+        "## Method and conservative unknowns",
+        "",
+        "The classifier treats path evidence as a screen only. Policy, contract/proof module, runtime/build/lockfile, target, shared dependency, caller, test, coverage, and strength inputs make rows unknown. Rename handling evaluates **both** `filename` (new path) and `previous_filename` (old path); deletions count as changed inputs; unknown or missing file statuses are malformed inputs; paginated-file mismatches, scan truncation, missing completeness metadata, or failed frozen-revision diff verification make the whole row `unknown_requires_full_verification`.",
+        "",
+        "`prospective_whole_input_overlap` means no old or new changed path intersects the conservative overlay. It is not a hit. A row becomes `input_equivalence_hit` only when exact observable inputs match; no frozen artifact carries the digests needed for that status.",
+        "",
+        "## Real-history classification",
+        "",
+        "| language | samples | prospective overlap | conditional candidate | unknown | exact input hit | verified file completeness |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for language in ("rust", "typescript"):
+        row = real[language]
+        counts = row["sample_classification_counts"]
+        lines.append(
+            f"| {language} | {row['samples']} | {counts.get(PROSPECTIVE_WHOLE_INPUT_OVERLAP, 0)} | "
+            f"{counts.get(PER_GUARANTEE_CANDIDATE, 0)} | {counts.get(UNKNOWN, 0)} | {counts.get(INPUT_EQUIVALENCE_HIT, 0)} | "
+            f"{row['verified_changed_file_completeness']}/{row['samples']} |"
+        )
+    lines += [
+        "",
+        "Observed prospective-overlap rates use the Wilson interval only as uncertainty display; the rows are consecutive windows, not a claim about all future history.",
+        "",
+        "| language | prospective rate | Wilson 95% interval |",
+        "|---|---:|---:|",
+    ]
+    for language in ("rust", "typescript"):
+        row = real[language]
+        lo, hi = row["whole_input_overlap_wilson95"]
+        lines.append(f"| {language} | {round(100 * row['whole_input_overlap_rate'], 1)}% | {round(100 * lo, 1)}%–{round(100 * hi, 1)}% |")
+    lines += [
+        "",
+        "## Cost evidence: ceilings versus modeled estimates",
+        "",
+        f"Costs are the v0.3.2 owned-fixture cold-miss medians, used as a proxy because no upstream-specific ProofCI cost exists. Rust median: {fmt(costs['rust']['median_verifier_seconds'])} verifier seconds and {fmt(costs['rust']['median_action_seconds'])} Action seconds. TypeScript median: {fmt(costs['typescript']['median_verifier_seconds'])} verifier seconds and {fmt(costs['typescript']['median_action_seconds'])} Action seconds. TypeScript verification lanes overlap, so phase durations are never summed.",
+        "",
+        "Three different quantities are deliberately separate:",
+        "",
+        "1. **Simple absolute ceiling:** every sample cannot save more than its full cold verifier or Action cost. This is provable but trivial.",
+        "2. **Simple whole-sample ceiling:** a prospective whole-input overlap cannot save more than the full cost of that sample, and only if exact observable inputs actually match. Rows requiring full verification contribute zero to this whole-sample ceiling.",
+        "3. **Modeled guarantee-weighted estimate:** conditional candidates are weighted by guarantee count. This is only a model, not an upper bound, because guarantees do not have equal measured cost and overlapping lanes may make critical-path saving smaller.",
+        "",
+        "Window totals and per-cold-Action values are also separate. Dividing by the number of window rows gives the expected value per cold Action under the model; the window total is not a per-Action saving.",
+        "",
+        "| language | metric | window total s | per cold Action s | percent of one cold run |",
+        "|---|---|---:|---:|---:|",
+    ]
+    for language in ("rust", "typescript"):
+        row = real[language]
+        for label, prefix, denominator in (
+            ("absolute verifier ceiling", "absolute_verifier_ceiling", 100.0),
+            ("whole-sample verifier ceiling", "whole_sample_verifier_ceiling", row["whole_sample_verifier_ceiling_percent_of_cold"]),
+            ("modeled guarantee-weighted verifier estimate", "modeled_guarantee_weighted_verifier", row["modeled_guarantee_weighted_verifier_percent_of_cold"]),
+            ("absolute Action ceiling", "absolute_action_ceiling", 100.0),
+            ("whole-sample Action ceiling", "whole_sample_action_ceiling", row["whole_sample_action_ceiling_percent_of_cold"]),
+        ):
+            lines.append(
+                f"| {language} | {label} | {fmt(row[prefix + '_window_seconds'])} | "
+                f"{fmt(row[prefix + '_per_cold_action_seconds'])} | {denominator if isinstance(denominator, float) and denominator == 100.0 else denominator}% |"
+            )
+    lines += [
+        "",
+        "The modeled verifier estimate includes full-sample cost for prospective overlaps plus guarantee-count-weighted conditional candidates. It is not evidence that the critical path would fall by that amount. Conservative realized saving today remains 0 because signed trusted records and exact input digests are unavailable.",
+        "",
+        "## Representative pilot go/no-go",
+        "",
+        "The decision rule was predeclared before hit classification in `real-history-window-plan.json`; it is a product threshold for whether expensive pilot instrumentation is worth doing, not a correctness proof.",
+        "",
+        "| language | verdict | completeness check | prospective overlap check | modeled estimate check |",
+        "|---|---|---|---|---|",
+    ]
+    verdicts = {}
+    for language in ("rust", "typescript"):
+        verdict = pilot_verdict(real[language], manifest)
+        verdicts[language] = verdict
+        lines.append(
+            f"| {language} | **{verdict['verdict']}** | {'PASS' if verdict['checks']['changed_file_completeness_at_least_19_of_20'] else 'FAIL'} | "
+            f"{'PASS' if verdict['checks']['prospective_overlap_at_least_20_percent'] else 'FAIL'} | {'PASS' if verdict['checks']['modeled_verifier_estimate_at_least_10_percent_of_cold'] else 'FAIL'} |"
+        )
+    lines += [
+        "",
+        f"Rust verdict: **{verdicts['rust']['verdict']}** for representative pilot testing. TypeScript verdict: **{verdicts['typescript']['verdict']}** for representative pilot testing.",
+        "",
+        "## Cohort separation",
+        "",
+        "| cohort/language | samples | prospective | conditional | unknown | exact hits | verified completeness |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for key, row in agg["by_cohort_language"].items():
+        counts = row["sample_classification_counts"]
+        lines.append(
+            f"| {key} | {row['samples']} | {counts.get(PROSPECTIVE_WHOLE_INPUT_OVERLAP, 0)} | {counts.get(PER_GUARANTEE_CANDIDATE, 0)} | "
+            f"{counts.get(UNKNOWN, 0)} | {counts.get(INPUT_EQUIVALENCE_HIT, 0)} | {row['verified_changed_file_completeness']}/{row['samples']} |"
+        )
+    lines += [
+        "",
+        "The owned Rust demo rows remain controls. The legacy TypeScript rows remain purposively edge-enriched and biased; neither cohort is pooled with the consecutive windows.",
         "",
         "### Median phase evidence (not additive)",
         "",
@@ -400,7 +618,7 @@ def render_report(results, manifest):
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for language in ("rust", "typescript"):
-        phases = agg["per_language"][language]["cost"]["phase_medians_seconds"]
+        phases = costs[language]["phase_medians_seconds"]
         lines.append(
             f"| {language} | {fmt(phases.get('extract', 0))} | {fmt(phases.get('equivalence', 0))} | {fmt(phases.get('bridge', 0))} | "
             f"{fmt(phases.get('contract', 0))} | {fmt(phases.get('vacuity', 0))} | {fmt(phases.get('proofs', 0))} | "
@@ -408,37 +626,19 @@ def render_report(results, manifest):
         )
     lines += [
         "",
-        "These are medians of per-run measurements. They are shown side by side only; no overlapping lane is summed. For TypeScript their sum exceeds the critical-path total because v0.3.2 runs them concurrently. The benchmark has only four repetitions per cell, so the medians are cost evidence for this pilot rather than stable production performance guarantees.",
-        "",
-        "## By language and edit class",
-        "",
-        "| language/edit class | samples | unknown | conditional candidate guarantee rows | whole-input guarantee rows | image-avoidance upper-bound samples | strict-input verifier s (%) | optimistic verifier s (%) | whole-image Action s (%) |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
-    ]
-    for key, row in agg["by_language_edit_class"].items():
-        gc = row["guarantee_status_counts"]
-        lines.append(
-            f"| {key} | {row['samples']} | {row['sample_classifications'].get('unknown_requires_full_verification', 0)} | "
-            f"{gc.get('per_guarantee_candidate_conditional', 0)} | {gc.get('whole_input_hit_input_equivalence', 0)} | {row['image_avoidance_upper_bound_samples']} | "
-            f"{fmt(row['strict_input_verifier_seconds'])} ({row['strict_input_verifier_percent']}%) | "
-            f"{fmt(row['optimistic_verifier_seconds'])} ({row['optimistic_verifier_percent']}%) | "
-            f"{fmt(row['whole_image_action_seconds'])} ({row['whole_image_action_percent']}%) |"
-        )
-    lines += [
-        "",
         "### Per-sample classifications",
         "",
-        "W/C/U counts are whole-input, conditional-candidate, and unknown guarantee counts. The hit counts are path evidence used by the conservative overlay, not proof of semantic independence.",
+        "X/P/C/U counts are exact-input-hit, prospective-overlap, conditional-candidate, and unknown guarantee counts. Path hits are screening evidence only.",
         "",
-        "| sample | edit class | classification | guarantees W/C/U | policy/proof/env hits | dep/shared hits | caller-or-other verification-only hits | affected units |",
+        "| sample | cohort | classification | guarantees X/P/C/U | policy/proof/env hits | dep/shared hits | verification-only hits | affected units |",
         "|---|---|---|---|---:|---:|---:|---|",
     ]
     for row in results["classifications"]:
         gc = row["guarantee_status_counts"]
         units = ",".join(row["affected_units"]) or "none"
         lines.append(
-            f"| `{row['id']}` | {row['edit_class']} | `{row['classification']}` | "
-            f"{gc['whole_input_hit_input_equivalence']}/{gc['per_guarantee_candidate_conditional']}/{gc['unknown_requires_full_verification']} | "
+            f"| `{row['id']}` | {row['cohort']} | `{row['classification']}` | "
+            f"{gc.get(INPUT_EQUIVALENCE_HIT, 0)}/{gc.get(PROSPECTIVE_WHOLE_INPUT_OVERLAP, 0)}/{gc.get(PER_GUARANTEE_CANDIDATE, 0)}/{gc.get(UNKNOWN, 0)} | "
             f"{len(row['policy_hits'])}/{len(row['proof_hits'])}/{len(row['environment_hits'])} | "
             f"{len(row['dependency_hits'])}/{len(row['shared_dependency_hits'])} | {len(row['verification_only_hits'])} | {units} |"
         )
@@ -453,15 +653,21 @@ def render_report(results, manifest):
         lines.append(f"| `{control['id']}` | {'PASS' if control['ok'] else 'FAIL'} | {control['detail']} |")
     lines += [
         "",
-        "The full v0.3.2 failing reports show the required asymmetry: in Rust the fee guarantees are unproven while both transfer guarantees remain verified; in TypeScript the pricing/tick guarantees are unproven while both spending-phase guarantees remain verified. That confirms per-guarantee outcomes can differ, but it does not supply the dependency digests that would let a later run trust those outcomes without rechecking their inputs.",
+        "The full v0.3.2 failing reports still show per-guarantee outcome asymmetry, but those reports do not supply trusted input digests or signed verdict records.",
         "",
-        "## Trusted-base and signed-record availability",
+        "## Exact sources",
         "",
-        "- Signed toolchain-image provenance verification: available as a benchmark input fact. The Action used normal signed image resolution, the copied digest files pin the exact full and language images, and report `replay_context.image_provenance` is `verified`. This is toolchain provenance only; it is not a signed record of any guarantee verdict.",
-        "- Signed trusted base/per-guarantee verification records: **0% available** in every sampled case. `report.json` and `replay_context` are unsigned report metadata. They do not bind a guarantee outcome to a protected-base commit, policy/contract digest, extraction input digest, proof dependency graph, runtime/Node behavior identity, caller/coverage/strength inputs, or a signature.",
-        "- Approved rechecks are also missing as machine-readable trust input: the artifacts do not encode an approver-authorized exact-head policy transition in a signed record.",
+        "Primary frozen inputs are exact immutable objects in `sample-manifest.json`: each row stores the GitHub PR detail URL, paginated file URLs, PR HTML URL, base SHA, head SHA, merge SHA, merge timestamp, frozen-diff merge base, entry counts, and verification status. The selection scan URLs are in `real_history_windows[].selection_scan_pages`.",
         "",
-        "## Missing inputs preventing a defensible estimate",
+        "| window | PR | merged at | base SHA | head SHA |",
+        "|---|---:|---|---|---|",
+    ]
+    for window in manifest.get("real_history_windows", []):
+        for row in window["rows"]:
+            lines.append(f"| `{window['id']}` | {row['pr']} | `{row['merged_at']}` | `{row['base_sha']}` | `{row['head_sha']}` |")
+    lines += [
+        "",
+        "## Missing inputs preventing a defensible reuse claim",
         "",
         "| missing input | samples | projects |",
         "|---|---:|---:|",
@@ -470,23 +676,17 @@ def render_report(results, manifest):
         lines.append(f"| {key} | {count['samples']} | {count['projects']} |")
     lines += [
         "",
-        "In addition, upstream repositories never adopted ProofCI, so their rows are counterfactual: a protected `proofci.yaml`, contract, proof modules, planted-mutant policy, dependency manifests, and exact verification-root choice did not exist in that history. The analysis therefore reports upper bounds conditional on adoption rather than historical savings that actually occurred.",
-        "",
-        "## Representativeness",
-        "",
-        "- **Not representative for Rust.** The only Rust rows are the four owned demo PRs. They are excellent policy/helper/dependency controls but are synthetic and too few for a hit-rate estimate.",
-        "- **Useful but biased for TypeScript.** The 22 upstream rows are real history and exact commits, but they were purposively selected to cover target, helper, dependency, caller-surface, runtime, packaging, and unrelated edit classes. They overrepresent interesting misses relative to a consecutive random sample.",
-        "- **No pooling across languages.** Rust and TypeScript are reported separately throughout. The owned demo rows are not pooled into the upstream TypeScript evidence.",
-        "- **Snapshot caveat.** GitHub PR base/head IDs are exact, but they are not necessarily the merge-queue or protected-base merge commit a production gate would verify.",
+        "Upstream repositories never adopted ProofCI, so their rows are counterfactual: protected policy, contracts, proof modules, planted-mutant policy, dependency manifests, exact verification roots, and upstream-specific cold costs did not exist in that history. The consecutive windows therefore screen whether further representative pilot instrumentation is justified; they do not measure savings that occurred or prove that reuse is sound.",
         "",
         "## Reproduce",
         "",
         "```sh",
         "cd experiments/verification-reuse-retrospective",
         "python3 analyze.py --check",
+        "python3 -m unittest test_analyze.py -v",
         "```",
         "",
-        "The command uses only committed files in this directory, regenerates `results.json` and `report.md`, and exits nonzero if the frozen controls or output hashes change. No network, Docker, cache writer, fork, or external service is used.",
+        "`analyze.py --check` uses only committed files in this directory, writes nothing, and exits nonzero if controls or generated outputs drift. `collect-real-history.py` is the network-using generator used to freeze the manifest; it is not part of the offline check. It verifies file completeness in disposable blobless upstream clones and never writes a production cache.",
     ]
     return "\n".join(lines) + "\n"
 
@@ -513,11 +713,12 @@ def main(argv=None):
     controls = validate_controls(manifest, ROOT / "evidence", rows)
     aggregate_result = aggregate(rows, projects, costs)
     results = {
-        "schema_version": 1,
+        "schema_version": 2,
         "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
         "classifications": rows,
         "negative_controls": controls,
         "aggregate": aggregate_result,
+        "costs": costs,
         "missing_inputs": missing_inputs(rows, projects),
     }
     results_json = json.dumps(results, indent=2, sort_keys=True) + "\n"
@@ -530,8 +731,9 @@ def main(argv=None):
     previous_report = (ROOT / "report.md").read_text() if (ROOT / "report.md").is_file() else None
     changed = previous_results != results_json or previous_report != report
 
-    (ROOT / "results.json").write_text(results_json)
-    (ROOT / "report.md").write_text(report)
+    if not args.check:
+        (ROOT / "results.json").write_text(results_json)
+        (ROOT / "report.md").write_text(report)
 
     failed = [c for c in controls if not c["ok"]]
     print(f"samples={len(rows)} controls={len(controls)} failed_controls={len(failed)}")
