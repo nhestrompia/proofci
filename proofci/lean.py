@@ -1058,7 +1058,27 @@ def _locate_fileless_import_errors(errors, ws):
                 break
 
 
-def build_proofs(ws, max_rounds=8, diagnostics=None, deadline=None):
+def proof_input_digest(ws):
+    """Bind a proof build to the exact proof, model, and contract source bytes."""
+    digest = hashlib.sha256()
+    files = []
+    for module in (ws.crate_module, "Contract", "Proofs"):
+        root = ws.root / f"{module}.lean"
+        if root.is_file():
+            files.append(root)
+        tree = ws.root / module
+        if tree.is_dir():
+            files += sorted(path for path in tree.rglob("*.lean") if path.is_file())
+    for path in sorted(set(files)):
+        relative = path.relative_to(ws.root).as_posix()
+        digest.update(relative.encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def build_proofs(ws, max_rounds=8, diagnostics=None, deadline=None, initial_evidence=None):
     """Build the proof module, blanking declarations that fail to elaborate.
 
     Returns {theorem name: Lean error} for removed declarations. This only
@@ -1072,7 +1092,20 @@ def build_proofs(ws, max_rounds=8, diagnostics=None, deadline=None):
     deleted, so every round keeps the submitted file's line coordinates.
     Errors in submitted helper modules under `Proofs/` are retained as
     file-level evidence only: they never select a block in `Proofs.lean`.
+    `initial_evidence` is trusted stage metadata for compiler output already
+    observed from the same proof/model/contract input in the first comparator
+    pass. Generic comparator output never seeds pruning, and incomplete output
+    is ignored; a real round-zero build still runs in both cases.
     """
+    initial_output = None
+    if initial_evidence is not None:
+        try:
+            same_input = initial_evidence.input_digest == proof_input_digest(ws)
+        except OSError:
+            same_input = False
+        if (initial_evidence.complete and same_input
+                and initial_evidence.compile_kind in ("direct", "lake")):
+            initial_output = initial_evidence.output
     removed = {}
     path = ws.root / "Proofs.lean"
     seen_file_evidence = set()
@@ -1093,14 +1126,22 @@ def build_proofs(ws, max_rounds=8, diagnostics=None, deadline=None):
             "errors": [_bounded_error(entry)],
         })
 
-    for round_index in range(max_rounds):
+    round_index = 0
+    while round_index < max_rounds:
         if deadline is not None and float(deadline) - time.monotonic() <= 0:
             return None
-        result = (_lake(ws, ["build", "Proofs"], deadline=deadline) if deadline is not None
-                  else _lake(ws, ["build", "Proofs"]))
-        if result.status == 0:
+        seeded = round_index == 0 and initial_output is not None
+        if seeded:
+            output = initial_output
+            status = 1
+        else:
+            result = (_lake(ws, ["build", "Proofs"], deadline=deadline) if deadline is not None
+                      else _lake(ws, ["build", "Proofs"]))
+            output = result.output
+            status = result.status
+        if status == 0:
             return removed
-        text = ANSI.sub("", result.output)
+        text = ANSI.sub("", output)
         errors = _proof_errors(text, ws.root)
         _locate_fileless_import_errors(errors, ws)
         main_errors = [entry for entry in errors if entry.get("file") == "Proofs.lean"]
@@ -1128,6 +1169,12 @@ def build_proofs(ws, max_rounds=8, diagnostics=None, deadline=None):
             record_file_evidence(entry, round_index)
 
         if not doomed:
+            if seeded:
+                # Bounded comparator output can omit the compiler diagnostics.
+                # Do not guess from it; discard the seed and run round zero
+                # exactly as the unseeded implementation would have.
+                initial_output = None
+                continue
             return None
         removals = []
         for start, end in doomed:
@@ -1158,10 +1205,21 @@ def build_proofs(ws, max_rounds=8, diagnostics=None, deadline=None):
             for index in range(start, end):
                 lines[index] = ""
         path.write_text("\n".join(lines) + "\n")
+        round_index += 1
     return None
 
 def _messages(text):
     return [(entry["line"], _format_error(entry)) for entry in _proof_errors(text)]
+
+
+@dataclass(frozen=True)
+class ProofBuildEvidence:
+    """Compiler output ProofCI itself attributes to one proof-module build."""
+
+    output: str
+    input_digest: str
+    compile_kind: str
+    complete: bool
 
 
 @dataclass
@@ -1169,6 +1227,7 @@ class Verdict:
     accepted: bool
     reason: str
     output: str
+    proof_build_evidence: ProofBuildEvidence | None = None
 
 
 COMPARATOR_PRIMITIVE_TARGETS = (
@@ -1275,7 +1334,8 @@ def write_comparator_config(ws, theorems, external_nanoda=True, path=None):
     (path or ws.root / "comparator.json").write_text(json.dumps(config))
 
 
-def comparator(ws, theorems, timeout=1800, challenge_export=None, controller_ws=None, deadline=None):
+def comparator(ws, theorems, timeout=1800, challenge_export=None, controller_ws=None, deadline=None,
+               prebuilt_input_digest=None, read_only_solution_cache=False):
     """Judge proofs, keeping proof compilation out of the comparator workspace.
 
     Without exports `lake comparator` is the first and only consumer of the
@@ -1285,19 +1345,31 @@ def comparator(ws, theorems, timeout=1800, challenge_export=None, controller_ws=
     `controller_ws` is supplied, is already the caller-owned disposable
     solution copy and `controller_ws` is the pristine workspace to clone for a
     fallback. Either way the comparator never launches in the proof-built
-    solution tree.
+    solution tree. `prebuilt_input_digest` may skip only an artifact build whose exact proof,
+    model, and contract source bytes were already observed successfully in this
+    verifier run. With `read_only_solution_cache`, `ws` may be shared by
+    concurrent export-only judges; a cache miss therefore falls back to an
+    ordinary comparator instead of ever compiling into that shared tree.
     """
     started = time.monotonic()
     overall_deadline = started + timeout
     if deadline is not None:
         overall_deadline = min(overall_deadline, float(deadline))
     result = None
-    config_path = ws.root.parent / f"{ws.root.name}-comparator.json"
+    # Comparator invocations can share one proof-built workspace. Their input
+    # files still need invocation-unique names: per-theorem judges run
+    # concurrently and must never overwrite each other's config or export.
+    config_fd, config_name = tempfile.mkstemp(
+        prefix=f"{ws.root.name}-comparator-", suffix=".json", dir=ws.root.parent)
+    os.close(config_fd)
+    config_path = Path(config_name)
     if challenge_export is not None:
         try:
             result = _comparator_from_exports(
                 ws, theorems, timeout, challenge_export,
-                controller_ws=controller_ws, config_path=config_path, deadline=overall_deadline)
+                controller_ws=controller_ws, config_path=config_path, deadline=overall_deadline,
+                prebuilt_input_digest=prebuilt_input_digest,
+                read_only_solution_cache=read_only_solution_cache)
         except (OSError, sandbox.SandboxUnavailable):
             # Export mode is only an optimization. A failure before a verdict
             # falls back to the standard comparator from fresh trusted state.
@@ -1322,7 +1394,8 @@ def comparator(ws, theorems, timeout=1800, challenge_export=None, controller_ws=
             if fallback_tmp is not None:
                 fallback_tmp.cleanup()
     accepted = result.status == 0 and "Your solution is okay!" in result.output
-    return Verdict(accepted, "" if accepted else classify(result.output), result.output)
+    evidence = getattr(result, "proof_build_evidence", None)
+    return Verdict(accepted, "" if accepted else classify(result.output), result.output, evidence)
 
 
 def _path_within(path: Path, root: Path):
@@ -1349,7 +1422,8 @@ def _export_identity(path: Path):
 
 
 def _comparator_from_exports(ws, theorems, timeout, challenge_export, controller_ws=None,
-                             config_path=None, deadline=None):
+                             config_path=None, deadline=None, prebuilt_input_digest=None,
+                             read_only_solution_cache=False):
     deadline = min(time.monotonic() + timeout, deadline if deadline is not None else time.monotonic() + timeout)
     export_base = ws
     solution_tmp = None
@@ -1375,17 +1449,46 @@ def _comparator_from_exports(ws, theorems, timeout, challenge_export, controller
         controller = clone_comparator_controller(
             controller_template, Path(controller_tmp.name) / "workspace", proofs_from=solution_ws)
 
-        build = build_module_direct(solution_ws, "Proofs", timeout=timeout, deadline=deadline)
-        if build is None:
-            build = _lake(solution_ws, ["build", "Proofs"], timeout=timeout, deadline=deadline)
+        prebuilt = False
+        if prebuilt_input_digest is not None:
+            # The input digest is trusted metadata from this verifier run. The
+            # artifact cache itself is deliberately not inspected or copied on
+            # the host: `leanexport` consumes it inside the sandbox, and any
+            # export/comparison failure uses the ordinary comparator below.
+            prebuilt = proof_input_digest(solution_ws) == prebuilt_input_digest
+            if not prebuilt and read_only_solution_cache:
+                # A shared proof-built tree may be serving concurrent read-only
+                # exports. Never compile into it, even when its inputs changed.
+                return None
+        build_input_digest = None
+        compile_kind = None
+        if prebuilt:
+            build = sandbox.Result(0, "")
+        else:
+            build_input_digest = proof_input_digest(solution_ws)
+            build = build_module_direct(solution_ws, "Proofs", timeout=timeout, deadline=deadline)
+            if build is None:
+                compile_kind = "lake"
+                build = _lake(solution_ws, ["build", "Proofs"], timeout=timeout, deadline=deadline)
+            else:
+                compile_kind = "direct"
         if build.timed_out:
             return sandbox.Result(124, build.output or "comparator timed out", True,
                                   queued=getattr(build, "queued", False), deadline_exceeded=getattr(build, "deadline_exceeded", False))
         if build.status != 0:
-            output = "Building Proofs\n" + build.output
-            return sandbox.Result(build.status, output)
+            # Direct Lean prints absolute paths in the disposable solution
+            # workspace. Pruning consumes this output in a separate repair
+            # copy of the same sources, so make proof-tree paths relative at
+            # the point where their origin is known exactly.
+            output = "Building Proofs\n" + build.output.replace(str(solution_ws.root) + "/", "")
+            result = sandbox.Result(build.status, output)
+            if build_input_digest is not None and compile_kind is not None:
+                complete = bool(getattr(build, "output_complete", False))
+                result.proof_build_evidence = ProofBuildEvidence(
+                    output, build_input_digest, compile_kind, complete)
+            return result
 
-        solution_export = export_base.root.parent / f"{export_base.root.name}-solution.export"
+        solution_export = config_path.with_name(config_path.stem + "-solution.export")
         remaining = max(1, int(deadline - time.monotonic()))
         exported = export_module(solution_ws, "Proofs", theorems, solution_export, timeout=remaining,
                                  deadline=deadline)

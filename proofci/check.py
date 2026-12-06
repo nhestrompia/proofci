@@ -804,17 +804,30 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
         def make_judges(workspace, lazy_challenge=False):
             proof_runs = itertools.count(1)
 
-            def judge(theorems, proofs_from=None):
+            def judge(theorems, proofs_from=None, prebuilt_input_digest=None):
                 challenge = (lambda: current_challenge_export(theorems)) \
                     if lazy_challenge or challenge_export_future is not None else None
-                solution_ws = lean.clone(workspace, work / f"judge-{next(proof_runs)}", proofs_from=proofs_from)
+                reuse_cache = prebuilt_input_digest is not None and proofs_from is not None
+                if reuse_cache:
+                    # `proofs_from` is the one proof-built tree whose exact
+                    # inputs were observed successfully in this verifier run.
+                    # Export reuse is read-only, so concurrent judges can share
+                    # it directly; if reuse is not valid, the comparator falls
+                    # back to a fresh ordinary workspace rather than compiling
+                    # into the shared tree.
+                    solution_ws = proofs_from
+                else:
+                    solution_ws = lean.clone(workspace, work / f"judge-{next(proof_runs)}", proofs_from=proofs_from)
                 return lean.comparator(
-                    solution_ws, theorems, challenge_export=challenge, controller_ws=workspace)
+                    solution_ws, theorems, challenge_export=challenge, controller_ws=workspace,
+                    prebuilt_input_digest=prebuilt_input_digest if reuse_cache else None,
+                    read_only_solution_cache=reuse_cache)
 
-            def judge_each(items, proofs_from):
+            def judge_each(items, proofs_from, prebuilt_input_digest=None):
                 with ThreadPoolExecutor(max_workers=min(len(items), PARALLEL_JUDGES)) as pool:
                     names = [[o.theorem] for o in items]
-                    for o, single in zip(items, list(pool.map(lambda n: judge(n, proofs_from), names))):
+                    for o, single in zip(items, list(pool.map(
+                            lambda n: judge(n, proofs_from, prebuilt_input_digest), names))):
                         o.status = VERIFIED if single.accepted else UNPROVEN
                         o.reason = single.reason
 
@@ -1263,14 +1276,36 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             first, first_proof_seconds = None, 0.0
         proof_extra_started = time.monotonic()
         clean_proofs = None  # the Proofs build without failing declarations, when they had any
+        prebuilt_input_digest = None
         if first and first.accepted:
             for o in candidates:
                 o.status, o.reason = VERIFIED, ""
             candidates = []
         if candidates:
+            export_pool = None
+            if active.language != "typescript" and challenge_export_future is None:
+                contract_theorems = tuple(o.theorem for o in candidates)
+                if contract_theorems:
+                    # The first, as-submitted judgment stays on the ordinary
+                    # comparator path. Once it rejects, pruning gives the
+                    # trusted challenge export enough time to finish before
+                    # the repaired proofs need a second judgment.
+                    challenge_export_theorems = contract_theorems
+                    export_pool = ThreadPoolExecutor(max_workers=1)
+                    challenge_export_future = export_pool.submit(
+                        lean.export_module, ws, "Contract", contract_theorems,
+                        work / "contract.export")
             trial = lean.clone(ws, work / "proofs-build")
             proof_entries = []
-            removed = lean.build_proofs(trial, diagnostics=proof_entries)
+            try:
+                removed = lean.build_proofs(
+                    trial, diagnostics=proof_entries,
+                    initial_evidence=first.proof_build_evidence if first is not None else None)
+            finally:
+                if export_pool is not None:
+                    export_pool.shutdown(wait=True)
+            if removed is not None:
+                prebuilt_input_digest = lean.proof_input_digest(trial)
             if proof_entries:
                 report.proof_diagnostics = proof_failure_diagnostics(proof_entries, report.outcomes)
             if removed:
@@ -1295,16 +1330,16 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 if len(candidates) == 1:
                     candidates[0].status, candidates[0].reason = UNPROVEN, first.reason
                 else:
-                    judge_each(candidates, trial)
+                    judge_each(candidates, trial, prebuilt_input_digest)
             elif candidates:
-                verdict = judge([o.theorem for o in candidates], trial)
+                verdict = judge([o.theorem for o in candidates], trial, prebuilt_input_digest)
                 if verdict.accepted:
                     for o in candidates:
                         o.status, o.reason = VERIFIED, ""
                 elif len(candidates) == 1:
                     candidates[0].status, candidates[0].reason = UNPROVEN, verdict.reason
                 else:
-                    judge_each(candidates, trial)
+                    judge_each(candidates, trial, prebuilt_input_digest)
         report.timings["proofs"] = round(first_proof_seconds + time.monotonic() - proof_extra_started, 1)
 
         # 5. Does a verified guarantee constrain the function it names? Plant

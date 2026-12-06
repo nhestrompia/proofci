@@ -30,6 +30,7 @@ class Result:
     timed_out: bool = False
     queued: bool = False
     deadline_exceeded: bool = False
+    output_complete: bool = True
 
 
 def bwrap():
@@ -45,12 +46,19 @@ def _cpu_heavy(argv):
 
 def _queued_result(error):
     return Result(124, str(error), True, queued=True,
-                  deadline_exceeded=error.deadline_exceeded)
+                  deadline_exceeded=error.deadline_exceeded, output_complete=False)
 
 
 def _deadline_result():
     return Result(124, "the overall wall deadline expired before the command started", True,
-                  queued=True, deadline_exceeded=True)
+                  queued=True, deadline_exceeded=True, output_complete=False)
+
+
+def _captured_result(status, raw, timed_out):
+    data = raw or b""
+    complete = not timed_out and len(data) <= MAX_OUTPUT
+    return Result(status, data[-MAX_OUTPUT:].decode("utf-8", "replace"), timed_out,
+                  output_complete=complete)
 
 
 def run(argv, *, writable, cwd, readable=(), binds=(), env=None, timeout=600, network=False,
@@ -137,15 +145,13 @@ def run(argv, *, writable, cwd, readable=(), binds=(), env=None, timeout=600, ne
                     else:
                         process, out, err, timed_out = invoke(execution_timeout)
                         raw = err if stdout_path is not None else out
-                        text = (raw or b"")[-MAX_OUTPUT:].decode("utf-8", "replace")
-                        result = Result(process.returncode if not timed_out else 124, text, timed_out)
+                        result = _captured_result(process.returncode if not timed_out else 124, raw, timed_out)
             except resources.CpuAdmissionTimeout as error:
                 result = _queued_result(error)
         else:
             process, out, err, timed_out = invoke(timeout)
             raw = err if stdout_path is not None else out
-            text = (raw or b"")[-MAX_OUTPUT:].decode("utf-8", "replace")
-            result = Result(process.returncode if not timed_out else 124, text, timed_out)
+            result = _captured_result(process.returncode if not timed_out else 124, raw, timed_out)
     finally:
         if close_target is not None:
             close_target.close()
