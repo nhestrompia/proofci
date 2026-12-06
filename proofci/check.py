@@ -807,17 +807,21 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             def judge(theorems, proofs_from=None, prebuilt_input_digest=None):
                 challenge = (lambda: current_challenge_export(theorems)) \
                     if lazy_challenge or challenge_export_future is not None else None
-                solution_ws = lean.clone(workspace, work / f"judge-{next(proof_runs)}", proofs_from=proofs_from)
-                if prebuilt_input_digest is not None and proofs_from is not None:
-                    # The artifact chain is controlled here: `proofs_from` was
-                    # assembled pristine in this run, its successful build was
-                    # just observed, and only regular files under the Proofs
-                    # target are copied. The comparator still validates the
-                    # exported solution independently.
-                    lean.copy_proof_build_artifacts(proofs_from, solution_ws)
+                reuse_cache = prebuilt_input_digest is not None and proofs_from is not None
+                if reuse_cache:
+                    # `proofs_from` is the one proof-built tree whose exact
+                    # inputs were observed successfully in this verifier run.
+                    # Export reuse is read-only, so concurrent judges can share
+                    # it directly; if reuse is not valid, the comparator falls
+                    # back to a fresh ordinary workspace rather than compiling
+                    # into the shared tree.
+                    solution_ws = proofs_from
+                else:
+                    solution_ws = lean.clone(workspace, work / f"judge-{next(proof_runs)}", proofs_from=proofs_from)
                 return lean.comparator(
                     solution_ws, theorems, challenge_export=challenge, controller_ws=workspace,
-                    prebuilt_input_digest=prebuilt_input_digest)
+                    prebuilt_input_digest=prebuilt_input_digest if reuse_cache else None,
+                    read_only_solution_cache=reuse_cache)
 
             def judge_each(items, proofs_from, prebuilt_input_digest=None):
                 with ThreadPoolExecutor(max_workers=min(len(items), PARALLEL_JUDGES)) as pool:
@@ -1294,8 +1298,9 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             trial = lean.clone(ws, work / "proofs-build")
             proof_entries = []
             try:
-                removed = lean.build_proofs(trial, diagnostics=proof_entries,
-                                            initial_output=first.output if first is not None else None)
+                removed = lean.build_proofs(
+                    trial, diagnostics=proof_entries,
+                    initial_evidence=first.proof_build_evidence if first is not None else None)
             finally:
                 if export_pool is not None:
                     export_pool.shutdown(wait=True)
