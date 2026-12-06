@@ -1059,19 +1059,29 @@ def _locate_fileless_import_errors(errors, ws):
 
 
 def copy_proof_build_artifacts(source_ws, dest_ws):
-    """Copy regular-file Proofs build artifacts produced in one disposable workspace."""
+    """Copy regular-file Proofs build artifacts produced in one disposable workspace.
+
+    Returns False after removing a partial copy. Reuse is only an optimization;
+    an unreadable candidate artifact must cause an ordinary recompilation, not
+    an infrastructure failure or a partially reused dependency graph.
+    """
     source_root = source_ws.root / ".lake" / "build" / "lib" / "lean"
     if not source_root.is_dir():
-        return
-    for source in source_root.rglob("*"):
-        if source.is_symlink() or not source.is_file():
-            continue
-        relative = source.relative_to(source_root)
-        if not (relative.parts[0] == "Proofs" or relative.name.startswith("Proofs.")):
-            continue
-        destination = dest_ws.root / ".lake" / "build" / "lib" / "lean" / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
+        return False
+    try:
+        for source in source_root.rglob("*"):
+            if source.is_symlink() or not source.is_file():
+                continue
+            relative = source.relative_to(source_root)
+            if not (relative.parts[0] == "Proofs" or relative.name.startswith("Proofs.")):
+                continue
+            destination = dest_ws.root / ".lake" / "build" / "lib" / "lean" / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+    except (OSError, shutil.Error):
+        remove_proof_build_artifacts(dest_ws)
+        return False
+    return True
 
 
 def remove_proof_build_artifacts(ws):

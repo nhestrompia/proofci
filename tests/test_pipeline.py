@@ -655,6 +655,21 @@ class PrebuiltProofReuseTests(unittest.TestCase):
             self.assertEqual(builds, [1])
             self.assertFalse(helper.exists())
 
+    def test_a_partial_artifact_copy_is_removed_before_recompilation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source_root = Path(tmp) / "source"
+            dest_root = Path(tmp) / "dest"
+            for root in (source_root, dest_root):
+                (root / ".lake" / "build" / "lib" / "lean").mkdir(parents=True)
+            artifact = source_root / ".lake" / "build" / "lib" / "lean" / "Proofs.olean"
+            artifact.write_text("artifact")
+            source = lean_mod.Workspace(source_root, "Model")
+            dest = lean_mod.Workspace(dest_root, "Model")
+            with mock.patch.object(lean_mod.shutil, "copy2", side_effect=PermissionError("denied")):
+                copied = lean_mod.copy_proof_build_artifacts(source, dest)
+            self.assertFalse(copied)
+            self.assertFalse((dest_root / ".lake" / "build" / "lib" / "lean" / "Proofs.olean").exists())
+
     def test_artifact_copying_excludes_symlinks(self):
         with tempfile.TemporaryDirectory() as tmp:
             source_root = Path(tmp) / "source"
