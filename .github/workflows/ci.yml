@@ -791,7 +791,7 @@ jobs:
   # so a failure or cancellation is a failure rather than an inherited skip.
   toolchain:
     needs: [plan, toolchain-build, toolchain-measure, scenarios, scenarios-light, image-tests, image-example-tests, action-tests]
-    if: always() && needs.plan.outputs.cached != 'true'
+    if: always() && !startsWith(github.ref, 'refs/tags/') && needs.plan.outputs.cached != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

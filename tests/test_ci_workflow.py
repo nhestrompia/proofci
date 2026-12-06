@@ -91,6 +91,25 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertEqual(env["ACTION_TESTS"], "${{ needs.action-tests.result }}")
         self.assertEqual(env["TOOLCHAIN"], "${{ needs.toolchain.result }}")
 
+    def test_cold_aggregate_trigger_excludes_tag_pushes_only(self):
+        condition = self.workflow["jobs"]["toolchain"]["if"]
+        self.assertIn("always()", condition)
+
+        def runs(ref, cached):
+            terms = {
+                "always()": True,
+                "!startsWith(github.ref, 'refs/tags/')": not ref.startswith("refs/tags/"),
+                "needs.plan.outputs.cached != 'true'": cached != "true",
+            }
+            return all(terms[term.strip()] for term in condition.split("&&"))
+
+        for cached in ("", "true", "false"):
+            self.assertFalse(runs("refs/tags/v0.3.2", cached), cached)
+        for ref in ("refs/heads/main", "refs/pull/123/merge"):
+            self.assertFalse(runs(ref, "true"), ref)
+            for cached in ("", "false"):
+                self.assertTrue(runs(ref, cached), (ref, cached))
+
     def test_cold_path_builds_once_then_runs_the_same_sharded_matrix(self):
         build = self.workflow["jobs"]["toolchain-build"]
         self.assertEqual(build["if"], "needs.plan.outputs.cached != 'true'")
