@@ -1190,10 +1190,9 @@ def build_proofs(ws, max_rounds=8, diagnostics=None, deadline=None, initial_outp
         if not doomed:
             if seeded:
                 # Bounded comparator output can omit the compiler diagnostics.
-                # Do not guess from it; run the first real build the unseeded
-                # implementation would have run, without spending a fixpoint round.
-                max_rounds += 1
-                round_index += 1
+                # Do not guess from it; discard the seed and run round zero
+                # exactly as the unseeded implementation would have.
+                initial_output = None
                 continue
             return None
         removals = []

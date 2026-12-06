@@ -581,10 +581,13 @@ class SeededProofPruningTests(unittest.TestCase):
                 return (lean_mod.sandbox.Result(1, output) if output is not None
                         else lean_mod.sandbox.Result(0, ""))
 
+            entries = []
             with mock.patch.object(lean_mod, "_lake", side_effect=fake_lake):
-                removed = lean_mod.build_proofs(ws, initial_output="comparator rejected without compiler lines")
+                removed = lean_mod.build_proofs(ws, diagnostics=entries,
+                                                initial_output="comparator rejected without compiler lines")
             self.assertEqual(list(removed), ["bad"])
             self.assertEqual(len(calls), 2)
+            self.assertEqual(entries[0]["round"], 0)
 
 
 class PrebuiltProofReuseTests(unittest.TestCase):
