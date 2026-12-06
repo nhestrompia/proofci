@@ -67,7 +67,7 @@ overwrite anything, and it refuses a Rust package or a repo with no
   "targets": [ { "function": "src/pricing.ts::fee", "id": "fee", "theorem": "fee_spec" } ],
   "files": ["proofci.yaml", "proofci/Contract.lean", "proofci/Proofs.lean",
             ".github/workflows/proofci.yml"],
-  "action": "nhestrompia/proofci@v0.3.1"
+  "action": "nhestrompia/proofci@v0.3.2"
 }
 ```
 
@@ -183,7 +183,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: nhestrompia/proofci@v0.3.1
+      - uses: nhestrompia/proofci@v0.3.2
         with:
           path: .
 ```
@@ -248,7 +248,7 @@ permissions:
   contents: read
   pull-requests: write    # only needed for the comment
     ...
-      - uses: nhestrompia/proofci@v0.3.1
+      - uses: nhestrompia/proofci@v0.3.2
         with:
           comment: true
 ```

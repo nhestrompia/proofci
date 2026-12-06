@@ -70,7 +70,7 @@ jobs:
     runs-on: ubuntu-latest      # a GitHub-hosted Linux runner, x86_64 or arm64
     timeout-minutes: 30
     steps:
-      - uses: nhestrompia/proofci@v0.3.1
+      - uses: nhestrompia/proofci@v0.3.2
 ```
 
 Use a GitHub-hosted runner: the action refuses self-hosted runners unless
@@ -87,7 +87,7 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: nhestrompia/proofci@v0.3.1
+      - uses: nhestrompia/proofci@v0.3.2
         with:
           comment: true
 ```
