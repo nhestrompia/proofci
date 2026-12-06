@@ -536,5 +536,140 @@ class ComparatorExportTests(unittest.TestCase):
             self.assertIn("unsolved goals", verdict.reason)
 
 
+class SeededProofPruningTests(unittest.TestCase):
+    SOURCE = ("import X\n"
+              "\n"
+              "theorem clean : True := by\n"
+              "  trivial\n"
+              "\n"
+              "theorem bad (x : Nat) : True := by\n"
+              "  trivial\n")
+
+    def workspace(self, tmp):
+        root = Path(tmp)
+        (root / "Proofs.lean").write_text(self.SOURCE)
+        return SimpleNamespace(root=root)
+
+    def test_first_comparator_output_replaces_the_duplicate_first_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            calls = []
+
+            def fake_lake(_ws, _args, **kwargs):
+                calls.append(1)
+                return lean_mod.sandbox.Result(0, "")
+
+            entries = []
+            seed = ("Building Proofs\n"
+                    "error: Proofs.lean:7:2: type mismatch\n"
+                    "Some required targets logged failures:\n- Proofs\n")
+            with mock.patch.object(lean_mod, "_lake", side_effect=fake_lake):
+                removed = lean_mod.build_proofs(ws, diagnostics=entries, initial_output=seed)
+            self.assertEqual(list(removed), ["bad"])
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(entries[0]["round"], 0)
+
+    def test_unusable_seed_falls_back_without_losing_a_fixpoint_round(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            outputs = ["error: Proofs.lean:7:2: type mismatch\n", None]
+            calls = []
+
+            def fake_lake(_ws, _args, **kwargs):
+                calls.append(1)
+                output = outputs.pop(0)
+                return (lean_mod.sandbox.Result(1, output) if output is not None
+                        else lean_mod.sandbox.Result(0, ""))
+
+            with mock.patch.object(lean_mod, "_lake", side_effect=fake_lake):
+                removed = lean_mod.build_proofs(ws, initial_output="comparator rejected without compiler lines")
+            self.assertEqual(list(removed), ["bad"])
+            self.assertEqual(len(calls), 2)
+
+
+class PrebuiltProofReuseTests(unittest.TestCase):
+    def workspace(self, tmp):
+        root = Path(tmp) / "judge-1"
+        (root / ".lake" / "build" / "lib" / "lean").mkdir(parents=True)
+        (root / "Model.lean").write_text("def model : Unit := ()\n")
+        (root / "Contract.lean").write_text("theorem contract : True := trivial\n")
+        (root / "Proofs.lean").write_text("theorem thm : True := trivial\n")
+        (root / ".lake" / "build" / "lib" / "lean" / "Proofs.olean").write_text("proof artifact")
+        return lean_mod.Workspace(root, "Model")
+
+    def export_patches(self, tmp):
+        challenge_path = Path(tmp) / "contract.export"
+        challenge_path.write_text("challenge")
+
+        def fake_export(workspace, module, theorems, destination, timeout=900, **kwargs):
+            destination.write_text("solution")
+            return destination
+
+        return challenge_path, fake_export
+
+    def test_matching_input_digest_reuses_the_observed_proof_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            digest = lean_mod.proof_input_digest(ws)
+            challenge_path, fake_export = self.export_patches(tmp)
+            with mock.patch.object(lean_mod, "build_module_direct",
+                                   side_effect=AssertionError("proof compilation ran")), \
+                    mock.patch.object(lean_mod, "_lake",
+                                      side_effect=AssertionError("Lake proof compilation ran")), \
+                    mock.patch.object(lean_mod, "export_module", side_effect=fake_export), \
+                    mock.patch.object(lean_mod, "nanoda_kernel",
+                                      return_value=lean_mod.sandbox.Result(0, "")), \
+                    mock.patch.object(lean_mod, "_comparator_run",
+                                      return_value=lean_mod.sandbox.Result(0, "Your solution is okay!")):
+                verdict = lean_mod.comparator(ws, ["thm"], challenge_export=challenge_path,
+                                              prebuilt_input_digest=digest)
+            self.assertTrue(verdict.accepted)
+
+    def test_changed_inputs_recompile_instead_of_reusing_an_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = self.workspace(tmp)
+            digest = lean_mod.proof_input_digest(ws)
+            (ws.root / "Contract.lean").write_text("theorem changed : True := trivial\n")
+            challenge_path, fake_export = self.export_patches(tmp)
+            builds = []
+
+            def direct_build(*args, **kwargs):
+                builds.append(1)
+                return lean_mod.sandbox.Result(0, "")
+
+            with mock.patch.object(lean_mod, "build_module_direct", side_effect=direct_build), \
+                    mock.patch.object(lean_mod, "export_module", side_effect=fake_export), \
+                    mock.patch.object(lean_mod, "nanoda_kernel",
+                                      return_value=lean_mod.sandbox.Result(0, "")), \
+                    mock.patch.object(lean_mod, "_comparator_run",
+                                      return_value=lean_mod.sandbox.Result(0, "Your solution is okay!")):
+                verdict = lean_mod.comparator(ws, ["thm"], challenge_export=challenge_path,
+                                              prebuilt_input_digest=digest)
+            self.assertTrue(verdict.accepted)
+            self.assertEqual(builds, [1])
+
+    def test_artifact_copying_excludes_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source_root = Path(tmp) / "source"
+            dest_root = Path(tmp) / "dest"
+            for root in (source_root, dest_root):
+                (root / ".lake" / "build" / "lib" / "lean" / "Proofs").mkdir(parents=True)
+            source = lean_mod.Workspace(source_root, "Model")
+            dest = lean_mod.Workspace(dest_root, "Model")
+            artifact = source_root / ".lake" / "build" / "lib" / "lean" / "Proofs" / "Helper.olean"
+            artifact.write_text("helper")
+            outside = Path(tmp) / "outside"
+            outside.write_text("outside")
+            link = source_root / ".lake" / "build" / "lib" / "lean" / "Proofs.ilean"
+            try:
+                link.symlink_to(outside)
+            except (OSError, NotImplementedError):
+                pass
+            lean_mod.copy_proof_build_artifacts(source, dest)
+            copied = dest_root / ".lake" / "build" / "lib" / "lean" / "Proofs" / "Helper.olean"
+            self.assertEqual(copied.read_text(), "helper")
+            self.assertFalse((dest_root / ".lake" / "build" / "lib" / "lean" / "Proofs.ilean").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
