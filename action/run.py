@@ -145,6 +145,8 @@ def run_image(base, head, policy, out):
         os.environ["IMAGE"], "check", "--base", "/base", "--head", "/head", "--vendor", "/vendor",
         "--policy", policy, "--report", "/out/report.json", "--summary", "/out/summary.md",
     ]
+    if os.environ.get("PROOFCI_PREPARED") == "true":
+        command.append("--prepared")
     status = subprocess.run(command).returncode
     report = out / "report.json"
     return status, (json.loads(report.read_text()) if report.exists() else None)

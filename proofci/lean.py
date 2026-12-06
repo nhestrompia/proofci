@@ -42,6 +42,10 @@ class ContractError(Exception):
     """The protected contract does not elaborate against the candidate."""
 
 
+class ExportError(Exception):
+    """A Lean export needed for prepared-proof verification could not be produced."""
+
+
 def aeneas_lean_dir():
     return Path(os.environ.get("PROOFCI_AENEAS_LEAN", "/opt/aeneas/backends/lean"))
 
@@ -896,6 +900,85 @@ def build_proofs(ws, max_rounds=8, diagnostics=None):
         path.write_text("\n".join(lines) + "\n")
     return None
 
+
+# `lake comparator` expects these kernel primitive constants in prebuilt exports,
+# in addition to the challenge theorems and permitted axioms. The list is part of
+# Lean's comparator interface (see Lake.Check.primitiveTargets in Lean 4.35).
+COMPARATOR_PRIMITIVE_TARGETS = (
+    "Nat.add", "Nat.sub", "Nat.mul", "Nat.pow", "Nat.gcd", "Nat.div", "Nat.mod",
+    "Nat.beq", "Nat.ble", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft",
+    "Nat.shiftRight", "String.ofList", "Char.ofNat", "List", "eagerReduce", "Nat",
+    "String", "String.mk", "Char", "optParam", "autoParam", "semiOutParam", "outParam",
+)
+COMPARATOR_BUILTIN_TARGETS = ("Quot", "Quot.mk", "Quot.lift", "Quot.ind")
+
+
+def export_names(theorems, permitted_axioms=PERMITTED_AXIOMS):
+    """The constant roots a comparator export must contain, without duplicates."""
+    names = list(theorems) + list(permitted_axioms)
+    if "Quot.sound" in permitted_axioms:
+        names += COMPARATOR_BUILTIN_TARGETS
+    names += COMPARATOR_PRIMITIVE_TARGETS
+    return list(dict.fromkeys(names))
+
+
+def export_module(ws, module, names, output: Path, timeout=600, max_bytes=512 * 1024 * 1024):
+    """Write the NDJSON export of `module` limited to `names` and their dependencies.
+
+    The export can be hundreds of megabytes, so it is written directly to a file
+    inside the sandbox rather than returned through the bounded subprocess pipe.
+    """
+    output.parent.mkdir(parents=True, exist_ok=True)
+    result = sandbox.run(
+        ["lake", "env", "leanexport", module, "--", *names],
+        readable=[ws.root], writable=[ws.root / ".lake", output.parent], cwd=ws.root,
+        timeout=timeout, stdout_path=output)
+    if result.status != 0:
+        raise ExportError(_errors(result.output or "leanexport failed"))
+    size = output.stat().st_size if output.exists() else 0
+    if not size:
+        raise ExportError("leanexport produced no export")
+    if size > max_bytes:
+        output.unlink(missing_ok=True)
+        raise ExportError(f"the Lean export is too large ({size} bytes; limit {max_bytes})")
+    return output
+
+
+def _comparator_config(theorems):
+    return {
+        "challenge_module": "Contract", "solution_module": "Proofs",
+        "theorem_names": list(theorems), "definition_names": [],
+        "permitted_axioms": list(PERMITTED_AXIOMS),
+        "external_kernels": {"nanoda": ["nanoda_bin"]},
+    }
+
+
+def comparator_exports(judge_dir: Path, challenge: Path, solution: Path, theorems, timeout=1800):
+    """Judge a prepared solution export against an independently built challenge export.
+
+    Both inputs are data exports. The comparator and nanoda still run through
+    `lake comparator`'s isolation; neither a bundle manifest nor a reported
+    local verdict participates in the decision.
+    """
+    judge_dir.mkdir(parents=True, exist_ok=True)
+    (judge_dir / "comparator.json").write_text(json.dumps(_comparator_config(theorems)))
+    import subprocess
+    command = [
+        "lake", "comparator",
+        f"--challenge-from-export={challenge}",
+        f"--solution-from-export={solution}",
+    ]
+    try:
+        done = subprocess.run(command, cwd=judge_dir, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=timeout,
+                              env={**os.environ, "HOME": "/tmp/home"})
+        output = done.stdout[-sandbox.MAX_OUTPUT:].decode("utf-8", "replace")
+        accepted = done.returncode == 0 and "Your solution is okay!" in output
+        return Verdict(accepted, "" if accepted else classify(output), output)
+    except subprocess.TimeoutExpired:
+        return Verdict(False, "comparator timed out", "comparator timed out")
+
+
 def _messages(text):
     return [(entry["line"], _format_error(entry)) for entry in _proof_errors(text)]
 
@@ -908,13 +991,7 @@ class Verdict:
 
 
 def comparator(ws, theorems, timeout=1800):
-    config = {
-        "challenge_module": "Contract", "solution_module": "Proofs",
-        "theorem_names": list(theorems), "definition_names": [],
-        "permitted_axioms": list(PERMITTED_AXIOMS),
-        "external_kernels": {"nanoda": ["nanoda_bin"]},
-    }
-    (ws.root / "comparator.json").write_text(json.dumps(config))
+    (ws.root / "comparator.json").write_text(json.dumps(_comparator_config(theorems)))
     # lake comparator applies its own bwrap sandbox to the untrusted build.
     result = _comparator_run(ws, timeout)
     accepted = result.status == 0 and "Your solution is okay!" in result.output

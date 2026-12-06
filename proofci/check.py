@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import (bridge, claims, extract, lean, manifest as manifest_mod, mutants as mutants_mod,
-              mutation, replay as replay_mod, statements, typescript)
+              mutation, prepared as prepared_mod, replay as replay_mod, statements, typescript)
 
 VERIFIED = "verified"
 UNPROVEN = "unproven"
@@ -71,6 +71,28 @@ class Outcome:
     proof_cause: dict = None        # the proof-build failure this guarantee was attributed to, when known
 
 
+
+def proof_failure_diagnostic(o):
+    """Stable machine-readable proof failure evidence for agents."""
+    errors = lean.structured_errors(o.reason)
+    first = errors[0] if errors else {}
+    cause = o.proof_cause or {}
+    evidence = (o.reason or "").strip().splitlines()
+    return {
+        "code": prepared_mod.PROOF_FAILED,
+        "category": "proof-failure",
+        "guarantee": f"{o.target}/{o.guarantee}",
+        "theorem": o.theorem,
+        "message": evidence[0][:1200] if evidence else "the proof was rejected",
+        "action": prepared_mod.DEV_ACTION,
+        "file": first.get("file") or cause.get("file"),
+        "line": first.get("line") if first.get("line") is not None else cause.get("line"),
+        "column": first.get("column") if first.get("column") is not None else cause.get("column"),
+        "goal": cause.get("goal") or lean.proof_goal(o.reason),
+        "evidence": (o.reason or "")[:4000] or None,
+    }
+
+
 @dataclass
 class Report:
     outcomes: list = field(default_factory=list)
@@ -95,6 +117,8 @@ class Report:
     general_required: bool = False                   # from the policy's `require_general`: example-scope guarantees block
     fractional_required: bool = False                   # from the policy's `require_fractional`: integer-modelled guarantees block
     proof_diagnostics: dict = None                    # proof-build failure attribution, when proofs do not elaborate
+    prepared: dict = None                             # prepared-proof bundle use, fallback or rejection
+    diagnostics: list = field(default_factory=list)   # stable machine-readable operational diagnostics
 
     @property
     def passed(self):
@@ -143,6 +167,8 @@ class Report:
             "require_general": self.general_required,
             "require_fractional": self.fractional_required,
             "proof_diagnostics": self.proof_diagnostics,
+            "prepared": self.prepared,
+            "diagnostics": self.diagnostics + [proof_failure_diagnostic(o) for o in self.outcomes if o.status == UNPROVEN],
             "notes": self.notes,
             "timings_seconds": self.timings,
         }
@@ -578,7 +604,7 @@ def policy_changes(base_checkout, base, head_checkout, head):
 
 
 def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None, vendor_dir=None,
-          bridge_timeout=None, bridge_budget=None):
+          bridge_timeout=None, bridge_budget=None, prepared=False):
     started = time.monotonic()
     report = Report(policy_source=policy)
     base = _manifest_or_none(base_checkout)
@@ -1011,7 +1037,82 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     o.status = VERIFIED if single.accepted else UNPROVEN
                     o.reason = single.reason
 
-        first = judge([o.theorem for o in candidates]) if candidates else None
+        prepared_attempt = None
+        if prepared and candidates:
+            bundle_path = (prepared_mod.default_bundle_path(head_checkout, active)
+                           if prepared in (True, "auto") else Path(prepared))
+            try:
+                prepared_attempt = prepared_mod.prepare_verification(
+                    ws, work, policy_checkout, head_checkout, active,
+                    [o.theorem for o in report.outcomes], bundle_path)
+            except prepared_mod.PreparedError as error:
+                prepared_attempt = {"state": "error", "reasons": [error.message], "error": error}
+            public = {
+                "enabled": True,
+                "path": str(bundle_path.relative_to(head_checkout)) if str(bundle_path).startswith(str(head_checkout)) else str(bundle_path),
+                "state": prepared_attempt["state"],
+                "fallback": prepared_attempt["state"] != "fresh",
+                "reason": "; ".join(prepared_attempt.get("reasons") or []) or None,
+                "challenge_sha256": prepared_attempt.get("challenge_sha256"),
+            }
+            bundle = prepared_attempt.get("bundle")
+            if bundle is not None:
+                public.update({"bundle_sha256": bundle.compressed_sha256, "bundle_bytes": bundle.compressed_bytes,
+                               "solution_bytes": len(bundle.export)})
+            if prepared_attempt.get("verify_seconds") is not None:
+                public["seconds"] = prepared_attempt["verify_seconds"]
+            if prepared_attempt["state"] == "fresh":
+                verdict = prepared_attempt["verdict"]
+                public["fallback"] = False
+                if verdict.accepted:
+                    public["state"] = "used"
+                    for o in candidates:
+                        o.status, o.reason = VERIFIED, ""
+                    candidates = []
+                else:
+                    public["state"] = "rejected"
+                    public["code"] = prepared_mod.BUNDLE_VERIFICATION_FAILED
+                    report.diagnostics.append(prepared_mod.diagnostic(
+                        prepared_mod.BUNDLE_VERIFICATION_FAILED, "verification-failure",
+                        "the independently checked prepared proof was rejected",
+                        action=prepared_mod.DEV_ACTION, evidence=verdict.reason or verdict.output[-2000:]))
+                    names = [[o.theorem] for o in candidates]
+                    def one_prepared(names_for):
+                        judge_dir = work / f"prepared-attribution-{next(runs)}"
+                        return lean.comparator_exports(
+                            judge_dir, prepared_attempt["challenge_path"], prepared_attempt["solution_path"], names_for)
+                    if len(candidates) == 1:
+                        candidates[0].status, candidates[0].reason = UNPROVEN, verdict.reason
+                    else:
+                        with ThreadPoolExecutor(max_workers=min(len(candidates), PARALLEL_JUDGES)) as pool:
+                            for o, single in zip(candidates, list(pool.map(one_prepared, names))):
+                                o.status = VERIFIED if single.accepted else UNPROVEN
+                                o.reason = single.reason or verdict.reason
+                    # The export verdict above is authoritative. Build the human-reviewable
+                    # proof source once here only to recover Lean's file/line/goal evidence;
+                    # its outcome is deliberately ignored.
+                    trial = lean.clone(ws, work / "prepared-proof-diagnostics")
+                    proof_entries = []
+                    lean.build_proofs(trial, diagnostics=proof_entries)
+                    if proof_entries:
+                        report.proof_diagnostics = proof_failure_diagnostics(proof_entries, report.outcomes)
+                    candidates = []
+            else:
+                error = prepared_attempt.get("error")
+                code = prepared_attempt["state"] if prepared_attempt["state"].startswith("bundle-") else prepared_mod.TOOLCHAIN_SETUP_FAILED
+                message = public["reason"] or "the prepared-proof bundle could not be used"
+                public["code"] = code
+                report.diagnostics.append(prepared_mod.diagnostic(
+                    code, "bundle-fallback" if code.startswith("bundle-") else "toolchain-setup-failure",
+                    message + "; falling back to the normal proof gate",
+                    action=prepared_mod.PREPARE_ACTION if code.startswith("bundle-") else
+                    "verify the pinned toolchain setup, then run `proofci prepare --repo . --json`",
+                    evidence=message))
+                report.notes.append(f"prepared proofs not used ({code}): {message}; running the normal gate")
+            report.prepared = public
+
+        first = None if prepared_attempt and prepared_attempt.get("state") == "fresh" else (
+            judge([o.theorem for o in candidates]) if candidates else None)
         clean_proofs = None  # the Proofs build without failing declarations, when they had any
         if first and first.accepted:
             for o in candidates:

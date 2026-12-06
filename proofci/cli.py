@@ -80,6 +80,8 @@ def main(argv=None):
     c.add_argument("--bridge-budget", type=int, help="seconds all bridge proofs together may take (default 900)")
     c.add_argument("--fetch", action="store_true",
                    help="download crates.io dependencies first (needs network; for local use)")
+    c.add_argument("--prepared", nargs="?", const="auto", default=None,
+                   help="use the prepared-proof bundle at the standard path (or an explicit path), falling back to the normal gate when stale")
     f = sub.add_parser("fetch", help="download the candidate's crates.io dependencies (needs network)")
     f.add_argument("--base", type=Path, required=True)
     f.add_argument("--head", type=Path, required=True)
@@ -128,6 +130,8 @@ def main(argv=None):
                    help="repository-relative directory holding proofci.yaml (the form pinned replay commands use)")
     l.add_argument("--replay", default=None,
                    help="replay one report payload instead of running the check; requires pinned revisions")
+    l.add_argument("--prepared", action="store_true",
+                   help="use the standard prepared-proof bundle when fresh, falling back to the normal gate")
     i = sub.add_parser("init", help="TypeScript: scaffold proofci.yaml, Contract.lean, Proofs.lean and the CI workflow")
     i.add_argument("--repo", type=Path, default=Path("."), help="checkout to scaffold (proofci.yaml optional; its package is used)")
     i.add_argument("--package", type=str, default=".", help="package directory when there is no proofci.yaml")
@@ -138,11 +142,65 @@ def main(argv=None):
     i.add_argument("--work-dir", type=Path)
     i.add_argument("--json", action="store_true",
                    help="print the JSON document to stdout; the human summary stays on stderr")
+    pr = sub.add_parser("prepare", help="install the toolchain if needed and export a prepared-proof bundle")
+    pr.add_argument("--repo", type=Path, default=Path("."), help="checkout with proofci.yaml")
+    pr.add_argument("--image", default=None, help="toolchain image (default $PROOFCI_IMAGE or proofci-toolchain:dev)")
+    pr.add_argument("--setup", choices=("auto", "pull", "build", "none"), default="auto",
+                    help="install the pinned toolchain by verified pull or local build (default: auto)")
+    pr.add_argument("--out", type=Path, help="bundle path inside the repository (default <lean>/prepared-proof.tar.gz)")
+    pr.add_argument("--work-dir", type=Path, help="persistent preparation cache (default: user cache)")
+    pr.add_argument("--vendor", type=Path, help="dependency cache (default: user cache)")
+    pr.add_argument("--fetch", action="store_true", help="install locked dependencies first (needs network)")
+    pr.add_argument("--json", action="store_true", help="print the machine-readable preparation result")
+    pe = sub.add_parser("prepare-export", help=argparse.SUPPRESS)
+    pe.add_argument("--repo", type=Path, required=True)
+    pe.add_argument("--work-dir", type=Path, required=True)
+    pe.add_argument("--out", type=Path)
+    pe.add_argument("--vendor", type=Path)
     g = sub.add_parser("gaps", help="aggregate proofci/gaps.jsonl logs from one or more repos into a ranked table")
     g.add_argument("files", nargs="*", type=Path,
                    help="gaps.jsonl files, one per repo (default: proofci/gaps.jsonl)")
     g.add_argument("--json", action="store_true", help="print the ranked rows as JSON instead of a table")
     args = parser.parse_args(argv)
+
+    if args.command == "prepare":
+        from . import prepare_host
+        try:
+            return prepare_host.run(args.repo, args.image, args.setup, args.out, args.work_dir,
+                                    args.vendor, args.fetch, args.json)
+        except (check_mod.ConfigError, prepare_host.SetupError, manifest.ManifestError, ValueError) as error:
+            action = getattr(error, "action", None)
+            print(f"proofci: {error}", file=sys.stderr)
+            if action:
+                print(f"next: {action}", file=sys.stderr)
+            return 2
+
+    if args.command == "prepare-export":
+        from . import prepared
+        try:
+            result = prepared.prepare_export(args.repo, args.work_dir, args.out, args.vendor)
+            print(json.dumps(result, sort_keys=True))
+            return 0
+        except prepared.PreparedError as error:
+            result = {
+                "schema": "proofci-prepare-v1", "ok": False,
+                "diagnostics": [error.diagnostic(), *error.diagnostics],
+                "error": error.message,
+            }
+            print(json.dumps(result, sort_keys=True))
+            print(f"proofci: {error.message}", file=sys.stderr)
+            if error.action:
+                print(f"next: {error.action}", file=sys.stderr)
+            return error.status
+        except (check_mod.ConfigError, manifest.ManifestError, FileNotFoundError, ValueError) as error:
+            result = {"schema": "proofci-prepare-v1", "ok": False,
+                      "diagnostics": [prepared.diagnostic(
+                          prepared.TOOLCHAIN_SETUP_FAILED, "toolchain-setup-failure", str(error),
+                          action="fix the repository or toolchain setup, then run `proofci prepare --repo . --json`")],
+                      "error": str(error)}
+            print(json.dumps(result, sort_keys=True))
+            print(f"proofci: {error}", file=sys.stderr)
+            return 2
 
     if args.command == "gaps":
         from . import gaps
@@ -154,7 +212,8 @@ def main(argv=None):
             if args.scan and args.replay:
                 raise check_mod.ConfigError("--replay cannot be combined with --scan")
             return local.run(args.repo, args.base, args.policy, args.image, args.scan, args.fetch,
-                             package=args.package, replay=args.replay, head_ref=args.head, path=args.path)
+                             package=args.package, replay=args.replay, head_ref=args.head, path=args.path,
+                             prepared=args.prepared)
         except (check_mod.ConfigError, manifest.ManifestError, FileNotFoundError, ValueError,
                 replay_mod.ReplayError) as error:
             print(f"proofci: {error}", file=sys.stderr)
@@ -257,7 +316,7 @@ def main(argv=None):
                 print(f"proofci: {error}", file=sys.stderr)
         report = check_mod.check(args.base.resolve(), args.head.resolve(), args.policy, args.work_dir,
                                  vendor_dir=vendor, bridge_timeout=args.bridge_timeout,
-                                 bridge_budget=args.bridge_budget)
+                                 bridge_budget=args.bridge_budget, prepared=args.prepared)
     except (check_mod.ConfigError, manifest.ManifestError, sandbox.SandboxUnavailable,
             FileNotFoundError, ValueError) as error:
         print(f"proofci: {error}", file=sys.stderr)
