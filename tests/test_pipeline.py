@@ -630,6 +630,9 @@ class PrebuiltProofReuseTests(unittest.TestCase):
             ws = self.workspace(tmp)
             digest = lean_mod.proof_input_digest(ws)
             (ws.root / "Contract.lean").write_text("theorem changed : True := trivial\n")
+            helper = ws.root / ".lake" / "build" / "lib" / "lean" / "Proofs" / "Helper.olean"
+            helper.parent.mkdir(parents=True, exist_ok=True)
+            helper.write_text("stale helper")
             challenge_path, fake_export = self.export_patches(tmp)
             builds = []
 
@@ -644,9 +647,10 @@ class PrebuiltProofReuseTests(unittest.TestCase):
                     mock.patch.object(lean_mod, "_comparator_run",
                                       return_value=lean_mod.sandbox.Result(0, "Your solution is okay!")):
                 verdict = lean_mod.comparator(ws, ["thm"], challenge_export=challenge_path,
-                                              prebuilt_input_digest=digest)
+                                              controller_ws=ws, prebuilt_input_digest=digest)
             self.assertTrue(verdict.accepted)
             self.assertEqual(builds, [1])
+            self.assertFalse(helper.exists())
 
     def test_artifact_copying_excludes_symlinks(self):
         with tempfile.TemporaryDirectory() as tmp:

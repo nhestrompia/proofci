@@ -1074,6 +1074,19 @@ def copy_proof_build_artifacts(source_ws, dest_ws):
         shutil.copy2(source, destination)
 
 
+def remove_proof_build_artifacts(ws):
+    """Remove untrusted Proofs library artifacts before a required recompilation."""
+    source_root = ws.root / ".lake" / "build" / "lib" / "lean"
+    if not source_root.is_dir():
+        return
+    for path in source_root.rglob("*"):
+        if not path.is_symlink() and not path.is_file():
+            continue
+        relative = path.relative_to(source_root)
+        if relative.parts[0] == "Proofs" or relative.name.startswith("Proofs."):
+            path.unlink(missing_ok=True)
+
+
 def proof_input_digest(ws):
     """Bind a proof build to the exact proof, model, and contract source bytes."""
     digest = hashlib.sha256()
@@ -1441,6 +1454,11 @@ def _comparator_from_exports(ws, theorems, timeout, challenge_export, controller
         if prebuilt:
             build = sandbox.Result(0, "")
         else:
+            if prebuilt_input_digest is not None:
+                # A mismatch must never let stale helper artifacts stand in for
+                # the submitted sources. Reuse is only an optimization, so
+                # discard the untrusted target artifacts before compiling.
+                remove_proof_build_artifacts(solution_ws)
             build = build_module_direct(solution_ws, "Proofs", timeout=timeout, deadline=deadline)
             if build is None:
                 build = _lake(solution_ws, ["build", "Proofs"], timeout=timeout, deadline=deadline)
