@@ -1,4 +1,5 @@
 import itertools
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -198,7 +199,7 @@ class TsPlantTest(unittest.TestCase):
             ws = SimpleNamespace(root=root, crate_module="Model")
             o = SimpleNamespace(function="f", theorem="t")
             seen = itertools.count()
-            def fake_eval(ws, calls, text, timeout):
+            def fake_eval(ws, calls, text, timeout, **kwargs):
                 return {0: "r0"} if next(seen) == 0 else {0: "r1"}
             with patch.object(mutation, "_eval_outputs", fake_eval), \
                  patch.object(lean, "clone", return_value=ws), \
@@ -230,7 +231,7 @@ class TsPlantTest(unittest.TestCase):
             ws = SimpleNamespace(root=root, crate_module="Model")
             o = SimpleNamespace(function="f", theorem="t")
             seen = itertools.count()
-            def fake_eval(ws, calls, text, timeout):
+            def fake_eval(ws, calls, text, timeout, **kwargs):
                 return {0: "r0"} if next(seen) == 0 else {0: "r1"}
             lake = sandbox.Result(1, "error: Proofs.lean:1:15: failed", False)
             with patch.object(mutation, "_eval_outputs", fake_eval), \
@@ -255,10 +256,10 @@ class TsPlantTest(unittest.TestCase):
             ws = SimpleNamespace(root=root, crate_module="Model")
             o = SimpleNamespace(function="f", theorem="t")
             seen = itertools.count()
-            def fake_eval(ws, calls, text, timeout):
+            def fake_eval(ws, calls, text, timeout, **kwargs):
                 return {0: "r0"} if next(seen) == 0 else {0: "r1"}
             calls = {"n": 0}
-            def lake(ws, args, timeout=None):
+            def lake(ws, args, timeout=None, **kwargs):
                 # every second mutant module is rejected by the theorem
                 calls["n"] += 1
                 return sandbox.Result(0 if calls["n"] % 2 else 1, "", False)
@@ -328,7 +329,7 @@ class UnknownMutantsTest(unittest.TestCase):
             ws = SimpleNamespace(root=root, crate_module="Model")
             o = SimpleNamespace(function="f", theorem="t")
             seen = itertools.count()
-            def fake_eval(ws, calls, text, timeout):
+            def fake_eval(ws, calls, text, timeout, **kwargs):
                 return evals(next(seen))
             with patch.object(mutation, "_eval_outputs", fake_eval), \
                  patch.object(lean, "clone", return_value=ws), \
@@ -358,7 +359,7 @@ class UnknownMutantsTest(unittest.TestCase):
             o = SimpleNamespace(function="f", theorem="t")
             other = SimpleNamespace(function="g", theorem="other")
             seen = itertools.count()
-            def fake_eval(ws, calls, text, timeout):
+            def fake_eval(ws, calls, text, timeout, **kwargs):
                 return {0: "r0"} if next(seen) == 0 else {0: "r1"}
             with patch.object(mutation, "_eval_outputs", fake_eval), \
                  patch.object(lean, "clone", return_value=ws), \
@@ -396,7 +397,7 @@ class UnknownMutantsTest(unittest.TestCase):
             suspect = SimpleNamespace(function="f", theorem="t")
             peer = SimpleNamespace(function="f", theorem="peer")
             seen = itertools.count()
-            def fake_eval(ws, calls, text, timeout):
+            def fake_eval(ws, calls, text, timeout, **kwargs):
                 return {0: "r0"} if next(seen) == 0 else {0: "r1"}
             with patch.object(mutation, "_eval_outputs", fake_eval), \
                  patch.object(lean, "clone", return_value=ws), \
@@ -414,7 +415,7 @@ class UnknownMutantsTest(unittest.TestCase):
             (root / "Proofs.lean").write_text(proofs)
             ws = SimpleNamespace(root=root, crate_module="Model")
             seen = itertools.count()
-            def fake_eval(ws, calls, text, timeout):
+            def fake_eval(ws, calls, text, timeout, **kwargs):
                 return {0: "r0"} if next(seen) == 0 else {0: "r1"}
             with patch.object(mutation, "_eval_outputs", fake_eval), \
                  patch.object(lean, "clone", return_value=ws), \
@@ -458,7 +459,7 @@ class RejectedByTest(unittest.TestCase):
         (tmp / "Proofs.lean").write_text(self.PROOFS)
         ws = SimpleNamespace(root=tmp, crate_module="Model")
 
-        def repair(ws):
+        def repair(ws, **kwargs):
             if removed is None:
                 return None
             text = (tmp / "Proofs.lean").read_text()
@@ -502,6 +503,43 @@ class RejectedByTest(unittest.TestCase):
         # A comparator that could not run is no verdict on the mutant.
         broken = lean.Verdict(False, "comparator timed out", "")
         self.assertIsNone(self.judge(clean, verdicts=[broken])[0])
+
+    def test_the_mutant_view_is_written_into_the_comparator_workspace(self):
+        tmp = Path(tempfile.mkdtemp())
+        original_root = tmp / "original"
+        build_root = tmp / "build"
+        for root in (original_root, build_root):
+            root.mkdir()
+            (root / "Proofs.lean").write_text(self.PROOFS)
+        (original_root / "Model.lean").write_text("-- original model\n")
+        mutant_view = "-- mutant model\n"
+        (build_root / "Model.lean").write_text(mutant_view)
+        ws = SimpleNamespace(root=original_root, crate_module="Model")
+        build = SimpleNamespace(root=build_root, crate_module="Model")
+        evidence = {}
+
+        def clone(source, dest, proofs_from=None):
+            dest.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(source.root, dest, dirs_exist_ok=True)
+            evidence["proofs_from"] = proofs_from
+            return SimpleNamespace(root=dest, crate_module="Model")
+
+        def comparator(solution, names, **kwargs):
+            evidence["solution"] = solution
+            evidence["model"] = (solution.root / "Model.lean").read_text()
+            evidence["kwargs"] = kwargs
+            return lean.Verdict(True, "", "")
+
+        with patch.object(lean, "_lake", return_value=sandbox.Result(0, "", False)), \
+             patch.object(lean, "clone", side_effect=clone), \
+             patch.object(lean, "comparator", side_effect=comparator):
+            result = mutation.rejected_by(ws, build, ["t"], tmp / "judge", 60)
+
+        self.assertEqual(result, [])
+        self.assertEqual(evidence["model"], mutant_view)
+        self.assertIs(evidence["proofs_from"], build)
+        self.assertNotIn("challenge_export", evidence["kwargs"])
+        self.assertNotIn("controller_ws", evidence["kwargs"])
 
     def test_rejection_is_attributed_per_guarantee(self):
         sorry = lean.Verdict(False, "a proof uses `sorry`", "")

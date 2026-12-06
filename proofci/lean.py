@@ -16,16 +16,19 @@ extracted Rust functions), uses only permitted axioms, and is accepted by
 Lean's kernel and by nanoda.
 """
 
+import hashlib
 import json
 import os
 import re
 import shutil
 import sys
+import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import claims, sandbox
+from . import claims, resources, sandbox
 
 PERMITTED_AXIOMS = ("propext", "Quot.sound", "Classical.choice")
 AUDIT_MARKER = "PROOFCI_AUDIT "
@@ -40,10 +43,6 @@ if not F64_MODEL.is_file():  # an installed wheel keeps it under sys.prefix
 
 class ContractError(Exception):
     """The protected contract does not elaborate against the candidate."""
-
-
-class ExportError(Exception):
-    """A Lean export needed for prepared-proof verification could not be produced."""
 
 
 def aeneas_lean_dir():
@@ -145,6 +144,131 @@ class Workspace:
     theorems: list = field(default_factory=list)
 
 
+RUNTIME_CACHE = Path("/opt/proofci/lean-runtime-cache")
+RUNTIME_SOURCES = ("ProofciSpecs.lean", "F64.lean", "ProofciJs.lean", "ProofciAsync.lean")
+RUNTIME_MODULES = tuple(Path(name).stem for name in RUNTIME_SOURCES)
+
+
+def runtime_source_hashes(root: Path):
+    return {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in RUNTIME_SOURCES}
+
+
+def runtime_artifact(relative):
+    """Whether a cache path is a compiled artifact of an immutable runtime module."""
+    parts = Path(relative).parts
+    if len(parts) == 3 and parts[0] == "lib" and parts[1] == "lean":
+        name = parts[2]
+    elif len(parts) == 2 and parts[0] == "ir" and not parts[1].endswith(".setup.json"):
+        name = parts[1]
+    else:
+        return False
+    return any(Path(name).name.startswith(module + ".") for module in RUNTIME_MODULES)
+
+
+def restore_runtime_cache(root: Path):
+    """Restore precompiled artifacts for the image's immutable runtime modules when they match exactly."""
+    manifest = RUNTIME_CACHE / "manifest.json"
+    build = RUNTIME_CACHE / "build"
+    if not manifest.is_file() or not build.is_dir():
+        return False
+    try:
+        payload = json.loads(manifest.read_text())
+        expected = payload.get("sources", {})
+    except (OSError, json.JSONDecodeError):
+        return False
+    if expected != runtime_source_hashes(root):
+        return False
+    artifacts = payload.get("artifacts")
+    if artifacts is None:
+        artifacts = [str(path.relative_to(build)) for path in build.rglob("*") if path.is_file()]
+    target_build = root / ".lake" / "build"
+    copied = False
+    for relative in artifacts:
+        if not runtime_artifact(relative):
+            continue
+        source = build / relative
+        if not source.is_file() or source.is_symlink():
+            continue
+        target = target_build / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        copied = True
+    return copied
+
+
+def runtime_lean_path_template():
+    manifest = RUNTIME_CACHE / "manifest.json"
+    try:
+        value = json.loads(manifest.read_text()).get("lean_path_template")
+    except (OSError, json.JSONDecodeError):
+        return None
+    return value or None
+
+
+def runtime_header_snapshot(ws, imports):
+    """The longest trusted import-prefix snapshot valid for this workspace.
+
+    Lean's incremental loader reuses a snapshot up to the first syntactic
+    difference. A cached header may therefore be a prefix of the module's
+    imports, but never a superset or reordering: extra imports can change
+    instances and notation. The manifest's runtime source hashes are checked
+    again here so a stale cache can never validate artifacts Lake rebuilt.
+    """
+    manifest = RUNTIME_CACHE / "manifest.json"
+    try:
+        payload = json.loads(manifest.read_text())
+        entries = payload.get("header_snapshots", {})
+    except (OSError, json.JSONDecodeError):
+        return None
+    try:
+        if payload.get("sources", {}) != runtime_source_hashes(ws.root):
+            return None
+    except OSError:
+        return None
+    matches = []
+    for entry in entries.values():
+        prefix = entry.get("imports") or []
+        if len(prefix) <= len(imports) and list(imports[:len(prefix)]) == prefix:
+            path = RUNTIME_CACHE / entry.get("file", "")
+            deps = path.with_name(path.name + ".deps")
+            if path.is_file() and deps.is_file():
+                matches.append((len(prefix), path, deps))
+    if not matches:
+        return None
+    _, path, deps = max(matches, key=lambda item: item[0])
+    return path, deps
+
+
+def prepare_header_snapshot(ws, imports):
+    """Place a workspace-correct dependency sidecar beside a shared snapshot.
+
+    Lean looks for `<snapshot>.deps`. The large snapshot itself is immutable and
+    shared; only the small dependency manifest needs each workspace's artifact
+    paths, so a symlink avoids copying the snapshot into every workspace.
+    """
+    found = runtime_header_snapshot(ws, imports)
+    if found is None:
+        return None
+    snapshot, deps_template = found
+    try:
+        text = deps_template.read_text()
+    except OSError:
+        return None
+    build_lib = str(ws.root / ".lake" / "build" / "lib" / "lean")
+    directory = ws.root / ".lake" / "proofci-incremental"
+    directory.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256("\0".join(imports).encode()).hexdigest()[:16]
+    link = directory / f"header-{key}.snap"
+    try:
+        if link.exists() or link.is_symlink():
+            link.unlink()
+        link.symlink_to(snapshot)
+        link.with_name(link.name + ".deps").write_text(text.replace("{build_lib}", build_lib))
+    except OSError:
+        return None
+    return link
+
+
 def assemble(root: Path, extracted_file: Path, crate_module: str, contract_dir: Path, proofs_dir: Path):
     # Only an empty root is safe to fill: leftovers of an earlier run would be
     # compiled alongside the new sources. `dev` resets its work dirs itself.
@@ -171,6 +295,7 @@ def assemble(root: Path, extracted_file: Path, crate_module: str, contract_dir: 
     )
     (root / "lake-manifest.json").write_text(json.dumps(_lake_manifest("proofci_check"), indent=1))
     (root / ".lake").mkdir(exist_ok=True)
+    restore_runtime_cache(root)
     return Workspace(root, crate_module)
 
 
@@ -200,13 +325,128 @@ def clone(ws, dest: Path, proofs_from=None):
     return Workspace(dest, ws.crate_module, list(ws.theorems))
 
 
-def _lake(ws, args, timeout=900):
-    return sandbox.run(["lake", *args], readable=[ws.root], writable=[ws.root / ".lake"],
-                       cwd=ws.root, timeout=timeout)
+def clone_comparator_controller(ws, dest: Path, proofs_from=None):
+    """Copy trusted comparator inputs without any compiled workspace artifacts.
+
+    The export-mode comparator only needs the generated Lake configuration and
+    source tree as its launch context. Leaving `.lake` behind keeps the copy
+    cheap and, more importantly, guarantees that no artifact produced while
+    the candidate proofs were compiled can influence the trusted comparison.
+    """
+    def ignore(directory, names):
+        return {".lake"} if Path(directory) == ws.root and ".lake" in names else set()
+
+    shutil.copytree(ws.root, dest, symlinks=True, ignore=ignore)
+    if proofs_from is not None:
+        for name in ("Proofs.lean", "Proofs"):
+            target = dest / name
+            if target.is_dir():
+                shutil.rmtree(target)
+            elif target.exists():
+                target.unlink()
+            source = proofs_from.root / name
+            if source.is_dir():
+                shutil.copytree(source, target, symlinks=True)
+            elif source.is_file():
+                shutil.copyfile(source, target)
+    (dest / ".lake").mkdir()
+    return Workspace(dest, ws.crate_module, list(ws.theorems))
+
+
+def _lake(ws, args, timeout=900, cwd=None, writable=True, extra_readable=(), deadline=None):
+    return sandbox.run(["lake", *args], readable=[ws.root, *extra_readable],
+                       writable=[ws.root / ".lake"] if writable else [],
+                       cwd=cwd or ws.root, timeout=timeout, deadline=deadline)
+
+
+def build_module_direct(ws, module: str, timeout=900, snapshot_save=None, lean_path=None, runner=None,
+                        deadline=None):
+    """Compile a flat workspace module without another Lake dependency-graph pass.
+
+    The workspace adds no custom plugins, options or module headers beyond the
+    pinned toolchain's, so its Lake setup input is small and deterministic.
+    Prebuilt runtime and dependency artifacts are already on `LEAN_PATH`;
+    hierarchical proof/contract trees still use Lake because their sibling
+    modules must be built in dependency order.
+    """
+    source = ws.root / f"{module}.lean"
+    if not source.is_file() or (ws.root / module).is_dir():
+        return None
+    binary = shutil.which("lean")
+    if not binary:
+        return None
+    if lean_path is None:
+        try:
+            lean_path = _export_lean_path(ws)
+        except RuntimeError:
+            return None
+    imported = re.findall(r"^(?:public\s+|private\s+)?import\s+(\S+)",
+                          source.read_text(), flags=re.MULTILINE)
+    paths = [Path(entry) for entry in lean_path.split(os.pathsep) if entry]
+
+    def artifact_exists(name):
+        relative = Path(*name.split(".")).with_suffix(".olean")
+        return any((root / relative).is_file() for root in paths)
+
+    # Unlike Lake, this direct invocation cannot build a missing dependency
+    # first. Leave those workspaces to Lake rather than misreporting a valid
+    # proof or contract as broken merely because it imports a less common
+    # library module.
+    if any(name != module and not artifact_exists(name) for name in imported):
+        return None
+    build = ws.root / ".lake" / "build"
+    ir = build / "ir"
+    library = build / "lib" / "lean"
+    ir.mkdir(parents=True, exist_ok=True)
+    library.mkdir(parents=True, exist_ok=True)
+    snapshot = prepare_header_snapshot(ws, imported)
+    setup = ir / f"{module}.setup.json"
+    lean_root = Path(binary).resolve().parent.parent
+    plugins = [lean_root / "lib" / "lean" / "libLake_shared.so",
+               aeneas_lean_dir() / ".lake" / "build" / "lib" / "libaeneas_AeneasMeta.so"]
+    setup.write_text(json.dumps({
+        "plugins": [{"path": str(plugin)} for plugin in plugins if plugin.is_file()],
+        "package": "proofci_check", "options": {}, "name": module,
+        "isModule": False, "importArts": {}, "dynlibs": [],
+    }))
+    env = {
+        "LEAN_PATH": lean_path,
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "LEAN_ABORT_ON_PANIC": "1",
+    }
+    def invoke(header_snapshot):
+        command = [binary, str(source), "-o", str(library / f"{module}.olean")]
+        if header_snapshot is not None:
+            command += [f"--plugin={plugin}" for plugin in plugins if plugin.is_file()]
+            command += ["--incr-load", str(header_snapshot)]
+        if snapshot_save is not None:
+            command += ["--incr-header-save", str(snapshot_save)]
+        command += ["--setup", str(setup)]
+        readable = [ws.root]
+        if header_snapshot is not None:
+            readable.append(header_snapshot)
+        run = runner or sandbox.run
+        kwargs = {"timeout": timeout}
+        if deadline is not None:
+            kwargs["deadline"] = deadline
+        return run(
+            command, readable=readable, writable=[ws.root / ".lake"], cwd=ws.root, env=env,
+            **kwargs)
+
+    result = invoke(snapshot)
+    # Incremental snapshots are an optimization, never a new way for valid code
+    # to fail. A corrupt or unreadable snapshot is internal evidence (Lean names
+    # the snapshot path or its dependency sidecar), so discard it and use the
+    # ordinary direct compiler input. Source errors are returned unchanged.
+    if (result.status != 0 and snapshot is not None
+            and (str(snapshot) in result.output or f"{snapshot}.deps" in result.output
+                 or ("failed to read" in result.output and ".snap" in result.output))):
+        result = invoke(None)
+    return result
 
 
 def build_contract(ws):
-    result = _lake(ws, ["build", "Contract"])
+    result = build_module_direct(ws, "Contract") or _lake(ws, ["build", "Contract"])
     if result.status != 0:
         raise ContractError(_errors(result.output))
 
@@ -214,8 +454,27 @@ def build_contract(ws):
 def build_translation(ws):
     """Compile the translated code alone. Output the translator can't make
     compile is its own limitation, not a problem with the contract."""
-    result = _lake(ws, ["build", ws.crate_module])
+    result = build_module_direct(ws, ws.crate_module) or _lake(ws, ["build", ws.crate_module])
     return None if result.status == 0 else _errors(result.output)
+
+
+def _generated_lean(ws, name, text, timeout=300, deadline=None):
+    """Run generated trusted Lean outside the workspace, leaving it immutable."""
+    with tempfile.TemporaryDirectory(prefix="proofci-lean-") as tmp:
+        directory = Path(tmp)
+        (directory / f"{name}.lean").write_text(text)
+        binary = shutil.which("lean")
+        if binary:
+            try:
+                env = {"LEAN_PATH": _export_lean_path(ws), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+            except RuntimeError:
+                env = None
+            if env is not None:
+                return sandbox.run([binary, f"{name}.lean"], readable=[ws.root, directory],
+                                   writable=[], cwd=directory, env=env, timeout=timeout,
+                                   deadline=deadline)
+        return _lake(ws, ["--dir", str(ws.root), "env", "lean", f"{name}.lean"], timeout=timeout,
+                     cwd=directory, writable=False, extra_readable=[directory], deadline=deadline)
 
 
 AUDIT_LEAN = r"""
@@ -436,7 +695,7 @@ unsafe def proofciVacuity (thm : Name) (args : Array (TSyntax `term)) : MetaM Js
 """
 
 
-def _vacuity_run(ws, cases, name="Vacuity", timeout=300):
+def _vacuity_run(ws, cases, name="Vacuity", timeout=300, deadline=None):
     """One Vacuity file for `cases` — a list of `(theorem, vector)` where a
     vector is one argument list — run under `lake env lean`.
     Returns ({case index: payload}, the sandbox result)."""
@@ -448,9 +707,7 @@ def _vacuity_run(ws, cases, name="Vacuity", timeout=300):
         lines.append(f"#eval! do\n{binds}\n"
                      f"  IO.println (\"{VACUITY_MARKER}{i} \" ++ "
                      f"(← proofciVacuity `{theorem} {args}).compress)")
-    path = ws.root / f"{name}.lean"
-    path.write_text("\n".join(lines) + "\n")
-    result = _lake(ws, ["env", "lean", path.name], timeout=timeout)
+    result = _generated_lean(ws, name, "\n".join(lines) + "\n", timeout=timeout, deadline=deadline)
     found = {}
     for line in result.output.splitlines():
         if line.startswith(VACUITY_MARKER):
@@ -515,7 +772,8 @@ def vacuity(ws, checks):
                 found[i] = dict(VACUITY_TIMEOUT_PAYLOAD)
             continue
         refound, rerun = _vacuity_run(ws, [cases[i] for i in indices], name="VacuitySingle",
-                                      timeout=min(VACUITY_PER_THEOREM, int(remaining)))
+                                      timeout=min(VACUITY_PER_THEOREM, int(remaining)),
+                                      deadline=deadline)
         for j, i in enumerate(indices):
             if j in refound:
                 found[i] = refound[j]
@@ -549,8 +807,7 @@ def audit(ws, checks, models=()):
     lines = [AUDIT_LEAN.strip(), ""]
     for theorem, function in checks:
         lines.append(f"#eval proofciAudit `{theorem} `{function} {model_list}")
-    (ws.root / "ProofciAudit.lean").write_text("\n".join(lines) + "\n")
-    result = _lake(ws, ["env", "lean", "ProofciAudit.lean"])
+    result = _generated_lean(ws, "ProofciAudit", "\n".join(lines) + "\n")
     found = {}
     for line in result.output.splitlines():
         if line.startswith(AUDIT_MARKER):
@@ -801,7 +1058,27 @@ def _locate_fileless_import_errors(errors, ws):
                 break
 
 
-def build_proofs(ws, max_rounds=8, diagnostics=None):
+def proof_input_digest(ws):
+    """Bind a proof build to the exact proof, model, and contract source bytes."""
+    digest = hashlib.sha256()
+    files = []
+    for module in (ws.crate_module, "Contract", "Proofs"):
+        root = ws.root / f"{module}.lean"
+        if root.is_file():
+            files.append(root)
+        tree = ws.root / module
+        if tree.is_dir():
+            files += sorted(path for path in tree.rglob("*.lean") if path.is_file())
+    for path in sorted(set(files)):
+        relative = path.relative_to(ws.root).as_posix()
+        digest.update(relative.encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def build_proofs(ws, max_rounds=8, diagnostics=None, deadline=None, initial_evidence=None):
     """Build the proof module, blanking declarations that fail to elaborate.
 
     Returns {theorem name: Lean error} for removed declarations. This only
@@ -815,7 +1092,20 @@ def build_proofs(ws, max_rounds=8, diagnostics=None):
     deleted, so every round keeps the submitted file's line coordinates.
     Errors in submitted helper modules under `Proofs/` are retained as
     file-level evidence only: they never select a block in `Proofs.lean`.
+    `initial_evidence` is trusted stage metadata for compiler output already
+    observed from the same proof/model/contract input in the first comparator
+    pass. Generic comparator output never seeds pruning, and incomplete output
+    is ignored; a real round-zero build still runs in both cases.
     """
+    initial_output = None
+    if initial_evidence is not None:
+        try:
+            same_input = initial_evidence.input_digest == proof_input_digest(ws)
+        except OSError:
+            same_input = False
+        if (initial_evidence.complete and same_input
+                and initial_evidence.compile_kind in ("direct", "lake")):
+            initial_output = initial_evidence.output
     removed = {}
     path = ws.root / "Proofs.lean"
     seen_file_evidence = set()
@@ -836,11 +1126,22 @@ def build_proofs(ws, max_rounds=8, diagnostics=None):
             "errors": [_bounded_error(entry)],
         })
 
-    for round_index in range(max_rounds):
-        result = _lake(ws, ["build", "Proofs"])
-        if result.status == 0:
+    round_index = 0
+    while round_index < max_rounds:
+        if deadline is not None and float(deadline) - time.monotonic() <= 0:
+            return None
+        seeded = round_index == 0 and initial_output is not None
+        if seeded:
+            output = initial_output
+            status = 1
+        else:
+            result = (_lake(ws, ["build", "Proofs"], deadline=deadline) if deadline is not None
+                      else _lake(ws, ["build", "Proofs"]))
+            output = result.output
+            status = result.status
+        if status == 0:
             return removed
-        text = ANSI.sub("", result.output)
+        text = ANSI.sub("", output)
         errors = _proof_errors(text, ws.root)
         _locate_fileless_import_errors(errors, ws)
         main_errors = [entry for entry in errors if entry.get("file") == "Proofs.lean"]
@@ -868,6 +1169,12 @@ def build_proofs(ws, max_rounds=8, diagnostics=None):
             record_file_evidence(entry, round_index)
 
         if not doomed:
+            if seeded:
+                # Bounded comparator output can omit the compiler diagnostics.
+                # Do not guess from it; discard the seed and run round zero
+                # exactly as the unseeded implementation would have.
+                initial_output = None
+                continue
             return None
         removals = []
         for start, end in doomed:
@@ -898,89 +1205,21 @@ def build_proofs(ws, max_rounds=8, diagnostics=None):
             for index in range(start, end):
                 lines[index] = ""
         path.write_text("\n".join(lines) + "\n")
+        round_index += 1
     return None
-
-
-# `lake comparator` expects these kernel primitive constants in prebuilt exports,
-# in addition to the challenge theorems and permitted axioms. The list is part of
-# Lean's comparator interface (see Lake.Check.primitiveTargets in Lean 4.35).
-COMPARATOR_PRIMITIVE_TARGETS = (
-    "Nat.add", "Nat.sub", "Nat.mul", "Nat.pow", "Nat.gcd", "Nat.div", "Nat.mod",
-    "Nat.beq", "Nat.ble", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft",
-    "Nat.shiftRight", "String.ofList", "Char.ofNat", "List", "eagerReduce", "Nat",
-    "String", "String.mk", "Char", "optParam", "autoParam", "semiOutParam", "outParam",
-)
-COMPARATOR_BUILTIN_TARGETS = ("Quot", "Quot.mk", "Quot.lift", "Quot.ind")
-
-
-def export_names(theorems, permitted_axioms=PERMITTED_AXIOMS):
-    """The constant roots a comparator export must contain, without duplicates."""
-    names = list(theorems) + list(permitted_axioms)
-    if "Quot.sound" in permitted_axioms:
-        names += COMPARATOR_BUILTIN_TARGETS
-    names += COMPARATOR_PRIMITIVE_TARGETS
-    return list(dict.fromkeys(names))
-
-
-def export_module(ws, module, names, output: Path, timeout=600, max_bytes=512 * 1024 * 1024):
-    """Write the NDJSON export of `module` limited to `names` and their dependencies.
-
-    The export can be hundreds of megabytes, so it is written directly to a file
-    inside the sandbox rather than returned through the bounded subprocess pipe.
-    """
-    output.parent.mkdir(parents=True, exist_ok=True)
-    result = sandbox.run(
-        ["lake", "env", "leanexport", module, "--", *names],
-        readable=[ws.root], writable=[ws.root / ".lake", output.parent], cwd=ws.root,
-        timeout=timeout, stdout_path=output)
-    if result.status != 0:
-        raise ExportError(_errors(result.output or "leanexport failed"))
-    size = output.stat().st_size if output.exists() else 0
-    if not size:
-        raise ExportError("leanexport produced no export")
-    if size > max_bytes:
-        output.unlink(missing_ok=True)
-        raise ExportError(f"the Lean export is too large ({size} bytes; limit {max_bytes})")
-    return output
-
-
-def _comparator_config(theorems):
-    return {
-        "challenge_module": "Contract", "solution_module": "Proofs",
-        "theorem_names": list(theorems), "definition_names": [],
-        "permitted_axioms": list(PERMITTED_AXIOMS),
-        "external_kernels": {"nanoda": ["nanoda_bin"]},
-    }
-
-
-def comparator_exports(judge_dir: Path, challenge: Path, solution: Path, theorems, timeout=1800):
-    """Judge a prepared solution export against an independently built challenge export.
-
-    Both inputs are data exports. The comparator and nanoda still run through
-    `lake comparator`'s isolation; neither a bundle manifest nor a reported
-    local verdict participates in the decision.
-    """
-    judge_dir.mkdir(parents=True, exist_ok=True)
-    (judge_dir / "comparator.json").write_text(json.dumps(_comparator_config(theorems)))
-    import subprocess
-    command = [
-        "lake", "comparator",
-        f"--challenge-from-export={challenge}",
-        f"--solution-from-export={solution}",
-    ]
-    try:
-        done = subprocess.run(command, cwd=judge_dir, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, timeout=timeout,
-                              env={**os.environ, "HOME": "/tmp/home"})
-        output = done.stdout[-sandbox.MAX_OUTPUT:].decode("utf-8", "replace")
-        accepted = done.returncode == 0 and "Your solution is okay!" in output
-        return Verdict(accepted, "" if accepted else classify(output), output)
-    except subprocess.TimeoutExpired:
-        return Verdict(False, "comparator timed out", "comparator timed out")
-
 
 def _messages(text):
     return [(entry["line"], _format_error(entry)) for entry in _proof_errors(text)]
+
+
+@dataclass(frozen=True)
+class ProofBuildEvidence:
+    """Compiler output ProofCI itself attributes to one proof-module build."""
+
+    output: str
+    input_digest: str
+    compile_kind: str
+    complete: bool
 
 
 @dataclass
@@ -988,29 +1227,429 @@ class Verdict:
     accepted: bool
     reason: str
     output: str
+    proof_build_evidence: ProofBuildEvidence | None = None
 
 
-def comparator(ws, theorems, timeout=1800):
-    (ws.root / "comparator.json").write_text(json.dumps(_comparator_config(theorems)))
-    # lake comparator applies its own bwrap sandbox to the untrusted build.
-    result = _comparator_run(ws, timeout)
+COMPARATOR_PRIMITIVE_TARGETS = (
+    "Nat.add", "Nat.sub", "Nat.mul", "Nat.pow", "Nat.gcd", "Nat.div", "Nat.mod",
+    "Nat.beq", "Nat.ble", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft",
+    "Nat.shiftRight", "String.ofList", "Char.ofNat", "List", "eagerReduce", "Nat",
+    "String", "String.mk", "Char", "optParam", "autoParam", "semiOutParam", "outParam",
+)
+
+
+def comparator_export_targets(theorems):
+    return ["Quot", "Quot.mk", "Quot.lift", "Quot.ind", *theorems,
+            *PERMITTED_AXIOMS, *COMPARATOR_PRIMITIVE_TARGETS]
+
+
+_EXPORT_LEAN_PATHS = {}
+_EXPORT_LEAN_PATHS_LOCK = threading.Lock()
+
+
+def cached_lean_path(ws):
+    template = runtime_lean_path_template()
+    if not template:
+        return None
+    return template.replace("{build_lib}", str(ws.root / ".lake" / "build" / "lib" / "lean"))
+
+
+def _export_lean_path(ws):
+    """The search path Lake would compute for this workspace, without another Lake startup."""
+    key = str(ws.root)
+    with _EXPORT_LEAN_PATHS_LOCK:
+        cached = _EXPORT_LEAN_PATHS.get(key)
+    if cached:
+        return cached
+    value = cached_lean_path(ws)
+    if value is None:
+        result = _lake(ws, ["env"], writable=False)
+        if result.status != 0:
+            raise RuntimeError("lake env failed")
+        value = next((line[len("LEAN_PATH="):] for line in result.output.splitlines()
+                      if line.startswith("LEAN_PATH=")), "")
+    if not value:
+        raise RuntimeError("lake env did not report LEAN_PATH")
+    with _EXPORT_LEAN_PATHS_LOCK:
+        _EXPORT_LEAN_PATHS[key] = value
+    return value
+
+
+def forget_lean_path(ws):
+    """Drop a disposable workspace's cached Lake search path."""
+    with _EXPORT_LEAN_PATHS_LOCK:
+        _EXPORT_LEAN_PATHS.pop(str(ws.root), None)
+
+
+def export_module(ws, module, theorems, destination: Path, timeout=900, deadline=None):
+    """Export a compiled module exactly as the comparator does, or None when the exporter cannot run.
+
+    The export is produced in a read-only sandbox and streamed through an
+    already-open file descriptor, so the untrusted build tree never needs write
+    access outside `.lake`. The comparator still performs all comparisons and
+    kernel checks on the result."""
+    binary = shutil.which("leanexport")
+    if not binary:
+        return None
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(destination.name + ".tmp")
+    try:
+        env = {
+            "LEAN_PATH": _export_lean_path(ws),
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "LEAN_ABORT_ON_PANIC": "1",
+        }
+        result = sandbox.run(
+            [binary, module, "--", *comparator_export_targets(theorems)],
+            readable=[ws.root], writable=[], cwd=ws.root, env=env, timeout=timeout,
+            stdout_path=temporary, deadline=deadline)
+        if result.status == 0 and not result.timed_out and temporary.is_file() and temporary.stat().st_size:
+            os.replace(temporary, destination)
+            try:
+                os.chmod(destination, 0o444)
+            except OSError:
+                try:
+                    destination.unlink()
+                except OSError:
+                    pass
+                return None
+            return destination
+    except (OSError, RuntimeError, sandbox.SandboxUnavailable):
+        pass
+    try:
+        temporary.unlink()
+    except OSError:
+        pass
+    return None
+
+
+def write_comparator_config(ws, theorems, external_nanoda=True, path=None):
+    config = {
+        "challenge_module": "Contract", "solution_module": "Proofs",
+        "theorem_names": list(theorems), "definition_names": [],
+        "permitted_axioms": list(PERMITTED_AXIOMS),
+    }
+    if external_nanoda:
+        config["external_kernels"] = {"nanoda": ["nanoda_bin"]}
+    (path or ws.root / "comparator.json").write_text(json.dumps(config))
+
+
+def comparator(ws, theorems, timeout=1800, challenge_export=None, controller_ws=None, deadline=None,
+               prebuilt_input_digest=None, read_only_solution_cache=False):
+    """Judge proofs, keeping proof compilation out of the comparator workspace.
+
+    Without exports `lake comparator` is the first and only consumer of the
+    proof workspace, exactly as before. Export mode is different: proof code
+    has already run before the comparator starts. In that mode `ws` is either
+    kept pristine and internally cloned for the solution build or, when
+    `controller_ws` is supplied, is already the caller-owned disposable
+    solution copy and `controller_ws` is the pristine workspace to clone for a
+    fallback. Either way the comparator never launches in the proof-built
+    solution tree. `prebuilt_input_digest` may skip only an artifact build whose exact proof,
+    model, and contract source bytes were already observed successfully in this
+    verifier run. With `read_only_solution_cache`, `ws` may be shared by
+    concurrent export-only judges; a cache miss therefore falls back to an
+    ordinary comparator instead of ever compiling into that shared tree.
+    """
+    started = time.monotonic()
+    overall_deadline = started + timeout
+    if deadline is not None:
+        overall_deadline = min(overall_deadline, float(deadline))
+    result = None
+    # Comparator invocations can share one proof-built workspace. Their input
+    # files still need invocation-unique names: per-theorem judges run
+    # concurrently and must never overwrite each other's config or export.
+    config_fd, config_name = tempfile.mkstemp(
+        prefix=f"{ws.root.name}-comparator-", suffix=".json", dir=ws.root.parent)
+    os.close(config_fd)
+    config_path = Path(config_name)
+    if challenge_export is not None:
+        try:
+            result = _comparator_from_exports(
+                ws, theorems, timeout, challenge_export,
+                controller_ws=controller_ws, config_path=config_path, deadline=overall_deadline,
+                prebuilt_input_digest=prebuilt_input_digest,
+                read_only_solution_cache=read_only_solution_cache)
+        except (OSError, sandbox.SandboxUnavailable):
+            # Export mode is only an optimization. A failure before a verdict
+            # falls back to the standard comparator from fresh trusted state.
+            result = None
+    if result is None:
+        fallback_ws = ws
+        fallback_tmp = None
+        if challenge_export is not None and controller_ws is not None:
+            # `ws` is the proof-built solution copy in this fast path. Never
+            # launch Lake there again: rebuild a pristine fallback workspace
+            # from the trusted controller, overlaying only the proof sources.
+            fallback_tmp = tempfile.TemporaryDirectory(
+                prefix=f"{ws.root.name}-fallback-", dir=ws.root.parent)
+            fallback_ws = clone(controller_ws, Path(fallback_tmp.name) / "workspace", proofs_from=ws)
+        try:
+            # lake comparator applies its own bwrap sandbox to the untrusted build.
+            write_comparator_config(ws, theorems, external_nanoda=True, path=config_path)
+            remaining = max(1, int(overall_deadline - time.monotonic()))
+            result = _comparator_run(fallback_ws, remaining, config_path=config_path,
+                                     deadline=overall_deadline)
+        finally:
+            if fallback_tmp is not None:
+                fallback_tmp.cleanup()
+    accepted = result.status == 0 and "Your solution is okay!" in result.output
+    evidence = getattr(result, "proof_build_evidence", None)
+    return Verdict(accepted, "" if accepted else classify(result.output), result.output, evidence)
+
+
+def comparator_export_files(ws, challenge_export: Path, solution_export: Path, theorems,
+                            work_dir: Path, timeout=1800):
+    """Judge two already-produced export files without compiling proof source.
+
+    `ws` supplies only the trusted Lake launch context. The comparison itself is
+    the same comparator plus independent nanoda kernel path used by export-mode
+    proof checking; immutable-input checks remain in force. This helper exists
+    for prepared-proof bundles, whose solution export is untrusted data rather
+    than source to compile.
+    """
+    work_dir.mkdir(parents=True, exist_ok=True)
+    controller = clone_comparator_controller(ws, work_dir / "controller")
+    deadline = time.monotonic() + timeout
+    config_path = work_dir / "comparator.json"
+    result = _run_export_comparator(controller, theorems, Path(challenge_export),
+                                    Path(solution_export), deadline, config_path=config_path)
     accepted = result.status == 0 and "Your solution is okay!" in result.output
     return Verdict(accepted, "" if accepted else classify(result.output), result.output)
 
 
-def _comparator_run(ws, timeout):
-    import subprocess
+def _path_within(path: Path, root: Path):
     try:
-        done = subprocess.run(["lake", "comparator"], cwd=ws.root, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, timeout=timeout,
-                              env={**os.environ, "HOME": "/tmp/home"})
+        path.resolve().relative_to(root.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _export_identity(path: Path):
+    """A content and inode identity for checking that an export stayed immutable."""
+    try:
+        if not path.is_file():
+            return None
+        stat = path.stat()
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, digest.hexdigest())
+    except OSError:
+        return None
+
+
+def _comparator_from_exports(ws, theorems, timeout, challenge_export, controller_ws=None,
+                             config_path=None, deadline=None, prebuilt_input_digest=None,
+                             read_only_solution_cache=False):
+    deadline = min(time.monotonic() + timeout, deadline if deadline is not None else time.monotonic() + timeout)
+    export_base = ws
+    solution_tmp = None
+    if controller_ws is None:
+        # Backward-compatible safe path: the workspace passed by the caller is
+        # the pristine controller, so candidate compilation needs its own copy.
+        solution_tmp = tempfile.TemporaryDirectory(
+            prefix=f"{ws.root.name}-solution-", dir=ws.root.parent)
+        solution_ws = clone(ws, Path(solution_tmp.name) / "workspace")
+    else:
+        # Fast path used by the pipeline: the caller already made this copy
+        # exclusively for the solution build. `controller_ws` stays pristine.
+        solution_ws = ws
+    controller_tmp = None
+    try:
+        # Capture a clean comparator launch context before proof code runs.
+        # It deliberately has an empty `.lake`: Lake documents export-mode
+        # comparison as a clean-build operation, and no proof-produced artifact
+        # can be present before compilation has started.
+        controller_tmp = tempfile.TemporaryDirectory(
+            prefix=f"{export_base.root.name}-controller-", dir=export_base.root.parent)
+        controller_template = ws if controller_ws is None else controller_ws
+        controller = clone_comparator_controller(
+            controller_template, Path(controller_tmp.name) / "workspace", proofs_from=solution_ws)
+
+        prebuilt = False
+        if prebuilt_input_digest is not None:
+            # The input digest is trusted metadata from this verifier run. The
+            # artifact cache itself is deliberately not inspected or copied on
+            # the host: `leanexport` consumes it inside the sandbox, and any
+            # export/comparison failure uses the ordinary comparator below.
+            prebuilt = proof_input_digest(solution_ws) == prebuilt_input_digest
+            if not prebuilt and read_only_solution_cache:
+                # A shared proof-built tree may be serving concurrent read-only
+                # exports. Never compile into it, even when its inputs changed.
+                return None
+        build_input_digest = None
+        compile_kind = None
+        if prebuilt:
+            build = sandbox.Result(0, "")
+        else:
+            build_input_digest = proof_input_digest(solution_ws)
+            build = build_module_direct(solution_ws, "Proofs", timeout=timeout, deadline=deadline)
+            if build is None:
+                compile_kind = "lake"
+                build = _lake(solution_ws, ["build", "Proofs"], timeout=timeout, deadline=deadline)
+            else:
+                compile_kind = "direct"
+        if build.timed_out:
+            return sandbox.Result(124, build.output or "comparator timed out", True,
+                                  queued=getattr(build, "queued", False), deadline_exceeded=getattr(build, "deadline_exceeded", False))
+        if build.status != 0:
+            # Direct Lean prints absolute paths in the disposable solution
+            # workspace. Pruning consumes this output in a separate repair
+            # copy of the same sources, so make proof-tree paths relative at
+            # the point where their origin is known exactly.
+            output = "Building Proofs\n" + build.output.replace(str(solution_ws.root) + "/", "")
+            result = sandbox.Result(build.status, output)
+            if build_input_digest is not None and compile_kind is not None:
+                complete = bool(getattr(build, "output_complete", False))
+                result.proof_build_evidence = ProofBuildEvidence(
+                    output, build_input_digest, compile_kind, complete)
+            return result
+
+        solution_export = config_path.with_name(config_path.stem + "-solution.export")
+        remaining = max(1, int(deadline - time.monotonic()))
+        exported = export_module(solution_ws, "Proofs", theorems, solution_export, timeout=remaining,
+                                 deadline=deadline)
+        if exported is None or Path(exported) != solution_export:
+            return None
+        if callable(challenge_export):
+            try:
+                challenge_export = challenge_export()
+            except Exception:
+                return None
+        if challenge_export is None:
+            return None
+        challenge_path = Path(challenge_export)
+        if not challenge_path.is_file():
+            return None
+        checked_paths = [Path(exported), challenge_path]
+        if config_path is not None:
+            checked_paths.append(Path(config_path))
+        if any(_path_within(path, solution_ws.root) for path in checked_paths):
+            return None
+        return _run_export_comparator(
+            controller, theorems, challenge_path, exported, deadline, config_path=config_path)
+    finally:
+        if controller_tmp is not None:
+            controller_tmp.cleanup()
+        if solution_tmp is not None:
+            solution_tmp.cleanup()
+        forget_lean_path(solution_ws)
+
+
+def _run_export_comparator(ws, theorems, challenge_export: Path, exported: Path, deadline,
+                           config_path=None):
+    remaining = max(1, int(deadline - time.monotonic()))
+    write_comparator_config(ws, theorems, external_nanoda=False, path=config_path)
+    solution_identity = _export_identity(Path(exported))
+    challenge_identity = _export_identity(Path(challenge_export))
+    if solution_identity is None or challenge_identity is None:
+        return sandbox.Result(2, "comparator input export unavailable")
+    nanoda_thread, nanoda_results = start_nanoda_kernel(exported, remaining, deadline=deadline)
+    try:
+        result = _comparator_run(ws, remaining, Path(challenge_export), exported,
+                                 config_path=config_path, deadline=deadline)
+    finally:
+        nanoda = finish_nanoda_kernel(nanoda_thread, nanoda_results)
+    if (_export_identity(Path(exported)) != solution_identity
+            or _export_identity(Path(challenge_export)) != challenge_identity):
+        return sandbox.Result(2, "comparator input export changed during comparison")
+    if nanoda.status != 0:
+        output = result.output
+        if output and not output.endswith("\n"):
+            output += "\n"
+        if getattr(nanoda, "queued", False) or getattr(nanoda, "deadline_exceeded", False):
+            output += nanoda.output or "nanoda kernel timed out before it started"
+        else:
+            output += "nanoda kernel rejected the solution"
+            if nanoda.output:
+                output += "\n" + nanoda.output[-2000:]
+        return sandbox.Result(result.status or nanoda.status, output, nanoda.timed_out,
+                              queued=getattr(nanoda, "queued", False), deadline_exceeded=getattr(nanoda, "deadline_exceeded", False))
+    return result
+
+
+def nanoda_kernel(export_path: Path, timeout=900, deadline=None):
+    """Run nanoda over an export with the same input Lake's comparator gives it."""
+    binary = shutil.which("nanoda_bin")
+    if not binary:
+        return sandbox.Result(2, "nanoda kernel unavailable")
+    config_path = export_path.with_name(export_path.name + ".nanoda.json")
+    config_path.write_text(json.dumps({
+        "use_stdin": False, "export_file_path": str(export_path),
+        "permitted_axioms": list(PERMITTED_AXIOMS),
+        "unpermitted_axiom_hard_error": False, "num_threads": 4,
+        "nat_extension": True, "string_extension": True,
+    }))
+    readable = [export_path, config_path, Path(binary)]
+    resolved = Path(binary).resolve()
+    if resolved != Path(binary):
+        readable.append(resolved)
+    try:
+        return sandbox.run([binary, str(config_path)], readable=readable, writable=[], cwd="/tmp",
+                           env={"LEAN_ABORT_ON_PANIC": "1"}, timeout=timeout, deadline=deadline)
+    except (OSError, RuntimeError, sandbox.SandboxUnavailable) as error:
+        return sandbox.Result(2, f"nanoda kernel unavailable: {error}")
+
+
+def start_nanoda_kernel(export_path: Path, timeout=900, deadline=None):
+    results = []
+
+    def run():
+        try:
+            results.append(nanoda_kernel(export_path, timeout, deadline=deadline))
+        except BaseException as error:
+            results.append(sandbox.Result(2, f"nanoda kernel unavailable: {error}"))
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread, results
+
+
+def finish_nanoda_kernel(thread, results):
+    thread.join()
+    return results[0] if results else sandbox.Result(2, "nanoda kernel did not report a result")
+
+
+def _comparator_run(ws, timeout, challenge_export=None, solution_export=None, config_path=None,
+                    deadline=None):
+    import subprocess
+    command = ["lake", "comparator"]
+    if config_path is not None:
+        command.append(f"--config={config_path}")
+    if challenge_export is not None and solution_export is not None:
+        command += ["--challenge-from-export", str(challenge_export),
+                    "--solution-from-export", str(solution_export)]
+    try:
+        with resources.cpu_lane(timeout=timeout, deadline=deadline):
+            execution_timeout = timeout
+            if deadline is not None:
+                remaining = float(deadline) - time.monotonic()
+                if remaining <= 0:
+                    return sandbox.Result(124, "comparator wall deadline expired before it started", True,
+                                          queued=True, deadline_exceeded=True)
+                execution_timeout = min(timeout, remaining)
+            done = subprocess.run(command, cwd=ws.root, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, timeout=execution_timeout,
+                                  env={**os.environ, "HOME": "/tmp/home"})
         return sandbox.Result(done.returncode, done.stdout[-sandbox.MAX_OUTPUT:].decode("utf-8", "replace"))
+    except resources.CpuAdmissionTimeout as error:
+        return sandbox.Result(124, str(error), True, queued=True,
+                              deadline_exceeded=error.deadline_exceeded)
     except subprocess.TimeoutExpired:
         return sandbox.Result(124, "comparator timed out", True)
 
 
 def classify(output):
     text = output
+    if "wall deadline expired" in text or "CPU lane" in text or "no CPU lane became available" in text:
+        return "the comparator did not start: " + " ".join(text.strip().split())
+    if "comparator input export changed during comparison" in text:
+        return "a comparator input export changed during comparison"
+    if "comparator input export unavailable" in text:
+        return "a comparator input export is unavailable"
     if "nanoda kernel rejected the solution" in text:
         return "the external nanoda kernel rejects the proof"
     if "kernel rejected the solution" in text:

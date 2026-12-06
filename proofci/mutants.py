@@ -140,7 +140,7 @@ def _entry(m, outcome, reason="", **extra):
     return entry
 
 
-def _splice(m, ctx, sub, reference: Path):
+def _splice(m, ctx, sub, reference: Path, deadline=None):
     """Run mutant.mjs: (result dict, error text)."""
     target = ctx.head_checkout / ctx.package_rel / m.function.split("::")[0]
     if not reference.is_file():
@@ -162,7 +162,7 @@ def _splice(m, ctx, sub, reference: Path):
         "strict": m.origin != "base"}))
     program = typescript.support_dir() / "mutant.mjs"
     done = sandbox.run(["node", str(program), str(config)], readable=[program.parent],
-                       writable=[files], cwd=files, timeout=60)
+                       writable=[files], cwd=files, timeout=60, deadline=deadline)
     if done.status != 0 or done.timed_out:
         return None, f"checking the mutant's source failed: {done.output[-1500:]}"
     result = json.loads(done.output.splitlines()[-1])
@@ -187,7 +187,7 @@ def _one(m, ctx, index, deadline):
     base_side = m.origin == "base" and ctx.base_checkout is not None
     reference = ((ctx.base_checkout / ctx.base_package_rel) if base_side
                  else (ctx.head_checkout / ctx.package_rel)) / file
-    spliced, crash = _splice(m, ctx, sub, reference)
+    spliced, crash = _splice(m, ctx, sub, reference, deadline=deadline)
     if crash:
         return _entry(m, ERROR, crash)
     if not spliced["ok"]:
@@ -199,7 +199,10 @@ def _one(m, ctx, index, deadline):
     (sub / "extract").mkdir()
     try:
         extraction = typescript.extract(code, ctx.package_rel, sub / "extract", ctx.functions,
-                                        ctx.policy_checkout, ctx.assumes, ctx.vendor_dir, ctx.effects)
+                                        ctx.policy_checkout, ctx.assumes, ctx.vendor_dir, ctx.effects,
+                                        deadline=deadline)
+    except extract.InfrastructureFailure as error:
+        return _entry(m, ERROR, str(error).split("\n")[0], **where)
     except extract.Unsupported as error:
         return _entry(m, INVALID, "the translator refused the mutant: " + str(error).split("\n")[0], **where)
     if m.function in extraction.failures:
@@ -213,7 +216,8 @@ def _one(m, ctx, index, deadline):
     entries, _ = typescript.equivalence(
         head.checkout, ctx.package_rel, ctx.package_rel, sub / "node", extraction, [m.function],
         literals=ctx.literals, broad=False,
-        base_prepared=(head.checkout, list(getattr(head, "binds", ()) or ())))
+        base_prepared=(head.checkout, list(getattr(head, "binds", ()) or ())),
+        deadline=deadline)
     compared = next((e for e in entries if e["function"] == m.function), None)
     if compared is None:
         return _entry(m, EQUIVALENT, "behaves like the code on every generated input", **where)
@@ -223,17 +227,24 @@ def _one(m, ctx, index, deadline):
             return _entry(m, ERROR, reason, **where)
         return _entry(m, INVALID, f"it cannot be compared with the code in Node: {reason}", **where)
 
+    if deadline - time.monotonic() <= 0:
+        return _entry(m, SKIPPED, "the mutation budget ran out first; raise PROOFCI_MUTATION_BUDGET",
+                      budget=True, **where)
     copy = lean.clone(ctx.ws, sub / "lean", proofs_from=ctx.proofs_from)
     shutil.copyfile(extraction.lean_file, copy.root / f"{copy.crate_module}.lean")
     left = max(30, int(deadline - time.monotonic()))
-    contract = lean._lake(copy, ["build", "Contract"], timeout=left)
+    contract = lean._lake(copy, ["build", "Contract"], timeout=left, deadline=deadline)
     if contract.timed_out:
-        return _entry(m, ERROR, "building the contract against the mutant timed out", **where)
+        detail = f": {contract.output}" if getattr(contract, "queued", False) or getattr(contract, "deadline_exceeded", False) else ""
+        return _entry(m, ERROR, "building the contract against the mutant timed out" + detail, **where)
+    if deadline - time.monotonic() <= 0:
+        return _entry(m, SKIPPED, "the mutation budget ran out first; raise PROOFCI_MUTATION_BUDGET",
+                      budget=True, **where)
     if contract.status != 0:
         return _entry(m, INVALID, "the contract does not elaborate against the mutant's translation "
                       "(a type or the number mode changed): " + lean._errors(contract.output)[:600], **where)
     rejected = mutation.rejected_by(ctx.ws, copy, ctx.verified[m.function], sub / "judge",
-                                    max(30, int(deadline - time.monotonic())))
+                                    max(30, int(deadline - time.monotonic())), deadline=deadline)
     if rejected is None:
         return _entry(m, ERROR, "the proofs could not be judged against the mutant "
                       "(timeout, tooling error, or a failure outside any declaration)", **where)

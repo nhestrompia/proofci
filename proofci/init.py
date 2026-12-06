@@ -31,7 +31,7 @@ from .extract import lean_module_name
 # The action ref the scaffolded workflow pins: the latest release. Each release
 # bumps this constant -- the scaffold's JSON and stderr both show which ref was
 # written.
-ACTION_REF = "nhestrompia/proofci@v0.3.0"
+ACTION_REF = "nhestrompia/proofci@v0.3.2"
 
 # The workflow from docs/getting-started.md#6: pull_request_target, so a pull
 # request can't edit the check that judges it.

@@ -114,7 +114,7 @@ class RunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(bridge, "available", return_value=True), \
                 mock.patch.object(bridge, "generate", return_value=(files, {f: "no encoding" for f in functions if f not in files})), \
-                mock.patch.object(bridge, "check_one", side_effect=lambda path, timeout: verdicts.get(path.name, (bridge.PROVED, "", 0.5))):
+                mock.patch.object(bridge, "check_one", side_effect=lambda path, timeout, **kwargs: verdicts.get(path.name, (bridge.PROVED, "", 0.5))):
             return bridge.run(extraction or fake_extraction(), Path(tmp), functions, **limits)
 
     def test_each_function_gets_a_status(self):
@@ -165,9 +165,23 @@ class RunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(bridge, "available", return_value=True), \
                 mock.patch.object(bridge, "generate", return_value=({"a.ts::f": "B0.lean"}, {})), \
-                mock.patch.object(bridge, "check_one", side_effect=lambda p, t: seen.append(t) or (bridge.PROVED, "", 0.1)):
+                mock.patch.object(bridge, "check_one", side_effect=lambda p, t, **kwargs: seen.append((t, kwargs.get("deadline"))) or (bridge.PROVED, "", 0.1)):
             bridge.run(fake_extraction(), Path(tmp), ["a.ts::f"], timeout=17, budget=500)
-        self.assertEqual(seen, [17])
+        self.assertEqual([item[0] for item in seen], [17])
+        self.assertIsNotNone(seen[0][1])
+
+
+class CheckOneAdmissionTests(unittest.TestCase):
+    def test_bridge_proofs_use_regular_cpu_admission(self):
+        result = SimpleNamespace(status=0, output=NO_AXIOMS, timed_out=False, queued=False, deadline_exceeded=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "B0.lean"
+            path.write_text("theorem src_ledger_transfer_bridge := by proofci\n#print axioms src_ledger_transfer_bridge\n")
+            with mock.patch.object(bridge.sandbox, "run", return_value=result) as run:
+                status, _, _ = bridge.check_one(path, 120)
+        self.assertEqual(status, bridge.PROVED)
+        self.assertNotIn("priority", run.call_args.kwargs)
+        self.assertEqual(run.call_args.kwargs["timeout"], 120)
 
 
 MANIFEST = b"""

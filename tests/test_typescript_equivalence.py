@@ -2,6 +2,8 @@
 
 import json
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +23,53 @@ def signature(name="deriveAuctionPricing"):
             "params": [{"kind": "bigint"}], "async": False, "exported": True}
 
 
+class DifferentialAdmissionTests(unittest.TestCase):
+    def test_the_required_model_comparison_uses_priority_admission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout = root / "checkout"
+            checkout.mkdir()
+            work = root / "work"
+            work.mkdir()
+            extraction = SimpleNamespace(
+                checkout=checkout, assumed={}, module="Generated", signatures={TARGET: signature()},
+                files=[], imports={}, effect_list=[], service_list=[], effects={}, binds=[])
+            calls = []
+
+            def fake_run(argv, **kwargs):
+                calls.append((argv, kwargs))
+                return sandbox.Result(1, "node failed")
+
+            with mock.patch.object(sandbox, "run", side_effect=fake_run):
+                disagreements, notes, infra = typescript.differential(
+                    checkout, ".", work, SimpleNamespace(root=root), extraction, cases=1)
+
+            self.assertEqual(disagreements, [])
+            self.assertIsNotNone(infra)
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0][1].get("priority"))
+
+    def test_image_only_batches_can_use_regular_admission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout = root / "checkout"
+            checkout.mkdir()
+            work = root / "work"
+            work.mkdir()
+            extraction = SimpleNamespace(
+                checkout=checkout, assumed={}, module="Generated", signatures={TARGET: signature()},
+                files=[], imports={}, effect_list=[], service_list=[], effects={}, binds=[])
+            calls = []
+
+            def fake_run(argv, **kwargs):
+                calls.append(kwargs)
+                return sandbox.Result(1, "node failed")
+
+            with mock.patch.object(sandbox, "run", side_effect=fake_run):
+                typescript.differential(checkout, ".", work, SimpleNamespace(root=root), extraction, cases=1, priority=False)
+            self.assertFalse(calls[0].get("priority"))
+
+
 class SplitEquivalenceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -34,7 +83,7 @@ class SplitEquivalenceTests(unittest.TestCase):
             checkout=self.head, assumed={}, signatures={TARGET: signature()}, files=["src/config/price.ts"],
             imports={}, effect_list=[], service_list=[], effects={}, binds=[])
 
-    def run_equivalence(self, responses):
+    def run_equivalence(self, responses, **kwargs):
         calls = []
 
         def fake_run(argv, **kwargs):
@@ -46,7 +95,7 @@ class SplitEquivalenceTests(unittest.TestCase):
 
         with mock.patch.object(sandbox, "run", side_effect=fake_run):
             return typescript.equivalence(
-                self.base, ".", ".", self.root / "work", self.extraction, [TARGET], cases=5), calls
+                self.base, ".", ".", self.root / "work", self.extraction, [TARGET], cases=5, **kwargs), calls
 
     def test_required_results_survive_an_optional_sweep_timeout(self):
         def responses(config, out):
@@ -72,8 +121,14 @@ class SplitEquivalenceTests(unittest.TestCase):
         (entries, notes), calls = self.run_equivalence(responses)
 
         self.assertEqual(len(calls), 2)
-        self.assertFalse(calls[0][0]["broad"])
-        self.assertTrue(calls[1][0]["broadOnly"])
+        admission = {bool(config.get("broadOnly")): kwargs for config, kwargs in calls}
+        self.assertTrue(admission[False]["priority"])
+        self.assertFalse(admission[True]["priority"])
+        self.assertNotIn("admission_timeout", admission[False])
+        self.assertNotIn("admission_timeout", admission[True])
+        by_kind = {bool(config.get("broadOnly")): config for config, _ in calls}
+        self.assertFalse(by_kind[False]["broad"])
+        self.assertTrue(by_kind[True]["broadOnly"])
         self.assertNotIn(TARGET, [entry["function"] for entry in entries if not entry.get("skipped")])
         self.assertIn("behaviour compared with the base: 1 functions, 0 differ", notes[0])
         slow = next(entry for entry in entries if entry["function"] == SLOW)
@@ -85,6 +140,40 @@ class SplitEquivalenceTests(unittest.TestCase):
         self.assertTrue(late["skipped"])
         self.assertIn("not examined", late["reason"])
         self.assertIn("compared 1 of 3 exports", "\n".join(notes))
+
+    def test_an_outer_wall_deadline_reaches_both_comparison_phases(self):
+        def responses(config, out):
+            states = {TARGET: {"state": "same"}} if not config.get("broadOnly") else {}
+            return sandbox.Result(0, json.dumps({
+                "equivalence": states, "broad": {"exports": 0, "compared": 0, "skipped": 0}}))
+
+        (self.root / "work").mkdir()
+        outer = time.monotonic() + 30
+        _, calls = self.run_equivalence(responses, deadline=outer)
+
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(kwargs.get("deadline") == outer for _, kwargs in calls))
+        self.assertTrue(all(0 < kwargs.get("timeout") <= 30 for _, kwargs in calls))
+
+    def test_required_and_broad_phases_run_concurrently(self):
+        started = {False: threading.Event(), True: threading.Event()}
+        both_started = threading.Event()
+
+        def responses(config, out):
+            kind = bool(config.get("broadOnly"))
+            started[kind].set()
+            if all(event.is_set() for event in started.values()):
+                both_started.set()
+            self.assertTrue(both_started.wait(0.5), "behaviour phases did not overlap")
+            states = {TARGET: {"state": "same"}} if not kind else {}
+            return sandbox.Result(0, json.dumps({
+                "equivalence": states, "broad": {"exports": 0, "compared": 0, "skipped": 0}}))
+
+        (self.root / "work").mkdir()
+        (entries, _), calls = self.run_equivalence(responses)
+
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(event.is_set() for event in started.values()))
 
     def test_an_unfinished_required_comparison_still_fails_closed(self):
         def responses(config, out):

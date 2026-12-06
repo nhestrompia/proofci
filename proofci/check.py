@@ -18,13 +18,14 @@ import re
 import shutil
 import struct
 import tempfile
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import (bridge, claims, extract, lean, manifest as manifest_mod, mutants as mutants_mod,
-              mutation, prepared as prepared_mod, replay as replay_mod, statements, typescript)
+              mutation, prepared as prepared_mod, replay as replay_mod, resources, statements, typescript)
 
 VERIFIED = "verified"
 UNPROVEN = "unproven"
@@ -32,7 +33,16 @@ UNSUPPORTED = "unsupported"
 CONTRACT_STALE = "contract-stale"
 ERROR = "error"
 
-PARALLEL_JUDGES = int(os.environ.get("PROOFCI_PARALLEL_JUDGES") or max(1, (os.cpu_count() or 2) // 2))
+PARALLEL_JUDGES = int(os.environ.get("PROOFCI_PARALLEL_JUDGES") or max(1, resources.effective_cpus() // 2))
+PIPELINE_WORKERS = int(os.environ.get("PROOFCI_PIPELINE_WORKERS") or min(4, resources.effective_cpus()))
+
+
+def _timed_call(fn, *args, **kwargs):
+    started = time.monotonic()
+    try:
+        return fn(*args, **kwargs), round(time.monotonic() - started, 1), None
+    except Exception as error:
+        return None, round(time.monotonic() - started, 1), error
 
 
 class ConfigError(Exception):
@@ -91,6 +101,16 @@ def proof_failure_diagnostic(o):
         "goal": cause.get("goal") or lean.proof_goal(o.reason),
         "evidence": (o.reason or "")[:4000] or None,
     }
+
+
+def prepared_bundle_path(head_checkout: Path, active, prepared):
+    """The data bundle the checker may consider; never a verdict authority."""
+    if not prepared:
+        return None
+    if prepared in (True, "auto"):
+        return prepared_mod.default_bundle_path(head_checkout, active)
+    return Path(prepared)
+
 
 
 @dataclass
@@ -603,8 +623,23 @@ def policy_changes(base_checkout, base, head_checkout, head):
     return changes
 
 
+
 def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None, vendor_dir=None,
           bridge_timeout=None, bridge_budget=None, prepared=False):
+    pools = []
+    try:
+        return _check_impl(base_checkout, head_checkout, policy=policy, work_dir=work_dir,
+                           vendor_dir=vendor_dir, bridge_timeout=bridge_timeout,
+                           bridge_budget=bridge_budget, pool_registry=pools, prepared=prepared)
+    finally:
+        for pool in pools:
+            pool.shutdown(wait=True)
+
+
+def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None, vendor_dir=None,
+                bridge_timeout=None, bridge_budget=None, pool_registry=None, prepared=False):
+    if pool_registry is None:
+        pool_registry = []
     started = time.monotonic()
     report = Report(policy_source=policy)
     base = _manifest_or_none(base_checkout)
@@ -724,6 +759,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                                    vendor_dir=vendor_dir, opaque=opaque)
 
         extraction, failures = None, {}
+        infrastructure_failures = set()
         if active.language == "typescript":
             try:
                 extraction = typescript.extract(head_checkout, active.crate, work, functions, policy_checkout, active.assumes, vendor_dir, active.effects)
@@ -733,16 +769,25 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                 # layer (every export of a changed module) needs its file list.
                 if functions and len(failures) == len(functions):
                     extraction = None
+            except extract.InfrastructureFailure as error:
+                failures = dict.fromkeys(functions, str(error))
+                infrastructure_failures.update(functions)
             except extract.Unsupported as error:
                 failures = dict.fromkeys(functions, str(error))
         else:
             try:
                 extraction = translate(functions)
+            except extract.InfrastructureFailure as error:
+                failures = dict.fromkeys(functions, str(error))
+                infrastructure_failures.update(functions)
             except extract.Unsupported as error:
                 if len(functions) > 1:
                     for function in functions:
                         try:
                             translate([function])
+                        except extract.InfrastructureFailure as single:
+                            failures[function] = str(single)
+                            infrastructure_failures.add(function)
                         except extract.Unsupported as single:
                             failures[function] = str(single)
                 if failures and len(failures) < len(functions):
@@ -756,27 +801,210 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     failures = dict.fromkeys(functions, str(error))
         for o in report.outcomes:
             if o.function in failures:
-                o.status, (o.reason, o.hint) = UNSUPPORTED, typescript.split_hint(failures[o.function])
+                if o.function in infrastructure_failures:
+                    o.status, o.reason, o.infrastructure = ERROR, failures[o.function], True
+                else:
+                    o.status, (o.reason, o.hint) = UNSUPPORTED, typescript.split_hint(failures[o.function])
         report.timings["extract"] = round(time.monotonic() - t0, 1)
         if extraction is None:
             return report
-        pending = [o for o in report.outcomes if o.status == ERROR]
+        pending = [o for o in report.outcomes if o.status == ERROR and not o.infrastructure]
+        pipeline_pool = None
+        critical_pool = None
+        behavior_future = None
+        bridge_future = None
+        differential_future = None
+        contract_future = None
+        audit_future = None
+        vacuity_future = None
+        speculative_first_future = None
+        speculative_first_theorems = None
+
+        def shutdown_pipeline():
+            if pipeline_pool is not None:
+                pipeline_pool.shutdown(wait=True)
+            if critical_pool is not None:
+                critical_pool.shutdown(wait=True)
+
+        challenge_export_future = None
+        challenge_export_theorems = ()
+
+        def current_challenge_export(theorems):
+            if challenge_export_future is None or not set(theorems).issubset(challenge_export_theorems):
+                return None
+            try:
+                return challenge_export_future.result()
+            except Exception:
+                return None
+
+        def make_judges(workspace, lazy_challenge=False):
+            proof_runs = itertools.count(1)
+
+            def judge(theorems, proofs_from=None, prebuilt_input_digest=None):
+                challenge = (lambda: current_challenge_export(theorems)) \
+                    if lazy_challenge or challenge_export_future is not None else None
+                reuse_cache = prebuilt_input_digest is not None and proofs_from is not None
+                if reuse_cache:
+                    # `proofs_from` is the one proof-built tree whose exact
+                    # inputs were observed successfully in this verifier run.
+                    # Export reuse is read-only, so concurrent judges can share
+                    # it directly; if reuse is not valid, the comparator falls
+                    # back to a fresh ordinary workspace rather than compiling
+                    # into the shared tree.
+                    solution_ws = proofs_from
+                else:
+                    solution_ws = lean.clone(workspace, work / f"judge-{next(proof_runs)}", proofs_from=proofs_from)
+                return lean.comparator(
+                    solution_ws, theorems, challenge_export=challenge, controller_ws=workspace,
+                    prebuilt_input_digest=prebuilt_input_digest if reuse_cache else None,
+                    read_only_solution_cache=reuse_cache)
+
+            def judge_each(items, proofs_from, prebuilt_input_digest=None):
+                with ThreadPoolExecutor(max_workers=min(len(items), PARALLEL_JUDGES)) as pool:
+                    names = [[o.theorem] for o in items]
+                    for o, single in zip(items, list(pool.map(
+                            lambda n: judge(n, proofs_from, prebuilt_input_digest), names))):
+                        o.status = VERIFIED if single.accepted else UNPROVEN
+                        o.reason = single.reason
+
+            return judge, judge_each
+
+        if active.language == "typescript":
+            pipeline_pool = ThreadPoolExecutor(max_workers=max(1, PIPELINE_WORKERS))
+            pool_registry.append(pipeline_pool)
+            critical_pool = ThreadPoolExecutor(max_workers=max(1, PARALLEL_JUDGES))
+            pool_registry.append(critical_pool)
+            literals = _literals(report.outcomes)
+            live_functions = [f for f in functions if f not in failures]
+            behavior_future = pipeline_pool.submit(
+                _timed_call, typescript.equivalence,
+                base_checkout, active.crate, base.crate or active.crate, work, extraction,
+                functions, literals=literals, vendor_dir=vendor_dir,
+                block=getattr(active, "behavior", "report") == "block",
+                skip=sorted({f"{active.lean}/{mutants_mod.DIR}",
+                             f"{(head or active).lean}/{mutants_mod.DIR}"}))
+            bridge_future = pipeline_pool.submit(
+                _timed_call, bridge.run, extraction, work, live_functions,
+                bridge_timeout, bridge_budget)
 
         # 2. Workspace: extracted model + protected contract + candidate proofs.
-        ws = lean.assemble(work / "lean", extraction.lean_file, extraction.module,
-                           policy_checkout / active.lean, head_checkout / active.lean)
+        model_ws = lean.assemble(work / "lean", extraction.lean_file, extraction.module,
+                                 policy_checkout / active.lean, head_checkout / active.lean)
+        ws = model_ws
+        contract_prebuild_seconds = 0.0
         if active.language == "typescript":
-            problem = lean.build_translation(ws)
+            detail = {}
+            func_warnings = _function_warnings(head_checkout, active.crate, extraction, functions, failures)
+            differential_witness_ready = threading.Event()
+            translation_ready = threading.Event()
+
+            def run_differential():
+                try:
+                    return typescript.differential(
+                        head_checkout, active.crate, work, model_ws, extraction, detail=detail,
+                        literals=literals, witness_ready=differential_witness_ready,
+                        model_ready=translation_ready)
+                finally:
+                    # Unblock the vacuity lane even when input generation itself
+                    # crashes; missing witness files make that lane a no-op and the
+                    # differential future remains the authoritative error report.
+                    differential_witness_ready.set()
+
+            # Node input generation does not need the compiled Lean model. Let it
+            # overlap the translation build; the replay inside `differential`
+            # waits for `translation_ready` before reading the workspace.
+            differential_future = pipeline_pool.submit(_timed_call, run_differential)
+            prebuild_started = time.monotonic()
+            try:
+                problem = lean.build_translation(model_ws)
+            finally:
+                translation_ready.set()
+            contract_prebuild_seconds = round(time.monotonic() - prebuild_started, 1)
             if problem:
                 reason = "ProofCI translated this code but the result does not compile; please report it:\n" + problem
                 for o in pending:
                     o.status, o.reason = UNSUPPORTED, reason
+                shutdown_pipeline()
                 return report
-            detail = {}
-            func_warnings = _function_warnings(head_checkout, active.crate, extraction, functions, failures)
-            disagreements, notes, infra = typescript.differential(
-                head_checkout, active.crate, work, ws, extraction, detail=detail,
-                literals=_literals(report.outcomes))
+            ws = model_ws
+            # The comparator establishes statements without requiring proofs to
+            # import the contract. Once the translated model is built, copy that
+            # clean state for proof builds before the contract build starts
+            # writing `.lake` here; proof compilation and the contract build can
+            # then occupy independent lanes instead of forming a serial chain.
+            proof_base = lean.clone(model_ws, work / "lean-proof-base")
+            judge, judge_each = make_judges(proof_base, lazy_challenge=True)
+            model_names = {f"{extraction.crate_name}.{name}": path for path, name in (extraction.modelled or [])}
+            lean_names = extraction.names or {}
+            contract_checks = [(o.theorem, lean_names.get(o.function, lean_function(o.function))) for o in pending]
+            contract_built = threading.Event()
+            contract_build_ok = {"ok": False}
+
+            def build_contract_then_export():
+                try:
+                    export_result = None
+                    try:
+                        lean.build_contract(ws)
+                        contract_build_ok["ok"] = True
+                    finally:
+                        contract_built.set()
+                    if contract_checks:
+                        export_result = lean.export_module(
+                            ws, "Contract", challenge_export_theorems, work / "contract.export")
+                    challenge_export_future.set_result(export_result)
+                except BaseException as error:
+                    if not challenge_export_future.done():
+                        challenge_export_future.set_exception(error)
+                    raise
+
+            def audit_after_contract(checks):
+                contract_built.wait()
+                if not contract_build_ok["ok"]:
+                    return {}, 0.0
+                started_audit = time.monotonic()
+                return lean.audit(ws, checks, list(model_names)), round(time.monotonic() - started_audit, 1)
+
+            vacuity_outcomes = list(pending)
+
+            def vacuity_after_dependencies():
+                contract_built.wait()
+                if not contract_build_ok["ok"]:
+                    return None
+                # The witness files are complete when Node exits, while the
+                # authoritative model-vs-Node replay is still running. Vacuity
+                # checking is advisory and uses only those immutable trusted
+                # inputs, so it can overlap the replay; a later disagreement or
+                # infrastructure result is still what decides whether its
+                # findings are used at all.
+                differential_witness_ready.wait()
+                inputs_file = work / "differential" / "inputs.json"
+                witness = json.loads(inputs_file.read_text()) if inputs_file.is_file() else {}
+                ts_file = work / "differential" / "inputs-ts.json"
+                ts_inputs = json.loads(ts_file.read_text()) if ts_file.is_file() else {}
+                checks = [(o.theorem, witness[o.function][:60]) for o in vacuity_outcomes
+                          if witness.get(o.function)]
+                if not checks:
+                    return None
+                started_vacuity = time.monotonic()
+                return (lean.vacuity(ws, checks), witness, ts_inputs,
+                        round(time.monotonic() - started_vacuity, 1))
+
+            challenge_export_theorems = tuple(theorem for theorem, _ in contract_checks)
+            challenge_export_future = Future()
+            contract_future = pipeline_pool.submit(_timed_call, build_contract_then_export)
+            bundle_at_start = prepared_bundle_path(head_checkout, active, prepared)
+            if ((ws.root / "Proofs.lean").is_file() and contract_checks
+                    and not (bundle_at_start is not None and bundle_at_start.is_file())):
+                speculative_first_theorems = [theorem for theorem, _ in contract_checks]
+                speculative_first_future = (critical_pool or pipeline_pool).submit(
+                    _timed_call, judge, speculative_first_theorems)
+            vacuity_future = pipeline_pool.submit(_timed_call, vacuity_after_dependencies)
+            audit_future = pipeline_pool.submit(_timed_call, audit_after_contract, contract_checks)
+            differential_result, _, differential_error = differential_future.result()
+            if differential_error is not None:
+                shutdown_pipeline()
+                raise differential_error
+            disagreements, notes, infra = differential_result
             report.notes += notes
             if infra:
                 reason = ("the comparison with Node did not run — a ProofCI infrastructure "
@@ -787,6 +1015,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                                                           warnings=func_warnings.get(f, []))
                                     for f in functions if f not in failures]
                 _attach(report)
+                shutdown_pipeline()
                 return report
             if disagreements:
                 report.disagreements = disagreements
@@ -801,6 +1030,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     warnings=func_warnings.get(f, []))
                     for f in functions if f not in failures]
                 _attach(report)
+                shutdown_pipeline()
                 return report
 
             # 2b. Refactor equivalence: a function that existed on the protected base
@@ -811,12 +1041,10 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
             t0 = time.monotonic()
             if report.language == "typescript":
                 try:
-                    report.behavior, eq_notes = typescript.equivalence(
-                        base_checkout, active.crate, base.crate or active.crate, work, extraction,
-                        functions, literals=_literals(report.outcomes), vendor_dir=vendor_dir,
-                        block=getattr(active, "behavior", "report") == "block",
-                        skip=sorted({f"{active.lean}/{mutants_mod.DIR}",
-                                     f"{(head or active).lean}/{mutants_mod.DIR}"}))
+                    equivalence_result, equivalence_seconds, equivalence_error = behavior_future.result()
+                    if equivalence_error is not None:
+                        raise equivalence_error
+                    report.behavior, eq_notes = equivalence_result
                 except Exception as error:
                     # The behaviour check crashing is infrastructure, not a
                     # pass: every target is uncompared, which blocks, and the
@@ -868,21 +1096,23 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                             "function": entry["function"], "error": "exact replay evidence could not be embedded: "
                             + str(error), "input": evidence.get("inputText"),
                             "baseOutcome": evidence.get("baseOutcome"), "headOutcome": evidence.get("headOutcome")})
-            report.timings["equivalence"] = round(time.monotonic() - t0, 1)
+            report.timings["equivalence"] = equivalence_seconds
 
             for o in report.outcomes:
                 if _integer_inputs((extraction.signatures or {}).get(o.function)):
                     o.inputs = "integers"
 
             # 3. The bridge: is the view the same as the JavaScript semantics, or only tested against Node?
-            t0 = time.monotonic()
+            bridge_results, bridge_seconds, bridge_error = bridge_future.result()
+            if bridge_error is not None:
+                shutdown_pipeline()
+                raise bridge_error
             report.functions = _bridge(report, extraction, active, work, [f for f in functions if f not in failures],
-                                       bridge_timeout, bridge_budget, detail)
+                                       bridge_timeout, bridge_budget, detail, results=bridge_results)
             for status in report.functions:
                 status.warnings = func_warnings.get(status.function, [])
-            pending = [o for o in pending if o.status == ERROR]
-            report.timings["bridge"] = round(time.monotonic() - t0, 1)
-
+            pending = [o for o in pending if o.status == ERROR and not o.infrastructure]
+            report.timings["bridge"] = bridge_seconds
             # 3b. The ratchet: a function proved on the base branch must not silently drop to
             # tested, unsupported, failed or removed. The base side is re-derived below.
             t0 = time.monotonic()
@@ -893,19 +1123,43 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                 failures, vendor_dir, bridge_timeout, budget)
             if report.downgrades:
                 report.timings["ratchet"] = round(time.monotonic() - t0, 1)
+        if active.language != "typescript":
+            judge, judge_each = make_judges(ws)
         if not (ws.root / "Proofs.lean").is_file():
             mark(UNPROVEN, f"no proofs found at `{active.proofs}`", only={o.theorem for o in pending})
+            shutdown_pipeline()
             return report
 
         # 3. The contract must still elaborate against the new code.
         t0 = time.monotonic()
-        try:
-            lean.build_contract(ws)
-            model_names = {f"{extraction.crate_name}.{name}": path for path, name in (extraction.modelled or [])}
-            lean_names = extraction.names or {}
-            audit = lean.audit(ws, [(o.theorem, lean_names.get(o.function, lean_function(o.function))) for o in pending],
-                               list(model_names))
-        except lean.ContractError as error:
+        contract_error = None
+        if contract_future is not None:
+            _, contract_build_seconds, contract_build_error = contract_future.result()
+            audit_payload, _, audit_error = audit_future.result()
+            audit = audit_payload[0] if audit_payload else None
+            audit_execution_seconds = audit_payload[1] if audit_payload else 0.0
+            contract_error = contract_build_error or audit_error
+            contract_seconds = round(contract_prebuild_seconds + contract_build_seconds + audit_execution_seconds, 1)
+        else:
+            try:
+                lean.build_contract(ws)
+                model_names = {f"{extraction.crate_name}.{name}": path for path, name in (extraction.modelled or [])}
+                lean_names = extraction.names or {}
+                contract_result = (lean.audit(
+                    ws, [(o.theorem, lean_names.get(o.function, lean_function(o.function))) for o in pending],
+                    list(model_names)), model_names, lean_names)
+                contract_seconds = round(time.monotonic() - t0, 1)
+            except lean.ContractError as error:
+                contract_error = error
+                contract_seconds = round(time.monotonic() - t0, 1)
+        if contract_error is not None and not isinstance(contract_error, lean.ContractError):
+            shutdown_pipeline()
+            raise contract_error
+        if contract_error is None:
+            if contract_future is None:
+                audit, model_names, lean_names = contract_result
+        else:
+            error = contract_error
             contract_src = _contract_text(policy_checkout, active.lean)
             for o in pending:
                 sig = (extraction.signatures or {}).get(o.function) or {}
@@ -917,9 +1171,10 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     o.status, o.reason = CONTRACT_STALE, (
                         "the protected contract no longer elaborates against this code; "
                         "a maintainer must update it:\n" + str(error))
-            report.timings["contract"] = round(time.monotonic() - t0, 1)
+            report.timings["contract"] = contract_seconds
+            shutdown_pipeline()
             return report
-        report.timings["contract"] = round(time.monotonic() - t0, 1)
+        report.timings["contract"] = contract_seconds
 
         candidates = []
         for o in pending:
@@ -964,6 +1219,14 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     f"every guarantee for `{status.function.split('::')[-1]}` checks one fixed input "
                     "only; none covers the general case")
 
+        first_proof_future = None
+        first_proof_theorems = [o.theorem for o in candidates]
+        if pipeline_pool is not None and candidates:
+            if speculative_first_future is not None:
+                first_proof_future = speculative_first_future
+                first_proof_theorems = speculative_first_theorems
+            else:
+                first_proof_future = pipeline_pool.submit(_timed_call, judge, first_proof_theorems)
 
         # 3b. Hypothesis witnesses (TypeScript): the comparison with Node
         #     already generated inputs of the right types. If the hypotheses
@@ -974,10 +1237,20 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
             ts_file = work / "differential" / "inputs-ts.json"
             ts_inputs = json.loads(ts_file.read_text()) if ts_file.is_file() else {}
             checks = [(o.theorem, witness[o.function][:60]) for o in pending if witness.get(o.function)]
-            if checks:
+            vacuity_payload = None
+            if vacuity_future is not None:
+                vacuity_payload, _, vacuity_error = vacuity_future.result()
+                if vacuity_error is not None:
+                    shutdown_pipeline()
+                    raise vacuity_error
+            elif checks:
                 t0 = time.monotonic()
-                verdicts, vacuity_errors = lean.vacuity(ws, checks)
-                report.timings["vacuity"] = round(time.monotonic() - t0, 1)
+                vacuity_payload = (lean.vacuity(ws, checks), witness, ts_inputs,
+                                   round(time.monotonic() - t0, 1))
+            if vacuity_payload is not None:
+                vacuity_result, witness, ts_inputs, vacuity_execution_seconds = vacuity_payload
+                verdicts, vacuity_errors = vacuity_result
+                report.timings["vacuity"] = vacuity_execution_seconds
                 for theorem in sorted(vacuity_errors):
                     report.notes.append(f"the hypothesis-witness check could not run for `{theorem}`: "
                                         f"{vacuity_errors[theorem]}")
@@ -1023,44 +1296,38 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
         #   b. Otherwise, remove declarations that do not elaborate, judge what
         #      remains, and if that is rejected too, judge each theorem alone
         #      (in parallel) to attribute the failure.
-        t0 = time.monotonic()
-        runs = itertools.count(1)
-
-        def judge(theorems, proofs_from=None):
-            return lean.comparator(
-                lean.clone(ws, work / f"judge-{next(runs)}", proofs_from=proofs_from), theorems)
-
-        def judge_each(items, proofs_from):
-            with ThreadPoolExecutor(max_workers=min(len(items), PARALLEL_JUDGES)) as pool:
-                names = [[o.theorem] for o in items]
-                for o, single in zip(items, list(pool.map(lambda n: judge(n, proofs_from), names))):
-                    o.status = VERIFIED if single.accepted else UNPROVEN
-                    o.reason = single.reason
-
         prepared_attempt = None
+        prepared_settled = False
+        prepared_seconds = 0.0
         if prepared and candidates:
-            bundle_path = (prepared_mod.default_bundle_path(head_checkout, active)
-                           if prepared in (True, "auto") else Path(prepared))
+            bundle_path = prepared_bundle_path(head_checkout, active, prepared)
+            prepared_started = time.monotonic()
             try:
+                all_theorems = [o.theorem for o in report.outcomes]
                 prepared_attempt = prepared_mod.prepare_verification(
-                    ws, work, policy_checkout, head_checkout, active,
-                    [o.theorem for o in report.outcomes], bundle_path)
+                    ws, work, policy_checkout, head_checkout, active, all_theorems, bundle_path,
+                    challenge_export=current_challenge_export(all_theorems))
             except prepared_mod.PreparedError as error:
                 prepared_attempt = {"state": "error", "reasons": [error.message], "error": error}
+            prepared_seconds = round(time.monotonic() - prepared_started, 1)
+            try:
+                shown_path = str(bundle_path.relative_to(head_checkout))
+            except ValueError:
+                shown_path = str(bundle_path)
             public = {
                 "enabled": True,
-                "path": str(bundle_path.relative_to(head_checkout)) if str(bundle_path).startswith(str(head_checkout)) else str(bundle_path),
+                "path": shown_path,
                 "state": prepared_attempt["state"],
                 "fallback": prepared_attempt["state"] != "fresh",
                 "reason": "; ".join(prepared_attempt.get("reasons") or []) or None,
                 "challenge_sha256": prepared_attempt.get("challenge_sha256"),
+                "seconds": prepared_seconds,
             }
             bundle = prepared_attempt.get("bundle")
             if bundle is not None:
-                public.update({"bundle_sha256": bundle.compressed_sha256, "bundle_bytes": bundle.compressed_bytes,
+                public.update({"bundle_sha256": bundle.compressed_sha256,
+                               "bundle_bytes": bundle.compressed_bytes,
                                "solution_bytes": len(bundle.export)})
-            if prepared_attempt.get("verify_seconds") is not None:
-                public["seconds"] = prepared_attempt["verify_seconds"]
             if prepared_attempt["state"] == "fresh":
                 verdict = prepared_attempt["verdict"]
                 public["fallback"] = False
@@ -1068,60 +1335,101 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                     public["state"] = "used"
                     for o in candidates:
                         o.status, o.reason = VERIFIED, ""
-                    candidates = []
                 else:
                     public["state"] = "rejected"
                     public["code"] = prepared_mod.BUNDLE_VERIFICATION_FAILED
                     report.diagnostics.append(prepared_mod.diagnostic(
                         prepared_mod.BUNDLE_VERIFICATION_FAILED, "verification-failure",
                         "the independently checked prepared proof was rejected",
-                        action=prepared_mod.DEV_ACTION, evidence=verdict.reason or verdict.output[-2000:]))
-                    names = [[o.theorem] for o in candidates]
-                    def one_prepared(names_for):
-                        judge_dir = work / f"prepared-attribution-{next(runs)}"
-                        return lean.comparator_exports(
-                            judge_dir, prepared_attempt["challenge_path"], prepared_attempt["solution_path"], names_for)
+                        action=prepared_mod.DEV_ACTION,
+                        evidence=verdict.reason or verdict.output[-2000:]))
                     if len(candidates) == 1:
                         candidates[0].status, candidates[0].reason = UNPROVEN, verdict.reason
                     else:
+                        def one_prepared(item):
+                            theorem, index = item
+                            return lean.comparator_export_files(
+                                ws, prepared_attempt["challenge_path"], prepared_attempt["solution_path"],
+                                [theorem], work / f"prepared-attribution-{index}")
                         with ThreadPoolExecutor(max_workers=min(len(candidates), PARALLEL_JUDGES)) as pool:
-                            for o, single in zip(candidates, list(pool.map(one_prepared, names))):
-                                o.status = VERIFIED if single.accepted else UNPROVEN
-                                o.reason = single.reason or verdict.reason
-                    # The export verdict above is authoritative. Build the human-reviewable
-                    # proof source once here only to recover Lean's file/line/goal evidence;
-                    # its outcome is deliberately ignored.
+                            singles = list(pool.map(one_prepared, [(o.theorem, i) for i, o in enumerate(candidates, 1)]))
+                        for o, single in zip(candidates, singles):
+                            o.status = VERIFIED if single.accepted else UNPROVEN
+                            o.reason = single.reason or verdict.reason
+                    # The export verdict above is authoritative. Build the
+                    # human-reviewable proof source once here only to recover
+                    # Lean's file/line/goal evidence; its outcome is ignored.
                     trial = lean.clone(ws, work / "prepared-proof-diagnostics")
                     proof_entries = []
                     lean.build_proofs(trial, diagnostics=proof_entries)
                     if proof_entries:
                         report.proof_diagnostics = proof_failure_diagnostics(proof_entries, report.outcomes)
-                    candidates = []
+                candidates = []
+                prepared_settled = True
             else:
-                error = prepared_attempt.get("error")
-                code = prepared_attempt["state"] if prepared_attempt["state"].startswith("bundle-") else prepared_mod.TOOLCHAIN_SETUP_FAILED
+                code = (prepared_attempt["state"] if prepared_attempt["state"].startswith("bundle-")
+                        else prepared_mod.TOOLCHAIN_SETUP_FAILED)
                 message = public["reason"] or "the prepared-proof bundle could not be used"
                 public["code"] = code
                 report.diagnostics.append(prepared_mod.diagnostic(
                     code, "bundle-fallback" if code.startswith("bundle-") else "toolchain-setup-failure",
                     message + "; falling back to the normal proof gate",
-                    action=prepared_mod.PREPARE_ACTION if code.startswith("bundle-") else
-                    "verify the pinned toolchain setup, then run `proofci prepare --repo . --json`",
+                    action=(prepared_mod.PREPARE_ACTION if code.startswith("bundle-") else
+                            "verify the pinned toolchain setup, then run `proofci prepare --repo . --json`"),
                     evidence=message))
                 report.notes.append(f"prepared proofs not used ({code}): {message}; running the normal gate")
             report.prepared = public
 
-        first = None if prepared_attempt and prepared_attempt.get("state") == "fresh" else (
-            judge([o.theorem for o in candidates]) if candidates else None)
+        if prepared_settled:
+            first, first_proof_seconds = None, prepared_seconds
+        elif first_proof_future is not None:
+            first, first_proof_seconds, first_proof_error = first_proof_future.result()
+            if first_proof_error is not None:
+                shutdown_pipeline()
+                raise first_proof_error
+            candidate_theorems = [o.theorem for o in candidates]
+            if first and not first.accepted and set(first_proof_theorems or ()) != set(candidate_theorems):
+                retry_started = time.monotonic()
+                first = judge(candidate_theorems)
+                first_proof_seconds = round(first_proof_seconds + time.monotonic() - retry_started, 1)
+        elif candidates:
+            first_started = time.monotonic()
+            first = judge([o.theorem for o in candidates])
+            first_proof_seconds = round(time.monotonic() - first_started, 1)
+        else:
+            first, first_proof_seconds = None, 0.0
+        proof_extra_started = time.monotonic()
         clean_proofs = None  # the Proofs build without failing declarations, when they had any
+        prebuilt_input_digest = None
         if first and first.accepted:
             for o in candidates:
                 o.status, o.reason = VERIFIED, ""
             candidates = []
         if candidates:
+            export_pool = None
+            if active.language != "typescript" and challenge_export_future is None:
+                contract_theorems = tuple(o.theorem for o in candidates)
+                if contract_theorems:
+                    # The first, as-submitted judgment stays on the ordinary
+                    # comparator path. Once it rejects, pruning gives the
+                    # trusted challenge export enough time to finish before
+                    # the repaired proofs need a second judgment.
+                    challenge_export_theorems = contract_theorems
+                    export_pool = ThreadPoolExecutor(max_workers=1)
+                    challenge_export_future = export_pool.submit(
+                        lean.export_module, ws, "Contract", contract_theorems,
+                        work / "contract.export")
             trial = lean.clone(ws, work / "proofs-build")
             proof_entries = []
-            removed = lean.build_proofs(trial, diagnostics=proof_entries)
+            try:
+                removed = lean.build_proofs(
+                    trial, diagnostics=proof_entries,
+                    initial_evidence=first.proof_build_evidence if first is not None else None)
+            finally:
+                if export_pool is not None:
+                    export_pool.shutdown(wait=True)
+            if removed is not None:
+                prebuilt_input_digest = lean.proof_input_digest(trial)
             if proof_entries:
                 report.proof_diagnostics = proof_failure_diagnostics(proof_entries, report.outcomes)
             if removed:
@@ -1146,17 +1454,17 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                 if len(candidates) == 1:
                     candidates[0].status, candidates[0].reason = UNPROVEN, first.reason
                 else:
-                    judge_each(candidates, trial)
+                    judge_each(candidates, trial, prebuilt_input_digest)
             elif candidates:
-                verdict = judge([o.theorem for o in candidates], trial)
+                verdict = judge([o.theorem for o in candidates], trial, prebuilt_input_digest)
                 if verdict.accepted:
                     for o in candidates:
                         o.status, o.reason = VERIFIED, ""
                 elif len(candidates) == 1:
                     candidates[0].status, candidates[0].reason = UNPROVEN, verdict.reason
                 else:
-                    judge_each(candidates, trial)
-        report.timings["proofs"] = round(time.monotonic() - t0, 1)
+                    judge_each(candidates, trial, prebuilt_input_digest)
+        report.timings["proofs"] = round(first_proof_seconds + time.monotonic() - proof_extra_started, 1)
 
         # 5. Does a verified guarantee constrain the function it names? Plant
         #    small defects in the view; a proof that still builds against a
@@ -1269,6 +1577,7 @@ def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None
                                        for m in committed_escapes[o.theorem]]}
                           for o in verified if o.theorem in committed_escapes]
         report.timings["mutation"] = round(time.monotonic() - t0, 1)
+        shutdown_pipeline()
     if active.language == "typescript":
         for o in report.outcomes:
             if o.status == UNPROVEN and o.reason and not o.reason.startswith("no proofs found"):
@@ -1503,10 +1812,11 @@ def _node_evidence(statuses, detail, extraction):
             status.not_compared = _not_compared(status.node, skipped.get(status.function))
 
 
-def _bridge(report, extraction, active, work, functions, timeout, budget, detail=None):
+def _bridge(report, extraction, active, work, functions, timeout, budget, detail=None, results=None):
     """Bridge every translated function and block the guarantees that depend on one whose status the
     policy doesn't accept. Returns the per-function statuses."""
-    results = bridge.run(extraction, work, functions, timeout, budget)
+    if results is None:
+        results = bridge.run(extraction, work, functions, timeout, budget)
     _node_evidence([results[f] for f in functions], detail, extraction)
     for f in functions:
         status = results[f]

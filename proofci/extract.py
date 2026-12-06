@@ -42,6 +42,10 @@ class Unsupported(Exception):
     """The code is outside what ProofCI can translate."""
 
 
+class InfrastructureFailure(Unsupported):
+    """The translator could not start or finish because verifier tooling failed."""
+
+
 class FetchError(Exception):
     """Dependencies could not be downloaded (network or registry problem)."""
 
@@ -369,11 +373,15 @@ def extract(checkout: Path, crate_rel: str, work: Path, start_from=(), vendor_di
     charon = sandbox.run(args, readable=readable, writable=[out, home, target],
                          cwd=staged.root, env=env, timeout=900)
     if charon.status != 0 or not llbc.is_file():
+        if getattr(charon, "queued", False) or getattr(charon, "deadline_exceeded", False):
+            raise InfrastructureFailure("Charon did not start: " + _tail(charon.output))
         raise Unsupported("Charon could not translate the crate:\n" + _tail(charon.output))
     aeneas = sandbox.run(["aeneas", "-backend", "lean", "-dest", str(out), "-abort-on-error", str(llbc)],
                          writable=[out], cwd=out, timeout=600)
     lean_file = out / f"{module}.lean"
     if aeneas.status != 0 or not lean_file.is_file():
+        if getattr(aeneas, "queued", False) or getattr(aeneas, "deadline_exceeded", False):
+            raise InfrastructureFailure("Aeneas did not start: " + _tail(aeneas.output))
         raise Unsupported("Aeneas could not translate the code:\n" + _tail(aeneas.output))
     # Library functions Aeneas left as axioms get ProofCI's trusted models.
     source, modelled = models.apply(lean_file.read_text())
