@@ -156,9 +156,17 @@ request affected, changed itself or through a transitive import — in Node on
 the same generated inputs. The broad layer needs no proofs written: inputs are
 generated from the TypeScript parameter types, so an export the translator
 refuses is covered too, and it is what catches a refactor that silently
-changed behaviour (a `limit = 0` where `0` used to mean "no limit"). Scalar
-annotations, finite unions, resolved type aliases and bounded plain object
-types generate inputs inside the declared runtime domain. Records have bounded
+changed behaviour (a `limit = 0` where `0` used to mean "no limit"). Inputs
+are read from the export's public callable signature, not an implementation
+signature that may be wider; overloaded call signatures stay unsupported
+rather than guessing values outside every public overload. TypeScript's
+`this` pseudo-parameter is never an ordinary input: a `this: void` receiver
+is ignored and a nonvoid receiver is unsupported. Scalar annotations, finite
+unions, resolved type aliases and bounded plain object types generate inputs
+inside the declared runtime domain. Intersections are supported only when
+every constituent, including nested ones, is itself a supported plain object;
+a class, array, mapped type or other unsupported constituent is never reduced
+to the merged property bag. Records have bounded
 field counts and type nesting depth; recursive fields are accepted only when the
 recursive type has a finite inhabitant, and generated values have runtime depth
 and total-node bounds so generation cannot diverge. Mapped types, class

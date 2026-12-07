@@ -102,7 +102,7 @@ class PayloadTests(unittest.TestCase):
     def test_public_replay_runs_an_encoded_record_bigint_and_undefined_input(self):
         tools = Path(__file__).resolve().parent.parent / "typescript" / "node_modules" / "typescript"
         if not tools.exists():
-            self.skipTest("the Python-only unit phase runs before the TypeScript support dependencies install")
+            self.skipTest("the TypeScript support dependencies are not installed")
         body = "export function f(input: { amount: bigint; note?: string | null | undefined }): bigint {\n" \
             + "  return input.amount + (input.note === undefined ? %s : 1n);\n}\n"
         with tempfile.TemporaryDirectory() as tmp:

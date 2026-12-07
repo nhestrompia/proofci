@@ -2136,6 +2136,123 @@ test("equivalence: exactOptionalPropertyTypes still generates optional omission"
   assert.ok(entry.differences.some(d => d.includes("missing({})")), entry.differences.join("\n"));
 });
 
+test("equivalence: overloaded public call signatures are explicit skips", async () => {
+  const body = result => "export function select(x: number): number;\n"
+    + "export function select(x: \"ok\"): number;\n"
+    + "export function select(x: number | string): number {\n"
+    + `  return typeof x === "string" && x !== "ok" ? ${result} : 0;\n`
+    + "}\n";
+  const base = project({ "usage.ts": body("0") });
+  const head = project({ "usage.ts": body("1") });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 12 });
+  const entry = result.equivalence["usage.ts::select"];
+  assert.equal(entry.state, "skipped");
+  assert.equal(entry.code, "behavior-generator");
+  assert.match(entry.reason, /overload/);
+  assert.equal(result.broad.compared, 0);
+});
+
+test("equivalence: an annotated variable export uses its public callable domain", async () => {
+  const body = result => "export const choose: (x: \"ok\") => number = (x: string): number => {\n"
+    + `  return x !== "ok" ? ${result} : 0;\n`
+    + "};\n";
+  const base = project({ "usage.ts": body("0") });
+  const head = project({ "usage.ts": body("1") });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 12 });
+  assert.equal(result.equivalence["usage.ts::choose"], undefined);
+  assert.equal(result.broad.compared, 1);
+});
+
+test("equivalence: an overloaded variable export is an explicit skip", async () => {
+  const body = result => "export const choose: { (x: number): number; (x: \"ok\"): number } = (x: number | string): number => {\n"
+    + `  return typeof x === "string" && x !== "ok" ? ${result} : 0;\n`
+    + "};\n";
+  const base = project({ "usage.ts": body("0") });
+  const head = project({ "usage.ts": body("1") });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 12 });
+  const entry = result.equivalence["usage.ts::choose"];
+  assert.equal(entry.state, "skipped");
+  assert.equal(entry.code, "behavior-generator");
+  assert.match(entry.reason, /overload/);
+});
+
+test("equivalence: a void this receiver is not an input and ordinary parameters still compare", async () => {
+  const body = result => "export function receiver(this: void, x: number): number {\n"
+    + `  return x > 2 ? ${result} : 0;\n`
+    + "}\n";
+  const base = project({ "usage.ts": body("1") });
+  const head = project({ "usage.ts": body("2") });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 12 });
+  const entry = result.equivalence["usage.ts::receiver"];
+  assert.equal(entry.state, "differ");
+  assert.equal(entry.evidence[0].input.length, 1);
+});
+
+test("equivalence: a nonvoid this receiver is not generated as an ordinary argument", async () => {
+  const text = "export function receiver(this: { tag: string }, x: number): number {\n"
+    + "  return this.tag === \"\" ? x : 0;\n"
+    + "}\n";
+  const base = project({ "usage.ts": text });
+  const head = project({ "usage.ts": text.replace("this.tag === \"\" ? x : 0", "this.tag === \"\" ? 1 : 0") });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 12 });
+  const entry = result.equivalence["usage.ts::receiver"];
+  assert.equal(entry.state, "skipped");
+  assert.equal(entry.code, "behavior-generator");
+  assert.match(entry.reason, /this.*receiver/);
+});
+
+test("equivalence: intersections with class constituents are explicit skips", async () => {
+  const body = result => "export class Box { private brand = 1 }\n"
+    + "export function classify(x: Box & { tag: string }): number {\n"
+    + `  return x instanceof Box ? 0 : ${result};\n`
+    + "}\n";
+  const base = project({ "usage.ts": body("0") });
+  const head = project({ "usage.ts": body("1") });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 12 });
+  const entry = result.equivalence["usage.ts::classify"];
+  assert.equal(entry.state, "skipped");
+  assert.equal(entry.code, "behavior-generator");
+  assert.match(entry.reason, /intersection constituent/);
+  assert.match(entry.reason, /Box/);
+});
+
+test("equivalence: nested intersections enforce constituent restrictions", async () => {
+  const body = result => "export class Box { private brand = 1 }\n"
+    + "export type Nested = { inner: { a: number } & Box }\n"
+    + "export function nested(x: Nested): number {\n"
+    + `  return x.inner instanceof Box ? 0 : ${result};\n`
+    + "}\n";
+  const base = project({ "usage.ts": body("0") });
+  const head = project({ "usage.ts": body("1") });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 12 });
+  const entry = result.equivalence["usage.ts::nested"];
+  assert.equal(entry.state, "skipped");
+  assert.equal(entry.code, "behavior-generator");
+  assert.match(entry.reason, /inner/);
+  assert.match(entry.reason, /intersection constituent/);
+});
+
+test("equivalence: intersections reject non-plain-object constituents", async () => {
+  const body = result => "export function hybrid(x: { a: number } & number[]): number {\n"
+    + `  return Array.isArray(x) ? 0 : ${result};\n`
+    + "}\n";
+  const base = project({ "usage.ts": body("0") });
+  const head = project({ "usage.ts": body("1") });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 12 });
+  const entry = result.equivalence["usage.ts::hybrid"];
+  assert.equal(entry.state, "skipped");
+  assert.equal(entry.code, "behavior-generator");
+  assert.match(entry.reason, /intersection constituent/);
+});
+
 test("equivalence: broad scalar generation keeps regressions beyond small edges in scope", async () => {
   const base = project({ "usage.ts": "export function threshold(x: number): number { return x > 2 ? 1 : 0; }\n" });
   const head = project({ "usage.ts": "export function threshold(x: number): number { return x > 2 ? 2 : 0; }\n" });

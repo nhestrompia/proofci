@@ -2317,14 +2317,39 @@ function inputDescriber(checker) {
   const bad = (type, detail) => ({ unsupported: `has the type \`${inputTypeName(checker, type)}\`, which has no input generator — ${detail}` });
   const unsupportedType = type => bad(type, "it is outside the generated input types");
 
-  const describeRecord = (type, node, depth) => {
-    if (type.objectFlags & ts.ObjectFlags.Class) return bad(type, "class instances have no plain-object input generator");
+  const objectShapeProblem = type => {
+    if (type.objectFlags & ts.ObjectFlags.Class) return "class instances have no plain-object input generator";
     if (type.objectFlags & (ts.ObjectFlags.Mapped | ts.ObjectFlags.ReverseMapped | ts.ObjectFlags.Tuple))
-      return bad(type, "mapped and tuple object types are not supported yet");
-    if (type.objectFlags & ts.ObjectFlags.Reference) return bad(type, "generic object references are not supported yet");
-    if (checker.getIndexInfosOfType(type).length) return bad(type, "an index signature makes the record shape unbounded");
+      return "mapped and tuple object types are not supported yet";
+    if (type.objectFlags & ts.ObjectFlags.Reference) return "generic object references are not supported yet";
+    if (checker.getIndexInfosOfType(type).length) return "an index signature makes the record shape unbounded";
     if (type.getCallSignatures().length || type.getConstructSignatures().length)
-      return bad(type, "function-valued object types are not supported yet");
+      return "function-valued object types are not supported yet";
+    return null;
+  };
+
+  const intersectionProblem = type => {
+    const members = [], seen = new Set();
+    const flatten = part => {
+      if (seen.has(part)) return;
+      seen.add(part);
+      if (part.isIntersection?.()) part.types.forEach(flatten);
+      else members.push(part);
+    };
+    flatten(type);
+    for (const member of members) {
+      const name = inputTypeName(checker, member);
+      if (member.isUnion?.() || !(member.flags & ts.TypeFlags.Object))
+        return `intersection constituent \`${name}\` is not a plain object type`;
+      const problem = objectShapeProblem(member);
+      if (problem) return `intersection constituent \`${name}\` is unsupported: ${problem}`;
+    }
+    return null;
+  };
+
+  const describeRecord = (type, node, depth) => {
+    const shapeProblem = objectShapeProblem(type);
+    if (shapeProblem) return bad(type, shapeProblem);
     const properties = checker.getPropertiesOfType(type);
     if (properties.length > INPUT_TYPE_LIMITS.fields)
       return bad(type, `the record has more than ${INPUT_TYPE_LIMITS.fields} fields`);
@@ -2397,8 +2422,8 @@ function inputDescriber(checker) {
       return { kind: "union", options };
     }
     if (type.isIntersection?.()) {
-      if (!type.types.every(member => (member.flags & ts.TypeFlags.Object) || member.isIntersection?.()))
-        return bad(type, "only intersections of object types are supported");
+      const problem = intersectionProblem(type);
+      if (problem) return bad(type, problem);
       return describeRecord(type, node, depth);
     }
     if (checker.isArrayType(type)) {
@@ -2462,10 +2487,68 @@ function exportParams(fn, checker = null) {
     return syntaxDescribe(p.type);
   };
   const params = [], problems = [];
-  fn.parameters.forEach((p, index) => {
-    const label = p.name?.getText() ?? `parameter ${index + 1}`;
+  const publicNode = ts.isVariableDeclaration(fn.parent) && fn.parent.initializer === fn ? fn.parent : fn;
+  const overloadedImplementation = ts.isFunctionDeclaration(fn) && fn.name
+    && fn.getSourceFile().statements.some(s => s !== fn && ts.isFunctionDeclaration(s) && s.name?.text === fn.name.text);
+  if (overloadedImplementation) problems.push("public overloads are not supported yet");
+  let publicSignature = null;
+  if (!problems.length && checker) {
+    let callSignatures = [];
+    try {
+      callSignatures = checker.getTypeAtLocation(publicNode).getCallSignatures();
+    } catch (error) {
+      problems.push(`the type checker could not resolve the public callable signature: ${error?.message ?? error}`);
+    }
+    if (!problems.length && !callSignatures.length)
+      problems.push("the public type exposes no callable signature");
+    if (!problems.length && callSignatures.length > 1)
+      problems.push(`public overloads are not supported yet (${callSignatures.length} callable signatures)`);
+    if (!problems.length) [publicSignature] = callSignatures;
+  }
+  if (problems.length) return { params: null, problems };
+
+  if (publicSignature?.thisParameter) {
+    const receiver = publicSignature.thisParameter;
+    const declaration = receiver.valueDeclaration ?? receiver.declarations?.[0] ?? publicNode;
+    const receiverType = checker.getTypeOfSymbolAtLocation(receiver, declaration);
+    if (!(receiverType.flags & ts.TypeFlags.Void)) {
+      problems.push(`the public \`this\` receiver has the type \`${inputTypeName(checker, receiverType)}\`, which generated calls cannot supply`);
+      return { params: null, problems };
+    }
+  }
+
+  const syntaxParameters = [];
+  if (!publicSignature) {
+    for (const p of fn.parameters) {
+      if (p.name?.getText() !== "this") { syntaxParameters.push(p); continue; }
+      if (p.type?.kind !== ts.SyntaxKind.VoidKeyword)
+        problems.push("the public `this` receiver is not void, which generated calls cannot supply");
+    }
+    if (problems.length) return { params: null, problems };
+  }
+  const parameterSpecs = publicSignature
+    ? publicSignature.parameters.map(symbol => ({
+        symbol,
+        declaration: symbol.valueDeclaration ?? symbol.declarations?.[0],
+      }))
+    : syntaxParameters.map(declaration => ({ declaration }));
+
+  parameterSpecs.forEach(({ symbol, declaration: p }, index) => {
+    const label = p?.name?.getText() ?? symbol?.name ?? `parameter ${index + 1}`;
+    if (!p) { problems.push(`parameter \`${label}\` has no public parameter declaration`); return; }
     if (p.dotDotDotToken) { problems.push(`parameter \`${label}\` is a rest parameter`); return; }
-    const described = describeParameter(p);
+    if (!p.type) { problems.push(`parameter \`${label}\` has no type annotation`); return; }
+    let described;
+    if (publicSignature) {
+      try {
+        const type = checker.getTypeOfSymbolAtLocation(symbol, p);
+        described = describer.describe(type, p);
+        const finite = described && finiteInhabitantProblem(described);
+        if (finite) described = { unsupported: finite };
+      } catch (error) {
+        described = { unsupported: `the type checker could not resolve its annotation: ${error?.message ?? error}` };
+      }
+    } else described = describeParameter(p);
     if (described.unsupported) { problems.push(`parameter \`${label}\` ${described.unsupported}`); return; }
     params.push(p.initializer && described.kind !== "optional"
       ? { kind: "optional", nothing: "undefined", inner: described } : described);
