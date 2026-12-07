@@ -103,7 +103,8 @@ them backs each function:
   [`async` code](docs/typescript.md#async-code)). All of them are built into the toolchain image from
   this repository (`spike/core`, `toolchain/bridge`); the pull request supplies only the
   source being lowered, and files with those names in it are never read. Core is tested
-  against Node, not against test262.
+  against Node and against a small pinned Test262 probe (`typescript/test262/`); the full
+  conformance suite has not been run.
 - **The comparison with Node.** The translated functions run in Node on generated inputs
   and are compared with the Lean model. Any disagreement blocks the guarantees (**failed**).
 

@@ -96,7 +96,8 @@ isn't a clean held-out score: these functions informed the fixes.
 - **Bridges for closures, classes and loops that change the heap.** Those proofs are
   direct specs on Core, so they aren't connected to a typed view.
 - **Most fixtures are written for this spike,** not taken from real code.
-- **`lower.mjs` is still trusted,** and Core hasn't been run against test262.
+- **`lower.mjs` is still trusted.** Core now has the small pinned Test262 probe in
+  `typescript/test262/`, not a full conformance-suite run.
 - **The sticky bit in division rounding** was never exercised by the random tests.
 - **Inputs are assumed to be plain data.** A getter, `Proxy` or array hole falls outside
   the encoding, so a proof says nothing about such a value, and nothing checks this at

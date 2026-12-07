@@ -206,9 +206,12 @@ translator wrote from it, and files with those names in a pull request are never
 is proved about the very text of the view that your proofs are written against.
 
 **What is trusted.** The lowering from TypeScript to Core and the semantics of Core are trusted.
-They are tested against Node, not against the official conformance suite (test262). The package
-install is the only step with network access, and nothing restricts it at the network level: it
-relies on the package manager's settings and the lockfile's hashes.
+They are tested against Node and against a small pinned Test262 probe of the operations Core models
+(`typescript/test262/`): binary64 boundaries, strict equality, nullish behaviour, truthiness and
+explicit numeric coercion, with rows outside the model required to stay uncomputed. That probe is
+not a run of the full conformance suite. The package install is the only step with network access,
+and nothing restricts it at the network level: it relies on the package manager's settings and the
+lockfile's hashes.
 
 **What is trusted for `async` code.** The Lean library `ProofciAsync.lean` (the oracle, the
 history, `Eff`), the hazard rule (`typescript/hazard.mjs`), which the translator and the
