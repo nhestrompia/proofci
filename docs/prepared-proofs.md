@@ -49,7 +49,7 @@ required.
 
 ```sh
 # in the repository being proved
-proofci prepare --repo . --setup pull --json
+proofci prepare --repo . --setup pull --image ghcr.io/nhestrompia/proofci-toolchain:<release-commit> --json
 
 # commit the exported data artifact with the proof source
 git add proofci/prepared-proof.tar.gz proofci/Proofs.lean
@@ -60,7 +60,10 @@ git add proofci/prepared-proof.tar.gz proofci/Proofs.lean
 - `pull` resolves the image published for the exact ProofCI source commit,
   verifies its signed provenance, pulls it by digest and reuses it on later
   runs. Language-specific images are preferred when published; the signed full
-  image is the fallback.
+  image is the fallback. With `--image`, the caller can instead pin a published
+  toolchain tag or digest explicitly; `prepare` resolves it to a digest and
+  still requires signed ProofCI CI provenance for `refs/heads/main` before
+  pulling. `--setup none` remains the unverified local-development path.
 - `build` runs the repository's pinned `toolchain/Dockerfile` build locally.
   Docker layer caching makes a second invocation idempotent, but the first
   compile is expensive.

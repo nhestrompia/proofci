@@ -90,6 +90,37 @@ def verify_published(ref, commit, repository):
     return image
 
 
+
+def verify_explicit_published(ref, repository):
+    """Verify a caller-pinned image as a signed ProofCI main-branch toolchain.
+
+    The reference may be a tag or an immutable digest. Tags are resolved before
+    verification and the digest is the only reference returned. Unlike the
+    source-checkout path there is no exact commit to compare, so this requires
+    the stronger caller act of naming the image explicitly while still proving
+    that it came from ProofCI's CI workflow on main.
+    """
+    if not shutil.which("gh"):
+        raise SetupError("`gh` is needed to verify the pinned toolchain's provenance",
+                         "install GitHub CLI, use --setup none for a local image, or build locally")
+    digest = ref.split("@", 1)[1] if "@" in ref else image_digest(ref)
+    if not digest or not digest.startswith("sha256:"):
+        raise SetupError(f"could not resolve the pinned toolchain image `{ref}` to a digest",
+                         "use a published ProofCI toolchain tag or image@sha256 digest")
+    name = ref.split("@", 1)[0].rsplit(":", 1)[0]
+    image = f"{name}@{digest}"
+    verified = _run([
+        "gh", "attestation", "verify", f"oci://{image}", "--repo", repository,
+        "--signer-workflow", f"{repository}/.github/workflows/ci.yml",
+        "--source-ref", "refs/heads/main",
+    ])
+    if verified.returncode != 0:
+        detail = (verified.stderr or verified.stdout).strip().splitlines()
+        suffix = f": {detail[-1][:300]}" if detail else ""
+        raise SetupError(f"the pinned toolchain `{image}` has no valid signed ProofCI main provenance{suffix}",
+                         "use an image published by ProofCI CI, or use --setup none only for a local development image")
+    return image
+
 def ensure_toolchain(image, setup, err, variant="full"):
     """Make a pinned toolchain available, by verified pull or local Docker build.
 
@@ -111,6 +142,16 @@ def ensure_toolchain(image, setup, err, variant="full"):
                              "run `proofci prepare --setup pull` or `proofci prepare --setup build`")
         return image, "present"
 
+    if setup in ("auto", "pull") and explicit:
+        repository = source_repository(root)
+        verified = verify_explicit_published(image, repository)
+        err(f"proofci: pulling verified pinned toolchain {verified}")
+        done = subprocess.run(["docker", "pull", verified], stdout=sys.stderr)
+        if done.returncode != 0:
+            raise SetupError(f"could not pull the verified pinned toolchain `{verified}`",
+                             "check Docker and registry access, or use --setup none when it is already local")
+        return verified, "pulled"
+
     if setup in ("auto", "pull") and not explicit:
         refs, pinned = published_image(root, variant)
         if pinned:
@@ -129,7 +170,7 @@ def ensure_toolchain(image, setup, err, variant="full"):
                     missing.append(f"no published image at `{candidate}`")
                     continue
                 err(f"proofci: pulling verified toolchain {verified}")
-                done = subprocess.run(["docker", "pull", verified])
+                done = subprocess.run(["docker", "pull", verified], stdout=sys.stderr)
                 if done.returncode == 0:
                     return verified, "pulled"
                 missing.append(f"could not pull `{verified}`")
@@ -152,7 +193,7 @@ def ensure_toolchain(image, setup, err, variant="full"):
             raise SetupError("the ProofCI toolchain Dockerfile is not available in this installation",
                              "run `proofci prepare` from a ProofCI source checkout or pull a published image")
         err(f"proofci: building toolchain {image} (the pinned compile can take a long time; Docker reuses its cache)")
-        done = subprocess.run(["docker", "build", "-f", str(dockerfile), "-t", image, str(root)])
+        done = subprocess.run(["docker", "build", "-f", str(dockerfile), "-t", image, str(root)], stdout=sys.stderr)
         if done.returncode != 0:
             raise SetupError(f"the local toolchain build failed (exit {done.returncode})",
                              "fix the Docker build error, or pull a published image with `--setup pull`")
@@ -198,7 +239,7 @@ def run(repo: Path, image, setup="auto", out: Path = None, work_dir: Path = None
         command = local._docker(image, [f"{repo}:/head:ro", f"{vendor}:/vendor", f"{_toolkit_root()}:/proofci-host:ro"],
                                 ["--memory", "4g", "--pids-limit", "1024", "-e", "PYTHONPATH=/proofci-host"],
                                 ["fetch", "--base", "/head", "--head", "/head", "--out", "/vendor"])
-        done = subprocess.run(command)
+        done = subprocess.run(command, stdout=sys.stderr)
         if done.returncode != 0:
             raise SetupError(f"the dependency install failed (exit {done.returncode})",
                              "fix the lockfile or network problem, then rerun `proofci prepare --fetch`")
