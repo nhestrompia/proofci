@@ -21,10 +21,10 @@ run_lean() {
 }
 
 if [ ! -f "$OUT/Dyn.olean" ] || [ "$OUT/Dyn.olean" -ot Dyn.lean ]; then
-  if ! lean -o "$OUT/Dyn.olean" Dyn.lean >"$PILOT/dyn-build.stdout" 2>"$PILOT/dyn-build.stderr"; then
-    echo 1 >"$PILOT/dyn-build.status"
-    exit 0
-  fi
+  timeout "$SECONDS_LIMIT" lean -o "$OUT/Dyn.olean" Dyn.lean >"$PILOT/dyn-build.stdout" 2>"$PILOT/dyn-build.stderr"
+  rc=$?
+  echo "$rc" >"$PILOT/dyn-build.status"
+  if [ "$rc" -ne 0 ]; then exit 0; fi
 fi
 echo 0 >"$PILOT/dyn-build.status"
 
@@ -39,7 +39,7 @@ cd "$SRC"
 build_module() {
   mod=$1
   [ -f "$PILOT/$mod.lean" ] || return 0
-  if lean -o "$OUT/$mod.olean" "$SRC/$mod.lean" >"$PILOT/$mod.build.stdout" 2>"$PILOT/$mod.build.stderr"; then
+  if timeout "$SECONDS_LIMIT" lean -o "$OUT/$mod.olean" "$SRC/$mod.lean" >"$PILOT/$mod.build.stdout" 2>"$PILOT/$mod.build.stderr"; then
     echo 0 >"$PILOT/$mod.build.status"
   else
     echo $? >"$PILOT/$mod.build.status"

@@ -4,7 +4,8 @@
 // never called a typed-to-dynamic bridge.
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { translate as typedTranslate } from "./translate.mjs";
@@ -111,21 +112,99 @@ function diffLine(namespace, fn, id, args) {
   return `#eval let h : Heap := []; IO.println ("${id} " ++ toString (decide (${namespace}.${fn}.pre ${vals.join(" ")} h)) ++ " " ++ report (${namespace}.${fn} ${vals.join(" ")} h) ${list})`;
 }
 
-function prepareOutDir(outDir) {
+function sameBehavior(a, b) {
+  return a === b || (typeof a === "string" && typeof b === "string" && a.startsWith("throw") && b.startsWith("throw"));
+}
+
+const coreArtifactNames = [
+  ".dynamic-union-pilot-out",
+  "dynamic-pilot-report.json",
+  "expected.json",
+  "node-input.json",
+  "PilotDiff.lean",
+  "PilotWrongDiff.lean",
+  "docker.stdout",
+  "docker.stderr",
+];
+for (const phase of ["correct", "wrong", "proof", "dyn-build"]) {
+  for (const ext of ["stdout", "stderr", "status"]) coreArtifactNames.push(`${phase}.${ext}`);
+}
+
+function removeFileArtifact(file) {
+  const st = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!st) return;
+  if (st.isDirectory() && !st.isSymbolicLink()) {
+    throw new Error(`pilot artifact path is a directory and will not be removed recursively: ${file}`);
+  }
+  fs.rmSync(file, { force: true });
+}
+
+function prepareOutDir(outDir, ownedArtifacts = []) {
   const marker = path.join(outDir, ".dynamic-union-pilot-out");
   if (fs.existsSync(outDir)) {
     if (!fs.statSync(outDir).isDirectory()) throw new Error(`pilot output path is not a directory: ${outDir}`);
-    if (fs.existsSync(marker)) fs.rmSync(outDir, { recursive: true, force: true });
-    else if (fs.readdirSync(outDir).length) {
+    if (!fs.existsSync(marker) && fs.readdirSync(outDir).length) {
       throw new Error(`pilot output directory is not empty and was not created by this harness: ${outDir}`);
+    }
+    if (fs.existsSync(marker)) {
+      const owned = new Set([...coreArtifactNames, ...ownedArtifacts]);
+      for (const name of owned) removeFileArtifact(path.join(outDir, name));
+      const olean = path.join(outDir, "olean");
+      const oleanStat = fs.lstatSync(olean, { throwIfNoEntry: false });
+      if (oleanStat?.isSymbolicLink()) fs.rmSync(olean, { force: true });
     }
   }
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(marker, "created by typescript/dynamic-union-pilot.mjs\n");
 }
 
+function artifactNames(config) {
+  const names = [...coreArtifactNames];
+  for (const moduleConfig of config.modules) {
+    const namespace = moduleConfig.namespace;
+    names.push(`${namespace}.lean`, `${namespace}.build.stdout`, `${namespace}.build.stderr`, `${namespace}.build.status`);
+  }
+  if (config.mutation?.module) {
+    const wrong = `${config.mutation.module}Wrong`;
+    names.push(`${wrong}.lean`, `${wrong}.build.stdout`, `${wrong}.build.stderr`, `${wrong}.build.status`);
+  }
+  return [...new Set(names)];
+}
+
+function expectedEvidence(config) {
+  const targets = {};
+  const cases = {};
+  for (const moduleConfig of config.modules) {
+    for (const name of moduleConfig.targets) {
+      const id = targetId(moduleConfig.file, name);
+      if (targets[id]) throw new Error(`duplicate pilot target in fixture contract: ${id}`);
+      targets[id] = {
+        typed_status: moduleConfig.expect?.typed?.status,
+        typed_code: moduleConfig.expect?.typed?.code,
+        dynamic_status: moduleConfig.expect?.dynamic,
+      };
+      (config.cases[id] ?? []).forEach((entry, index) => {
+        const model = entry.model ?? "modeled";
+        if (!["modeled", "unmodeled"].includes(model)) throw new Error(`unsupported model expectation for ${id} case ${index}: ${model}`);
+        cases[`${moduleConfig.namespace}.${name}#${index}`] = { target: id, model };
+      });
+    }
+  }
+  for (const id of Object.keys(config.cases ?? {})) {
+    if (!targets[id]) throw new Error(`pilot cases name a target outside the fixture contract: ${id}`);
+  }
+  return {
+    targets,
+    cases,
+    proof: config.proof,
+    mutation: config.mutation ? { required: config.mutation.required === true, target: config.mutation.target, module: config.mutation.module } : { required: false },
+  };
+}
+
 function makeArtifacts(config, configDir, outDir) {
-  prepareOutDir(outDir);
+  const artifacts = artifactNames(config);
+  prepareOutDir(outDir, artifacts);
+  const evidenceContract = expectedEvidence(config);
   const resources = config.resources;
   const modules = [];
   const targets = [];
@@ -186,6 +265,7 @@ function makeArtifacts(config, configDir, outDir) {
             function: name,
             file: path.join(configDir, moduleConfig.file),
             encodedArgs: entry.args,
+            model: entry.model ?? "modeled",
           });
         });
       }
@@ -206,13 +286,25 @@ function makeArtifacts(config, configDir, outDir) {
         timeout_ms: resources.nodeTimeoutMs,
       });
     } else {
-      const expected = new Map(JSON.parse(child.stdout).map((x) => [x.id, x.expected]));
+      const rows = JSON.parse(child.stdout);
+      const expected = new Map();
+      const duplicateRows = [];
+      for (const row of rows) {
+        if (expected.has(row.id)) duplicateRows.push(row.id);
+        expected.set(row.id, row.expected);
+      }
+      if (duplicateRows.length) errors.push({ phase: "node-differential-input-generation", message: `duplicate Node expectation rows: ${duplicateRows.join(", ")}` });
       for (const job of pendingNode) {
+        if (!expected.has(job.id)) {
+          errors.push({ phase: "node-differential-input-generation", message: `missing Node expectation row: ${job.id}` });
+          continue;
+        }
         allCases.push({
           id: job.id,
           target: job.target,
           module: job.module,
           function: job.function,
+          model: job.model,
           args: job.encodedArgs.map(decodeValue),
           expected: expected.get(job.id),
         });
@@ -245,18 +337,19 @@ function makeArtifacts(config, configDir, outDir) {
         const wrongCases = allCases.filter((c) => c.target === mutation.target);
         const wrongLines = wrongCases.map((c) => diffLine(c.module, c.function, c.id, c.args));
         fs.writeFileSync(path.join(outDir, "PilotWrongDiff.lean"), `import ${mutation.module}Wrong\nopen Core Dyn\n\n${wrongLines.join("\n")}\n`);
-        mutationOut = { status: "generated", target: mutation.target, note: mutation.note, artifact: `${mutation.module}Wrong.lean` };
+        mutationOut = { status: "generated", target: mutation.target, module: mutation.module, note: mutation.note, artifact: `${mutation.module}Wrong.lean` };
       }
     }
   }
 
-  writeJson(path.join(outDir, "expected.json"), allCases.map(({ id, target, expected }) => ({ id, target, expected })));
+  writeJson(path.join(outDir, "expected.json"), allCases.map(({ id, target, module, model, expected }) => ({ id, target, module, model, expected })));
   const report = {
     version: 1,
     enabled: true,
     authoritative: false,
     evidence_note: "dynamic-proof and dynamic-differential are evidence about spike/dynamic's Dyn.M semantics only; typed-dynamic-bridge is reported separately and is never inferred when the typed path refused a target",
     resources: config.resources,
+    expected_evidence: evidenceContract,
     modules,
     targets,
     mutation: mutationOut,
@@ -269,22 +362,115 @@ function makeArtifacts(config, configDir, outDir) {
 }
 
 function parseOutput(file) {
-  if (!fs.existsSync(file)) return new Map();
-  const out = new Map();
-  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
-    if (!line.includes("#")) continue;
-    const [id, pre, ...rest] = line.split(" ");
-    out.set(id, { pre, out: rest.join(" ") });
-  }
-  return out;
+  const rows = new Map();
+  const malformed = [];
+  if (!fs.existsSync(file)) return { rows, malformed, missing_file: true };
+  fs.readFileSync(file, "utf8").split("\n").forEach((line, index) => {
+    if (!line.trim()) return;
+    const [id, pre, ...rest] = line.trim().split(/\s+/);
+    if (!id?.includes("#") || !pre || !rest.length) {
+      malformed.push({ line: index + 1, text: line });
+      return;
+    }
+    const row = rows.get(id);
+    if (row) row.count++;
+    else rows.set(id, { pre, out: rest.join(" "), count: 1, line: index + 1 });
+  });
+  return { rows, malformed, missing_file: false };
 }
+
+function rowKind(row) {
+  if (!row) return "missing";
+  if (row.count !== 1) return "duplicate";
+  if (!["true", "false"].includes(row.pre)) return "malformed";
+  if (row.pre !== "true") return "precondition-false";
+  if (row.out === "stuck") return "unmodeled";
+  return "completed";
+}
+
+function rowCoverage(rows, expectedIds) {
+  const wanted = new Set(expectedIds);
+  const missing = expectedIds.filter((id) => !rows.has(id));
+  const duplicate = expectedIds.filter((id) => (rows.get(id)?.count ?? 0) > 1);
+  const extra = [...rows.keys()].filter((id) => !wanted.has(id));
+  return { expected: expectedIds.length, present: expectedIds.length - missing.length, missing, duplicate, extra, ok: !missing.length && !duplicate.length && !extra.length };
+}
+
 function statusOf(outDir, name) {
   const file = path.join(outDir, `${name}.status`);
-  return fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8").trim()) : null;
+  if (!fs.existsSync(file)) return null;
+  const text = fs.readFileSync(file, "utf8").trim();
+  return /^-?\d+$/.test(text) ? Number(text) : null;
 }
 function textOf(outDir, name) {
   const file = path.join(outDir, name);
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+}
+
+function executionState(outDir, name) {
+  const status = statusOf(outDir, name);
+  return {
+    status,
+    state: status === 0 ? "ok" : status === null ? "missing" : status === 124 ? "timeout" : "error",
+  };
+}
+
+function validateEvidenceContract(report, expected) {
+  const violations = [];
+  const contract = report.expected_evidence;
+  if (!contract || typeof contract !== "object" || !contract.targets || !contract.cases) {
+    return [{ kind: "missing-contract", problem: "generated report does not carry the fixture evidence contract" }];
+  }
+  const actualTargets = new Map((report.targets ?? []).map((target) => [target.target, target]));
+  for (const [id, want] of Object.entries(contract.targets)) {
+    const actual = actualTargets.get(id);
+    if (!actual) {
+      violations.push({ kind: "missing-target", target: id });
+      continue;
+    }
+    if (want.typed_status && actual.typed?.status !== want.typed_status) {
+      violations.push({ kind: "typed-status-mismatch", target: id, expected: want.typed_status, actual: actual.typed?.status });
+    }
+    if (want.typed_code && actual.typed?.code !== want.typed_code) {
+      violations.push({ kind: "typed-refusal-mismatch", target: id, expected: want.typed_code, actual: actual.typed?.code });
+    }
+    if (want.dynamic_status && actual.dynamic?.status !== want.dynamic_status) {
+      violations.push({ kind: "dynamic-status-mismatch", target: id, expected: want.dynamic_status, actual: actual.dynamic?.status });
+    }
+  }
+  for (const id of actualTargets.keys()) {
+    if (!contract.targets[id]) violations.push({ kind: "unexpected-target", target: id });
+  }
+
+  const rows = new Map(expected.map((row) => [row.id, row]));
+  for (const [id, want] of Object.entries(contract.cases)) {
+    const actual = rows.get(id);
+    if (!actual) {
+      violations.push({ kind: "missing-case", case: id, target: want.target, model: want.model });
+      continue;
+    }
+    if (actual.target !== want.target) violations.push({ kind: "case-target-mismatch", case: id, expected: want.target, actual: actual.target });
+    if ((actual.model ?? "modeled") !== want.model) violations.push({ kind: "case-model-mismatch", case: id, expected: want.model, actual: actual.model ?? "modeled" });
+  }
+  for (const id of rows.keys()) {
+    if (!contract.cases[id]) violations.push({ kind: "unexpected-case", case: id });
+  }
+  if (rows.size !== Object.keys(contract.cases).length) {
+    violations.push({ kind: "case-count-mismatch", expected: Object.keys(contract.cases).length, actual: rows.size });
+  }
+  if (contract.mutation?.required && !report.mutation) violations.push({ kind: "missing-required-mutation" });
+  if (contract.mutation?.target && !contract.targets[contract.mutation.target]) {
+    violations.push({ kind: "missing-mutation-target", target: contract.mutation.target });
+  }
+  if (!contract.proof?.target || !contract.proof?.theorem) violations.push({ kind: "missing-proof-contract" });
+  return violations;
+}
+
+function stateProblem(label, state) {
+  if (state.state === "ok") return null;
+  if (state.state === "timeout") return `${label} timed out`;
+  if (state.state === "missing") return `${label} did not report an exit status`;
+  return `${label} exited ${state.status}`;
 }
 
 function checkArtifacts(outDir, wallSeconds) {
@@ -292,58 +478,171 @@ function checkArtifacts(outDir, wallSeconds) {
   const expected = readJson(path.join(outDir, "expected.json"));
   const correct = parseOutput(path.join(outDir, "correct.stdout"));
   const wrong = parseOutput(path.join(outDir, "wrong.stdout"));
-  const stats = { cases: expected.length, agree: 0, stuck: 0, differ: 0, missing: 0, precondition_false: 0 };
+  const correctRun = executionState(outDir, "correct");
+  const wrongRun = executionState(outDir, "wrong");
+  const dynBuild = executionState(outDir, "dyn-build");
+  const proofRun = executionState(outDir, "proof");
+  const stats = {
+    cases: expected.length,
+    agree: 0,
+    stuck: 0,
+    differ: 0,
+    missing: 0,
+    precondition_false: 0,
+    unexpected_stuck: 0,
+    unexpected_completed: 0,
+    duplicate: 0,
+    malformed: correct.malformed.length,
+  };
   const differences = [];
+  const caseResults = [];
   const perTarget = new Map();
+  const targetInfo = new Map((report.targets ?? []).map((target) => [target.target, target]));
 
   for (const c of expected) {
-    const got = correct.get(c.id);
-    const t = perTarget.get(c.target) ?? { compared: 0, agree: 0, stuck: 0, differ: 0 };
+    const model = c.model ?? report.expected_evidence?.cases?.[c.id]?.model ?? "modeled";
+    const row = correct.rows.get(c.id);
+    const kind = rowKind(row);
+    const t = perTarget.get(c.target) ?? { attempted: 0, compared: 0, agree: 0, stuck: 0, differ: 0, missing: 0, precondition_false: 0 };
     perTarget.set(c.target, t);
-    t.compared++;
-    if (!got) { stats.missing++; t.differ++; differences.push({ id: c.id, problem: "missing dynamic Lean output" }); continue; }
-    if (got.pre !== "true") { stats.precondition_false++; differences.push({ id: c.id, problem: "dynamic precondition false" }); continue; }
-    if (got.out === "stuck") { stats.stuck++; t.stuck++; continue; }
-    const agrees = got.out === c.expected || (got.out.startsWith("throw") && c.expected.startsWith("throw"));
-    if (agrees) { stats.agree++; t.agree++; }
-    else { stats.differ++; t.differ++; differences.push({ id: c.id, lean: got.out, node: c.expected }); }
+    t.attempted++;
+    let classification;
+    if (kind === "missing") {
+      stats.missing++;
+      t.missing++;
+      classification = "missing";
+      differences.push({ id: c.id, kind, problem: "missing dynamic Lean output" });
+    } else if (kind === "duplicate") {
+      stats.duplicate++;
+      classification = "duplicate";
+      differences.push({ id: c.id, kind, problem: "duplicate dynamic Lean output row" });
+    } else if (kind === "malformed") {
+      stats.malformed++;
+      classification = kind;
+      differences.push({ id: c.id, kind, problem: "malformed dynamic Lean output row" });
+    } else if (kind === "precondition-false") {
+      stats.precondition_false++;
+      t.precondition_false++;
+      classification = kind;
+      differences.push({ id: c.id, kind, problem: "dynamic precondition false" });
+    } else if (kind === "unmodeled") {
+      stats.stuck++;
+      t.stuck++;
+      if (model === "unmodeled") {
+        classification = "expected-unmodeled";
+      } else {
+        stats.unexpected_stuck++;
+        classification = "unexpected-unmodeled";
+        differences.push({ id: c.id, kind: classification, problem: "dynamic model stopped on a case the fixture expects to be modeled" });
+      }
+    } else if (model === "unmodeled") {
+      stats.unexpected_completed++;
+      classification = "unexpected-completed";
+      differences.push({ id: c.id, kind: classification, problem: "dynamic model completed a case the fixture expects to be unmodeled" });
+    } else if (sameBehavior(row.out, c.expected)) {
+      stats.agree++;
+      t.agree++;
+      t.compared++;
+      classification = "agree";
+    } else {
+      stats.differ++;
+      t.differ++;
+      t.compared++;
+      classification = "behavior-difference";
+      differences.push({ id: c.id, kind: classification, lean: row.out, node: c.expected });
+    }
+    caseResults.push({ id: c.id, target: c.target, model, correct_kind: kind, classification, node: c.expected, correct_dynamic: row?.out ?? "missing" });
   }
 
+  const correctIds = expected.map((c) => c.id);
+  const correctRows = rowCoverage(correct.rows, correctIds);
   const mutation = report.mutation ?? {};
+  const mutationExpected = mutation.target ? expected.filter((x) => x.target === mutation.target) : [];
+  const wrongIds = mutationExpected.map((c) => c.id);
+  const wrongRows = rowCoverage(wrong.rows, wrongIds);
+  const correctModules = [...new Set(expected.map((c) => c.module ?? targetInfo.get(c.target)?.module).filter(Boolean))];
+  const correctBuilds = Object.fromEntries(correctModules.map((name) => [name, executionState(outDir, `${name}.build`)]));
+  const wrongBuild = mutation.module ? executionState(outDir, `${mutation.module}Wrong.build`) : { status: null, state: "missing" };
+
   if (mutation.status === "generated") {
-    const detectedCases = [];
-    for (const c of expected.filter((x) => x.target === mutation.target)) {
-      const good = correct.get(c.id);
-      const bad = wrong.get(c.id);
-      const correctAgrees = good?.out === c.expected || (good?.out.startsWith("throw") && c.expected.startsWith("throw"));
-      if (correctAgrees && (!bad || bad.out !== c.expected)) detectedCases.push(c.id);
+    const rows = [];
+    const differenceCases = [];
+    const invalidCases = [];
+    for (const c of mutationExpected) {
+      const model = c.model ?? report.expected_evidence?.cases?.[c.id]?.model ?? "modeled";
+      const good = correct.rows.get(c.id);
+      const bad = wrong.rows.get(c.id);
+      const correctKind = rowKind(good);
+      const wrongKind = rowKind(bad);
+      const baselineUsable = model === "modeled" && correctKind === "completed" && sameBehavior(good.out, c.expected);
+      let classification;
+      if (model === "unmodeled") classification = "expected-unmodeled-excluded";
+      else if (!baselineUsable) classification = "baseline-unusable";
+      else if (wrongKind !== "completed") classification = wrongKind;
+      else if (sameBehavior(bad.out, c.expected)) classification = "same-behavior";
+      else classification = "difference";
+      if (classification === "difference") differenceCases.push(c.id);
+      if (model === "modeled" && (classification !== "difference" && classification !== "same-behavior")) invalidCases.push({ id: c.id, classification });
+      rows.push({
+        id: c.id,
+        model,
+        baseline: correctKind,
+        wrong: wrongKind,
+        classification,
+        node: c.expected,
+        correct_dynamic: good?.out ?? "missing",
+        wrong_dynamic: bad?.out ?? "missing",
+      });
     }
-    mutation.detected = detectedCases.length > 0;
-    mutation.detected_cases = detectedCases;
-    mutation.detected_examples = detectedCases.slice(0, 5).map((id) => {
-      const c = expected.find((x) => x.id === id);
-      return { id, node: c?.expected, correct_dynamic: correct.get(id)?.out, wrong_dynamic: wrong.get(id)?.out ?? "missing" };
+    const buildsOk = dynBuild.state === "ok" && [...Object.values(correctBuilds), wrongBuild].every((x) => x.state === "ok");
+    const executionsOk = correctRun.state === "ok" && wrongRun.state === "ok";
+    const rowsOk = correctRows.ok && wrongRows.ok && !correct.malformed.length && !wrong.malformed.length;
+    const modeledCoverageOk = invalidCases.length === 0;
+    const complete = buildsOk && executionsOk && rowsOk && modeledCoverageOk && mutationExpected.length > 0;
+    mutation.detected = complete && differenceCases.length > 0;
+    mutation.detected_cases = complete ? differenceCases : [];
+    mutation.rejected_difference_cases = complete ? [] : differenceCases;
+    mutation.control = {
+      complete,
+      builds_ok: buildsOk,
+      executions_ok: executionsOk,
+      rows_ok: rowsOk,
+      modeled_coverage_ok: modeledCoverageOk,
+      invalid_cases: invalidCases,
+      dyn_build: dynBuild,
+      correct_module_builds: correctBuilds,
+      wrong_module_build: wrongBuild,
+      correct_execution: correctRun,
+      wrong_execution: wrongRun,
+      correct_rows: correctRows,
+      wrong_rows: wrongRows,
+    };
+    mutation.rows = rows;
+    mutation.classification_counts = rows.reduce((counts, row) => ({ ...counts, [row.classification]: (counts[row.classification] ?? 0) + 1 }), {});
+    mutation.detected_examples = mutation.detected_cases.slice(0, 5).map((id) => {
+      const row = rows.find((x) => x.id === id);
+      return { id, node: row?.node, correct_dynamic: row?.correct_dynamic, wrong_dynamic: row?.wrong_dynamic };
     });
     mutation.independent_check = "Node-versus-dynamic-Lean differential; no typed-to-dynamic bridge exists for this refused target";
   }
 
-  const proofStatus = statusOf(outDir, "proof");
+  const proofContract = report.expected_evidence?.proof;
   const proofText = `${textOf(outDir, "proof.stdout")}\n${textOf(outDir, "proof.stderr")}`;
-  const proofChecked = proofStatus === 0 && !/error|sorry/.test(proofText);
-  const proofTarget = "src/number.ts::toFloat";
+  const proofChecked = proofRun.state === "ok" && !/error|sorry/.test(proofText);
+  const theorem = proofContract?.theorem ?? "toFloat_number_dynamic";
   for (const target of report.targets) {
     const c = perTarget.get(target.target);
-    if (c?.compared) {
+    if (c?.attempted) {
       target.dynamic.differential = { status: "compared", ...c };
       target.evidence.dynamic_differential = c.differ ? "differences-found" : c.agree ? "checked: Node and dynamic Lean agree on modeled cases; stuck cases are unmodeled, not agreement" : "run: every modeled case stopped in the dynamic semantics";
     }
-    if (target.target === proofTarget) {
+    if (target.target === proofContract?.target) {
       if (proofChecked) {
-        target.evidence.dynamic_proof = "checked: theorem toFloat_number_dynamic proves the numeric branch in Dyn.M";
-        target.dynamic.proof = { status: "checked", theorem: "toFloat_number_dynamic", kind: "dynamic-only" };
+        target.evidence.dynamic_proof = `checked: theorem ${theorem} proves the numeric branch in Dyn.M`;
+        target.dynamic.proof = { status: "checked", theorem, kind: "dynamic-only" };
       } else {
-        target.evidence.dynamic_proof = "failed: theorem toFloat_number_dynamic did not check";
-        target.dynamic.proof = { status: "failed", theorem: "toFloat_number_dynamic", kind: "dynamic-only" };
+        target.evidence.dynamic_proof = `failed: theorem ${theorem} did not check`;
+        target.dynamic.proof = { status: "failed", theorem, kind: "dynamic-only" };
       }
     } else if (!target.dynamic.proof) {
       target.dynamic.proof = { status: "not-available", reason: "no dynamic theorem is written for this target in the narrow pilot" };
@@ -351,6 +650,7 @@ function checkArtifacts(outDir, wallSeconds) {
     target.evidence.typed_dynamic_bridge ??= "not-available: no typed view exists for this target";
   }
 
+  const contractViolations = validateEvidenceContract(report, expected);
   const coverage = {
     targets: report.targets.length,
     typed_refusals: report.targets.filter((t) => t.typed.status === "refused").length,
@@ -365,43 +665,73 @@ function checkArtifacts(outDir, wallSeconds) {
     differential: stats,
   };
   const problems = [];
+  if (contractViolations.length) problems.push("the fixture evidence contract was not preserved");
+  if (!correctRows.ok || correct.malformed.length) problems.push("the correct dynamic comparison rows are missing, duplicated, malformed, or unexpected");
+  if (mutation.status === "generated" && (!wrongRows.ok || wrong.malformed.length)) problems.push("the wrong dynamic comparison rows are missing, duplicated, malformed, or unexpected");
+  for (const [label, state] of [["Dyn.lean build", dynBuild], ["the correct dynamic comparison", correctRun], ["the wrong dynamic comparison", wrongRun], ["the dynamic-only proof", proofRun]]) {
+    const problem = stateProblem(label, state);
+    if (problem) problems.push(problem);
+  }
+  for (const [name, state] of Object.entries(correctBuilds)) {
+    const problem = stateProblem(`the ${name} module build`, state);
+    if (problem) problems.push(problem);
+  }
+  if (mutation.status === "generated") {
+    const problem = stateProblem(`the ${mutation.module}Wrong module build`, wrongBuild);
+    if (problem) problems.push(problem);
+  }
   if (coverage.typed_translated_unexpectedly) problems.push("a pilot target is no longer a typed-path refusal");
-  if (stats.differ || stats.missing || stats.precondition_false) problems.push("the correct dynamic view differs from Node or did not run");
-  if (mutation.status === "generated" && !mutation.detected) problems.push("the intentionally wrong lowering was not detected");
+  if (stats.differ) problems.push("the correct dynamic view has genuine disagreements with Node");
+  if (stats.missing) problems.push("the correct dynamic comparison is missing expected case rows");
+  if (stats.precondition_false) problems.push("a dynamic precondition is false or changed");
+  if (stats.unexpected_stuck) problems.push("a fixture case expected to be modeled became stuck");
+  if (stats.unexpected_completed) problems.push("a fixture case expected to be unmodeled completed");
+  if (report.expected_evidence?.mutation?.required && mutation.status !== "generated") problems.push("the required wrong lowering was not generated");
+  if (mutation.status === "generated" && !mutation.detected) {
+    problems.push(mutation.control?.complete ? "the intentionally wrong lowering was not detected" : "the wrong-lowering control did not produce complete valid comparison evidence");
+  }
   if (!proofChecked) problems.push("the dynamic-only proof did not check");
   if (!coverage.dynamic_unsupported) problems.push("the unsupported sliceString fixture did not produce dynamic unsupported diagnostics");
   if (!coverage.dynamic_errors) problems.push("the missing-target fixture did not produce error handling evidence");
-  if (statusOf(outDir, "dyn-build") !== 0) problems.push("Dyn.lean did not build");
-  if (statusOf(outDir, "correct") !== 0) problems.push("the correct dynamic comparison did not complete");
   if (report.errors.length) problems.push("evidence generation reported an infrastructure error");
 
   report.status = problems.length ? "failed" : "passed";
   report.problems = problems;
   report.coverage = coverage;
+  report.contract_violations = contractViolations;
+  report.case_results = caseResults;
   report.differences = differences.slice(0, 20);
   report.proof = {
     status: proofChecked ? "checked" : "failed",
-    theorem: "toFloat_number_dynamic",
+    theorem,
     kind: "dynamic-only proof about Dyn.M, not a typed-to-dynamic bridge",
-    exit_status: proofStatus,
+    exit_status: proofRun.status,
     diagnostics: proofText.trim().split("\n").filter(Boolean).slice(0, 12),
   };
   report.infrastructure = {
-    dyn_build_status: statusOf(outDir, "dyn-build"),
-    correct_status: statusOf(outDir, "correct"),
-    wrong_status: statusOf(outDir, "wrong"),
-    proof_status: proofStatus,
+    dyn_build: dynBuild,
+    correct: correctRun,
+    wrong: wrongRun,
+    proof: proofRun,
+    correct_module_builds: correctBuilds,
+    wrong_module_build: wrongBuild,
+    correct_rows: correctRows,
+    wrong_rows: wrongRows,
     correct_stderr_tail: textOf(outDir, "correct.stderr").trim().split("\n").slice(-8),
     wrong_stderr_tail: textOf(outDir, "wrong.stderr").trim().split("\n").slice(-8),
   };
-  if (wallSeconds !== undefined) report.wall_seconds = Number(wallSeconds.toFixed(6));
+  if (wallSeconds !== undefined) {
+    report.wall_seconds = Number(wallSeconds.toFixed(6));
+    report.timing_scope = "inside the pilot harness only; excludes Node process startup, checkout, dependency installation, and workflow orchestration";
+  }
   writeJson(path.join(outDir, "dynamic-pilot-report.json"), report);
   return report;
 }
 
-function runDocker(image, outDir, resources) {
+export function runDocker(image, outDir, resources) {
+  const container = `proofci-dynamic-union-${randomUUID()}`;
   const args = [
-    "run", "--rm", "--network", "none",
+    "run", "--rm", "--name", container, "--network", "none",
     "--cpus", resources.dockerCpus, "--memory", resources.dockerMemory,
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
     "--tmpfs", "/tmp:exec,mode=1777",
@@ -409,12 +739,44 @@ function runDocker(image, outDir, resources) {
     "-e", `PILOT_LEAN_TIMEOUT=${resources.leanTimeoutSeconds}`,
     "--entrypoint", "/bin/sh", image, "/src/typescript/dynamic-union-pilot-lean.sh", "/pilot",
   ];
-  const started = performance.now();
-  const result = spawnSync("docker", args, { encoding: "utf8", timeout: resources.dockerTimeoutSeconds * 1000 });
-  const seconds = (performance.now() - started) / 1000;
-  fs.writeFileSync(path.join(outDir, "docker.stdout"), result.stdout ?? "");
-  fs.writeFileSync(path.join(outDir, "docker.stderr"), result.stderr ?? "");
-  return { image, status: result.status, error: result.error?.message, seconds };
+  return new Promise((resolve) => {
+    const started = performance.now();
+    const child = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let spawnError;
+    let timedOut = false;
+    let cleanup;
+    let settled = false;
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+      const stopped = spawnSync("docker", ["rm", "-f", container], { encoding: "utf8", timeout: 10000 });
+      cleanup = { status: stopped.status, error: stopped.error?.message };
+      child.kill("SIGKILL");
+    }, resources.dockerTimeoutSeconds * 1000);
+    child.on("error", (error) => { spawnError = error; });
+    child.on("close", (status, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const seconds = (performance.now() - started) / 1000;
+      fs.writeFileSync(path.join(outDir, "docker.stdout"), stdout);
+      fs.writeFileSync(path.join(outDir, "docker.stderr"), stderr);
+      resolve({
+        image,
+        status: timedOut ? null : status,
+        signal,
+        timed_out: timedOut,
+        error: spawnError?.message ?? (timedOut ? `Docker exceeded ${resources.dockerTimeoutSeconds} seconds` : undefined),
+        seconds,
+        container,
+        ...(cleanup ? { cleanup } : {}),
+      });
+    });
+  });
 }
 
 function disabledReport(outDir, wallSeconds) {
@@ -427,6 +789,7 @@ function disabledReport(outDir, wallSeconds) {
     reason: "dynamic union pilot was not opted in; no typed, dynamic, Node, Docker or Lean work ran",
     coverage: { targets: 0, typed_refusals: 0, typed_union_refusals: 0, typed_translated_unexpectedly: 0, dynamic_translated: 0, dynamic_unsupported: 0, dynamic_errors: 0, node_compared: 0, dynamic_proofs: 0, typed_dynamic_bridges: 0, differential: { cases: 0, agree: 0, stuck: 0, differ: 0, missing: 0, precondition_false: 0 } },
     wall_seconds: Number(wallSeconds.toFixed(6)),
+    timing_scope: "disabled harness report generation only; excludes Node process startup, checkout, dependency installation, and workflow orchestration",
   };
   writeJson(path.join(outDir, "dynamic-pilot-report.json"), report);
   return report;
@@ -445,7 +808,7 @@ function parseArgs(argv) {
   return out;
 }
 
-export function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2)) {
   if (argv[0] === "eval-node") {
     evalNodePayload(argv[1]);
     return 0;
@@ -474,17 +837,20 @@ export function main(argv = process.argv.slice(2)) {
     const configPath = defaultConfig;
     const config = readJson(configPath);
     makeArtifacts(config, path.dirname(configPath), outDir);
-    const docker = runDocker(args.image, outDir, config.resources);
+    const docker = await runDocker(args.image, outDir, config.resources);
     const wall = (performance.now() - started) / 1000;
     const report = checkArtifacts(outDir, wall);
+    if (docker.timed_out) report.problems.push("the Docker run timed out");
+    else if (docker.error || docker.status !== 0) report.problems.push(`the Docker run did not complete successfully${docker.error ? `: ${docker.error}` : ` (exit ${docker.status})`}`);
+    report.status = report.problems.length ? "failed" : "passed";
     report.docker = docker;
     writeJson(path.join(outDir, "dynamic-pilot-report.json"), report);
     console.log(JSON.stringify({ status: report.status, wall_seconds: report.wall_seconds, coverage: report.coverage, problems: report.problems, docker }, null, 2));
-    return report.status === "passed" && docker.status === 0 ? 0 : 1;
+    return report.status === "passed" && docker.status === 0 && !docker.timed_out ? 0 : 1;
   }
   throw new Error(`unknown command ${args.command}`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  try { process.exit(main()); } catch (error) { console.error(error.stack ?? error); process.exit(2); }
+  try { process.exit(await main()); } catch (error) { console.error(error.stack ?? error); process.exit(2); }
 }

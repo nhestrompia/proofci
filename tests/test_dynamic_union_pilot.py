@@ -34,8 +34,30 @@ class DynamicUnionPilotConfigTest(unittest.TestCase):
         self.assertIn("src/number.ts::toFloat", manifest["cases"])
         self.assertIn("src/number.ts::toInt", manifest["cases"])
         self.assertEqual(manifest["mutation"]["target"], "src/number.ts::toFloat")
+        self.assertTrue(manifest["mutation"]["required"])
+        self.assertEqual(manifest["proof"], {"target": "src/number.ts::toFloat", "theorem": "toFloat_number_dynamic"})
+        by_namespace = {module["namespace"]: module for module in manifest["modules"]}
+        self.assertEqual(by_namespace["PilotNumber"]["expect"], {"typed": {"status": "refused", "code": "type-union"}, "dynamic": "translated"})
+        self.assertEqual(by_namespace["PilotSlice"]["expect"]["dynamic"], "unsupported")
+        self.assertEqual(by_namespace["PilotMissing"]["expect"]["typed"]["code"], "other")
+        float_models = [case.get("model", "modeled") for case in manifest["cases"]["src/number.ts::toFloat"]]
+        int_models = [case.get("model", "modeled") for case in manifest["cases"]["src/number.ts::toInt"]]
+        self.assertEqual(float_models, ["modeled"] * 7 + ["unmodeled"] * 2)
+        self.assertEqual(int_models, ["modeled"] * 4 + ["unmodeled"] * 2)
         self.assertTrue((ROOT / "tests/fixtures/dynamic-union-pilot/LICENSE-common-stuff.md").exists())
         self.assertTrue((ROOT / "tests/fixtures/dynamic-union-pilot/LICENSE-remeda.md").exists())
+
+    def test_documented_subprocess_bounds_cover_every_lean_invocation(self):
+        script = (ROOT / "typescript/dynamic-union-pilot-lean.sh").read_text()
+        self.assertIn('timeout "$SECONDS_LIMIT" lean -o "$OUT/Dyn.olean"', script)
+        self.assertIn('timeout "$SECONDS_LIMIT" lean -o "$OUT/$mod.olean"', script)
+        self.assertIn('timeout "$SECONDS_LIMIT" lean "$file"', script)
+
+    def test_docker_timeout_has_explicit_container_cleanup(self):
+        harness = (ROOT / "typescript/dynamic-union-pilot.mjs").read_text()
+        self.assertIn('"--name", container', harness)
+        self.assertIn('spawnSync("docker", ["rm", "-f", container]', harness)
+        self.assertNotIn('fs.rmSync(outDir, { recursive: true', harness)
 
 
 if __name__ == "__main__":

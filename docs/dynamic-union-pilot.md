@@ -27,6 +27,12 @@ The machine-readable report is `<out>/dynamic-pilot-report.json`.
 `node typescript/dynamic-union-pilot.mjs run --disabled` writes the zero-work
 report used to compare enabled and disabled cost.
 
+An output directory can be reused. The harness removes only the fixed artifact
+names it is about to replace; it never recursively deletes the caller-supplied
+tree. Unrelated files and directories are preserved. A symlink in an artifact
+path is unlinked rather than followed, so its target is not modified or
+deleted.
+
 ## Fixtures
 
 The positive fixtures are `toFloat` and `toInt`, copied with their upstream
@@ -46,6 +52,13 @@ treating it as a proof or comparison failure.
 A final manifest entry names a function that does not exist. It exercises
 target-resolution error handling and proves that one bad entry does not erase
 evidence for the other entries.
+
+`pilot.json` is the fixture contract, not just input data. It states the
+expected typed refusal status and code for every target, the expected dynamic
+translation outcome, the proof target and theorem, the required mutation, and
+which fixed cases are expected to be unmodeled. Generation embeds that contract
+in the report. Checking fails if a target, refusal, case, or expected model
+classification disappears or changes silently.
 
 ## Evidence labels
 
@@ -68,8 +81,17 @@ The report deliberately separates these labels:
 
 The manifest also plants one intentionally wrong dynamic lowering of `toFloat`:
 the finite/non-finite numeric result branches are inverted. Since no typed view
-exists, the honest detector is the independent Node/dynamic differential, and
-the report records the exact cases where the wrong artifact disagrees.
+exists, the honest detector is the independent Node/dynamic differential.
+
+A mutant detection has a narrow meaning. The correct and wrong modules must both
+build, both comparisons must exit successfully, and every expected output row
+must be present exactly once. On a case the fixture marks as modeled, detection
+requires a precondition-valid completed correct result that agrees with Node
+and a precondition-valid completed wrong result that differs under the same
+comparison rule. Missing rows, malformed rows, errors, timeouts, changed or
+false preconditions, and `stuck` results are classified but never counted as
+detections. Cases the fixture marks as unmodeled are excluded from detection;
+they are evidence about the boundary of the dynamic model, not agreements.
 
 ## Bounds
 
@@ -77,11 +99,13 @@ The pilot is deliberately small and fixed:
 
 - at most 8 targets and 12 cases per function;
 - deterministic fixture inputs only — primitive `string`/`number` values, not
-  arbitrary repository code or generated object graphs; Node evaluation runs in a
-  child process bounded to 2 seconds;
+  arbitrary repository code or generated object graphs; TypeScript module
+  transpilation and evaluation both run in the Node child process bounded to 2
+  seconds;
 - Docker runs with no network, dropped capabilities, a read-only root, 2 CPUs,
-  2 GiB memory, a 90-second timeout for each Lean invocation, and a 240-second
-  Docker timeout;
+  2 GiB memory, a 90-second timeout for every Lean invocation (including
+  `Dyn.lean` and generated-module compilation), and a 240-second Docker
+  timeout. A timed-out container is removed by name rather than left running;
 - the advisory workflow itself has a 15-minute timeout;
 - when the label is absent the workflow job does not start, so normal CI does
   no pilot work.
@@ -92,8 +116,8 @@ On the development host used for this patch, the final local enabled run using
 `ghcr.io/nhestrompia/proofci-toolchain:33f3ea0bee8f2c195d0d075f095d9c3c79efaf91-typescript`
 reported:
 
-- wall time: `79.135801` seconds on the final evidence run. Warm runs on the
-  same Docker Desktop host varied from about 11 to 90 seconds with host load;
+- wall time: `41.015401` seconds on the final evidence run. Warm runs on the
+  same Docker Desktop host varied from about 10 to 90 seconds with host load;
   the hard bounds are the per-Lean, Docker and workflow timeouts above;
 - coverage: 4 manifest targets, 3 real `type-union` typed refusals, 2 dynamic
   translations, 1 unsupported dynamic fixture, 1 target-resolution error;
@@ -101,13 +125,23 @@ reported:
   differences, 0 missing outputs, 0 false preconditions;
 - dynamic proof: 1 checked dynamic-only theorem;
 - typed-to-dynamic bridges: 0, as required for typed-path refusals;
-- intentional wrong lowering: detected on 4 numeric cases by the independent
-  Node/dynamic differential.
+- intentional wrong lowering: detected on exactly the 4 numeric cases by the
+  independent Node/dynamic differential;
+- negative controls copied from the real artifacts: empty `wrong.stdout` with
+  `wrong.status=124` failed with 0 detections and classified the 7 modeled rows
+  as missing; replacing all wrong outcomes with `stuck` also failed with 0
+  detections and classified those rows as unmodeled;
+- Docker timeout control: with the fixture timeout temporarily set to 1 second,
+  the harness exited in 1.915352 seconds of harness wall time, removed the
+  named container, left no `proofci-dynamic-union-*` container behind, and
+  failed the report instead of passing on partial artifacts.
 
-The disabled report covered 0 targets and 0 cases and reported
-`0`–`0.000001` seconds of pilot work in local runs. More importantly, label-absent CI does not
-start the job, pull the image, install anything, run Node comparison cases, or
-run Lean.
+The disabled report covered 0 targets and 0 cases and reported `0.000001`
+seconds on the final local run. That timing means disabled harness report
+generation only; it excludes Node process startup, checkout, dependency
+installation, and workflow orchestration. More importantly, label-absent CI
+does not start the job, pull the image, install anything, run Node comparison
+cases, or run Lean.
 
 ## Limits
 
