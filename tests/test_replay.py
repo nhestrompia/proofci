@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from proofci import check, cli, replay, summary  # noqa: E402
+from proofci import check, cli, replay, sandbox, summary  # noqa: E402
 from proofci import local as local_mod  # noqa: E402
 
 
@@ -98,6 +98,46 @@ class PayloadTests(unittest.TestCase):
             self.assertEqual(seen["replay"]["input"], [0])
             self.assertEqual(seen["replay"]["expected"], {"base": "returned 0", "head": "returned 1"})
             self.assertFalse(seen["broad"])
+
+    def test_public_replay_runs_an_encoded_record_bigint_and_undefined_input(self):
+        body = "export function f(input: { amount: bigint; note?: string | null | undefined }): bigint {\n" \
+            + "  return input.amount + (input.note === undefined ? %s : 1n);\n}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, head, work = root / "base", root / "head", root / "work"
+            for side, text in ((base, body % "0n"), (head, body % "2n")):
+                (side / "src").mkdir(parents=True)
+                (side / "src/a.ts").write_text(text)
+            data = payload() | {
+                "input": [{"__proofciValue": "object", "value": [
+                    ["amount", {"__proofciValue": "bigint", "value": "1"}],
+                    ["note", {"__proofciValue": "undefined"}],
+                ]}],
+                "baseOutcome": "returned 1n",
+                "headOutcome": "returned 3n",
+                "signature": {"file": "src/a.ts", "name": "f", "exported": True, "async": False, "params": [{
+                    "kind": "record", "lean": "Input1", "fields": [
+                        {"name": "amount", "type": {"kind": "bigint"}},
+                        {"name": "note", "omittable": True,
+                         "type": {"kind": "optional", "nothing": "null", "both": True, "inner": {"kind": "string"}}},
+                    ]}]},
+                "files": ["src/a.ts"],
+                "imports": {},
+            }
+            token = replay.encode(data)
+            decoded = replay.decode(token)
+
+            def local_node(argv, **kwargs):
+                done = subprocess.run([str(item) for item in argv], cwd=kwargs["cwd"],
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                      timeout=kwargs.get("timeout", 600))
+                return sandbox.Result(done.returncode, done.stdout)
+
+            with mock.patch("proofci.sandbox.run", side_effect=local_node):
+                result = replay.run(base, head, None, work, decoded)
+            self.assertEqual(result["status"], "reproduced")
+            self.assertTrue(result["outcomeMatchesRecord"])
+            self.assertTrue(result["traceMatchesRecord"])
 
     def test_missing_trace_verdict_never_counts_as_exact_replay(self):
         with tempfile.TemporaryDirectory() as tmp:

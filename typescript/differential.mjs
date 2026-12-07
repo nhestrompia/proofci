@@ -8,7 +8,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
-import { dirname, join, posix, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { protectedPaths } from "./paths.mjs";
@@ -20,6 +20,9 @@ const MAX = Number.MAX_SAFE_INTEGER;
 const DBL_EDGES = [NaN, Infinity, -Infinity, -0, 0.1, 0.2, 0.5, -0.5, 2 ** 53, 2 ** 53 - 1, -(2 ** 53), 5e-324,
   1.7976931348623157e308, Number.EPSILON, 0.49999999999999994, -0.49999999999999994, 1 / 3];
 const EDGES = [0, 1, -1, 2, -2, 3, 7, 10, -10, 100, 500, 1000, 9999, 10000, 10001, 94906265, 94906266, 2 ** 31, 2 ** 32, 2 ** 52, MAX - 1, MAX, -MAX];
+const BOUNDED_SCALAR_LIMIT = 1024;
+const BOUNDED_EDGES = [...new Set([...EDGES.filter(x => Math.abs(x) <= BOUNDED_SCALAR_LIMIT), -BOUNDED_SCALAR_LIMIT, BOUNDED_SCALAR_LIMIT])];
+const VALUE_WORK_LIMIT = 160;
 
 const TEXTS = ["", "a", "b", "abc", " x ", "A-b", "a,b,c", ",", ",,", "Hello World", "é", "😀", "a😀b", "\ud800", "ÄB", "\t\n", "12", "$&", " 42 ", "-7", "+3", "007", "-0", "1e3", "0x1F", "1.5", "9007199254740993"];
 
@@ -33,9 +36,11 @@ let handles = 0;
 // Whether a value of `type` can hold the type it sits in (`{ kind: "recursive" }` names that type).
 // Whether a value of `type` can hold a recursive one, through any field (types that hold each
 // other recur through a record or union described in full); and whether it must.
-const recurs = type => type.kind === "recursive" || ["array", "set", "optional"].includes(type.kind) && recurs(type.item ?? type.inner)
+const recurs = type => type.kind === "recursive"
+  || ["array", "set"].includes(type.kind) && recurs(type.item)
+  || type.kind === "optional" && recurs(type.inner)
+  || ["dict", "map"].includes(type.kind) && recurs(type.value)
   || type.kind === "union" && type.options.some(recurs)
-  || type.kind === "map" && recurs(type.value)
   || type.kind === "record" && type.fields.some(f => recurs(f.type))
   || type.kind === "tagged" && type.variants.some(v => v.fields.some(f => recurs(f.type)));
 const mustRecur = type => type.kind === "recursive"
@@ -44,6 +49,61 @@ const mustRecur = type => type.kind === "recursive"
   || type.kind === "tagged" && type.variants.every(v => v.fields.some(f => mustRecur(f.type)));
 // How deep a recursive value is generated: below this, a recursive field is empty where it can be.
 const DEPTH = 3;
+
+const collectInputGraph = type => {
+  const defs = new Map(), refs = new Set(), seen = new Set();
+  const walk = item => {
+    if (!item || typeof item !== "object" || seen.has(item)) return;
+    seen.add(item);
+    switch (item.kind) {
+      case "recursive": refs.add(item.lean); break;
+      case "record":
+        if (item.lean) defs.set(item.lean, item);
+        item.fields.forEach(f => walk(f.type));
+        break;
+      case "tagged":
+        if (item.lean) defs.set(item.lean, item);
+        item.variants.forEach(v => v.fields.forEach(f => walk(f.type)));
+        break;
+      case "union": item.options.forEach(walk); break;
+      case "array": case "set": walk(item.item); break;
+      case "optional": walk(item.inner); break;
+      case "map": walk(item.key); walk(item.value); break;
+      case "dict": walk(item.value); break;
+    }
+  };
+  walk(type);
+  return { defs, refs };
+};
+
+const finiteInhabitantProblem = type => {
+  const { defs, refs } = collectInputGraph(type);
+  if (!refs.size) return null;
+  const inhabited = new Map([...defs.keys()].map(key => [key, false]));
+  const evalType = item => {
+    switch (item.kind) {
+      case "recursive": return inhabited.get(item.lean) ?? false;
+      case "union": return item.options.some(evalType);
+      case "record": return item.fields.every(f => f.omittable || evalType(f.type));
+      case "tagged": return item.variants.some(v => v.fields.every(f => evalType(f.type)));
+      case "array": case "set": case "map": case "dict": case "optional": return true;
+      default: return true;
+    }
+  };
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [key, definition] of defs) {
+      if (!inhabited.get(key) && evalType(definition)) {
+        inhabited.set(key, true);
+        changed = true;
+      }
+    }
+  }
+  const bad = [...new Set([...refs].filter(key => !defs.has(key) || !inhabited.get(key)))];
+  if (bad.length || !evalType(type))
+    return `the recursive input type has no finite inhabitant (${bad[0] ?? "the root type"} would need another recursive value at every end)`;
+  return null;
+};
 
 const constantValue = type => {
   if (type.of === "undefined") return undefined;
@@ -56,7 +116,7 @@ const constantValue = type => {
 // literal-hypothesis values): the first cases of a target are small, so a
 // hypothesis with a trivial witness (`xs = []`, two empty strings) is
 // exercised even when random generation would never hit it.
-export function generator(seed, literals = {}, small = false) {
+export function generator(seed, literals = {}, small = false, bounded = false) {
   let state = seed >>> 0;
   const next = () => {
     state = (state + 0x6d2b79f5) >>> 0;
@@ -69,10 +129,16 @@ export function generator(seed, literals = {}, small = false) {
   // Literals the contract's hypotheses name: biased into the pools so a hypothesis
   // like `offset = 20` or `query.tag = "a"` is actually exercised sometimes.
   const numberLiterals = (literals.numbers ?? []).filter(Number.isSafeInteger);
+  const usableNumberLiterals = bounded ? numberLiterals.filter(x => Math.abs(x) <= BOUNDED_SCALAR_LIMIT) : numberLiterals;
   const stringLiterals = (literals.strings ?? []).filter(s => typeof s === "string");
   const number = () => {
     if (small) return pick([0, 1, -1, 2]);
     const shape = next();
+    if (bounded) {
+      if (shape < 0.55) return Math.floor(next() * 2001) - 1000;
+      if (shape < 0.85) return pick(BOUNDED_EDGES);
+      return Math.floor((next() - 0.5) * 2 * BOUNDED_SCALAR_LIMIT);
+    }
     if (shape < 0.45) return Math.floor(next() * 2001) - 1000;
     if (shape < 0.75) return pick(EDGES);
     if (shape < 0.9) return Math.floor(next() * 200_000_001) - 100_000_000;
@@ -82,9 +148,9 @@ export function generator(seed, literals = {}, small = false) {
     if (small) return pick([0, 1, -1, 0.5, -0]);
     const shape = next();
     if (shape < 0.3) return number();
-    if (shape < 0.5) return pick(DBL_EDGES);
+    if (shape < 0.5) return pick(bounded ? DBL_EDGES.filter(x => Number.isFinite(x) && Math.abs(x) <= BOUNDED_SCALAR_LIMIT) : DBL_EDGES);
     if (shape < 0.7) return (next() - 0.5) * 200;
-    return next() < 0.5 ? number() / 7 : (next() - 0.5) * 1e308;
+    return next() < 0.5 ? number() / 7 : (next() - 0.5) * (bounded ? BOUNDED_SCALAR_LIMIT : 1e308);
   };
   const defs = new Map();
   let depth = 0;
@@ -133,23 +199,36 @@ export function generator(seed, literals = {}, small = false) {
     // `Js.Dec` model cannot, so the two would disagree on an input, not a bug.
     return next() < 0.4 && !/^0+(\.0+)?$/.test(s) ? `-${s}` : s;
   };
+  let generating = false, work = 0;
   const value = type => {
+    if (generating) return makeValue(type);
+    generating = true;
+    work = 0;
+    try { return makeValue(type); } finally { generating = false; }
+  };
+  const expansionCost = type => type.kind === "recursive" || ["array", "map", "dict", "set", "record", "tagged"].includes(type.kind) ? 1 : 0;
+  const cheapest = types => types.reduce((best, type) => expansionCost(type) < expansionCost(best) ? type : best, types[0]);
+  const makeValue = type => {
+    work += 1;
+    const exhausted = work >= VALUE_WORK_LIMIT;
     switch (type.kind) {
-      case "number": return pooled(type, () => numberLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(numberLiterals) : number());
+      case "number": return pooled(type, () => usableNumberLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(usableNumberLiterals) : number());
       case "decimal": return pooled(type, decimal);
-      case "double": return pooled(type, () => numberLiterals.length && next() < 0.15 ? pick(numberLiterals) : dbl());
+      case "double": return pooled(type, () => usableNumberLiterals.length && next() < 0.15 ? pick(usableNumberLiterals) : dbl());
       case "boolean": return next() < 0.5;
-      case "bigint": return pooled(type, () => BigInt(number()) * (next() < 0.2 && !small ? 1000000007n : 1n));
+      case "bigint": return pooled(type, () => BigInt(number()) * (next() < 0.2 && !small && !bounded ? 1000000007n : 1n));
       case "void": return undefined;
       case "generic": return pooled({ kind: "number" }, number);
       case "string": return pooled(type, () => stringLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(stringLiterals)
         : small ? pick(["", "a", "b"])
         : next() < 0.5 ? pick(TEXTS) : Array.from({ length: Math.floor(next() * 9) }, () => pick(UNITS)).join(""));
-      case "map": return new Map(Array.from({ length: small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [value(type.key), value(type.value)]));
-      case "dict": return Object.fromEntries(Array.from({ length: small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [pick(KEYS), value(type.value)]));
-      case "set": return new Set(Array.from({ length: small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => value(type.item)));
-      case "array": return Array.from({ length: deep(type.item) || next() < (small ? 0.6 : 0.15) ? 0 : Math.floor(next() * (depth ? 4 : small ? 2 : 7)) }, () => value(type.item));
-      case "optional": return next() < 0.45 || deep(type.inner) ? (type.nothing === "null" ? null : undefined) : value(type.inner);
+      case "map": return new Map(Array.from({ length: exhausted || deep(type.value) ? 0 : small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [value(type.key), value(type.value)]));
+      case "dict": return Object.fromEntries(Array.from({ length: exhausted || deep(type.value) ? 0 : small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [pick(KEYS), value(type.value)]));
+      case "set": return new Set(Array.from({ length: exhausted || deep(type.item) ? 0 : small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => value(type.item)));
+      case "array": return Array.from({ length: exhausted || deep(type.item) || next() < (small ? 0.6 : 0.15) ? 0 : Math.floor(next() * (depth ? 4 : small ? 2 : 7)) }, () => value(type.item));
+      case "optional": return next() < 0.45 || exhausted || deep(type.inner)
+        ? (type.both ? (next() < 0.5 ? null : undefined) : type.nothing === "null" ? null : undefined)
+        : value(type.inner);
       case "recursive": {
         depth += 1;
         try { return value(defs.get(type.lean)); } finally { depth -= 1; }
@@ -160,16 +239,21 @@ export function generator(seed, literals = {}, small = false) {
       case "template": return type.prefix + value({ kind: "string" }) + type.suffix;
       case "union": {
         const ends = type.options.filter(option => !mustRecur(option));
-        return value(pick(depth >= DEPTH && ends.length ? ends : type.options));
+        const arms = depth >= DEPTH && ends.length ? ends : type.options;
+        return value(exhausted ? cheapest(arms) : pick(arms));
       }
       case "record":
         defs.set(type.lean, type);
-        return Object.fromEntries(type.fields.flatMap(f => f.omittable && next() < 0.35 ? [] : [[f.name, value(f.type)]]));
+        return Object.fromEntries(type.fields.flatMap(f => f.omittable
+          && (next() < 0.35 || exhausted || depth >= DEPTH && recurs(f.type)) ? [] : [[f.name, value(f.type)]]));
       case "tagged": {
         defs.set(type.lean, type);
         // The translator refuses a recursive type with no variant that ends.
         const ends = type.variants.filter(v => v.fields.every(f => !mustRecur(f.type)));
-        const variant = pick(depth >= DEPTH && ends.length ? ends : type.variants);
+        const variants = depth >= DEPTH && ends.length ? ends : type.variants;
+        const variant = exhausted
+          ? variants.reduce((best, item) => item.fields.length < best.fields.length ? item : best, variants[0])
+          : pick(variants);
         return { kind: variant.tag, ...Object.fromEntries(variant.fields.map(f => [f.name, value(f.type)])) };
       }
       default: throw new Error(`no generator for ${type.kind}`);
@@ -280,11 +364,26 @@ export function term(type, value, defs = new Map()) {
   }
 }
 
-const show = value => JSON.stringify(value, (_, v) => {
-  if (typeof v === "bigint") return `${v}n`;
-  if (v instanceof Map || v instanceof Set) return [...v];
-  return v;
-});
+const show = (value, seen = new Set()) => {
+  if (value === undefined) return "undefined";
+  if (typeof value === "bigint") return `${value}n`;
+  if (typeof value === "number") {
+    if (Number.isNaN(value)) return "NaN";
+    if (value === Infinity) return "Infinity";
+    if (value === -Infinity) return "-Infinity";
+    if (Object.is(value, -0)) return "-0";
+    return JSON.stringify(value);
+  }
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (seen.has(value)) return "<cycle>";
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return `[${value.map(item => show(item, seen)).join(",")}]`;
+    if (value instanceof Map) return show([...value], seen);
+    if (value instanceof Set) return show([...value], seen);
+    return `{${Object.entries(value).map(([key, item]) => `${JSON.stringify(key)}:${show(item, seen)}`).join(",")}}`;
+  } finally { seen.delete(value); }
+};
 
 // A JSON-safe, self-describing copy of a generated input or effect answer. The
 // report carries this as data; a replay decodes it back inside the sandbox.
@@ -1628,6 +1727,7 @@ function sideOptions(policyRepo, policyPackage, repository, packageRoot) {
   const anchor = packageLevel ? packageRoot : repository;
   const pathsBase = join(anchor, typeof conf.baseUrl === "string" ? conf.baseUrl : ".");
   if (typeof conf.baseUrl === "string") options.baseUrl = pathsBase;
+  if (typeof conf.exactOptionalPropertyTypes === "boolean") options.exactOptionalPropertyTypes = conf.exactOptionalPropertyTypes;
   for (const [pattern, targets] of Object.entries(conf.paths ?? {})) {
     if (pattern in options.paths || !Array.isArray(targets)) continue;
     options.paths[pattern] = targets.map(t => join(pathsBase, t));
@@ -1646,19 +1746,36 @@ const resolveIn = options => (spec, containing) => {
 // Directories that hold no package code (committed mutants), as real paths.
 let skippedDirs = new Set();
 
+const insidePath = (root, path) => {
+  const rel = relative(root, path);
+  return rel === "" || (rel && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute(rel));
+};
+
+const realpathInside = (path, root) => {
+  try {
+    const real = realpathSync(path);
+    return insidePath(root, real) ? real : null;
+  } catch { return null; }
+};
+
 // The .ts sources under a directory, skipping what is not shipped package code.
 function sourceFiles(dir) {
   const out = [];
+  let root;
+  try { root = realpathSync(dir); } catch { return out; }
   const walk = d => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       if (e.name === "node_modules" || e.name === "dist" || e.name === "build" || e.name.startsWith(".")) continue;
+      if (e.isSymbolicLink()) continue;
       const path = join(d, e.name);
-      if (e.isDirectory() && skippedDirs.size && skippedDirs.has(realpathSync(path))) continue;
-      if (e.isDirectory()) walk(path);
-      else if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(e.name) && !e.name.endsWith(".d.ts")) out.push(realpathSync(path));
+      const real = realpathInside(path, root);
+      if (!real) continue;
+      if (e.isDirectory()) {
+        if (!skippedDirs.size || !skippedDirs.has(real)) walk(real);
+      } else if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(e.name) && !e.name.endsWith(".d.ts")) out.push(real);
     }
   };
-  walk(dir);
+  walk(root);
   return out;
 }
 
@@ -1912,7 +2029,8 @@ function edgeValues(type, generate) {
     case "template": return [type.prefix + type.suffix, type.prefix + "a" + type.suffix];
     case "union": return type.options.flatMap(option => edgeValues(option, generate).slice(0, 2)).slice(0, 8);
     case "optional":
-      return [type.nothing === "undefined" ? undefined : null, ...edgeValues(type.inner, generate).slice(0, 2)];
+      return [...(type.both ? [null, undefined] : [type.nothing === "undefined" ? undefined : null]),
+        ...edgeValues(type.inner, generate).slice(0, 2)];
     case "array": return [[], edgeValues(type.item, generate).slice(0, 1)];
     case "record": {
       // Generating once registers the record (and the types it nests) so a
@@ -2334,8 +2452,12 @@ function exportParams(fn, checker = null) {
     if (describer) {
       try {
         const described = describer.describe(checker.getTypeAtLocation(p), p);
+        const finite = described && finiteInhabitantProblem(described);
+        if (finite) return { unsupported: finite };
         if (described) return described;
-      } catch {
+      } catch (error) {
+        return { unsupported: `the type checker could not resolve its annotation: ${error?.message ?? error}` };
+      }
     }
     return syntaxDescribe(p.type);
   };
@@ -2810,7 +2932,12 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       results[target] = { state: "uncomparable", reason: `${target}: the \`effect\` package could not be loaded` };
       continue;
     }
-    const value = generator(seed++, literals[target] ?? {}, entry.broad);
+    const finite = signature.params.map(finiteInhabitantProblem).find(Boolean);
+    if (finite) {
+      results[target] = uncompared(`${target}: inputs can't be generated: ${finite}`);
+      continue;
+    }
+    const value = generator(seed++, literals[target] ?? {}, false, entry.broad);
     const differences = [], evidence = [];
     const replaying = replay?.target === target;
     let count = 0;

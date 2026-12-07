@@ -2054,3 +2054,109 @@ test("equivalence: an unresolved record field type is not widened", async () => 
   assert.match(entry.reason, /currency/);
   assert.match(entry.reason, /any|unresolved/);
 });
+
+test("generator covers both null and undefined for a both-optional input", () => {
+  const type = { kind: "optional", inner: { kind: "number" }, nothing: "null", both: true };
+  const values = hits([...Array(80).keys()], type);
+  assert.ok(values.some(v => v === null), "null was never generated");
+  assert.ok(values.some(v => v === undefined), "undefined was never generated");
+  assert.ok(values.some(v => typeof v === "number"), "the present arm was never generated");
+});
+
+test("generator bounds recursive per-value work", () => {
+  const node = { kind: "record", lean: "Node", fields: [
+    { name: "children", type: { kind: "array", item: { kind: "recursive", lean: "Node" } } },
+  ] };
+  const count = value => {
+    if (!value || typeof value !== "object") return 1;
+    if (Array.isArray(value)) return 1 + value.reduce((n, item) => n + count(item), 0);
+    return 1 + Object.values(value).reduce((n, item) => n + count(item), 0);
+  };
+  for (const seed of [...Array(40).keys()]) {
+    const made = generator(seed)(node);
+    assert.ok(count(made) <= 160, `seed ${seed} generated ${count(made)} nodes`);
+  }
+});
+
+test("equivalence: recursive records without a finite inhabitant are explicit skips", async () => {
+  const types = "export interface Selfish { value: number; next: Selfish }\n"
+    + "export interface Left { right: Right }\n"
+    + "export interface Right { left: Left }\n";
+  const base = project({ "usage.ts": types
+    + "export function selfRef(x: Selfish): number { return x.value; }\n"
+    + "export function mutual(x: Left): number { return 0; }\n" });
+  const head = project({ "usage.ts": types
+    + "export function selfRef(x: Selfish): number { return x.value + 1; }\n"
+    + "export function mutual(x: Left): number { return 1; }\n" });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 5 });
+  for (const name of ["selfRef", "mutual"]) {
+    const entry = result.equivalence[`usage.ts::${name}`];
+    assert.equal(entry.state, "skipped", name);
+    assert.equal(entry.code, "behavior-generator", name);
+    assert.match(entry.reason, /finite inhabitant/, name);
+  }
+});
+
+test("equivalence: null and undefined arms are both compared", async () => {
+  const base = project({ "usage.ts": "export function classify(x: number | null | undefined): number { return 0; }\n" });
+  const head = project({ "usage.ts": "export function classify(x: number | null | undefined): number {\n"
+    + "  return x === null ? 1 : x === undefined ? 2 : 0;\n}\n" });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 5 });
+  const entry = result.equivalence["usage.ts::classify"];
+  assert.equal(entry.state, "differ");
+  assert.ok(entry.differences.some(d => d.includes("classify(null)")), entry.differences.join("\n"));
+  assert.ok(entry.differences.some(d => d.includes("classify(undefined)")), entry.differences.join("\n"));
+});
+
+test("equivalence: exactOptionalPropertyTypes keeps present undefined outside the input domain", async () => {
+  const config = JSON.stringify({ compilerOptions: { strict: true, exactOptionalPropertyTypes: true } });
+  const base = project({ "tsconfig.json": config,
+    "usage.ts": "export function presentUndefined(x: { value?: number }): number { return 0; }\n" });
+  const head = project({ "tsconfig.json": config,
+    "usage.ts": "export function presentUndefined(x: { value?: number }): number {\n"
+      + "  return \"value\" in x && x.value === undefined ? 1 : 0;\n}\n" });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 12 });
+  assert.equal(result.equivalence["usage.ts::presentUndefined"], undefined);
+  assert.equal(result.broad.compared, 1);
+});
+
+test("equivalence: exactOptionalPropertyTypes still generates optional omission", async () => {
+  const config = JSON.stringify({ compilerOptions: { strict: true, exactOptionalPropertyTypes: true } });
+  const base = project({ "tsconfig.json": config,
+    "usage.ts": "export function missing(x: { value?: number }): number { return \"value\" in x ? 1 : 0; }\n" });
+  const head = project({ "tsconfig.json": config,
+    "usage.ts": "export function missing(x: { value?: number }): number { return \"value\" in x ? 1 : 2; }\n" });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 5 });
+  const entry = result.equivalence["usage.ts::missing"];
+  assert.equal(entry.state, "differ");
+  assert.ok(entry.differences.some(d => d.includes("missing({})")), entry.differences.join("\n"));
+});
+
+test("equivalence: broad scalar generation keeps regressions beyond small edges in scope", async () => {
+  const base = project({ "usage.ts": "export function threshold(x: number): number { return x > 2 ? 1 : 0; }\n" });
+  const head = project({ "usage.ts": "export function threshold(x: number): number { return x > 2 ? 2 : 0; }\n" });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 40 });
+  const entry = result.equivalence["usage.ts::threshold"];
+  assert.equal(entry.state, "differ");
+  assert.ok(entry.evidence[0].input[0] > 2, JSON.stringify(entry.evidence[0].input));
+});
+
+test("equivalence: dangling and escaping symlinks are skipped conservatively", async () => {
+  const text = "export function same(x: number): number { return x; }\n";
+  const base = project({ "usage.ts": text });
+  const head = project({ "usage.ts": text });
+  const outside = join(root, "outside-typescript.ts");
+  writeFileSync(outside, "export function escaped(x: number): number { return x + 1; }\n");
+  symlinkSync(outside, join(head, "escaping.ts"));
+  symlinkSync(join(head, "missing-target.ts"), join(head, "dangling.ts"));
+  symlinkSync(root, join(head, "linked-dir"), "dir");
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 5 });
+  assert.deepEqual(result.equivalence, {});
+  assert.equal(result.broad.exports, 0);
+});
