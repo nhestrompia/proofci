@@ -611,8 +611,8 @@ jobs:
             jq -e '.passed == false and any(.guarantees[]; .guarantee == "zero-amount" and .status == "unproven")' "$DEFECT"
           fi
 
-  # Required tests that only mean anything inside the toolchain image. Models
-  # start immediately because they are the multi-minute critical group;
+  # Required tests that only mean anything inside the toolchain image. Models and
+  # conformance start immediately because they are the multi-minute critical group;
   # examples use their own later runners rather than serializing behind them.
   # Both groups cover the published-base and verified-artifact cold-base
   # paths.

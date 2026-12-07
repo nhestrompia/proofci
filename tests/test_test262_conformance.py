@@ -35,18 +35,22 @@ class Test262Conformance(unittest.TestCase):
                 cwd=CORE_DIR, text=True, capture_output=True, timeout=120)
             self.assertEqual(replay.returncode, 0, replay.stderr + replay.stdout)
             lines = [line for line in replay.stdout.splitlines() if line.startswith(MARKER)]
-            self.assertEqual(len(lines), 44, replay.stdout)
+            replay_rows = json.loads(Path(plan["rows"]).read_text())
+            rows = replay_rows["rows"]
+            controls = replay_rows["controls"]
+            self.assertEqual(len(lines), len(rows) + len(controls), replay.stdout)
             verdicts = {}
             for line in lines:
                 kind, ident = line[len(MARKER):].split(" ", 1)
                 verdicts[ident] = kind
-            rows = json.loads(Path(plan["rows"]).read_text())["rows"]
-            self.assertEqual(len(verdicts), 44, "duplicate row ids or a missing control")
+            self.assertEqual(len(verdicts), len(rows) + len(controls), "duplicate row ids or a missing control")
             for row in rows:
-                wanted = "pass" if row["status"] == "supported" else "unmodeled"
+                wanted = "pass" if row["status"] == "supported" else "unmodeled-" + row["coreOutcome"]
                 self.assertEqual(verdicts.get(row["id"]), wanted,
                                  f"{row['id']}: expected {wanted}, got {verdicts.get(row['id'])}\n{replay.stdout}")
-            self.assertEqual(verdicts.get("negative-control"), "differ", replay.stdout)
+            for control in controls:
+                self.assertEqual(verdicts.get(control["id"]), control["verdict"],
+                                 f"{control['id']}: expected {control['verdict']}, got {verdicts.get(control['id'])}\n{replay.stdout}")
 
 
 if __name__ == "__main__":

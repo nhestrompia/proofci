@@ -19,6 +19,7 @@ class ImageOnlyRunnerTests(unittest.TestCase):
         self.assertIn("tests.test_models.DifferentialTests.test_models_agree_with_rust", required)
         self.assertIn("tests.test_js_numbers.Numbers.test_model_agrees_with_node", required)
         self.assertIn("tests.test_js_numbers.Numbers.test_asserted_undefined_leaves_the_model", required)
+        self.assertIn("tests.test_test262_conformance.Test262Conformance.test_pinned_rows_against_real_lowering_and_core", required)
         self.assertIn("tests.test_examples.ExamplesVerify.test_every_example_passes", required)
         self.assertEqual(len(required), len(image_only.REQUIRED_TESTS))
 
@@ -33,9 +34,18 @@ class ImageOnlyRunnerTests(unittest.TestCase):
     def test_parallel_groups_partition_the_required_tests(self):
         models = image_only.grouped_tests("models")
         examples = image_only.grouped_tests("examples")
-        self.assertEqual(tuple(image_only.REQUIRED_TESTS), models + examples)
+        self.assertEqual(set(image_only.REQUIRED_TESTS), set(models) | set(examples))
+        self.assertFalse(set(models) & set(examples))
+        self.assertEqual(len(image_only.REQUIRED_TESTS), len(models) + len(examples))
         self.assertTrue(models)
         self.assertTrue(examples)
+
+    def test_conformance_membership_is_not_examples_by_position(self):
+        conformance = "tests.test_test262_conformance.Test262Conformance.test_pinned_rows_against_real_lowering_and_core"
+        self.assertIn(conformance, image_only.CONFORMANCE_TESTS)
+        self.assertIn(conformance, image_only.GROUP_TESTS["models"])
+        self.assertNotIn(conformance, image_only.GROUP_TESTS["examples"])
+        self.assertEqual(image_only.GROUP_TESTS["examples"], image_only.EXAMPLE_TESTS)
 
     def test_every_named_test_loads(self):
         found = {test.id() for test in image_only.flatten(image_only.required_suite())}
@@ -74,7 +84,7 @@ class ImageOnlyRunnerTests(unittest.TestCase):
         self.assertEqual({call[-1] for call in calls}, set(image_only.grouped_tests("models")))
         for call in calls:
             self.assertNotIn("--group", call)
-        self.assertIn("PROOFCI_IMAGE_TESTS_OK ran=4 skipped=0", out.getvalue())
+        self.assertIn(f"PROOFCI_IMAGE_TESTS_OK ran={len(image_only.grouped_tests('models'))} skipped=0", out.getvalue())
 
     def test_parallel_group_bounds_nested_compiler_fanout(self):
         executors = []

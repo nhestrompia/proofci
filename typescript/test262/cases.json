@@ -4,7 +4,7 @@
     "revision": "b0f0d0972a66d8d35665c16edba725889faef15b",
     "license": "LICENSE-test262"
   },
-  "extraction": "Each row is one manually selected assertion-level case from the named pinned Test262 file. Primitive operands are passed through a small typed operation wrapper so the run exercises ProofCI's real TypeScript-to-Core lowering and Core evaluator. Expected values are fixed data in this file, encoded bit-exactly for numbers; Node is not executed as the oracle.",
+  "extraction": "Each row is one manually selected operand-value slice of the named assertion in the pinned Test262 file. Primitive operands are passed through small typed operation wrappers so the run exercises ProofCI's real TypeScript-to-Core lowering and Core evaluator. The wrappers do not re-run the whole upstream file: reference resolution, assignment, object wrappers/coercions, and externally visible side effects in the original test are outside the slice. Expected JavaScript values are fixed independent data in this file. They use SameValue semantics: NaN is symbolic rather than a mandated payload, and every non-NaN number is bit-exact, including the sign of zero. Node is not executed as the oracle.",
   "sources": {
     "test/language/expressions/addition/S11.6.1_A4_T4.js": {
       "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
@@ -208,7 +208,7 @@
       "expected": {
         "type": "number",
         "js": "NaN",
-        "bits": "0x7ff8000000000000"
+        "nan": true
       },
       "status": "supported"
     },
@@ -852,7 +852,7 @@
       "expected": {
         "type": "number",
         "js": "NaN",
-        "bits": "0x7ff8000000000000"
+        "nan": true
       },
       "status": "supported"
     },
@@ -987,7 +987,7 @@
       "id": "number-negative-digits",
       "category": "coercion",
       "source": "test/built-ins/Number/S9.3.1_A5_T2.js",
-      "reference": "assertion 31",
+      "reference": "assertion 21",
       "assertion": "Number(\"-7\") === -7",
       "function": "numberFromString",
       "args": [
@@ -1067,7 +1067,11 @@
         "bits": "0x4000000000000000"
       },
       "status": "unsupported",
-      "unsupported": "binary arithmetic has no implicit boolean-to-number coercion"
+      "unsupported": {
+        "languageExclusion": "implicit boolean-to-number coercion in binary arithmetic",
+        "coreOutcome": "thrown-typeerror",
+        "coreReason": "the operand tags are outside Core.binary's modelled type pairs, so evaluation throws Core's TypeError value"
+      }
     },
     {
       "id": "unsupported-add-string-number",
@@ -1092,7 +1096,11 @@
         "value": "11"
       },
       "status": "unsupported",
-      "unsupported": "binary `+` has no mixed string/number concatenation coercion"
+      "unsupported": {
+        "languageExclusion": "mixed string/number concatenation coercion in binary `+`",
+        "coreOutcome": "thrown-typeerror",
+        "coreReason": "the operand tags are outside Core.binary's modelled type pairs, so evaluation throws Core's TypeError value"
+      }
     },
     {
       "id": "unsupported-number-hex",
@@ -1113,7 +1121,11 @@
         "bits": "0x4010000000000000"
       },
       "status": "unsupported",
-      "unsupported": "Number(string) parses only decimal digits; non-decimal input leaves the model"
+      "unsupported": {
+        "languageExclusion": "hexadecimal Number(string) syntax",
+        "coreOutcome": "stuck",
+        "coreReason": "Js.numOfStr does not model hexadecimal syntax, so the primitive has no result and evaluation is stuck"
+      }
     },
     {
       "id": "unsupported-number-fraction",
@@ -1134,7 +1146,11 @@
         "bits": "0x40934a456d5cfaad"
       },
       "status": "unsupported",
-      "unsupported": "Number(string) does not parse fractions"
+      "unsupported": {
+        "languageExclusion": "fractional Number(string) syntax",
+        "coreOutcome": "stuck",
+        "coreReason": "Js.numOfStr requires digits after an optional sign; the fraction is outside that subset, so the primitive has no result and evaluation is stuck"
+      }
     },
     {
       "id": "unsupported-number-infinity",
@@ -1155,7 +1171,11 @@
         "bits": "0x7ff0000000000000"
       },
       "status": "unsupported",
-      "unsupported": "Number(string) does not parse Infinity"
+      "unsupported": {
+        "languageExclusion": "Infinity Number(string) syntax",
+        "coreOutcome": "stuck",
+        "coreReason": "Js.numOfStr does not model Infinity syntax, so the primitive has no result and evaluation is stuck"
+      }
     },
     {
       "id": "unsupported-number-negative-zero",
@@ -1176,7 +1196,11 @@
         "bits": "0x8000000000000000"
       },
       "status": "unsupported",
-      "unsupported": "Number(string) does not preserve -0"
+      "unsupported": {
+        "languageExclusion": "the sign of zero in Number(\"-0\")",
+        "coreOutcome": "stuck",
+        "coreReason": "Js.numOfStr stops rather than erasing the sign of -0, so the primitive has no result and evaluation is stuck"
+      }
     }
   ]
 }

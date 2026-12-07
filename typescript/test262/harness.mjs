@@ -1,6 +1,6 @@
 // Builds the pinned Test262 conformance probe. The only semantic implementation
 // used here is ProofCI's real `spike/core/lower.mjs`; this file only packs fixed
-// inputs and independently pinned expected values around it.
+// inputs and independently pinned expectations around it.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -23,6 +23,16 @@ export const OPERATIONS = {
   numberFromBoolean: { arity: 1, source: "export function numberFromBoolean(a: boolean): number { return Number(a); }", shape: ".prim .toNum" },
 };
 
+export const CONTROLS = [
+  { id: "negative-control", verdict: "differ" },
+  { id: "samevalue-nan-control", verdict: "pass" },
+  { id: "samevalue-zero-sign-control", verdict: "differ" },
+  { id: "unsupported-wrong-value-control", verdict: "wrong-value" },
+  { id: "unsupported-stuck-required-typeerror-observed-control", verdict: "unexpected-core-thrown-typeerror" },
+  { id: "unsupported-typeerror-required-stuck-observed-control", verdict: "unexpected-core-stuck" },
+  { id: "unsupported-typeerror-required-other-observed-control", verdict: "unexpected-core-thrown-string" },
+];
+
 export function operationsSource() {
   return `type Value = number | string | boolean | null | undefined | bigint;\n${Object.values(OPERATIONS).map(op => op.source).join("\n")}\n`;
 }
@@ -33,11 +43,15 @@ export function loadManifest(file = CASES_FILE) {
 
 const HEX64 = /^0x[0-9a-f]{16}$/;
 const CATEGORIES = ["numeric", "equality", "nullish", "logical", "coercion"];
+const CORE_OUTCOMES = ["stuck", "thrown-typeerror"];
 
-function validateValue(value, where, errors) {
+function validateValue(value, where, errors, { input = false } = {}) {
   if (!value || typeof value !== "object") errors.push(`${where}: missing value`);
   else if (value.type === "number") {
-    if (!HEX64.test(value.bits ?? "")) errors.push(`${where}: number needs exact lowercase binary64 bits`);
+    if (!input && value.nan === true) {
+      if ("bits" in value) errors.push(`${where}: NaN is semantic SameValue data, not a pinned payload`);
+      if (value.js !== "NaN") errors.push(`${where}: semantic NaN needs js exactly "NaN"`);
+    } else if (!HEX64.test(value.bits ?? "")) errors.push(`${where}: number needs exact lowercase binary64 bits`);
   } else if (value.type === "bigint") {
     if (!/^-?[0-9]+$/.test(value.value ?? "")) errors.push(`${where}: bigint needs a decimal string`);
   } else if (value.type === "boolean") {
@@ -51,6 +65,7 @@ export function validateManifest(manifest) {
   const errors = [];
   if (!/^[0-9a-f]{40}$/.test(manifest.test262?.revision ?? "")) errors.push("test262.revision must be a full commit SHA");
   if (manifest.test262?.license !== "LICENSE-test262") errors.push("test262 license file must be named");
+  if (typeof manifest.extraction !== "string" || !manifest.extraction) errors.push("extraction scope must be described");
   const rows = manifest.rows;
   if (!Array.isArray(rows)) errors.push("rows must be an array");
   const ids = new Set(), categories = new Set();
@@ -66,26 +81,33 @@ export function validateManifest(manifest) {
     const op = OPERATIONS[row.function];
     if (!op) errors.push(`${row.id}: unknown operation ${row.function}`);
     else if ((row.args ?? []).length !== op.arity) errors.push(`${row.id}: wrong arity for ${row.function}`);
-    for (const [i, arg] of (row.args ?? []).entries()) validateValue(arg, `${row.id} argument ${i}`, errors);
+    for (const [i, arg] of (row.args ?? []).entries()) validateValue(arg, `${row.id} argument ${i}`, errors, { input: true });
     validateValue(row.expected, `${row.id} expected`, errors);
-    if (row.status === "supported") supported++;
-    else if (row.status === "unsupported") {
+    if (row.status === "supported") {
+      supported++;
+      if (row.unsupported !== undefined) errors.push(`${row.id}: supported row cannot carry unsupported classification`);
+    } else if (row.status === "unsupported") {
       unsupported++;
-      if (!row.unsupported) errors.push(`${row.id}: unsupported row needs a reason`);
+      const detail = row.unsupported;
+      if (!detail || typeof detail !== "object") errors.push(`${row.id}: unsupported row needs explicit classification`);
+      else {
+        if (typeof detail.languageExclusion !== "string" || !detail.languageExclusion) errors.push(`${row.id}: unsupported row needs its excluded language behaviour`);
+        if (!CORE_OUTCOMES.includes(detail.coreOutcome)) errors.push(`${row.id}: unsupported row has unknown Core outcome ${detail.coreOutcome}`);
+        if (typeof detail.coreReason !== "string" || !detail.coreReason) errors.push(`${row.id}: unsupported row needs the reason for its Core outcome`);
+      }
     } else errors.push(`${row.id}: unknown status ${row.status}`);
   }
   if (supported < 25) errors.push(`too few supported rows for a meaningful probe: ${supported}`);
   if (unsupported < 5) errors.push(`too few explicitly unsupported rows: ${unsupported}`);
   for (const category of CATEGORIES) if (!categories.has(category)) errors.push(`missing category ${category}`);
   for (const name of Object.keys(OPERATIONS)) if (!(rows ?? []).some(row => row.function === name && row.status === "supported")) errors.push(`operation ${name} has no supported row`);
-  if (!manifest.extraction?.includes("Node is not executed as the oracle")) errors.push("extraction note must say Node is not the oracle");
   if (errors.length) throw new Error(`invalid Test262 manifest:\n- ${errors.join("\n- ")}`);
   return { supported, unsupported, total: rows.length };
 }
 
 export function leanValue(value) {
   switch (value.type) {
-    case "number": return `(.num (F64.ofBits ${value.bits}))`;
+    case "number": return value.nan === true ? "(.num F64.nan)" : `(.num (F64.ofBits ${value.bits}))`;
     case "bigint": return `(.big (${value.value}))`;
     case "boolean": return `(.bool ${value.value})`;
     case "string": return `(.str [${Array.from({ length: value.value.length }, (_, i) => value.value.charCodeAt(i)).join(", ")}])`;
@@ -95,28 +117,55 @@ export function leanValue(value) {
   }
 }
 
+function leanRequiredCore(outcome) {
+  if (outcome === "stuck") return ".requireStuck";
+  if (outcome === "thrown-typeerror") return ".requireThrownTypeError";
+  throw new Error(`no Lean encoding for required Core outcome ${outcome}`);
+}
+
 const q = JSON.stringify;
 
 export function evaluatorLean(manifest) {
   const lines = [
     "",
+    "def sameValue262 : Val → Val → Bool",
+    "  | .num x, .num y => if x.isNan then y.isNan else x = y",
+    "  | x, y => x = y",
+    "",
+    "def thrownKind262 (v : Val) : String :=",
+    '  if v = typeError then "thrown-typeerror" else "thrown-" ++ className (typeName v)',
+    "",
+    "def coreOutcome262 : Out Val → String",
+    '  | .ok _ _ => "ok"',
+    "  | .thrown v _ => thrownKind262 v",
+    '  | .stuck => "stuck"',
+    "",
+    "def emptySt262 : St := { env := fun _ => none, heap := [] }",
+    "",
+    "inductive RequiredCore262 where",
+    "  | requireStuck | requireThrownTypeError",
+    "",
+    "def requiredOutcomeString : RequiredCore262 → String",
+    '  | .requireStuck => "stuck"',
+    '  | .requireThrownTypeError => "thrown-typeerror"',
+    "",
     "def report262 (label : String) (out : Out Val) (expected : Val) : IO Unit := ",
     "  IO.println (match out with",
-    `    | .ok v _ => if v = expected then s!"${MARKER}pass {label}" else s!"${MARKER}differ {label}"`,
-    `    | .thrown _ _ => s!"${MARKER}thrown {label}"`,
-    `    | .stuck => s!"${MARKER}stuck {label}")`,
+    `    | .ok v _ => if sameValue262 v expected then s!"${MARKER}pass {label}" else s!"${MARKER}differ {label}"`,
+    `    | _ => s!"${MARKER}{coreOutcome262 out} {label}")`,
     "",
-    "def reportUnsupported262 (label : String) (out : Out Val) (expected : Val) : IO Unit := ",
+    "def reportUnsupported262 (label : String) (out : Out Val) (expected : Val) (required : RequiredCore262) : IO Unit := ",
+    "  let actual := coreOutcome262 out",
     "  IO.println (match out with",
-    `    | .ok v _ => if v = expected then s!"${MARKER}unexpected-supported {label}" else s!"${MARKER}wrong-value {label}"`,
-    `    | .thrown _ _ => s!"${MARKER}unmodeled {label}"`,
-    `    | .stuck => s!"${MARKER}unmodeled {label}")`,
+    `    | .ok v _ => if sameValue262 v expected then s!"${MARKER}unexpected-supported {label}" else s!"${MARKER}wrong-value {label}"`,
+    `    | _ => if actual = requiredOutcomeString required then s!"${MARKER}unmodeled-{actual} {label}" else s!"${MARKER}unexpected-core-{actual} {label}")`,
     "",
   ];
   for (const row of manifest.rows) {
-    const report = row.status === "supported" ? "report262" : "reportUnsupported262";
     const args = row.args.map(leanValue).join(", ");
-    lines.push(`#eval ${report} ${q(row.id)} (Core.run 128 Gen.prog Gen.src_ops_${row.function} [${args}] []) ${leanValue(row.expected)}`);
+    const run = `(Core.run 128 Gen.prog Gen.src_ops_${row.function} [${args}] [])`;
+    if (row.status === "supported") lines.push(`#eval report262 ${q(row.id)} ${run} ${leanValue(row.expected)}`);
+    else lines.push(`#eval reportUnsupported262 ${q(row.id)} ${run} ${leanValue(row.expected)} ${leanRequiredCore(row.unsupported.coreOutcome)}`);
   }
   // Negative control, isolated from every conformance row: this deliberately wrong
   // model of addition subtracts. It must report `differ`, proving the comparison is live.
@@ -125,6 +174,12 @@ export function evaluatorLean(manifest) {
     "def wrongAddControl : Fn := { params := [\"a\", \"b\"], body := [",
     "    .ret (.bin .sub (.var \"a\") (.var \"b\"))] }",
     `#eval report262 "negative-control" (Core.run 128 Gen.prog wrongAddControl [(.num (F64.ofInt 1)), (.num (F64.ofInt 1))] []) (.num (F64.ofInt 2))`,
+    '#eval report262 "samevalue-nan-control" (.ok (.num F64.nan) emptySt262) (.num F64.nan)',
+    '#eval report262 "samevalue-zero-sign-control" (.ok (.num (F64.ofBits 0x0000000000000000)) emptySt262) (.num (F64.ofBits 0x8000000000000000))',
+    '#eval reportUnsupported262 "unsupported-wrong-value-control" (.ok (.num (F64.ofInt 3)) emptySt262) (.num (F64.ofInt 2)) .requireStuck',
+    '#eval reportUnsupported262 "unsupported-stuck-required-typeerror-observed-control" (.thrown typeError emptySt262) (.num (F64.ofInt 2)) .requireStuck',
+    '#eval reportUnsupported262 "unsupported-typeerror-required-stuck-observed-control" .stuck (.num (F64.ofInt 2)) .requireThrownTypeError',
+    '#eval reportUnsupported262 "unsupported-typeerror-required-other-observed-control" (.thrown (.str [120]) emptySt262) (.num (F64.ofInt 2)) .requireThrownTypeError',
   );
   return lines.join("\n") + "\n";
 }
@@ -151,6 +206,16 @@ export async function buildConformance(outDir, { manifest = loadManifest(), lowe
   assertRealLowering(lowered.lean);
   const lean = lowered.lean + evaluatorLean(manifest);
   writeFileSync(join(outDir, "Conformance.lean"), lean);
-  writeFileSync(join(outDir, "rows.json"), JSON.stringify({ counts, rows: manifest.rows.map(({ id, status, category }) => ({ id, status, category })) }, null, 2));
+  const rows = manifest.rows.map(({ id, status, category, unsupported }) => ({
+    id,
+    status,
+    category,
+    ...(status === "unsupported" ? {
+      coreOutcome: unsupported.coreOutcome,
+      coreReason: unsupported.coreReason,
+      languageExclusion: unsupported.languageExclusion,
+    } : {}),
+  }));
+  writeFileSync(join(outDir, "rows.json"), JSON.stringify({ counts, rows, controls: CONTROLS }, null, 2));
   return { lean, counts, leanFile: join(outDir, "Conformance.lean"), rowsFile: join(outDir, "rows.json") };
 }

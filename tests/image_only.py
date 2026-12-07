@@ -13,24 +13,34 @@ import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-REQUIRED_TESTS = (
+MODEL_TESTS = (
     "tests.test_models.DifferentialTests.test_models_agree_with_rust",
     "tests.test_js_numbers.Numbers.test_model_agrees_with_node",
     "tests.test_js_numbers.Numbers.test_asserted_undefined_leaves_the_model",
     "tests.test_effect_defects.EffectDefects.test_model_limit_before_a_node_defect_is_not_agreement",
+)
+
+CONFORMANCE_TESTS = (
     "tests.test_test262_conformance.Test262Conformance.test_pinned_rows_against_real_lowering_and_core",
+)
+
+EXAMPLE_TESTS = (
     "tests.test_examples.ExamplesVerify.test_every_example_passes",
 )
 
-TEST_GROUPS = ("all", "models", "examples")
+REQUIRED_TESTS = MODEL_TESTS + CONFORMANCE_TESTS + EXAMPLE_TESTS
+
+GROUP_TESTS = {
+    "models": MODEL_TESTS + CONFORMANCE_TESTS,
+    "examples": EXAMPLE_TESTS,
+}
+TEST_GROUPS = ("all", *GROUP_TESTS)
 
 
 def grouped_tests(group):
-    if group == "models":
-        return tuple(REQUIRED_TESTS[:4])
-    if group == "examples":
-        return tuple(REQUIRED_TESTS[4:])
-    return tuple(REQUIRED_TESTS)
+    if group == "all":
+        return tuple(REQUIRED_TESTS)
+    return tuple(GROUP_TESTS[group])
 
 
 def flatten(suite):
