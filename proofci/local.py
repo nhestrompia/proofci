@@ -184,7 +184,8 @@ def _docker(image, mounts, extra, inner):
 
 
 def run(repo: Path, base_ref, policy, image, scan=False, fetch_deps=False,
-        package=None, replay=None, head_ref=None, path=None, err=lambda t: print(t, file=sys.stderr)):
+        package=None, replay=None, head_ref=None, path=None, prepared=False,
+        err=lambda t: print(t, file=sys.stderr)):
     repo = repo.resolve()
     if not repo.is_dir():
         raise check_mod.ConfigError(f"{repo} is not a directory")
@@ -217,6 +218,8 @@ def run(repo: Path, base_ref, policy, image, scan=False, fetch_deps=False,
     else:
         inner = ["check", "--base", "/base", "--head", "/head", "--vendor", "/vendor",
                  "--policy", policy, "--report", "/out/report.json", "--summary", "/out/summary.md"]
+        if prepared:
+            inner.append("--prepared")
     base_sha = None
     work = Path(tempfile.mkdtemp(prefix="proofci-local-"))
     try:

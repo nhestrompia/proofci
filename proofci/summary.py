@@ -703,9 +703,36 @@ def _verdict(report, trusted_context=None):
     return verdict
 
 
+
+def _prepared(report):
+    """How a prepared-proof data bundle affected this run, when enabled."""
+    prepared = report.get("prepared")
+    if not prepared:
+        return []
+    state = prepared.get("state")
+    path = _table(prepared.get("path") or "prepared-proof.tar.gz")
+    size = prepared.get("bundle_bytes")
+    size_text = f", {size} bytes" if size is not None else ""
+    if state == "used":
+        return ["", "### Prepared proof bundle", "",
+                f"Used `{path}`{size_text}: ProofCI independently rebuilt the trusted challenge and the "
+                "comparator plus nanoda accepted the exported proof. The candidate proof source was not "
+                "compiled again in this run; all other checks still ran."]
+    if state == "rejected":
+        return ["", "### Prepared proof bundle", "",
+                f"Rejected `{path}`{size_text}: the independent comparator or nanoda did not accept the "
+                "exported proof. This is a verification failure, not a bundle fallback."]
+    code = prepared.get("code") or state
+    reason = _comment_text(prepared.get("reason") or "the bundle could not be used")
+    return ["", "### Prepared proof bundle", "",
+            f"Not used (`{code}`): {reason}. ProofCI ran the normal proof gate instead; the bundle did "
+            "not influence the verdict."]
+
+
 def markdown(report, trusted_context=None):
     lines = ["## ProofCI", "", _verdict(report, trusted_context), ""]
     lines += _reviewer_summary(report, trusted_context)
+    lines += _prepared(report)
     lines += _reproductions(report, trusted_context)
     if report.get("first_adoption"):
         approved = _approval(report, trusted_context)

@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import (bridge, claims, extract, lean, manifest as manifest_mod, mutants as mutants_mod,
-              mutation, replay as replay_mod, resources, statements, typescript)
+              mutation, prepared as prepared_mod, replay as replay_mod, resources, statements, typescript)
 
 VERIFIED = "verified"
 UNPROVEN = "unproven"
@@ -81,6 +81,38 @@ class Outcome:
     proof_cause: dict = None        # the proof-build failure this guarantee was attributed to, when known
 
 
+
+def proof_failure_diagnostic(o):
+    """Stable machine-readable proof failure evidence for agents."""
+    errors = lean.structured_errors(o.reason)
+    first = errors[0] if errors else {}
+    cause = o.proof_cause or {}
+    evidence = (o.reason or "").strip().splitlines()
+    return {
+        "code": prepared_mod.PROOF_FAILED,
+        "category": "proof-failure",
+        "guarantee": f"{o.target}/{o.guarantee}",
+        "theorem": o.theorem,
+        "message": ((first.get("message") or "").splitlines() or evidence or ["the proof was rejected"])[0][:1200],
+        "action": prepared_mod.DEV_ACTION,
+        "file": first.get("file") or cause.get("file"),
+        "line": first.get("line") if first.get("line") is not None else cause.get("line"),
+        "column": first.get("column") if first.get("column") is not None else cause.get("column"),
+        "goal": cause.get("goal") or lean.proof_goal(o.reason),
+        "evidence": (o.reason or "")[:4000] or None,
+    }
+
+
+def prepared_bundle_path(head_checkout: Path, active, prepared):
+    """The data bundle the checker may consider; never a verdict authority."""
+    if not prepared:
+        return None
+    if prepared in (True, "auto"):
+        return prepared_mod.default_bundle_path(head_checkout, active)
+    return Path(prepared)
+
+
+
 @dataclass
 class Report:
     outcomes: list = field(default_factory=list)
@@ -105,6 +137,8 @@ class Report:
     general_required: bool = False                   # from the policy's `require_general`: example-scope guarantees block
     fractional_required: bool = False                   # from the policy's `require_fractional`: integer-modelled guarantees block
     proof_diagnostics: dict = None                    # proof-build failure attribution, when proofs do not elaborate
+    prepared: dict = None                             # prepared-proof bundle use, fallback or rejection
+    diagnostics: list = field(default_factory=list)   # stable machine-readable operational diagnostics
 
     @property
     def passed(self):
@@ -153,6 +187,8 @@ class Report:
             "require_general": self.general_required,
             "require_fractional": self.fractional_required,
             "proof_diagnostics": self.proof_diagnostics,
+            "prepared": self.prepared,
+            "diagnostics": self.diagnostics + [proof_failure_diagnostic(o) for o in self.outcomes if o.status == UNPROVEN],
             "notes": self.notes,
             "timings_seconds": self.timings,
         }
@@ -589,19 +625,19 @@ def policy_changes(base_checkout, base, head_checkout, head):
 
 
 def check(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None, vendor_dir=None,
-          bridge_timeout=None, bridge_budget=None):
+          bridge_timeout=None, bridge_budget=None, prepared=False):
     pools = []
     try:
         return _check_impl(base_checkout, head_checkout, policy=policy, work_dir=work_dir,
                            vendor_dir=vendor_dir, bridge_timeout=bridge_timeout,
-                           bridge_budget=bridge_budget, pool_registry=pools)
+                           bridge_budget=bridge_budget, pool_registry=pools, prepared=prepared)
     finally:
         for pool in pools:
             pool.shutdown(wait=True)
 
 
 def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_dir=None, vendor_dir=None,
-                bridge_timeout=None, bridge_budget=None, pool_registry=None):
+                bridge_timeout=None, bridge_budget=None, pool_registry=None, prepared=False):
     if pool_registry is None:
         pool_registry = []
     started = time.monotonic()
@@ -956,7 +992,9 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             challenge_export_theorems = tuple(theorem for theorem, _ in contract_checks)
             challenge_export_future = Future()
             contract_future = pipeline_pool.submit(_timed_call, build_contract_then_export)
-            if (ws.root / "Proofs.lean").is_file() and contract_checks:
+            bundle_at_start = prepared_bundle_path(head_checkout, active, prepared)
+            if ((ws.root / "Proofs.lean").is_file() and contract_checks
+                    and not (bundle_at_start is not None and bundle_at_start.is_file())):
                 speculative_first_theorems = [theorem for theorem, _ in contract_checks]
                 speculative_first_future = (critical_pool or pipeline_pool).submit(
                     _timed_call, judge, speculative_first_theorems)
@@ -1258,7 +1296,93 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
         #   b. Otherwise, remove declarations that do not elaborate, judge what
         #      remains, and if that is rejected too, judge each theorem alone
         #      (in parallel) to attribute the failure.
-        if first_proof_future is not None:
+        prepared_attempt = None
+        prepared_settled = False
+        prepared_seconds = 0.0
+        if prepared and candidates:
+            bundle_path = prepared_bundle_path(head_checkout, active, prepared)
+            prepared_started = time.monotonic()
+            try:
+                all_theorems = [o.theorem for o in report.outcomes]
+                prepared_attempt = prepared_mod.prepare_verification(
+                    ws, work, policy_checkout, head_checkout, active, all_theorems, bundle_path,
+                    challenge_export=current_challenge_export(all_theorems))
+            except prepared_mod.PreparedError as error:
+                prepared_attempt = {"state": error.code, "reasons": [error.message], "error": error}
+            prepared_seconds = round(time.monotonic() - prepared_started, 1)
+            try:
+                shown_path = str(bundle_path.relative_to(head_checkout))
+            except ValueError:
+                shown_path = str(bundle_path)
+            public = {
+                "enabled": True,
+                "path": shown_path,
+                "state": prepared_attempt["state"],
+                "fallback": prepared_attempt["state"] != "fresh",
+                "reason": "; ".join(prepared_attempt.get("reasons") or []) or None,
+                "challenge_sha256": prepared_attempt.get("challenge_sha256"),
+                "seconds": prepared_seconds,
+            }
+            bundle = prepared_attempt.get("bundle")
+            if bundle is not None:
+                public.update({"bundle_sha256": bundle.compressed_sha256,
+                               "bundle_bytes": bundle.compressed_bytes,
+                               "solution_bytes": len(bundle.export)})
+            if prepared_attempt["state"] == "fresh":
+                verdict = prepared_attempt["verdict"]
+                public["fallback"] = False
+                if verdict.accepted:
+                    public["state"] = "used"
+                    for o in candidates:
+                        o.status, o.reason = VERIFIED, ""
+                else:
+                    public["state"] = "rejected"
+                    public["code"] = prepared_mod.BUNDLE_VERIFICATION_FAILED
+                    report.diagnostics.append(prepared_mod.diagnostic(
+                        prepared_mod.BUNDLE_VERIFICATION_FAILED, "verification-failure",
+                        "the independently checked prepared proof was rejected",
+                        action=prepared_mod.DEV_ACTION,
+                        evidence=verdict.reason or verdict.output[-2000:]))
+                    if len(candidates) == 1:
+                        candidates[0].status, candidates[0].reason = UNPROVEN, verdict.reason
+                    else:
+                        def one_prepared(item):
+                            theorem, index = item
+                            return lean.comparator_export_files(
+                                ws, prepared_attempt["challenge_path"], prepared_attempt["solution_path"],
+                                [theorem], work / f"prepared-attribution-{index}")
+                        with ThreadPoolExecutor(max_workers=min(len(candidates), PARALLEL_JUDGES)) as pool:
+                            singles = list(pool.map(one_prepared, [(o.theorem, i) for i, o in enumerate(candidates, 1)]))
+                        for o, single in zip(candidates, singles):
+                            o.status = VERIFIED if single.accepted else UNPROVEN
+                            o.reason = single.reason or verdict.reason
+                    # The export verdict above is authoritative. Build the
+                    # human-reviewable proof source once here only to recover
+                    # Lean's file/line/goal evidence; its outcome is ignored.
+                    trial = lean.clone(ws, work / "prepared-proof-diagnostics")
+                    proof_entries = []
+                    lean.build_proofs(trial, diagnostics=proof_entries)
+                    if proof_entries:
+                        report.proof_diagnostics = proof_failure_diagnostics(proof_entries, report.outcomes)
+                candidates = []
+                prepared_settled = True
+            else:
+                code = (prepared_attempt["state"] if prepared_attempt["state"].startswith("bundle-")
+                        else prepared_mod.TOOLCHAIN_SETUP_FAILED)
+                message = public["reason"] or "the prepared-proof bundle could not be used"
+                public["code"] = code
+                report.diagnostics.append(prepared_mod.diagnostic(
+                    code, "bundle-fallback" if code.startswith("bundle-") else "toolchain-setup-failure",
+                    message + "; falling back to the normal proof gate",
+                    action=(prepared_mod.PREPARE_ACTION if code.startswith("bundle-") else
+                            "verify the pinned toolchain setup, then run `proofci prepare --repo . --json`"),
+                    evidence=message))
+                report.notes.append(f"prepared proofs not used ({code}): {message}; running the normal gate")
+            report.prepared = public
+
+        if prepared_settled:
+            first, first_proof_seconds = None, prepared_seconds
+        elif first_proof_future is not None:
             first, first_proof_seconds, first_proof_error = first_proof_future.result()
             if first_proof_error is not None:
                 shutdown_pipeline()

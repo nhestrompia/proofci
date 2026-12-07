@@ -1398,6 +1398,26 @@ def comparator(ws, theorems, timeout=1800, challenge_export=None, controller_ws=
     return Verdict(accepted, "" if accepted else classify(result.output), result.output, evidence)
 
 
+def comparator_export_files(ws, challenge_export: Path, solution_export: Path, theorems,
+                            work_dir: Path, timeout=1800):
+    """Judge two already-produced export files without compiling proof source.
+
+    `ws` supplies only the trusted Lake launch context. The comparison itself is
+    the same comparator plus independent nanoda kernel path used by export-mode
+    proof checking; immutable-input checks remain in force. This helper exists
+    for prepared-proof bundles, whose solution export is untrusted data rather
+    than source to compile.
+    """
+    work_dir.mkdir(parents=True, exist_ok=True)
+    controller = clone_comparator_controller(ws, work_dir / "controller")
+    deadline = time.monotonic() + timeout
+    config_path = work_dir / "comparator.json"
+    result = _run_export_comparator(controller, theorems, Path(challenge_export),
+                                    Path(solution_export), deadline, config_path=config_path)
+    accepted = result.status == 0 and "Your solution is okay!" in result.output
+    return Verdict(accepted, "" if accepted else classify(result.output), result.output)
+
+
 def _path_within(path: Path, root: Path):
     try:
         path.resolve().relative_to(root.resolve())
