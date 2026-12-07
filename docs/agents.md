@@ -62,7 +62,7 @@ proofci scan --repo <dir> [--package <subdir>] [--vendor <dir>] [--work-dir <dir
 proofci local --repo <dir> [--path <subdir>] [--base <ref>] [--policy base|head] [--image <tag>] [--scan [--package <subdir>]] [--json] [--fetch]
 proofci local --repo <dir> --replay <payload> --base <sha> --head <sha> [--path <subdir>] [--image <tag>] [--fetch]
 proofci dev  --repo <dir> --json
-proofci prepare --repo <dir> [--setup auto|pull|build|none] [--image <tag>] [--fetch] [--json]
+proofci prepare --repo <dir> [--setup auto|pull|build|none] [--image <tag-or-digest>] [--fetch] [--json]
 proofci gaps [<gaps.jsonl> ...]
 ```
 
