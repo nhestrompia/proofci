@@ -19,6 +19,7 @@ import shutil
 import tarfile
 import tempfile
 import time
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -133,13 +134,19 @@ def context_for(policy_checkout: Path, head_checkout: Path, active, translation_
         "lean": active.lean,
         "manifest_sha256": file_digest(manifest_path),
         "contract_sha256": lean_tree_digest(policy_checkout, active.lean, "Contract"),
+        # Conservative applicability inputs: a candidate-side policy or
+        # contract edit makes the artifact stale even when the protected base
+        # policy is still the one being enforced. This keeps policy evolution
+        # simple and reviewable rather than asking the bundle format to prove
+        # which policy fields affect verification.
+        "candidate_manifest_sha256": file_digest(head_checkout / "proofci.yaml"),
+        "candidate_contract_sha256": lean_tree_digest(head_checkout, active.lean, "Contract"),
         "proofs_sha256": lean_tree_digest(head_checkout, active.lean, "Proofs"),
         "translation_sha256": file_digest(translation_file),
         "theorems_sha256": json_digest(list(theorems)),
         "comparator_sha256": json_digest({
             "axioms": list(lean.PERMITTED_AXIOMS),
             "primitive_targets": list(lean.COMPARATOR_PRIMITIVE_TARGETS),
-            "builtin_targets": list(lean.COMPARATOR_BUILTIN_TARGETS),
         }),
     }
 
@@ -260,7 +267,7 @@ def _read_bounded_gzip(path: Path):
                     raise PreparedError(BUNDLE_INVALID,
                                         f"the prepared-proof bundle expands beyond {MAX_TAR_BYTES} bytes",
                                         action=PREPARE_ACTION)
-    except (OSError, EOFError) as error:
+    except (OSError, EOFError, zlib.error) as error:
         raise PreparedError(BUNDLE_INVALID, f"the prepared-proof bundle is not valid gzip data: {error}",
                             action=PREPARE_ACTION)
     return b"".join(chunks), compressed
@@ -351,8 +358,23 @@ def assess_bundle(bundle: Bundle, context, challenge_sha256, challenge_meta, the
     return (BUNDLE_STALE, reasons) if reasons else ("fresh", [])
 
 
+def _export_required(ws, module, theorems, destination: Path, what):
+    try:
+        produced = lean.export_module(ws, module, list(theorems), destination)
+    except (OSError, RuntimeError) as error:
+        raise PreparedError(TOOLCHAIN_SETUP_FAILED,
+                            f"Lean could not export {what}: {error}",
+                            action="verify that the pinned ProofCI toolchain is installed correctly",
+                            details={"evidence": str(error)[:1000]})
+    if produced is None or Path(produced) != destination:
+        raise PreparedError(TOOLCHAIN_SETUP_FAILED,
+                            f"Lean could not export {what} with the pinned toolchain",
+                            action="verify that the pinned ProofCI toolchain is installed correctly")
+    return destination
+
+
 def prepare_verification(ws, work: Path, policy_checkout: Path, head_checkout: Path,
-                         active, theorems, bundle_path: Path):
+                         active, theorems, bundle_path: Path, challenge_export: Path = None):
     """Load a bundle and compare it with a freshly derived challenge export.
 
     Returns a dictionary with `state`: `fresh`, `bundle-missing`, `bundle-invalid`,
@@ -369,15 +391,9 @@ def prepare_verification(ws, work: Path, policy_checkout: Path, head_checkout: P
 
     export_dir = work / "prepared-export"
     export_dir.mkdir(parents=True, exist_ok=True)
-    names = lean.export_names(theorems)
-    challenge = export_dir / "challenge.ndjson"
-    try:
-        lean.export_module(ws, "Contract", names, challenge)
-    except (lean.ExportError, OSError) as error:
-        raise PreparedError(TOOLCHAIN_SETUP_FAILED,
-                            f"the independent challenge export could not be produced: {error}",
-                            action="run the normal gate; the prepared toolchain could not export Contract",
-                            details={"evidence": str(error)[:1000]})
+    challenge = Path(challenge_export) if challenge_export is not None else export_dir / "challenge.ndjson"
+    if challenge_export is None:
+        _export_required(ws, "Contract", theorems, challenge, "the independent challenge")
     challenge_sha = file_digest(challenge)
     challenge_meta = export_metadata(challenge)
     context = context_for(policy_checkout, head_checkout, active,
@@ -396,7 +412,7 @@ def prepare_verification(ws, work: Path, policy_checkout: Path, head_checkout: P
     judge_dir = work / "prepared-judge"
     if judge_dir.exists():
         shutil.rmtree(judge_dir)
-    verdict = lean.comparator_exports(judge_dir, challenge, solution, theorems)
+    verdict = lean.comparator_export_files(ws, challenge, solution, theorems, judge_dir)
     result["verdict"] = verdict
     result["challenge_path"] = challenge
     result["solution_path"] = solution
@@ -498,16 +514,10 @@ def prepare_export(repo: Path, work: Path, out: Path = None, vendor=None):
                             action="write the proofs, then " + PREPARE_ACTION, status=1)
 
     theorems = [guarantee.theorem for _target, guarantee in manifest.guarantees()]
-    names = lean.export_names(theorems)
     export_dir = work / "exports"
     export_dir.mkdir(parents=True, exist_ok=True)
     challenge = export_dir / "challenge.ndjson"
-    try:
-        lean.export_module(ws, "Contract", names, challenge)
-    except (lean.ExportError, OSError) as error:
-        raise PreparedError(TOOLCHAIN_SETUP_FAILED, f"Lean could not export the challenge: {error}",
-                            action="verify that the pinned ProofCI toolchain is installed correctly",
-                            details={"evidence": str(error)})
+    _export_required(ws, "Contract", theorems, challenge, "the challenge")
 
     build_root = work / "proof-build"
     if build_root.exists():
@@ -528,17 +538,12 @@ def prepare_export(repo: Path, work: Path, out: Path = None, vendor=None):
                             diagnostics=details.get("failures") if details else [])
 
     solution = export_dir / "solution.ndjson"
-    try:
-        lean.export_module(trial, "Proofs", names, solution)
-    except (lean.ExportError, OSError) as error:
-        raise PreparedError(TOOLCHAIN_SETUP_FAILED, f"Lean could not export the proofs: {error}",
-                            action="verify that the pinned ProofCI toolchain is installed correctly",
-                            details={"evidence": str(error)})
+    _export_required(trial, "Proofs", theorems, solution, "the proofs")
 
     judge_dir = work / "export-judge"
     if judge_dir.exists():
         shutil.rmtree(judge_dir)
-    verdict = lean.comparator_exports(judge_dir, challenge, solution, theorems)
+    verdict = lean.comparator_export_files(ws, challenge, solution, theorems, judge_dir)
     if not verdict.accepted:
         raise PreparedError(BUNDLE_VERIFICATION_FAILED,
                             "the exported proof was rejected by the independent comparator",

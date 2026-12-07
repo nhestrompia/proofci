@@ -93,7 +93,7 @@ def proof_failure_diagnostic(o):
         "category": "proof-failure",
         "guarantee": f"{o.target}/{o.guarantee}",
         "theorem": o.theorem,
-        "message": evidence[0][:1200] if evidence else "the proof was rejected",
+        "message": ((first.get("message") or "").splitlines() or evidence or ["the proof was rejected"])[0][:1200],
         "action": prepared_mod.DEV_ACTION,
         "file": first.get("file") or cause.get("file"),
         "line": first.get("line") if first.get("line") is not None else cause.get("line"),
@@ -1308,7 +1308,7 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                     ws, work, policy_checkout, head_checkout, active, all_theorems, bundle_path,
                     challenge_export=current_challenge_export(all_theorems))
             except prepared_mod.PreparedError as error:
-                prepared_attempt = {"state": "error", "reasons": [error.message], "error": error}
+                prepared_attempt = {"state": error.code, "reasons": [error.message], "error": error}
             prepared_seconds = round(time.monotonic() - prepared_started, 1)
             try:
                 shown_path = str(bundle_path.relative_to(head_checkout))

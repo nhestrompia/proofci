@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -36,31 +37,51 @@ def _git(root, *args):
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
-def published_image(root):
-    """The immutable release image corresponding to this source checkout, when published."""
+def source_repository(root):
+    """The GitHub `owner/repo` of this ProofCI source checkout."""
+    url = _git(root, "remote", "get-url", "origin")
+    match = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?$", url)
+    return f"{match.group(1)}/{match.group(2)}" if match else "nhestrompia/proofci"
+
+
+def published_image(root, variant="full"):
+    """Candidate immutable release tags corresponding to this source checkout."""
     commit = _git(root, "rev-parse", "HEAD")
     if not commit or len(commit) != 40:
-        return None, None
-    return f"{IMAGE_REPO}:{commit}", commit
+        return [], None
+    repository = source_repository(root)
+    owner = repository.split("/", 1)[0].lower()
+    repo = f"ghcr.io/{owner}/proofci-toolchain"
+    tags = []
+    if variant in ("rust", "typescript"):
+        tags.append(f"{repo}:{commit}-{variant}")
+    tags.append(f"{repo}:{commit}")
+    return tags, (commit, repository)
 
 
-def verify_published(ref, commit):
+def image_digest(ref):
+    inspected = _run(["docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .Manifest}}"])
+    if inspected.returncode != 0:
+        return None
+    try:
+        return json.loads(inspected.stdout)["digest"]
+    except (KeyError, json.JSONDecodeError):
+        return None
+
+
+def verify_published(ref, commit, repository):
     """Verify the same signed provenance properties the action verifies."""
     if not shutil.which("gh"):
         raise SetupError("`gh` is needed to verify the published toolchain's provenance",
                          "install GitHub CLI, or build the toolchain locally with `--setup build`")
-    inspected = _run(["docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .Manifest}}"])
-    if inspected.returncode != 0:
-        raise SetupError(f"no published toolchain image exists at `{ref}`",
-                         "use a commit on ProofCI's main branch, pass --image, or use `--setup build`")
-    try:
-        digest = json.loads(inspected.stdout)["digest"]
-    except (KeyError, json.JSONDecodeError):
-        raise SetupError(f"could not resolve the digest of `{ref}`")
-    image = f"{IMAGE_REPO}@{digest}"
+    digest = image_digest(ref)
+    if digest is None:
+        return None
+    repo = ref.rsplit(":", 1)[0]
+    image = f"{repo}@{digest}"
     verified = _run([
-        "gh", "attestation", "verify", f"oci://{image}", "--repo", "nhestrompia/proofci",
-        "--signer-workflow", "nhestrompia/proofci/.github/workflows/ci.yml",
+        "gh", "attestation", "verify", f"oci://{image}", "--repo", repository,
+        "--signer-workflow", f"{repository}/.github/workflows/ci.yml",
         "--source-ref", "refs/heads/main", "--source-digest", commit,
     ])
     if verified.returncode != 0:
@@ -69,33 +90,65 @@ def verify_published(ref, commit):
     return image
 
 
-def ensure_toolchain(image, setup, err):
-    """Make `image` available, by verified pull or by the repository's Docker build."""
+def ensure_toolchain(image, setup, err, variant="full"):
+    """Make a pinned toolchain available, by verified pull or local Docker build.
+
+    `--setup auto` never treats an arbitrary local `proofci-toolchain:dev` as the
+    pinned toolchain: it first resolves the image published for this exact
+    ProofCI source commit. An explicit --image is the caller's own override and
+    is reused as such.
+    """
     root = _toolkit_root()
-    exists = subprocess.run(["docker", "image", "inspect", image],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-    if exists and setup in ("auto", "none"):
+    explicit = image is not None
+    image = image or os.environ.get("PROOFCI_IMAGE")
+    explicit = explicit or bool(os.environ.get("PROOFCI_IMAGE"))
+    image = image or DEFAULT_IMAGE
+    if setup == "none":
+        exists = subprocess.run(["docker", "image", "inspect", image],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        if not exists:
+            raise SetupError(f"toolchain image `{image}` is not installed",
+                             "run `proofci prepare --setup pull` or `proofci prepare --setup build`")
         return image, "present"
-    explicit = image != DEFAULT_IMAGE or os.environ.get("PROOFCI_IMAGE")
-    if setup in ("auto", "pull"):
-        pull_ref, commit = (image, None) if explicit else published_image(root)
-        if pull_ref:
-            shown = pull_ref
-            if not explicit:
-                shown = verify_published(pull_ref, commit)
-            err(f"proofci: pulling toolchain {shown}")
-            done = subprocess.run(["docker", "pull", shown])
-            if done.returncode == 0:
-                return shown, "pulled"
+
+    if setup in ("auto", "pull") and not explicit:
+        refs, pinned = published_image(root, variant)
+        if pinned:
+            commit, repository = pinned
+            missing = []
+            for candidate in refs:
+                try:
+                    verified = verify_published(candidate, commit, repository)
+                except SetupError as error:
+                    # A tag that exists but fails provenance is never a fallback candidate.
+                    if "no valid signed provenance" in str(error):
+                        raise
+                    missing.append(str(error))
+                    continue
+                if verified is None:
+                    missing.append(f"no published image at `{candidate}`")
+                    continue
+                err(f"proofci: pulling verified toolchain {verified}")
+                done = subprocess.run(["docker", "pull", verified])
+                if done.returncode == 0:
+                    return verified, "pulled"
+                missing.append(f"could not pull `{verified}`")
             if setup == "pull":
-                raise SetupError(f"could not pull `{shown}`",
-                                 "check the image reference and registry access, or use `--setup build`")
+                detail = missing[0] if missing else "this ProofCI checkout has no published toolchain image"
+                raise SetupError(detail,
+                                 "use a ProofCI commit on its main branch, pass --image with --setup none, "
+                                 "or use `--setup build`")
         elif setup == "pull":
             raise SetupError("this ProofCI checkout has no commit for which to pull a published toolchain",
-                             "run from a ProofCI release/checkout of main, pass --image, or use `--setup build`")
+                             "run from a ProofCI source checkout of main, pass --image with --setup none, "
+                             "or use `--setup build`")
+
     if setup in ("auto", "build"):
         dockerfile = root / "toolchain" / "Dockerfile"
         if not dockerfile.is_file():
+            if setup == "auto" and subprocess.run(["docker", "image", "inspect", image],
+                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                return image, "present"
             raise SetupError("the ProofCI toolchain Dockerfile is not available in this installation",
                              "run `proofci prepare` from a ProofCI source checkout or pull a published image")
         err(f"proofci: building toolchain {image} (the pinned compile can take a long time; Docker reuses its cache)")
@@ -104,10 +157,7 @@ def ensure_toolchain(image, setup, err):
             raise SetupError(f"the local toolchain build failed (exit {done.returncode})",
                              "fix the Docker build error, or pull a published image with `--setup pull`")
         return image, "built"
-    if not exists:
-        raise SetupError(f"toolchain image `{image}` is not installed",
-                         "run `proofci prepare --setup pull` or `proofci prepare --setup build`")
-    return image, "present"
+    raise SetupError(f"unknown toolchain setup mode `{setup}`")
 
 
 def cache_dir(kind, repo):
@@ -130,7 +180,7 @@ def run(repo: Path, image, setup="auto", out: Path = None, work_dir: Path = None
     if not out.is_relative_to(repo):
         raise check_mod.ConfigError("the prepared-proof bundle must be written inside the repository")
     setup_started = time.monotonic()
-    image, setup_state = ensure_toolchain(image or os.environ.get("PROOFCI_IMAGE") or DEFAULT_IMAGE, setup, err)
+    image, setup_state = ensure_toolchain(image, setup, err, variant=active.language)
     setup_seconds = round(time.monotonic() - setup_started, 1)
 
     work = (work_dir or cache_dir("prepare-work", repo)).resolve()
@@ -145,8 +195,8 @@ def run(repo: Path, image, setup="auto", out: Path = None, work_dir: Path = None
                 shutil.rmtree(child, ignore_errors=True)
             else:
                 child.unlink(missing_ok=True)
-        command = local._docker(image, [f"{repo}:/head:ro", f"{vendor}:/vendor"],
-                                ["--memory", "4g", "--pids-limit", "1024"],
+        command = local._docker(image, [f"{repo}:/head:ro", f"{vendor}:/vendor", f"{_toolkit_root()}:/proofci-host:ro"],
+                                ["--memory", "4g", "--pids-limit", "1024", "-e", "PYTHONPATH=/proofci-host"],
                                 ["fetch", "--base", "/head", "--head", "/head", "--out", "/vendor"])
         done = subprocess.run(command)
         if done.returncode != 0:
@@ -157,8 +207,9 @@ def run(repo: Path, image, setup="auto", out: Path = None, work_dir: Path = None
     inner = ["prepare-export", "--repo", "/repo", "--work-dir", "/work",
              "--out", f"/repo/{rel_out.as_posix()}", "--vendor", "/vendor"]
     done = subprocess.run(
-        local._docker(image, [f"{repo}:/repo", f"{work}:/work", f"{vendor}:/vendor:ro"],
-                      ["--network", "none", "--cpus", str(os.cpu_count() or 2), "--memory", "8g", "--pids-limit", "4096"],
+        local._docker(image, [f"{repo}:/repo", f"{work}:/work", f"{vendor}:/vendor:ro", f"{_toolkit_root()}:/proofci-host:ro"],
+                      ["--network", "none", "--cpus", str(os.cpu_count() or 2), "--memory", "8g", "--pids-limit", "4096",
+                       "-e", "PYTHONPATH=/proofci-host"],
                       inner),
         capture_output=True, text=True)
     if done.stderr:
