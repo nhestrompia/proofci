@@ -15,7 +15,7 @@ in a repository, paste the block below into that repository's `AGENTS.md`:
 - `proofci scan --repo . --json` lists which exported functions translate; each refusal
   carries a `hint` — the smallest rewrite the translator accepts.
 - `proofci dev --repo . --json` iterates on proofs: Lean errors with file/line.
-- `proofci prepare --repo . --json` exports `proofci/prepared-proof.tar.gz` after the proofs build; commit it with the proof source when the repository opts in to prepared proofs. Never edit the bundle by hand.
+- `proofci prepare --repo . --json` exports `proofci/prepared-proof.tar.gz` after the proofs build; commit it with the proof source when the repository opts in to the experimental prepared-proof pilot. Never edit the bundle by hand. The bundle is advisory evidence only and never replaces the authoritative proof-source check.
 - `proofci local --repo .` runs the real CI check in the toolchain image before
   you open a pull request; the JSON report goes to stdout.
 - Never weaken a contract or edit `proofci.yaml` policy (`targets`, `assumes`,
@@ -175,9 +175,11 @@ human message is on stderr.
 
 The artifact is input data for CI, never a verdict. `proofci check --prepared`
 and `proofci local --prepared` recompute the trusted challenge and all freshness
-hashes, then either use the bundle or fall back to the ordinary proof gate.
-See [prepared proofs](prepared-proofs.md) for the trust boundary, setup modes,
-diagnostic codes and a short onboarding example.
+hashes and evaluate the bundle as experimental advisory evidence. The ordinary
+proof-source gate always remains authoritative because the artifact cannot prove
+that the adjacent `Proofs.lean` produced the export. See
+[prepared proofs](prepared-proofs.md) for the exact promise, trust boundary,
+setup modes, diagnostic codes and a short onboarding example.
 
 ## `proofci local` — CI on your machine
 
@@ -237,7 +239,7 @@ The object `check` and `local` print (`base` is added by `local` only):
 | `functions[]` | Per translated function: `function`, `status` (`proved`, `tested`, `failed`), `reason`, `hint`, `warnings` (e.g. nothing in the repository imports the function, or the target is not exported), `node_cases` (Node comparisons that ran and agreed; `0` means none ran), `node` (cases by kind: `agree`, `differ`, `failed`, `skipped`), `not_compared` (why no comparison ran, when `node_cases` is 0 — a `tested` function with it set is reported as *not compared with Node*, never as tested), `assumptions` (assumed outside calls, declared effects and services the view relies on) |
 | `disagreements[]` | Inputs where Node and the Lean view differ, as `"<function> [<input>, …]"` strings. When the Node comparison itself fails (crash, OOM, timeout), the functions report `the comparison with Node did not run — a ProofCI infrastructure failure` with the output tail, still failing closed |
 | `bridge_summary` | Counts per bridge status |
-| `prepared` | Prepared-proof bundle state when enabled: `state` (`used`, `rejected`, `bundle-missing`, `bundle-invalid`, `bundle-stale`, `bundle-unsupported`), `fallback`, `reason`, bundle/challenge hashes, sizes and seconds. Absent/`null` when the pilot is off |
+| `prepared` | Experimental prepared-proof advisory state when enabled: `state` (`accepted`, `rejected`, `prepared-checker-error`, `bundle-missing`, `bundle-invalid`, `bundle-stale`, `bundle-unsupported`), `advisory: true`, `authoritative: false`, `source_parity`, `reason`, bundle/challenge hashes, sizes and seconds. Absent/`null` when the pilot is off |
 | `diagnostics[]` | Stable machine-readable operational and proof diagnostics: `code`, `category`, `message`, `action`, plus guarantee/theorem/file/line/column/goal/evidence when available. Fallback categories are distinct from actual verification failures |
 | `notes`, `timings_seconds` | Report notes and per-phase seconds |
 

@@ -1,12 +1,12 @@
 """Prepared-proof bundles: local export, bounded transport, independent checking.
 
-A prepared bundle carries one thing that matters to CI: the NDJSON export of the
-candidate's completed `Proofs` module. The bundle is data, not a verdict. CI
-rebuilds the challenge export from the protected policy and the freshly
-translated candidate model, then `lake comparator` compares both exports and
-replays the solution through Lean's kernel and nanoda. Bundle metadata is used
-only to decide whether the artifact is applicable; when it is not, the caller
-falls back to the ordinary source-building gate.
+A prepared bundle carries one thing that matters to CI: the NDJSON export of a
+completed `Proofs` module. The bundle is data, not a verdict, and the export is
+not evidence that the adjacent proof source elaborates. CI rebuilds the
+challenge export from the protected policy and the freshly translated candidate
+model, then `lake comparator` compares both exports and replays the solution
+through Lean's kernel and nanoda as experimental advisory evidence. The ordinary
+source-building gate remains authoritative.
 """
 
 import gzip
@@ -38,6 +38,7 @@ BUNDLE_INVALID = "bundle-invalid"
 BUNDLE_STALE = "bundle-stale"
 BUNDLE_UNSUPPORTED = "bundle-unsupported"
 BUNDLE_VERIFICATION_FAILED = "bundle-verification-failed"
+PREPARED_CHECKER_ERROR = "prepared-checker-error"
 PROOF_FAILED = "proof-failed"
 TOOLCHAIN_SETUP_FAILED = "toolchain-setup-failed"
 
@@ -67,11 +68,36 @@ def category_for(code):
         return "proof-failure"
     if code == TOOLCHAIN_SETUP_FAILED:
         return "toolchain-setup-failure"
+    if code == PREPARED_CHECKER_ERROR:
+        return "checker-infrastructure"
     if code == BUNDLE_VERIFICATION_FAILED:
-        return "verification-failure"
+        return "verification-advisory"
     if code.startswith("bundle-"):
         return "bundle-fallback"
     return "setup-failure"
+
+
+def verdict_infrastructure(verdict):
+    """Whether an export-comparator rejection is checker infrastructure.
+
+    Kernel/statement/sorry/axiom rejections are semantic evidence about the
+    export. Timeouts, unavailable checker components, admission failures and
+    mutable-input violations are operational failures of ProofCI's checker and
+    must never be reported as though the proof itself had been refuted.
+    """
+    text = f"{verdict.reason}\n{verdict.output}".lower()
+    markers = (
+        "comparator did not start", "comparator timed out", "wall deadline expired",
+        "cpu lane", "no cpu lane became available", "input export changed",
+        "input export unavailable", "nanoda kernel unavailable", "nanoda_bin",
+        "sandbox unavailable", "bwrap", "export comparator", "lake comparator",
+    )
+    semantic = ("kernel rejects", "nanoda kernel rejected", "statements do not match",
+                "statement do not match", "uses `sorry`", "forbidden axiom",
+                "states something different")
+    if any(marker in text for marker in semantic):
+        return False
+    return getattr(verdict, "timed_out", False) or any(marker in text for marker in markers)
 
 
 def diagnostic(code, category, message, *, action=None, guarantee=None, theorem=None,
@@ -431,12 +457,12 @@ def _copy_module_sources(repo: Path, manifest, ws_root: Path):
         lean._copy_lean_tree(repo / manifest.lean, module, ws_root, required=module == "Contract")
 
 
-def _workspace(repo: Path, manifest, work: Path, vendor, out: Path):
+def _workspace(repo: Path, manifest, work: Path, vendor, out: Path, digest_exclude=()):
     """Open the cached dev workspace or translate and assemble it afresh."""
     from . import dev as dev_mod
 
     crate_key = dev_mod._digest(
-        [repo / manifest.crate], exclude=[repo / manifest.lean / "views", out]) \
+        [repo / manifest.crate], exclude=[repo / manifest.lean / "views", out, *digest_exclude]) \
         + json.dumps(sorted({t.function for t in manifest.targets})) \
         + json.dumps([manifest.assumes, [e.entry() for e in manifest.effects]])
     if vendor and (Path(vendor) / typescript.INDEX).is_file():
@@ -487,7 +513,7 @@ def _proof_outcomes(manifest):
             for target, guarantee in manifest.guarantees()]
 
 
-def prepare_export(repo: Path, work: Path, out: Path = None, vendor=None):
+def prepare_export(repo: Path, work: Path, out: Path = None, vendor=None, allow_external_out=False, digest_exclude=()):
     """Build, validate and write the prepared-proof bundle for a checkout."""
     from . import check as check_mod
     started = time.monotonic()
@@ -495,11 +521,11 @@ def prepare_export(repo: Path, work: Path, out: Path = None, vendor=None):
     work = work.resolve()
     manifest = check_mod.load_manifest(repo)
     out = (out or default_bundle_path(repo, manifest)).resolve()
-    if not out.is_relative_to(repo):
+    if not out.is_relative_to(repo) and not allow_external_out:
         raise PreparedError(TOOLCHAIN_SETUP_FAILED, "the prepared-proof bundle must be written inside the repository",
                             action=f"write it at `{manifest.lean}/{BUNDLE_NAME}` or pass a repository-relative --out")
     work.mkdir(parents=True, exist_ok=True)
-    ws, crate_key = _workspace(repo, manifest, work, vendor, out)
+    ws, crate_key = _workspace(repo, manifest, work, vendor, out, digest_exclude=digest_exclude)
 
     contract = lean._lake(ws, ["build", "Contract"])
     if contract.status != 0:

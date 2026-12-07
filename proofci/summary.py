@@ -705,7 +705,7 @@ def _verdict(report, trusted_context=None):
 
 
 def _prepared(report):
-    """How a prepared-proof data bundle affected this run, when enabled."""
+    """How experimental prepared-proof evidence related to this authoritative run."""
     prepared = report.get("prepared")
     if not prepared:
         return []
@@ -713,20 +713,25 @@ def _prepared(report):
     path = _table(prepared.get("path") or "prepared-proof.tar.gz")
     size = prepared.get("bundle_bytes")
     size_text = f", {size} bytes" if size is not None else ""
-    if state == "used":
-        return ["", "### Prepared proof bundle", "",
-                f"Used `{path}`{size_text}: ProofCI independently rebuilt the trusted challenge and the "
-                "comparator plus nanoda accepted the exported proof. The candidate proof source was not "
-                "compiled again in this run; all other checks still ran."]
+    parity = ("The artifact check is experimental and advisory only: it does not establish that the "
+              "adjacent `Proofs.lean` is the source of the export. The full proof-source gate remained "
+              "authoritative for this verdict.")
+    if state == "accepted":
+        return ["", "### Prepared proof bundle (experimental advisory)", "",
+                f"Accepted `{path}`{size_text}: ProofCI independently rebuilt the trusted challenge and the "
+                "comparator plus nanoda accepted the exported proof artifact. " + parity]
     if state == "rejected":
-        return ["", "### Prepared proof bundle", "",
+        return ["", "### Prepared proof bundle (experimental advisory)", "",
                 f"Rejected `{path}`{size_text}: the independent comparator or nanoda did not accept the "
-                "exported proof. This is a verification failure, not a bundle fallback."]
+                "exported proof artifact. This rejection was not itself the verdict. " + parity]
+    if state == "prepared-checker-error":
+        reason = _comment_text(prepared.get("reason") or "the prepared-proof checker failed")
+        return ["", "### Prepared proof bundle (experimental advisory)", "",
+                f"Checker infrastructure error: {reason}. This was not a semantic proof failure. " + parity]
     code = prepared.get("code") or state
-    reason = _comment_text(prepared.get("reason") or "the bundle could not be used")
-    return ["", "### Prepared proof bundle", "",
-            f"Not used (`{code}`): {reason}. ProofCI ran the normal proof gate instead; the bundle did "
-            "not influence the verdict."]
+    reason = _comment_text(prepared.get("reason") or "the bundle could not be evaluated")
+    return ["", "### Prepared proof bundle (experimental advisory)", "",
+            f"Not evaluated (`{code}`): {reason}. " + parity]
 
 
 def markdown(report, trusted_context=None):

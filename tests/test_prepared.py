@@ -150,13 +150,58 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_report_diagnostics_distinguish_fallback_from_rejection(self):
         fallback = prepared.diagnostic(prepared.BUNDLE_STALE, "bundle-fallback", "stale")
-        rejection = prepared.diagnostic(prepared.BUNDLE_VERIFICATION_FAILED, "verification-failure", "rejected")
+        rejection = prepared.diagnostic(prepared.BUNDLE_VERIFICATION_FAILED, "verification-advisory", "rejected")
         self.assertNotEqual(fallback["category"], rejection["category"])
         self.assertEqual(fallback["code"], "bundle-stale")
         self.assertEqual(rejection["code"], "bundle-verification-failed")
 
+    def test_checker_infrastructure_is_distinct_from_semantic_rejection(self):
+        infra = type("Verdict", (), {"reason": "the comparator did not start: no CPU lane became available",
+                                     "output": "no CPU lane became available", "timed_out": True})()
+        semantic = type("Verdict", (), {"reason": "the Lean kernel rejects the proof",
+                                        "output": "kernel rejected the solution", "timed_out": False})()
+        unknown = type("Verdict", (), {"reason": "the proof of `x` states something different from the contract",
+                                       "output": "statements do not match", "timed_out": False})()
+        self.assertTrue(prepared.verdict_infrastructure(infra))
+        self.assertFalse(prepared.verdict_infrastructure(semantic))
+        self.assertFalse(prepared.verdict_infrastructure(unknown))
+        self.assertEqual(prepared.category_for(prepared.PREPARED_CHECKER_ERROR), "checker-infrastructure")
+        self.assertEqual(prepared.category_for(prepared.BUNDLE_VERIFICATION_FAILED), "verification-advisory")
+
 
 class HostSetupTests(unittest.TestCase):
+    def _copy_repo(self, root):
+        repo = Path(root) / "repo"
+        import shutil
+        shutil.copytree(Path(__file__).parents[1] / "examples" / "ledger", repo)
+        return repo
+
+    def _write_staged_bundle(self, command):
+        mounts = [command[i + 1] for i, value in enumerate(command) if value == "-v"]
+        artifact_mount = next(m for m in mounts if m.endswith(":/artifact"))
+        artifact_dir = Path(artifact_mount.rsplit(":", 1)[0])
+        artifact = artifact_dir / prepared.BUNDLE_NAME
+        prepared.write_bundle(artifact, context=CONTEXT, input_sha256="input",
+                              challenge_sha256="c" * 64, export=export_bytes(),
+                              theorems=THEOREMS, export_meta=META)
+        data = artifact.read_bytes()
+        result = {"schema": "proofci-prepare-v1", "ok": True,
+                  "bundle": {"path": f"/artifact/{prepared.BUNDLE_NAME}", "bytes": len(data),
+                             "sha256": prepared.hashlib.sha256(data).hexdigest(), "unchanged": False},
+                  "seconds": 0.1, "diagnostics": []}
+        return result, artifact_dir
+
+    def _fake_docker(self, commands, artifacts=None):
+        def docker(command, **kwargs):
+            commands.append(command)
+            if command[:2] == ["docker", "run"] and "prepare-export" in command:
+                result, artifact_dir = self._write_staged_bundle(command)
+                if artifacts is not None:
+                    artifacts.append(artifact_dir)
+                return mock.Mock(returncode=0, stdout=json.dumps(result), stderr="")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        return docker
+
     def test_setup_none_requires_the_explicit_image(self):
         missing = mock.Mock(returncode=1)
         with mock.patch.object(prepare_host.subprocess, "run", return_value=missing):
@@ -174,42 +219,141 @@ class HostSetupTests(unittest.TestCase):
             return mock.Mock(returncode=0, stdout="", stderr="")
 
         root = Path("/root")
-        with mock.patch.object(prepare_host, "_toolkit_root", return_value=root), \
-                mock.patch.object(prepare_host, "published_image",
+        with mock.patch.object(prepare_host, "_toolkit_root", return_value=root),                 mock.patch.object(prepare_host, "published_image",
                                   return_value=(["ghcr.io/o/proofci-toolchain:abc-rust"],
-                                                ("a" * 40, "o/proofci"))), \
-                mock.patch.object(prepare_host, "verify_published",
-                                  return_value="ghcr.io/o/proofci-toolchain@sha256:abc") as verify, \
-                mock.patch.object(prepare_host.subprocess, "run", side_effect=run):
+                                                ("a" * 40, "o/proofci"))),                 mock.patch.object(prepare_host, "verify_published",
+                                  return_value="ghcr.io/o/proofci-toolchain@sha256:abc") as verify,                 mock.patch.object(prepare_host.subprocess, "run", side_effect=run):
             image, state = prepare_host.ensure_toolchain(None, "pull", lambda _text: None, variant="rust")
         self.assertEqual((image, state), ("ghcr.io/o/proofci-toolchain@sha256:abc", "pulled"))
         self.assertEqual(verify.call_args.args[1:], ("a" * 40, "o/proofci"))
         self.assertIn(["docker", "pull", "ghcr.io/o/proofci-toolchain@sha256:abc"], calls)
 
-    def test_prepare_container_mounts_the_current_checker_and_has_no_network(self):
+    def test_auto_without_a_dockerfile_never_reuses_unverified_dev(self):
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp) / "repo"
-            shutil_copy = Path(__file__).parents[1] / "examples" / "ledger"
-            import shutil
-            shutil.copytree(shutil_copy, repo)
+            def run(command, **kwargs):
+                if command[:2] == ["docker", "image"]:
+                    raise AssertionError("auto setup inspected the unverified local image")
+                return mock.Mock(returncode=1, stdout="", stderr="")
+
+            with mock.patch.object(prepare_host, "_toolkit_root", return_value=Path(tmp)),                     mock.patch.object(prepare_host, "published_image", return_value=([], None)),                     mock.patch.object(prepare_host.subprocess, "run", side_effect=run):
+                with self.assertRaises(prepare_host.SetupError) as caught:
+                    prepare_host.ensure_toolchain(None, "auto", lambda _text: None)
+        self.assertIn("Dockerfile is not available", str(caught.exception))
+        self.assertIn("--setup none", caught.exception.action)
+        self.assertIn("explicitly unverified", caught.exception.action)
+
+    def test_prepare_isolates_staging_preserves_vendor_and_installs_the_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            repo = self._copy_repo(tmp)
+            vendor = tmp / "vendor with spaces"
+            vendor.mkdir()
+            sentinel = vendor / "keep me.txt"
+            sentinel.write_text("do not delete")
+            work = tmp / "work"
+            work.mkdir()
+            work_sentinel = work / "unrelated.txt"
+            work_sentinel.write_text("do not delete")
+            vendor_mode = vendor.stat().st_mode & 0o777
+            work_mode = work.stat().st_mode & 0o777
             commands = []
-
-            def docker(command, **kwargs):
-                commands.append(command)
-                if command[:2] == ["docker", "run"] and "prepare-export" in command:
-                    return mock.Mock(returncode=0, stdout=json.dumps({"schema": "proofci-prepare-v1", "ok": True, "bundle": {"path": "x", "bytes": 1}}), stderr="")
-                return mock.Mock(returncode=0, stdout="", stderr="")
-
-            with mock.patch.object(prepare_host, "ensure_toolchain", return_value=("image", "present")), \
-                    mock.patch.object(prepare_host.subprocess, "run", side_effect=docker):
-                status = prepare_host.run(repo, "image", setup="none", as_json=False, err=lambda _text: None)
+            with mock.patch.object(prepare_host, "ensure_toolchain", return_value=("image", "present")),                     mock.patch.object(prepare_host.subprocess, "run", side_effect=self._fake_docker(commands)):
+                status = prepare_host.run(repo, "image", setup="none", work_dir=work, vendor=vendor,
+                                          fetch_deps=True, as_json=False, err=lambda _text: None)
             self.assertEqual(status, 0)
+            self.assertEqual(sentinel.read_text(), "do not delete")
+            self.assertEqual(work_sentinel.read_text(), "do not delete")
+            self.assertEqual(vendor.stat().st_mode & 0o777, vendor_mode)
+            self.assertEqual(work.stat().st_mode & 0o777, work_mode)
+            self.assertEqual([p.name for p in work.iterdir()], ["unrelated.txt"])
+            out = repo / "proofci" / prepared.BUNDLE_NAME
+            self.assertTrue(out.is_file())
+            prepared.read_bundle(out)
+
             prepare_command = next(c for c in commands if "prepare-export" in c)
             mounts = [prepare_command[i + 1] for i, value in enumerate(prepare_command) if value == "-v"]
+            self.assertIn(f"{repo.resolve()}:/repo:ro", mounts)
+            self.assertNotIn(f"{repo}:/repo", mounts)
+            self.assertTrue(any(m.endswith(":/vendor:ro") for m in mounts))
+            self.assertTrue(any(m.endswith(":/artifact") for m in mounts))
+            self.assertTrue(any(m.endswith(":/work") for m in mounts))
             self.assertTrue(any(m.endswith(":/proofci-host:ro") for m in mounts))
             self.assertIn("--network", prepare_command)
             self.assertIn("none", prepare_command)
             self.assertIn("PYTHONPATH=/proofci-host", prepare_command)
+            self.assertIn("--allow-external-out", prepare_command)
+
+            fetch_command = next(c for c in commands if "fetch" in c and "prepare-export" not in c)
+            fetch_mounts = [fetch_command[i + 1] for i, value in enumerate(fetch_command) if value == "-v"]
+            self.assertFalse(any(m.startswith(f"{vendor}:") and not m.endswith(":ro") for m in fetch_mounts))
+
+    def test_repeated_prepare_reports_unchanged_without_rewriting_identical_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            repo = self._copy_repo(tmp)
+            commands = []
+            with mock.patch.object(prepare_host, "ensure_toolchain", return_value=("image", "present")),                     mock.patch.object(prepare_host.subprocess, "run", side_effect=self._fake_docker(commands)):
+                first = prepare_host.run(repo, "image", setup="none", work_dir=tmp / "work",
+                                         as_json=True, err=lambda _text: None)
+                out = repo / "proofci" / prepared.BUNDLE_NAME
+                before = out.stat().st_mtime_ns
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                    second = prepare_host.run(repo, "image", setup="none", work_dir=tmp / "work",
+                                              as_json=True, err=lambda _text: None)
+            self.assertEqual((first, second), (0, 0))
+            result = json.loads(stdout.getvalue())
+            self.assertTrue(result["bundle"]["unchanged"])
+            self.assertEqual(out.stat().st_mtime_ns, before)
+
+    def test_concurrent_invocations_use_independent_staging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            repo = self._copy_repo(tmp)
+            commands = []
+            artifact_dirs = []
+            with mock.patch.object(prepare_host, "ensure_toolchain", return_value=("image", "present")),                     mock.patch.object(prepare_host.subprocess, "run",
+                                      side_effect=self._fake_docker(commands, artifact_dirs)):
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    statuses = list(pool.map(
+                        lambda _index: prepare_host.run(repo, "image", setup="none", work_dir=tmp / "work",
+                                                        as_json=False, err=lambda _text: None), range(2)))
+            self.assertEqual(statuses, [0, 0])
+            self.assertEqual(len(set(artifact_dirs)), 2)
+            prepared.read_bundle(repo / "proofci" / prepared.BUNDLE_NAME)
+
+    def test_container_result_digest_is_verified_before_installing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            repo = self._copy_repo(tmp)
+
+            def docker(command, **kwargs):
+                if command[:2] == ["docker", "run"] and "prepare-export" in command:
+                    result, _artifact_dir = self._write_staged_bundle(command)
+                    result["bundle"]["sha256"] = "0" * 64
+                    return mock.Mock(returncode=0, stdout=json.dumps(result), stderr="")
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(prepare_host, "ensure_toolchain", return_value=("image", "present")),                     mock.patch.object(prepare_host.subprocess, "run", side_effect=docker):
+                with self.assertRaises(prepare_host.SetupError) as caught:
+                    prepare_host.run(repo, "image", setup="none", work_dir=tmp / "work", err=lambda _text: None)
+            self.assertIn("digest", str(caught.exception))
+            self.assertFalse((repo / "proofci" / prepared.BUNDLE_NAME).exists())
+
+    def test_symlinked_output_is_rejected_before_any_container_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            repo = self._copy_repo(tmp)
+            outside = tmp / "outside.tar.gz"
+            outside.write_bytes(b"keep")
+            out = repo / "proofci" / prepared.BUNDLE_NAME
+            out.symlink_to(outside)
+            with mock.patch.object(prepare_host, "ensure_toolchain", return_value=("image", "present")),                     mock.patch.object(prepare_host.subprocess, "run") as run:
+                with self.assertRaises(Exception) as caught:
+                    prepare_host.run(repo, "image", setup="none", out=out, err=lambda _text: None)
+            self.assertIn("symbolic link", str(caught.exception))
+            run.assert_not_called()
+            self.assertEqual(outside.read_bytes(), b"keep")
 
 
 class ActionWiringTests(unittest.TestCase):

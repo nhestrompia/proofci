@@ -81,7 +81,7 @@ def main(argv=None):
     c.add_argument("--fetch", action="store_true",
                    help="download crates.io dependencies first (needs network; for local use)")
     c.add_argument("--prepared", nargs="?", const="auto", default=None,
-                   help="use the prepared-proof bundle at the standard path (or an explicit path), falling back to the normal gate when stale")
+                   help="evaluate the prepared-proof bundle at the standard path (or an explicit path) as experimental advisory evidence; the full proof gate stays authoritative")
     f = sub.add_parser("fetch", help="download the candidate's crates.io dependencies (needs network)")
     f.add_argument("--base", type=Path, required=True)
     f.add_argument("--head", type=Path, required=True)
@@ -131,7 +131,7 @@ def main(argv=None):
     l.add_argument("--replay", default=None,
                    help="replay one report payload instead of running the check; requires pinned revisions")
     l.add_argument("--prepared", action="store_true",
-                   help="use the standard prepared-proof bundle when fresh, falling back to the normal gate")
+                   help="evaluate the standard prepared-proof bundle as experimental advisory evidence; the full proof gate stays authoritative")
     i = sub.add_parser("init", help="TypeScript: scaffold proofci.yaml, Contract.lean, Proofs.lean and the CI workflow")
     i.add_argument("--repo", type=Path, default=Path("."), help="checkout to scaffold (proofci.yaml optional; its package is used)")
     i.add_argument("--package", type=str, default=".", help="package directory when there is no proofci.yaml")
@@ -148,8 +148,8 @@ def main(argv=None):
     pr.add_argument("--setup", choices=("auto", "pull", "build", "none"), default="auto",
                     help="install the pinned toolchain by verified pull or local build (default: auto)")
     pr.add_argument("--out", type=Path, help="bundle path inside the repository (default <lean>/prepared-proof.tar.gz)")
-    pr.add_argument("--work-dir", type=Path, help="persistent preparation cache (default: user cache)")
-    pr.add_argument("--vendor", type=Path, help="dependency cache (default: user cache)")
+    pr.add_argument("--work-dir", type=Path, help="directory under which per-invocation preparation staging is created (default: user cache)")
+    pr.add_argument("--vendor", type=Path, help="existing dependency cache to read (default: user cache); --fetch uses isolated staging instead of modifying it")
     pr.add_argument("--fetch", action="store_true", help="install locked dependencies first (needs network)")
     pr.add_argument("--json", action="store_true", help="print the machine-readable preparation result")
     pe = sub.add_parser("prepare-export", help=argparse.SUPPRESS)
@@ -157,6 +157,8 @@ def main(argv=None):
     pe.add_argument("--work-dir", type=Path, required=True)
     pe.add_argument("--out", type=Path)
     pe.add_argument("--vendor", type=Path)
+    pe.add_argument("--allow-external-out", action="store_true", help=argparse.SUPPRESS)
+    pe.add_argument("--digest-exclude", action="append", default=[], help=argparse.SUPPRESS)
     g = sub.add_parser("gaps", help="aggregate proofci/gaps.jsonl logs from one or more repos into a ranked table")
     g.add_argument("files", nargs="*", type=Path,
                    help="gaps.jsonl files, one per repo (default: proofci/gaps.jsonl)")
@@ -178,7 +180,10 @@ def main(argv=None):
     if args.command == "prepare-export":
         from . import prepared
         try:
-            result = prepared.prepare_export(args.repo, args.work_dir, args.out, args.vendor)
+            digest_exclude = [args.repo.resolve() / entry for entry in args.digest_exclude]
+            result = prepared.prepare_export(args.repo, args.work_dir, args.out, args.vendor,
+                                             allow_external_out=args.allow_external_out,
+                                             digest_exclude=digest_exclude)
             print(json.dumps(result, sort_keys=True))
             return 0
         except prepared.PreparedError as error:

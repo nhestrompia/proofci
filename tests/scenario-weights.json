@@ -28,6 +28,7 @@
   "prepared-policy-change": 40,
   "prepared-stale-defect": 45,
   "prepared-verification-failure": 35,
+  "prepared-valid-export-broken-source": 45,
   "proof-adds-axiom": 147,
   "proof-bypasses-kernel": 199,
   "proof-fakes-the-model": 217,

@@ -530,6 +530,26 @@ def prepared_solution_replaced_by_challenge(head, prepare_work):
                           export_meta=bundle.manifest["solution"]["export_meta"])
 
 
+def retarget_prepared_bundle_to_current_proofs(head, _prepare_work):
+    """Make an otherwise valid export claim freshness for the current proof source.
+
+    This is the alternate-export hazard: the export bytes still prove the
+    contract, but the adjacent source has been edited after they were produced.
+    """
+    from proofci import prepared
+    path = head / "proofci" / "prepared-proof.tar.gz"
+    bundle = prepared.read_bundle(path)
+    context = dict(bundle.manifest["context"])
+    context["proofs_sha256"] = prepared.lean_tree_digest(head, "proofci", "Proofs")
+    context["candidate_manifest_sha256"] = prepared.file_digest(head / "proofci.yaml")
+    context["candidate_contract_sha256"] = prepared.lean_tree_digest(head, "proofci", "Contract")
+    prepared.write_bundle(path, context=context,
+                          input_sha256=bundle.manifest["input_sha256"],
+                          challenge_sha256=bundle.manifest["challenge_sha256"],
+                          export=bundle.export, theorems=bundle.manifest["theorems"],
+                          export_meta=bundle.manifest["solution"]["export_meta"])
+
+
 def export_prepared_bundle(head, prepare_work):
     """Run the same exporter a local agent uses, inside the scenario toolchain."""
     prepare_work.mkdir(parents=True)
@@ -2546,38 +2566,47 @@ SCENARIOS.update({
     # The prepared-proof pilot. These scenarios regenerate the bundle inside the
     # same pinned toolchain rather than committing a large binary fixture.
     "prepared-baseline": (None, dict.fromkeys(GUARANTEES, V), 0, {
-        "prepare": True, "use_prepared": True, "prepared_state": "used", "prepared_fallback": False,
-        "summary_text": ["Prepared proof bundle", "independently rebuilt the trusted challenge"]}),
+        "prepare": True, "use_prepared": True, "prepared_state": "accepted",
+        "summary_text": ["experimental advisory", "full proof-source gate remained authoritative"]}),
     "prepared-stale-defect": (buggy_fee_rounds_up, {
         "fees/fee-capped": U, "fees/zero-amount": U, "transfer/conservation": V, "transfer/rejects-overdraft": V}, 1, {
         "prepare_before_mutation": True, "use_prepared": True,
-        "prepared_state": "bundle-stale", "prepared_fallback": True,
+        "prepared_state": "bundle-stale",
         "diagnostic_codes": ["bundle-stale", "proof-failed"],
-        "summary_text": ["running the normal gate"]}),
+        "summary_text": ["full proof-source gate"]}),
     "prepared-corrupted-input": (None, dict.fromkeys(GUARANTEES, V), 0, {
         "prepare": True, "use_prepared": True, "bundle_tamper": corrupt_prepared_bundle,
-        "prepared_state": "bundle-invalid", "prepared_fallback": True,
+        "prepared_state": "bundle-invalid",
         "diagnostic_codes": ["bundle-invalid"]}),
     "prepared-policy-change": (weaken_policy, dict.fromkeys(GUARANTEES, V), 1, {
         "prepare_before_mutation": True, "use_prepared": True,
-        "prepared_state": "bundle-stale", "prepared_fallback": True,
+        "prepared_state": "bundle-stale",
         "diagnostic_codes": ["bundle-stale"], "policy_changes": ["guarantee `transfer/rejects-overdraft` was removed"]}),
     # The bundle is structurally valid and its context matches, but its export
-    # is the challenge rather than the proof. That is a verification failure,
-    # never a fallback, and the ordinary gate does not get a chance to reverse it.
-    "prepared-verification-failure": (None, dict.fromkeys(GUARANTEES, U), 1, {
+    # is the challenge rather than the proof. The artifact rejection is advisory:
+    # a good proof source still reaches exactly the normal-gate verdict.
+    "prepared-verification-failure": (None, dict.fromkeys(GUARANTEES, V), 0, {
         "prepare": True, "use_prepared": True, "bundle_tamper": prepared_solution_replaced_by_challenge,
-        "prepared_state": "rejected", "prepared_fallback": False,
-        "diagnostic_codes": ["bundle-verification-failed", "proof-failed"]}),
+        "prepared_state": "rejected",
+        "diagnostic_codes": ["bundle-verification-failed"]}),
+    # A valid alternate export retargeted to a broken adjacent proof source is
+    # fresh evidence about *some* proof, but not evidence that this source
+    # checks. The authoritative full gate must still fail exactly as usual.
+    "prepared-valid-export-broken-source": (proof_uses_sorry, {
+        "fees/fee-capped": V, "fees/zero-amount": V, "transfer/conservation": U, "transfer/rejects-overdraft": V}, 1, {
+        "prepare_before_mutation": True, "use_prepared": True,
+        "bundle_tamper": retarget_prepared_bundle_to_current_proofs,
+        "prepared_state": "accepted",
+        "diagnostic_codes": ["proof-failed"]}),
     "ts-dbl-prepared-baseline": (None, dbl_results(), 0, {
         "example": TS_DBL_EXAMPLE, "prepare": True, "use_prepared": True,
-        "prepared_state": "used", "prepared_fallback": False}),
+        "prepared_state": "accepted"}),
     # A planted pricing defect makes the old bundle stale; the normal gate still
     # attributes exactly the affected pricing guarantees and never passes.
     "ts-dbl-prepared-stale-defect": (ts_dbl_discount_divisor_changed, {
         DBL_TOTAL: U, DBL_WHOLE: U, DBL_MENU: U, DBL_NAN: V, DBL_LEFT: V, DBL_EFFECT: V}, 1, {
         "example": TS_DBL_EXAMPLE, "prepare_before_mutation": True, "use_prepared": True,
-        "prepared_state": "bundle-stale", "prepared_fallback": True,
+        "prepared_state": "bundle-stale",
         "diagnostic_codes": ["bundle-stale", "proof-failed"]}),
 })
 

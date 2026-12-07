@@ -48,9 +48,9 @@ inputs:
     default: "false"
   prepared-proofs:
     description: >-
-      Experimental pilot: use a fresh prepared-proof bundle from <lean>/prepared-proof.tar.gz.
-      The bundle is only data for the independent comparator; missing, stale, invalid or unsupported
-      bundles fall back to the normal full proof gate.
+      Experimental advisory pilot: independently evaluate a fresh prepared-proof bundle from
+      <lean>/prepared-proof.tar.gz. The artifact does not establish that the adjacent proof source
+      builds, so the normal full proof gate always remains authoritative.
     default: "false"
 
 outputs:

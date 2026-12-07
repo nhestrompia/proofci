@@ -992,9 +992,7 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             challenge_export_theorems = tuple(theorem for theorem, _ in contract_checks)
             challenge_export_future = Future()
             contract_future = pipeline_pool.submit(_timed_call, build_contract_then_export)
-            bundle_at_start = prepared_bundle_path(head_checkout, active, prepared)
-            if ((ws.root / "Proofs.lean").is_file() and contract_checks
-                    and not (bundle_at_start is not None and bundle_at_start.is_file())):
+            if (ws.root / "Proofs.lean").is_file() and contract_checks:
                 speculative_first_theorems = [theorem for theorem, _ in contract_checks]
                 speculative_first_future = (critical_pool or pipeline_pool).submit(
                     _timed_call, judge, speculative_first_theorems)
@@ -1296,9 +1294,6 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
         #   b. Otherwise, remove declarations that do not elaborate, judge what
         #      remains, and if that is rejected too, judge each theorem alone
         #      (in parallel) to attribute the failure.
-        prepared_attempt = None
-        prepared_settled = False
-        prepared_seconds = 0.0
         if prepared and candidates:
             bundle_path = prepared_bundle_path(head_checkout, active, prepared)
             prepared_started = time.monotonic()
@@ -1309,6 +1304,12 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                     challenge_export=current_challenge_export(all_theorems))
             except prepared_mod.PreparedError as error:
                 prepared_attempt = {"state": error.code, "reasons": [error.message], "error": error}
+            except Exception as error:
+                # Prepared evidence is advisory. A bug or operational failure in
+                # this side path must never decide, or even block, the
+                # authoritative proof-source gate.
+                prepared_attempt = {"state": prepared_mod.PREPARED_CHECKER_ERROR,
+                                    "reasons": [f"the prepared-proof checker failed: {error}"], "error": error}
             prepared_seconds = round(time.monotonic() - prepared_started, 1)
             try:
                 shown_path = str(bundle_path.relative_to(head_checkout))
@@ -1316,9 +1317,13 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 shown_path = str(bundle_path)
             public = {
                 "enabled": True,
+                "experimental": True,
+                "advisory": True,
+                "authoritative": False,
+                "authoritative_gate": "full-proof-source-check",
+                "source_parity": "not-established",
                 "path": shown_path,
                 "state": prepared_attempt["state"],
-                "fallback": prepared_attempt["state"] != "fresh",
                 "reason": "; ".join(prepared_attempt.get("reasons") or []) or None,
                 "challenge_sha256": prepared_attempt.get("challenge_sha256"),
                 "seconds": prepared_seconds,
@@ -1330,59 +1335,65 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                                "solution_bytes": len(bundle.export)})
             if prepared_attempt["state"] == "fresh":
                 verdict = prepared_attempt["verdict"]
-                public["fallback"] = False
                 if verdict.accepted:
-                    public["state"] = "used"
-                    for o in candidates:
-                        o.status, o.reason = VERIFIED, ""
+                    public["state"] = "accepted"
+                    public["artifact_verdict"] = "accepted"
+                    report.notes.append(
+                        "prepared proof bundle accepted as experimental advisory evidence; "
+                        "the adjacent proof source was still checked by the full gate")
+                elif prepared_mod.verdict_infrastructure(verdict):
+                    public["state"] = prepared_mod.PREPARED_CHECKER_ERROR
+                    public["artifact_verdict"] = "infrastructure-error"
+                    public["code"] = prepared_mod.PREPARED_CHECKER_ERROR
+                    public["reason"] = verdict.reason
+                    report.diagnostics.append(prepared_mod.diagnostic(
+                        prepared_mod.PREPARED_CHECKER_ERROR, "checker-infrastructure",
+                        "the prepared-proof checker could not evaluate the export; "
+                        "the full proof-source gate remains authoritative",
+                        action="report the checker infrastructure error; use the normal gate verdict",
+                        evidence=verdict.reason or verdict.output[-2000:]))
+                    report.notes.append(
+                        f"prepared proof bundle not evaluated ({prepared_mod.PREPARED_CHECKER_ERROR}): "
+                        f"{verdict.reason}; running the authoritative proof-source gate")
                 else:
                     public["state"] = "rejected"
+                    public["artifact_verdict"] = "rejected"
                     public["code"] = prepared_mod.BUNDLE_VERIFICATION_FAILED
+                    public["reason"] = verdict.reason
                     report.diagnostics.append(prepared_mod.diagnostic(
-                        prepared_mod.BUNDLE_VERIFICATION_FAILED, "verification-failure",
-                        "the independently checked prepared proof was rejected",
+                        prepared_mod.BUNDLE_VERIFICATION_FAILED, "verification-advisory",
+                        "the independently checked prepared export was rejected; "
+                        "this is advisory evidence only, and the full proof-source gate remains authoritative",
                         action=prepared_mod.DEV_ACTION,
                         evidence=verdict.reason or verdict.output[-2000:]))
-                    if len(candidates) == 1:
-                        candidates[0].status, candidates[0].reason = UNPROVEN, verdict.reason
-                    else:
-                        def one_prepared(item):
-                            theorem, index = item
-                            return lean.comparator_export_files(
-                                ws, prepared_attempt["challenge_path"], prepared_attempt["solution_path"],
-                                [theorem], work / f"prepared-attribution-{index}")
-                        with ThreadPoolExecutor(max_workers=min(len(candidates), PARALLEL_JUDGES)) as pool:
-                            singles = list(pool.map(one_prepared, [(o.theorem, i) for i, o in enumerate(candidates, 1)]))
-                        for o, single in zip(candidates, singles):
-                            o.status = VERIFIED if single.accepted else UNPROVEN
-                            o.reason = single.reason or verdict.reason
-                    # The export verdict above is authoritative. Build the
-                    # human-reviewable proof source once here only to recover
-                    # Lean's file/line/goal evidence; its outcome is ignored.
-                    trial = lean.clone(ws, work / "prepared-proof-diagnostics")
-                    proof_entries = []
-                    lean.build_proofs(trial, diagnostics=proof_entries)
-                    if proof_entries:
-                        report.proof_diagnostics = proof_failure_diagnostics(proof_entries, report.outcomes)
-                candidates = []
-                prepared_settled = True
+                    report.notes.append(
+                        "prepared proof bundle rejected as experimental advisory evidence; "
+                        "the adjacent proof source was still checked by the full gate")
             else:
                 code = (prepared_attempt["state"] if prepared_attempt["state"].startswith("bundle-")
+                        else prepared_attempt["state"] if prepared_attempt["state"] == prepared_mod.PREPARED_CHECKER_ERROR
                         else prepared_mod.TOOLCHAIN_SETUP_FAILED)
-                message = public["reason"] or "the prepared-proof bundle could not be used"
+                message = public["reason"] or "the prepared-proof bundle could not be evaluated"
                 public["code"] = code
+                if code == prepared_mod.PREPARED_CHECKER_ERROR:
+                    category = "checker-infrastructure"
+                    action = "report the checker infrastructure error; use the normal gate verdict"
+                elif code.startswith("bundle-"):
+                    category = "bundle-fallback"
+                    action = prepared_mod.PREPARE_ACTION
+                else:
+                    category = "toolchain-setup-failure"
+                    action = "verify the pinned toolchain setup, then run `proofci prepare --repo . --json`"
                 report.diagnostics.append(prepared_mod.diagnostic(
-                    code, "bundle-fallback" if code.startswith("bundle-") else "toolchain-setup-failure",
-                    message + "; falling back to the normal proof gate",
-                    action=(prepared_mod.PREPARE_ACTION if code.startswith("bundle-") else
-                            "verify the pinned toolchain setup, then run `proofci prepare --repo . --json`"),
+                    code, category,
+                    message + "; the full proof-source gate remains authoritative",
+                    action=action,
                     evidence=message))
-                report.notes.append(f"prepared proofs not used ({code}): {message}; running the normal gate")
+                report.notes.append(
+                    f"prepared proofs not evaluated ({code}): {message}; running the authoritative proof-source gate")
             report.prepared = public
 
-        if prepared_settled:
-            first, first_proof_seconds = None, prepared_seconds
-        elif first_proof_future is not None:
+        if first_proof_future is not None:
             first, first_proof_seconds, first_proof_error = first_proof_future.result()
             if first_proof_error is not None:
                 shutdown_pipeline()
