@@ -504,6 +504,63 @@ def ts_effect_wrong_field(head):
          "? Effect.succeed(context.caller.id)")
 
 
+
+def ts_dbl_discount_divisor_changed(head):
+    edit(head / "src/pricing.ts", "discounted = subtotal * (1 - discountPct / 100);",
+         "discounted = subtotal * (1 - discountPct / 1000);")
+
+
+def corrupt_prepared_bundle(head, _prepare_work):
+    path = head / "proofci" / "prepared-proof.tar.gz"
+    data = bytearray(path.read_bytes())
+    data[len(data) // 2] ^= 1
+    path.write_bytes(data)
+
+
+def prepared_solution_replaced_by_challenge(head, prepare_work):
+    """A well-formed fresh bundle whose export is not the submitted proof."""
+    from proofci import prepared
+    path = head / "proofci" / "prepared-proof.tar.gz"
+    bundle = prepared.read_bundle(path)
+    challenge = (prepare_work / "exports" / "challenge.ndjson").read_bytes()
+    prepared.write_bundle(path, context=bundle.manifest["context"],
+                          input_sha256=bundle.manifest["input_sha256"],
+                          challenge_sha256=bundle.manifest["challenge_sha256"],
+                          export=challenge, theorems=bundle.manifest["theorems"],
+                          export_meta=bundle.manifest["solution"]["export_meta"])
+
+
+def retarget_prepared_bundle_to_current_proofs(head, _prepare_work):
+    """Make an otherwise valid export claim freshness for the current proof source.
+
+    This is the alternate-export hazard: the export bytes still prove the
+    contract, but the adjacent source has been edited after they were produced.
+    """
+    from proofci import prepared
+    path = head / "proofci" / "prepared-proof.tar.gz"
+    bundle = prepared.read_bundle(path)
+    context = dict(bundle.manifest["context"])
+    context["proofs_sha256"] = prepared.lean_tree_digest(head, "proofci", "Proofs")
+    context["candidate_manifest_sha256"] = prepared.file_digest(head / "proofci.yaml")
+    context["candidate_contract_sha256"] = prepared.lean_tree_digest(head, "proofci", "Contract")
+    prepared.write_bundle(path, context=context,
+                          input_sha256=bundle.manifest["input_sha256"],
+                          challenge_sha256=bundle.manifest["challenge_sha256"],
+                          export=bundle.export, theorems=bundle.manifest["theorems"],
+                          export_meta=bundle.manifest["solution"]["export_meta"])
+
+
+def export_prepared_bundle(head, prepare_work):
+    """Run the same exporter a local agent uses, inside the scenario toolchain."""
+    prepare_work.mkdir(parents=True)
+    done = subprocess.run(
+        [sys.executable, "-m", "proofci", "prepare-export", "--repo", head, "--work-dir", prepare_work],
+        cwd=ROOT, capture_output=True, text=True, timeout=1800)
+    if done.returncode != 0:
+        return f"prepare-export failed:\n{done.stdout}{done.stderr}"
+    return None
+
+
 SCENARIOS = {
     "baseline": (None, dict.fromkeys(GUARANTEES, V), 0),
     "buggy-fee-rounds-up": (buggy_fee_rounds_up, {
@@ -642,10 +699,21 @@ def run_scenario(name, out_dir=None, timings=None):
         base, head = Path(tmp) / "base", Path(tmp) / "head"
         shutil.copytree(example, base)
         shutil.copytree(example, head)
+        prepare_work = Path(tmp) / "prepare-work"
+        if options.get("prepare_before_mutation"):
+            problem = export_prepared_bundle(head, prepare_work)
+            if problem:
+                return [problem]
         if mutate:
             mutate(head)
             if hasattr(mutate, "also_base"):
                 mutate.also_base(base)
+        if options.get("prepare"):
+            problem = export_prepared_bundle(head, prepare_work)
+            if problem:
+                return [problem]
+        if options.get("bundle_tamper"):
+            options["bundle_tamper"](head, prepare_work)
         report = Path(tmp) / "report.json"
         vendor = Path(tmp) / "vendor"
         if options.get("fetch"):
@@ -658,6 +726,7 @@ def run_scenario(name, out_dir=None, timings=None):
         done = subprocess.run(
             [sys.executable, "-m", "proofci", "check", "--base", base, "--head", head, "--report", report,
              *(["--policy", options["policy"]] if options.get("policy") else []),
+             *(["--prepared"] if options.get("use_prepared") else []),
              *(["--vendor", vendor] if vendor.is_dir() else [])],
             cwd=ROOT, capture_output=True, text=True, timeout=3600, env={**os.environ, **options.get("env", {})})
         if not report.exists():
@@ -675,6 +744,17 @@ def run_scenario(name, out_dir=None, timings=None):
     if done.returncode != expected_exit:
         problems.append(f"exit {done.returncode} != expected {expected_exit}")
     problems += function_problems(data, options)
+    if "prepared_state" in options:
+        got = data.get("prepared") or {}
+        if got.get("state") != options["prepared_state"]:
+            problems.append(f"prepared state {got.get('state')!r} != expected {options['prepared_state']!r}: {got}")
+        if "prepared_fallback" in options and got.get("fallback") != options["prepared_fallback"]:
+            problems.append(f"prepared fallback {got.get('fallback')!r} != expected {options['prepared_fallback']!r}: {got}")
+    if "diagnostic_codes" in options:
+        got = [entry.get("code") for entry in data.get("diagnostics") or []]
+        for wanted_code in options["diagnostic_codes"]:
+            if wanted_code not in got:
+                problems.append(f"diagnostic code {wanted_code!r} missing from {got}")
     wanted = TS_REASONS.get(name)
     if wanted and not any(wanted in g["reason"] for g in data["guarantees"]):
         problems.append(f"no guarantee was rejected for the expected reason: {wanted!r}")
@@ -2479,6 +2559,55 @@ SCENARIOS.update({
     "ts-committed-mutant-equivalent": (ts_text_mutant_equivalent, TS_TEXT_ALL, 0, {
         "example": TS_TEXT_EXAMPLE, "mutants": {"equivalent": 1}, "escapes": [],
         "stdout": ["equivalent, ignored"]}),
+})
+
+
+SCENARIOS.update({
+    # The prepared-proof pilot. These scenarios regenerate the bundle inside the
+    # same pinned toolchain rather than committing a large binary fixture.
+    "prepared-baseline": (None, dict.fromkeys(GUARANTEES, V), 0, {
+        "prepare": True, "use_prepared": True, "prepared_state": "accepted",
+        "summary_text": ["experimental advisory", "full proof-source gate remained authoritative"]}),
+    "prepared-stale-defect": (buggy_fee_rounds_up, {
+        "fees/fee-capped": U, "fees/zero-amount": U, "transfer/conservation": V, "transfer/rejects-overdraft": V}, 1, {
+        "prepare_before_mutation": True, "use_prepared": True,
+        "prepared_state": "bundle-stale",
+        "diagnostic_codes": ["bundle-stale", "proof-failed"],
+        "summary_text": ["full proof-source gate"]}),
+    "prepared-corrupted-input": (None, dict.fromkeys(GUARANTEES, V), 0, {
+        "prepare": True, "use_prepared": True, "bundle_tamper": corrupt_prepared_bundle,
+        "prepared_state": "bundle-invalid",
+        "diagnostic_codes": ["bundle-invalid"]}),
+    "prepared-policy-change": (weaken_policy, dict.fromkeys(GUARANTEES, V), 1, {
+        "prepare_before_mutation": True, "use_prepared": True,
+        "prepared_state": "bundle-stale",
+        "diagnostic_codes": ["bundle-stale"], "policy_changes": ["guarantee `transfer/rejects-overdraft` was removed"]}),
+    # The bundle is structurally valid and its context matches, but its export
+    # is the challenge rather than the proof. The artifact rejection is advisory:
+    # a good proof source still reaches exactly the normal-gate verdict.
+    "prepared-verification-failure": (None, dict.fromkeys(GUARANTEES, V), 0, {
+        "prepare": True, "use_prepared": True, "bundle_tamper": prepared_solution_replaced_by_challenge,
+        "prepared_state": "rejected",
+        "diagnostic_codes": ["bundle-verification-failed"]}),
+    # A valid alternate export retargeted to a broken adjacent proof source is
+    # fresh evidence about *some* proof, but not evidence that this source
+    # checks. The authoritative full gate must still fail exactly as usual.
+    "prepared-valid-export-broken-source": (proof_uses_sorry, {
+        "fees/fee-capped": V, "fees/zero-amount": V, "transfer/conservation": U, "transfer/rejects-overdraft": V}, 1, {
+        "prepare_before_mutation": True, "use_prepared": True,
+        "bundle_tamper": retarget_prepared_bundle_to_current_proofs,
+        "prepared_state": "accepted",
+        "diagnostic_codes": ["proof-failed"]}),
+    "ts-dbl-prepared-baseline": (None, dbl_results(), 0, {
+        "example": TS_DBL_EXAMPLE, "prepare": True, "use_prepared": True,
+        "prepared_state": "accepted"}),
+    # A planted pricing defect makes the old bundle stale; the normal gate still
+    # attributes exactly the affected pricing guarantees and never passes.
+    "ts-dbl-prepared-stale-defect": (ts_dbl_discount_divisor_changed, {
+        DBL_TOTAL: U, DBL_WHOLE: U, DBL_MENU: U, DBL_NAN: V, DBL_LEFT: V, DBL_EFFECT: V}, 1, {
+        "example": TS_DBL_EXAMPLE, "prepare_before_mutation": True, "use_prepared": True,
+        "prepared_state": "bundle-stale",
+        "diagnostic_codes": ["bundle-stale", "proof-failed"]}),
 })
 
 

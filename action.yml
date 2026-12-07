@@ -46,6 +46,12 @@ inputs:
       runs the toolchain without Docker's AppArmor profile and with /proc unmasked, so by default
       it refuses any runner but an ephemeral GitHub-hosted one (see SECURITY.md).
     default: "false"
+  prepared-proofs:
+    description: >-
+      Experimental advisory pilot: independently evaluate a fresh prepared-proof bundle from
+      <lean>/prepared-proof.tar.gz. The artifact does not establish that the adjacent proof source
+      builds, so the normal full proof gate always remains authoritative.
+    default: "false"
 
 outputs:
   passed:
@@ -223,6 +229,7 @@ runs:
         BASE_SHA: ${{ steps.refs.outputs.base }}
         HEAD_SHA: ${{ steps.refs.outputs.head }}
         PROOFCI_POLICY: base
+        PROOFCI_PREPARED: ${{ inputs.prepared-proofs }}
       run: python3 "$GITHUB_ACTION_PATH/action/run.py"
 
     - name: Check approved policy
@@ -255,6 +262,7 @@ runs:
         HEAD_SHA: ${{ steps.refs.outputs.head }}
         PROOFCI_POLICY: head
         PROOFCI_APPROVER: ${{ steps.approve.outputs.approver }}
+        PROOFCI_PREPARED: ${{ inputs.prepared-proofs }}
       run: python3 "$GITHUB_ACTION_PATH/action/run.py"
 
     # Select exactly the verdict for the active policy. In particular, once an
