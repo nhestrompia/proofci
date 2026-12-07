@@ -8,7 +8,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
-import { dirname, join, posix, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { protectedPaths } from "./paths.mjs";
@@ -20,6 +20,9 @@ const MAX = Number.MAX_SAFE_INTEGER;
 const DBL_EDGES = [NaN, Infinity, -Infinity, -0, 0.1, 0.2, 0.5, -0.5, 2 ** 53, 2 ** 53 - 1, -(2 ** 53), 5e-324,
   1.7976931348623157e308, Number.EPSILON, 0.49999999999999994, -0.49999999999999994, 1 / 3];
 const EDGES = [0, 1, -1, 2, -2, 3, 7, 10, -10, 100, 500, 1000, 9999, 10000, 10001, 94906265, 94906266, 2 ** 31, 2 ** 32, 2 ** 52, MAX - 1, MAX, -MAX];
+const BOUNDED_SCALAR_LIMIT = 1024;
+const BOUNDED_EDGES = [...new Set([...EDGES.filter(x => Math.abs(x) <= BOUNDED_SCALAR_LIMIT), -BOUNDED_SCALAR_LIMIT, BOUNDED_SCALAR_LIMIT])];
+const VALUE_WORK_LIMIT = 160;
 
 const TEXTS = ["", "a", "b", "abc", " x ", "A-b", "a,b,c", ",", ",,", "Hello World", "é", "😀", "a😀b", "\ud800", "ÄB", "\t\n", "12", "$&", " 42 ", "-7", "+3", "007", "-0", "1e3", "0x1F", "1.5", "9007199254740993"];
 
@@ -33,21 +36,87 @@ let handles = 0;
 // Whether a value of `type` can hold the type it sits in (`{ kind: "recursive" }` names that type).
 // Whether a value of `type` can hold a recursive one, through any field (types that hold each
 // other recur through a record or union described in full); and whether it must.
-const recurs = type => type.kind === "recursive" || ["array", "set", "optional"].includes(type.kind) && recurs(type.item ?? type.inner)
-  || type.kind === "map" && recurs(type.value)
+const recurs = type => type.kind === "recursive"
+  || ["array", "set"].includes(type.kind) && recurs(type.item)
+  || type.kind === "optional" && recurs(type.inner)
+  || ["dict", "map"].includes(type.kind) && recurs(type.value)
+  || type.kind === "union" && type.options.some(recurs)
   || type.kind === "record" && type.fields.some(f => recurs(f.type))
   || type.kind === "tagged" && type.variants.some(v => v.fields.some(f => recurs(f.type)));
 const mustRecur = type => type.kind === "recursive"
-  || type.kind === "record" && type.fields.some(f => mustRecur(f.type))
+  || type.kind === "record" && type.fields.some(f => !f.omittable && mustRecur(f.type))
+  || type.kind === "union" && type.options.every(mustRecur)
   || type.kind === "tagged" && type.variants.every(v => v.fields.some(f => mustRecur(f.type)));
 // How deep a recursive value is generated: below this, a recursive field is empty where it can be.
 const DEPTH = 3;
+
+const collectInputGraph = type => {
+  const defs = new Map(), refs = new Set(), seen = new Set();
+  const walk = item => {
+    if (!item || typeof item !== "object" || seen.has(item)) return;
+    seen.add(item);
+    switch (item.kind) {
+      case "recursive": refs.add(item.lean); break;
+      case "record":
+        if (item.lean) defs.set(item.lean, item);
+        item.fields.forEach(f => walk(f.type));
+        break;
+      case "tagged":
+        if (item.lean) defs.set(item.lean, item);
+        item.variants.forEach(v => v.fields.forEach(f => walk(f.type)));
+        break;
+      case "union": item.options.forEach(walk); break;
+      case "array": case "set": walk(item.item); break;
+      case "optional": walk(item.inner); break;
+      case "map": walk(item.key); walk(item.value); break;
+      case "dict": walk(item.value); break;
+    }
+  };
+  walk(type);
+  return { defs, refs };
+};
+
+const finiteInhabitantProblem = type => {
+  const { defs, refs } = collectInputGraph(type);
+  if (!refs.size) return null;
+  const inhabited = new Map([...defs.keys()].map(key => [key, false]));
+  const evalType = item => {
+    switch (item.kind) {
+      case "recursive": return inhabited.get(item.lean) ?? false;
+      case "union": return item.options.some(evalType);
+      case "record": return item.fields.every(f => f.omittable || evalType(f.type));
+      case "tagged": return item.variants.some(v => v.fields.every(f => evalType(f.type)));
+      case "array": case "set": case "map": case "dict": case "optional": return true;
+      default: return true;
+    }
+  };
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [key, definition] of defs) {
+      if (!inhabited.get(key) && evalType(definition)) {
+        inhabited.set(key, true);
+        changed = true;
+      }
+    }
+  }
+  const bad = [...new Set([...refs].filter(key => !defs.has(key) || !inhabited.get(key)))];
+  if (bad.length || !evalType(type))
+    return `the recursive input type has no finite inhabitant (${bad[0] ?? "the root type"} would need another recursive value at every end)`;
+  return null;
+};
+
+const constantValue = type => {
+  if (type.of === "undefined") return undefined;
+  if (type.of === "null") return null;
+  if (type.of === "bigint") return BigInt(type.value);
+  return type.value;
+};
 
 // `small` generates boundary-shaped values (empty arrays and strings, 0/1,
 // literal-hypothesis values): the first cases of a target are small, so a
 // hypothesis with a trivial witness (`xs = []`, two empty strings) is
 // exercised even when random generation would never hit it.
-export function generator(seed, literals = {}, small = false) {
+export function generator(seed, literals = {}, small = false, bounded = false) {
   let state = seed >>> 0;
   const next = () => {
     state = (state + 0x6d2b79f5) >>> 0;
@@ -60,10 +129,16 @@ export function generator(seed, literals = {}, small = false) {
   // Literals the contract's hypotheses name: biased into the pools so a hypothesis
   // like `offset = 20` or `query.tag = "a"` is actually exercised sometimes.
   const numberLiterals = (literals.numbers ?? []).filter(Number.isSafeInteger);
+  const usableNumberLiterals = bounded ? numberLiterals.filter(x => Math.abs(x) <= BOUNDED_SCALAR_LIMIT) : numberLiterals;
   const stringLiterals = (literals.strings ?? []).filter(s => typeof s === "string");
   const number = () => {
     if (small) return pick([0, 1, -1, 2]);
     const shape = next();
+    if (bounded) {
+      if (shape < 0.55) return Math.floor(next() * 2001) - 1000;
+      if (shape < 0.85) return pick(BOUNDED_EDGES);
+      return Math.floor((next() - 0.5) * 2 * BOUNDED_SCALAR_LIMIT);
+    }
     if (shape < 0.45) return Math.floor(next() * 2001) - 1000;
     if (shape < 0.75) return pick(EDGES);
     if (shape < 0.9) return Math.floor(next() * 200_000_001) - 100_000_000;
@@ -73,9 +148,9 @@ export function generator(seed, literals = {}, small = false) {
     if (small) return pick([0, 1, -1, 0.5, -0]);
     const shape = next();
     if (shape < 0.3) return number();
-    if (shape < 0.5) return pick(DBL_EDGES);
+    if (shape < 0.5) return pick(bounded ? DBL_EDGES.filter(x => Number.isFinite(x) && Math.abs(x) <= BOUNDED_SCALAR_LIMIT) : DBL_EDGES);
     if (shape < 0.7) return (next() - 0.5) * 200;
-    return next() < 0.5 ? number() / 7 : (next() - 0.5) * 1e308;
+    return next() < 0.5 ? number() / 7 : (next() - 0.5) * (bounded ? BOUNDED_SCALAR_LIMIT : 1e308);
   };
   const defs = new Map();
   let depth = 0;
@@ -124,35 +199,61 @@ export function generator(seed, literals = {}, small = false) {
     // `Js.Dec` model cannot, so the two would disagree on an input, not a bug.
     return next() < 0.4 && !/^0+(\.0+)?$/.test(s) ? `-${s}` : s;
   };
+  let generating = false, work = 0;
   const value = type => {
+    if (generating) return makeValue(type);
+    generating = true;
+    work = 0;
+    try { return makeValue(type); } finally { generating = false; }
+  };
+  const expansionCost = type => type.kind === "recursive" || ["array", "map", "dict", "set", "record", "tagged"].includes(type.kind) ? 1 : 0;
+  const cheapest = types => types.reduce((best, type) => expansionCost(type) < expansionCost(best) ? type : best, types[0]);
+  const makeValue = type => {
+    work += 1;
+    const exhausted = work >= VALUE_WORK_LIMIT;
     switch (type.kind) {
-      case "number": return pooled(type, () => numberLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(numberLiterals) : number());
+      case "number": return pooled(type, () => usableNumberLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(usableNumberLiterals) : number());
       case "decimal": return pooled(type, decimal);
-      case "double": return pooled(type, () => numberLiterals.length && next() < 0.15 ? pick(numberLiterals) : dbl());
+      case "double": return pooled(type, () => usableNumberLiterals.length && next() < 0.15 ? pick(usableNumberLiterals) : dbl());
       case "boolean": return next() < 0.5;
-      case "bigint": return pooled(type, () => BigInt(number()) * (next() < 0.2 && !small ? 1000000007n : 1n));
+      case "bigint": return pooled(type, () => BigInt(number()) * (next() < 0.2 && !small && !bounded ? 1000000007n : 1n));
       case "void": return undefined;
       case "generic": return pooled({ kind: "number" }, number);
       case "string": return pooled(type, () => stringLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(stringLiterals)
         : small ? pick(["", "a", "b"])
         : next() < 0.5 ? pick(TEXTS) : Array.from({ length: Math.floor(next() * 9) }, () => pick(UNITS)).join(""));
-      case "map": return new Map(Array.from({ length: small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [value(type.key), value(type.value)]));
-      case "dict": return Object.fromEntries(Array.from({ length: small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [pick(KEYS), value(type.value)]));
-      case "set": return new Set(Array.from({ length: small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => value(type.item)));
-      case "array": return Array.from({ length: deep(type.item) || next() < (small ? 0.6 : 0.15) ? 0 : Math.floor(next() * (depth ? 4 : small ? 2 : 7)) }, () => value(type.item));
-      case "optional": return next() < 0.45 || deep(type.inner) ? (type.nothing === "null" ? null : undefined) : value(type.inner);
+      case "map": return new Map(Array.from({ length: exhausted || deep(type.value) ? 0 : small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [value(type.key), value(type.value)]));
+      case "dict": return Object.fromEntries(Array.from({ length: exhausted || deep(type.value) ? 0 : small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [pick(KEYS), value(type.value)]));
+      case "set": return new Set(Array.from({ length: exhausted || deep(type.item) ? 0 : small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => value(type.item)));
+      case "array": return Array.from({ length: exhausted || deep(type.item) || next() < (small ? 0.6 : 0.15) ? 0 : Math.floor(next() * (depth ? 4 : small ? 2 : 7)) }, () => value(type.item));
+      case "optional": return next() < 0.45 || exhausted || deep(type.inner)
+        ? (type.both ? (next() < 0.5 ? null : undefined) : type.nothing === "null" ? null : undefined)
+        : value(type.inner);
       case "recursive": {
         depth += 1;
         try { return value(defs.get(type.lean)); } finally { depth -= 1; }
       }
       case "enum": return pick(type.tags).tag;
       case "handle": return { __proofciHandle: handles += 1, __class: type.name };
-      case "record": defs.set(type.lean, type); return Object.fromEntries(type.fields.map(f => [f.name, value(f.type)]));
+      case "constant": return constantValue(type);
+      case "template": return type.prefix + value({ kind: "string" }) + type.suffix;
+      case "union": {
+        const ends = type.options.filter(option => !mustRecur(option));
+        const arms = depth >= DEPTH && ends.length ? ends : type.options;
+        return value(exhausted ? cheapest(arms) : pick(arms));
+      }
+      case "record":
+        defs.set(type.lean, type);
+        return Object.fromEntries(type.fields.flatMap(f => f.omittable
+          && (next() < 0.35 || exhausted || depth >= DEPTH && recurs(f.type)) ? [] : [[f.name, value(f.type)]]));
       case "tagged": {
         defs.set(type.lean, type);
         // The translator refuses a recursive type with no variant that ends.
         const ends = type.variants.filter(v => v.fields.every(f => !mustRecur(f.type)));
-        const variant = pick(depth >= DEPTH && ends.length ? ends : type.variants);
+        const variants = depth >= DEPTH && ends.length ? ends : type.variants;
+        const variant = exhausted
+          ? variants.reduce((best, item) => item.fields.length < best.fields.length ? item : best, variants[0])
+          : pick(variants);
         return { kind: variant.tag, ...Object.fromEntries(variant.fields.map(f => [f.name, value(f.type)])) };
       }
       default: throw new Error(`no generator for ${type.kind}`);
@@ -263,11 +364,26 @@ export function term(type, value, defs = new Map()) {
   }
 }
 
-const show = value => JSON.stringify(value, (_, v) => {
-  if (typeof v === "bigint") return `${v}n`;
-  if (v instanceof Map || v instanceof Set) return [...v];
-  return v;
-});
+const show = (value, seen = new Set()) => {
+  if (value === undefined) return "undefined";
+  if (typeof value === "bigint") return `${value}n`;
+  if (typeof value === "number") {
+    if (Number.isNaN(value)) return "NaN";
+    if (value === Infinity) return "Infinity";
+    if (value === -Infinity) return "-Infinity";
+    if (Object.is(value, -0)) return "-0";
+    return JSON.stringify(value);
+  }
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (seen.has(value)) return "<cycle>";
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return `[${value.map(item => show(item, seen)).join(",")}]`;
+    if (value instanceof Map) return show([...value], seen);
+    if (value instanceof Set) return show([...value], seen);
+    return `{${Object.entries(value).map(([key, item]) => `${JSON.stringify(key)}:${show(item, seen)}`).join(",")}}`;
+  } finally { seen.delete(value); }
+};
 
 // A JSON-safe, self-describing copy of a generated input or effect answer. The
 // report carries this as data; a replay decodes it back inside the sandbox.
@@ -1611,6 +1727,7 @@ function sideOptions(policyRepo, policyPackage, repository, packageRoot) {
   const anchor = packageLevel ? packageRoot : repository;
   const pathsBase = join(anchor, typeof conf.baseUrl === "string" ? conf.baseUrl : ".");
   if (typeof conf.baseUrl === "string") options.baseUrl = pathsBase;
+  if (typeof conf.exactOptionalPropertyTypes === "boolean") options.exactOptionalPropertyTypes = conf.exactOptionalPropertyTypes;
   for (const [pattern, targets] of Object.entries(conf.paths ?? {})) {
     if (pattern in options.paths || !Array.isArray(targets)) continue;
     options.paths[pattern] = targets.map(t => join(pathsBase, t));
@@ -1629,19 +1746,36 @@ const resolveIn = options => (spec, containing) => {
 // Directories that hold no package code (committed mutants), as real paths.
 let skippedDirs = new Set();
 
+const insidePath = (root, path) => {
+  const rel = relative(root, path);
+  return rel === "" || (rel && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute(rel));
+};
+
+const realpathInside = (path, root) => {
+  try {
+    const real = realpathSync(path);
+    return insidePath(root, real) ? real : null;
+  } catch { return null; }
+};
+
 // The .ts sources under a directory, skipping what is not shipped package code.
 function sourceFiles(dir) {
   const out = [];
+  let root;
+  try { root = realpathSync(dir); } catch { return out; }
   const walk = d => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       if (e.name === "node_modules" || e.name === "dist" || e.name === "build" || e.name.startsWith(".")) continue;
+      if (e.isSymbolicLink()) continue;
       const path = join(d, e.name);
-      if (e.isDirectory() && skippedDirs.size && skippedDirs.has(realpathSync(path))) continue;
-      if (e.isDirectory()) walk(path);
-      else if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(e.name) && !e.name.endsWith(".d.ts")) out.push(path);
+      const real = realpathInside(path, root);
+      if (!real) continue;
+      if (e.isDirectory()) {
+        if (!skippedDirs.size || !skippedDirs.has(real)) walk(real);
+      } else if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(e.name) && !e.name.endsWith(".d.ts")) out.push(real);
     }
   };
-  walk(dir);
+  walk(root);
   return out;
 }
 
@@ -1852,7 +1986,7 @@ function paramKinds(fn) {
     if (!t) return { kind: "generic" };
     if (t.kind === ts.SyntaxKind.NumberKeyword) return { kind: "number" };
     if (t.kind === ts.SyntaxKind.BooleanKeyword) return { kind: "boolean" };
-    if (t.kind === ts.SyntaxKind.BigintKeyword) return { kind: "bigint" };
+    if (t.kind === ts.SyntaxKind.BigIntKeyword) return { kind: "bigint" };
     if (t.kind === ts.SyntaxKind.StringKeyword) return { kind: "string" };
     if (ts.isArrayTypeNode(t)) return { kind: "array", item: describe(t.elementType) };
     if (ts.isTypeOperatorNode(t) && ts.isArrayTypeNode(t.type))
@@ -1891,14 +2025,22 @@ function edgeValues(type, generate) {
     case "bigint": return [0n, 1n, -1n];
     case "boolean": return [false, true];
     case "string": return ["", "a"];
+    case "constant": return [constantValue(type)];
+    case "template": return [type.prefix + type.suffix, type.prefix + "a" + type.suffix];
+    case "union": return type.options.flatMap(option => edgeValues(option, generate).slice(0, 2)).slice(0, 8);
     case "optional":
-      return [type.nothing === "undefined" ? undefined : null, ...edgeValues(type.inner, generate).slice(0, 2)];
+      return [...(type.both ? [null, undefined] : [type.nothing === "undefined" ? undefined : null]),
+        ...edgeValues(type.inner, generate).slice(0, 2)];
     case "array": return [[], edgeValues(type.item, generate).slice(0, 1)];
     case "record": {
       // Generating once registers the record (and the types it nests) so a
       // recursive field below resolves instead of throwing in the generator.
       generate(type);
-      return [Object.fromEntries(type.fields.map(f => [f.name, edgeValues(f.type, generate)[0]]))];
+      const present = type.fields.map(f => [f.name, edgeValues(f.type, generate)[0]]);
+      const full = Object.fromEntries(present);
+      if (!type.fields.some(f => f.omittable)) return [full];
+      const requiredOnly = Object.fromEntries(present.filter(([name]) => !type.fields.find(f => f.name === name).omittable));
+      return [requiredOnly, full];
     }
     case "dict": return [{}];
     // A kind this table cannot type: take a generated value rather than guess —
@@ -2135,24 +2277,185 @@ function baseExportLocal(source, name, baseDir, file, depth = 0) {
 // kind, or `problem` says which parameter can't be generated and why. Unlike the
 // caller signature (which guesses generic numbers), the broad check reports the
 // function as not compared rather than feed it inputs outside its declared type.
-function exportParams(fn) {
-  const describe = t => {
+const INPUT_TYPE_LIMITS = { nodes: 90, depth: 6, union: 16, fields: 24 };
+
+const inputTypeName = (checker, type) => {
+  let text;
+  try { text = checker.typeToString(type); } catch { text = "<unprintable type>"; }
+  return text.length > 140 ? `${text.slice(0, 137)}...` : text;
+};
+
+const constantType = (of, value) => ({ kind: "constant", of, ...(of === "undefined" || of === "null" ? {} : { value }) });
+
+function inputTypeProgram(root, files, options) {
+  const rootNames = files.map(f => join(root, f)).filter(existsSync);
+  if (!rootNames.length) return null;
+  try {
+    const program = ts.createProgram(rootNames, {
+      ...options, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
+      strict: true, skipLibCheck: true, noEmit: true, allowJs: true, checkJs: false,
+      jsx: ts.JsxEmit.Preserve,
+    });
+    const checker = program.getTypeChecker();
+    const realRoot = realpathSync(root);
+    const sources = new Map();
+    for (const source of program.getSourceFiles()) {
+      let real;
+      try { real = realpathSync(source.fileName); } catch { continue; }
+      if (real.startsWith(realRoot + "/")) sources.set(relative(realRoot, real), source);
+    }
+    return { checker, source: file => sources.get(file) };
+  } catch { return null; }
+}
+
+function inputDescriber(checker) {
+  const state = { nodes: INPUT_TYPE_LIMITS.nodes, ids: new Map(), active: new Set() };
+  const keyOf = type => {
+    if (!state.ids.has(type)) state.ids.set(type, `Input${state.ids.size + 1}`);
+    return state.ids.get(type);
+  };
+  const bad = (type, detail) => ({ unsupported: `has the type \`${inputTypeName(checker, type)}\`, which has no input generator — ${detail}` });
+  const unsupportedType = type => bad(type, "it is outside the generated input types");
+
+  const objectShapeProblem = type => {
+    if (type.objectFlags & ts.ObjectFlags.Class) return "class instances have no plain-object input generator";
+    if (type.objectFlags & (ts.ObjectFlags.Mapped | ts.ObjectFlags.ReverseMapped | ts.ObjectFlags.Tuple))
+      return "mapped and tuple object types are not supported yet";
+    if (type.objectFlags & ts.ObjectFlags.Reference) return "generic object references are not supported yet";
+    if (checker.getIndexInfosOfType(type).length) return "an index signature makes the record shape unbounded";
+    if (type.getCallSignatures().length || type.getConstructSignatures().length)
+      return "function-valued object types are not supported yet";
+    return null;
+  };
+
+  const intersectionProblem = type => {
+    const members = [], seen = new Set();
+    const flatten = part => {
+      if (seen.has(part)) return;
+      seen.add(part);
+      if (part.isIntersection?.()) part.types.forEach(flatten);
+      else members.push(part);
+    };
+    flatten(type);
+    for (const member of members) {
+      const name = inputTypeName(checker, member);
+      if (member.isUnion?.() || !(member.flags & ts.TypeFlags.Object))
+        return `intersection constituent \`${name}\` is not a plain object type`;
+      const problem = objectShapeProblem(member);
+      if (problem) return `intersection constituent \`${name}\` is unsupported: ${problem}`;
+    }
+    return null;
+  };
+
+  const describeRecord = (type, node, depth) => {
+    const shapeProblem = objectShapeProblem(type);
+    if (shapeProblem) return bad(type, shapeProblem);
+    const properties = checker.getPropertiesOfType(type);
+    if (properties.length > INPUT_TYPE_LIMITS.fields)
+      return bad(type, `the record has more than ${INPUT_TYPE_LIMITS.fields} fields`);
+    const key = keyOf(type);
+    if (state.active.has(key)) return { kind: "recursive", lean: key };
+    if (depth >= INPUT_TYPE_LIMITS.depth) return bad(type, `the record is nested beyond the depth bound of ${INPUT_TYPE_LIMITS.depth}`);
+    state.active.add(key);
+    try {
+      const fields = [];
+      for (const property of properties) {
+        if (typeof property.name !== "string" || property.name.startsWith("__@"))
+          return bad(type, "a symbol-keyed record field is not supported yet");
+        const declaration = property.valueDeclaration ?? property.declarations?.[0] ?? node;
+        const propertyType = checker.getTypeOfSymbolAtLocation(property, declaration);
+        const described = describe(propertyType, declaration, depth + 1);
+        if (described.unsupported)
+          return bad(type, `field \`${property.name}\` ${described.unsupported}`);
+        fields.push({ name: property.name, type: described,
+          ...(property.flags & ts.SymbolFlags.Optional ? { omittable: true } : {}) });
+      }
+      return { kind: "record", lean: key, fields };
+    } finally {
+      state.active.delete(key);
+    }
+  };
+
+  const describe = (type, node, depth = 0) => {
+    if (state.nodes <= 0) return bad(type, `the type description is over the node budget of ${INPUT_TYPE_LIMITS.nodes}`);
+    state.nodes -= 1;
+    const flags = type.flags;
+    if (flags & ts.TypeFlags.Any) return bad(type, "an unresolved or `any` type must not be widened");
+    if (flags & ts.TypeFlags.Unknown) return bad(type, "`unknown` has no finite input domain description");
+    if (flags & (ts.TypeFlags.Never | ts.TypeFlags.Void | ts.TypeFlags.ESSymbol | ts.TypeFlags.UniqueESSymbol))
+      return unsupportedType(type);
+    if (flags & ts.TypeFlags.TypeParameter) return bad(type, "a type parameter has no concrete input domain");
+    if (flags & ts.TypeFlags.Undefined) return constantType("undefined");
+    if (flags & ts.TypeFlags.Null) return constantType("null");
+    if (flags & ts.TypeFlags.Number) return { kind: "number" };
+    if (flags & ts.TypeFlags.BigInt) return { kind: "bigint" };
+    if (flags & ts.TypeFlags.String) return { kind: "string" };
+    if (flags & ts.TypeFlags.Boolean) return { kind: "boolean" };
+    if (flags & ts.TypeFlags.StringLiteral) return constantType("string", type.value);
+    if (flags & ts.TypeFlags.NumberLiteral) return constantType("number", type.value);
+    if (flags & ts.TypeFlags.BooleanLiteral) return constantType("boolean", type.intrinsicName === "true");
+    if (flags & ts.TypeFlags.BigIntLiteral) return constantType("bigint", type.value.negative ? `-${type.value.base10Value}` : type.value.base10Value);
+    if (flags & ts.TypeFlags.TemplateLiteral) {
+      if (type.types?.length === 1 && type.texts?.length === 2 && (type.types[0].flags & ts.TypeFlags.String))
+        return { kind: "template", prefix: type.texts[0], suffix: type.texts[1] };
+      return bad(type, "only one-string-hole template literal types are supported");
+    }
+    if (type.isUnion?.()) {
+      const members = type.types;
+      if (members.length > INPUT_TYPE_LIMITS.union)
+        return bad(type, `the union has more than ${INPUT_TYPE_LIMITS.union} arms`);
+      const nothing = member => member.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined);
+      const nullish = members.filter(nothing), rest = members.filter(member => !nothing(member));
+      if (rest.length === 1 && nullish.length) {
+        const inner = describe(rest[0], node, depth + 1);
+        return inner.unsupported ? inner
+          : { kind: "optional", nothing: nullish.some(member => member.flags & ts.TypeFlags.Null) ? "null" : "undefined",
+            both: nullish.length > 1, inner };
+      }
+      const options = [];
+      for (const member of members) {
+        const described = describe(member, node, depth + 1);
+        if (described.unsupported)
+          return bad(type, `union arm \`${inputTypeName(checker, member)}\` ${described.unsupported}`);
+        options.push(described);
+      }
+      return { kind: "union", options };
+    }
+    if (type.isIntersection?.()) {
+      const problem = intersectionProblem(type);
+      if (problem) return bad(type, problem);
+      return describeRecord(type, node, depth);
+    }
+    if (checker.isArrayType(type)) {
+      const [itemType] = checker.getTypeArguments(type);
+      if (!itemType) return unsupportedType(type);
+      const item = describe(itemType, node, depth + 1);
+      return item.unsupported ? bad(type, `array item ${item.unsupported}`) : { kind: "array", item };
+    }
+    if (flags & ts.TypeFlags.Object) return describeRecord(type, node, depth);
+    return unsupportedType(type);
+  };
+  return { describe };
+}
+
+function exportParams(fn, checker = null) {
+  const syntaxDescribe = t => {
     if (!t) return { unsupported: "has no type annotation" };
     if (t.kind === ts.SyntaxKind.NumberKeyword) return { kind: "number" };
     if (t.kind === ts.SyntaxKind.BooleanKeyword) return { kind: "boolean" };
-    if (t.kind === ts.SyntaxKind.BigintKeyword) return { kind: "bigint" };
+    if (t.kind === ts.SyntaxKind.BigIntKeyword) return { kind: "bigint" };
     if (t.kind === ts.SyntaxKind.StringKeyword) return { kind: "string" };
     if (ts.isArrayTypeNode(t)) {
-      const item = describe(t.elementType);
+      const item = syntaxDescribe(t.elementType);
       return item.unsupported ? item : { kind: "array", item };
     }
     if (ts.isTypeOperatorNode(t) && ts.isArrayTypeNode(t.type)) {
-      const item = describe(t.type.elementType);
+      const item = syntaxDescribe(t.type.elementType);
       return item.unsupported ? item : { kind: "array", item };
     }
     if (ts.isTypeReferenceNode(t) && ["Array", "ReadonlyArray"].includes(t.typeName.getText())
         && t.typeArguments?.length === 1) {
-      const item = describe(t.typeArguments[0]);
+      const item = syntaxDescribe(t.typeArguments[0]);
       return item.unsupported ? item : { kind: "array", item };
     }
     if (ts.isUnionTypeNode(t)) {
@@ -2161,18 +2464,91 @@ function exportParams(fn) {
         || (ts.isTypeReferenceNode(x) && x.typeName.getText() === "undefined");
       const rest = t.types.filter(x => !nothing(x)), nullish = t.types.filter(nothing);
       if (rest.length === 1 && nullish.length) {
-        const inner = describe(rest[0]);
+        const inner = syntaxDescribe(rest[0]);
         return inner.unsupported ? inner
           : { kind: "optional", nothing: nullish.some(ts.isLiteralTypeNode) ? "null" : "undefined", inner };
       }
     }
     return { unsupported: `has the type \`${t.getText()}\`, which has no input generator` };
   };
+  const describer = checker && inputDescriber(checker);
+  const describeParameter = p => {
+    if (!p.type) return { unsupported: "has no type annotation" };
+    if (describer) {
+      try {
+        const described = describer.describe(checker.getTypeAtLocation(p), p);
+        const finite = described && finiteInhabitantProblem(described);
+        if (finite) return { unsupported: finite };
+        if (described) return described;
+      } catch (error) {
+        return { unsupported: `the type checker could not resolve its annotation: ${error?.message ?? error}` };
+      }
+    }
+    return syntaxDescribe(p.type);
+  };
   const params = [], problems = [];
-  fn.parameters.forEach((p, index) => {
-    const label = p.name?.getText() ?? `parameter ${index + 1}`;
+  const publicNode = ts.isVariableDeclaration(fn.parent) && fn.parent.initializer === fn ? fn.parent : fn;
+  const overloadedImplementation = ts.isFunctionDeclaration(fn) && fn.name
+    && fn.getSourceFile().statements.some(s => s !== fn && ts.isFunctionDeclaration(s) && s.name?.text === fn.name.text);
+  if (overloadedImplementation) problems.push("public overloads are not supported yet");
+  let publicSignature = null;
+  if (!problems.length && checker) {
+    let callSignatures = [];
+    try {
+      callSignatures = checker.getTypeAtLocation(publicNode).getCallSignatures();
+    } catch (error) {
+      problems.push(`the type checker could not resolve the public callable signature: ${error?.message ?? error}`);
+    }
+    if (!problems.length && !callSignatures.length)
+      problems.push("the public type exposes no callable signature");
+    if (!problems.length && callSignatures.length > 1)
+      problems.push(`public overloads are not supported yet (${callSignatures.length} callable signatures)`);
+    if (!problems.length) [publicSignature] = callSignatures;
+  }
+  if (problems.length) return { params: null, problems };
+
+  if (publicSignature?.thisParameter) {
+    const receiver = publicSignature.thisParameter;
+    const declaration = receiver.valueDeclaration ?? receiver.declarations?.[0] ?? publicNode;
+    const receiverType = checker.getTypeOfSymbolAtLocation(receiver, declaration);
+    if (!(receiverType.flags & ts.TypeFlags.Void)) {
+      problems.push(`the public \`this\` receiver has the type \`${inputTypeName(checker, receiverType)}\`, which generated calls cannot supply`);
+      return { params: null, problems };
+    }
+  }
+
+  const syntaxParameters = [];
+  if (!publicSignature) {
+    for (const p of fn.parameters) {
+      if (p.name?.getText() !== "this") { syntaxParameters.push(p); continue; }
+      if (p.type?.kind !== ts.SyntaxKind.VoidKeyword)
+        problems.push("the public `this` receiver is not void, which generated calls cannot supply");
+    }
+    if (problems.length) return { params: null, problems };
+  }
+  const parameterSpecs = publicSignature
+    ? publicSignature.parameters.map(symbol => ({
+        symbol,
+        declaration: symbol.valueDeclaration ?? symbol.declarations?.[0],
+      }))
+    : syntaxParameters.map(declaration => ({ declaration }));
+
+  parameterSpecs.forEach(({ symbol, declaration: p }, index) => {
+    const label = p?.name?.getText() ?? symbol?.name ?? `parameter ${index + 1}`;
+    if (!p) { problems.push(`parameter \`${label}\` has no public parameter declaration`); return; }
     if (p.dotDotDotToken) { problems.push(`parameter \`${label}\` is a rest parameter`); return; }
-    const described = describe(p.type);
+    if (!p.type) { problems.push(`parameter \`${label}\` has no type annotation`); return; }
+    let described;
+    if (publicSignature) {
+      try {
+        const type = checker.getTypeOfSymbolAtLocation(symbol, p);
+        described = describer.describe(type, p);
+        const finite = described && finiteInhabitantProblem(described);
+        if (finite) described = { unsupported: finite };
+      } catch (error) {
+        described = { unsupported: `the type checker could not resolve its annotation: ${error?.message ?? error}` };
+      }
+    } else described = describeParameter(p);
     if (described.unsupported) { problems.push(`parameter \`${label}\` ${described.unsupported}`); return; }
     params.push(p.initializer && described.kind !== "optional"
       ? { kind: "optional", nothing: "undefined", inner: described } : described);
@@ -2288,7 +2664,8 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     for (const target of Object.keys(signatures)) results[target] = { state: "new" };
     return { equivalence: results, broad: { exports: 0, compared: 0, skipped: 0 } };
   }
-  const headResolve = resolveIn(sideOptions(policyRepo, base, repository ?? root, root));
+  const headOptions = sideOptions(policyRepo, base, repository ?? root, root);
+  const headResolve = resolveIn(headOptions);
   const baseResolve = resolveIn(sideOptions(policyRepo, base, baseRepository ?? base, base));
   for (const [target, signature] of Object.entries(signatures)) {
     (headNeeds[signature.file] ??= []).push(signature.name);
@@ -2372,12 +2749,13 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       const moduleFiles = sourceFiles(root).map(f => relative(realRoot, f))
         .filter(f => !TEST_FILE.test(f));
       const affected = affectedModules(root, changed, moduleFiles, headResolve);
+      const inputTypes = inputTypeProgram(root, [...affected], headOptions);
       let capped = 0;
       for (const file of [...affected].sort()) {
         const headText = readFileSync(join(root, file), "utf8");
         let source;
         try {
-          source = ts.createSourceFile(file, headText,
+          source = inputTypes?.source(file) ?? ts.createSourceFile(file, headText,
             ts.ScriptTarget.ES2022, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
         } catch { continue; }
         const exported = exportedFunctions(source);
@@ -2431,7 +2809,8 @@ export async function equivalence({ root, out, base, repository, baseRepository,
               reason: "an `async` function is outside the broad comparison for now" };
             continue;
           }
-          const { params, problems } = exportParams(node);
+          const typed = inputTypes?.source(file) === source ? inputTypes.checker : null;
+          const { params, problems } = exportParams(node, typed);
           if (problems.length) {
             coverage.skipped += 1;
             results[key] = { state: "skipped", broad: true, code: "behavior-generator",
@@ -2636,7 +3015,12 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       results[target] = { state: "uncomparable", reason: `${target}: the \`effect\` package could not be loaded` };
       continue;
     }
-    const value = generator(seed++, literals[target] ?? {});
+    const finite = signature.params.map(finiteInhabitantProblem).find(Boolean);
+    if (finite) {
+      results[target] = uncompared(`${target}: inputs can't be generated: ${finite}`);
+      continue;
+    }
+    const value = generator(seed++, literals[target] ?? {}, false, entry.broad);
     const differences = [], evidence = [];
     const replaying = replay?.target === target;
     let count = 0;

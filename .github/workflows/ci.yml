@@ -44,8 +44,10 @@ jobs:
           persist-credentials: false
       - run: python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --quiet pyyaml
       - run: python3 -m compileall -q proofci action tests .github/scripts
+      - run: npm ci --ignore-scripts
+        working-directory: typescript
       - run: python3 -m unittest discover -s tests -v
-      - run: npm ci --ignore-scripts && node --test
+      - run: node --test
         working-directory: typescript
 
   plan:
