@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "resources": {
+    "maxTargets": 8,
+    "maxCasesPerFunction": 12,
+    "nodeTimeoutMs": 2000,
+    "leanTimeoutSeconds": 90,
+    "dockerTimeoutSeconds": 240,
+    "dockerCpus": "2",
+    "dockerMemory": "2g"
+  },
+  "modules": [
+    {
+      "namespace": "PilotNumber",
+      "file": "src/number.ts",
+      "targets": ["toFloat", "toInt"],
+      "provenance": "KiraLT/common-stuff@e8d844a7bc625769856fa1130f89eb2784aabbeb (MIT)"
+    },
+    {
+      "namespace": "PilotSlice",
+      "file": "src/sliceString.ts",
+      "targets": ["sliceString"],
+      "provenance": "remeda/remeda@800d4e823054b7ee999bc8b7c061f65b6be5805a (MIT)"
+    },
+    {
+      "namespace": "PilotMissing",
+      "file": "src/number.ts",
+      "targets": ["notInFixture"],
+      "expect": "error",
+      "provenance": "target-resolution error fixture"
+    }
+  ],
+  "cases": {
+    "src/number.ts::toFloat": [
+      { "args": [{ "number": 2 }] },
+      { "args": [{ "number": 3.5 }] },
+      { "args": [{ "number": "NaN" }] },
+      { "args": [{ "number": "Infinity" }] },
+      { "args": [{ "string": "42" }] },
+      { "args": [{ "string": "  -7  " }] },
+      { "args": [{ "string": "" }] },
+      { "args": [{ "string": "abc" }] },
+      { "args": [{ "string": "1.5" }] }
+    ],
+    "src/number.ts::toInt": [
+      { "args": [{ "number": 3.7 }] },
+      { "args": [{ "number": -4 }] },
+      { "args": [{ "string": "42" }] },
+      { "args": [{ "string": "  -7  " }] },
+      { "args": [{ "string": "1.9" }] },
+      { "args": [{ "string": "abc" }] }
+    ]
+  },
+  "mutation": {
+    "target": "src/number.ts::toFloat",
+    "module": "PilotNumber",
+    "find": "if truthy (isFinite value') then (pure value') else (pure .undef)",
+    "replace": "if truthy (isFinite value') then (pure .undef) else (pure value')",
+    "note": "intentionally wrong dynamic lowering: numeric finite results are inverted"
+  }
+}

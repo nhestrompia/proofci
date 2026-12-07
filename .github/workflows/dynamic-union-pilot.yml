@@ -1,0 +1,96 @@
+name: Dynamic union pilot (advisory)
+
+# Opt-in only. A pull request runs this workflow when it carries the
+# `dynamic-union-pilot` label; maintainers can also run it manually. It is a
+# separate, non-required workflow, so the normal CI verdict and cost are unchanged.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "Toolchain image override (default: <base or current sha>-typescript)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: dynamic-union-pilot-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pilot:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'dynamic-union-pilot')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: npm install TypeScript tooling
+        working-directory: typescript
+        run: npm ci --ignore-scripts
+
+      - name: choose toolchain image
+        env:
+          INPUT_IMAGE: ${{ inputs.image }}
+        run: |
+          if [ -n "$INPUT_IMAGE" ]; then
+            image="$INPUT_IMAGE"
+          elif [ "${{ github.event_name }}" = pull_request ]; then
+            image="ghcr.io/${{ github.repository_owner }}/proofci-toolchain:${{ github.event.pull_request.base.sha }}-typescript"
+          else
+            image="ghcr.io/${{ github.repository_owner }}/proofci-toolchain:${{ github.sha }}-typescript"
+          fi
+          echo "PILOT_IMAGE=$image" >> "$GITHUB_ENV"
+          echo "pilot image: $image"
+
+      - name: measure disabled mode
+        run: |
+          node typescript/dynamic-union-pilot.mjs run --disabled --out "$RUNNER_TEMP/dynamic-union-pilot-disabled"
+
+      - name: run advisory dynamic union pilot
+        run: |
+          node typescript/dynamic-union-pilot.mjs run --image "$PILOT_IMAGE" --out "$RUNNER_TEMP/dynamic-union-pilot"
+
+      - name: write job summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          lines = ["## Dynamic union pilot", ""]
+          for name, title in [("dynamic-union-pilot", "enabled"), ("dynamic-union-pilot-disabled", "disabled")]:
+              p = root / name / "dynamic-pilot-report.json"
+              if not p.exists():
+                  lines.append(f"- {title}: no report")
+                  continue
+              r = json.loads(p.read_text())
+              c = r.get("coverage", {})
+              d = c.get("differential", {})
+              lines += [
+                  f"- {title}: status `{r.get('status')}`, wall `{r.get('wall_seconds')}s`",
+                  f"  - targets `{c.get('targets')}`, typed union refusals `{c.get('typed_union_refusals')}`, dynamic translations `{c.get('dynamic_translated')}`, compared `{c.get('node_compared')}`, dynamic proofs `{c.get('dynamic_proofs')}`, typed-dynamic bridges `{c.get('typed_dynamic_bridges')}`",
+                  f"  - cases `{d.get('cases')}`, agree `{d.get('agree')}`, stuck/unmodeled `{d.get('stuck')}`, differ `{d.get('differ')}`",
+              ]
+              if r.get("problems"):
+                  lines.append("  - problems: " + "; ".join(r["problems"]))
+          lines += ["", "This check is advisory. Its evidence is dynamic-only unless a separate typed-to-dynamic bridge is explicitly reported."]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("\n".join(lines) + "\n")
+          PY
+
+      - name: upload pilot report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dynamic-union-pilot-report
+          path: |
+            ${{ runner.temp }}/dynamic-union-pilot
+            ${{ runner.temp }}/dynamic-union-pilot-disabled
+          if-no-files-found: ignore
