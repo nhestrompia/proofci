@@ -1655,10 +1655,10 @@ test("equivalence: a pull request touching no TypeScript module does no work", a
 });
 
 test("equivalence: an export with no generatable parameters is listed as not compared", async () => {
-  const base = project({ "usage.ts": "export interface A { n: number }\n"
-    + "export function hasFunds(a: A): boolean { return a.n > 0; }\n" });
-  const head = project({ "usage.ts": "export interface A { n: number }\n"
-    + "export function hasFunds(a: A): boolean { return a.n >= 0; }\n" });
+  const base = project({ "usage.ts": "export interface A { n: unknown }\n"
+    + "export function hasFunds(a: A): boolean { return Boolean(a.n); }\n" });
+  const head = project({ "usage.ts": "export interface A { n: unknown }\n"
+    + "export function hasFunds(a: A): boolean { return !a.n; }\n" });
   const result = await equivalence({ root: head, base, out: join(head, "eq"),
     signatures: {}, files: ["usage.ts"], imports: {}, cases: 10 });
   const entry = result.equivalence["usage.ts::hasFunds"];
@@ -1931,4 +1931,126 @@ test("equivalence: the real auction pricing defect still differs from the base",
   assert.equal(entry.state, "differ");
   assert.ok(entry.count > 0);
   assert.ok(entry.evidence.length > 0);
+});
+
+
+test("equivalence: caller extraction preserves bigint inputs", async () => {
+  const base = project({
+    "usage.ts": "function helper(x: bigint): bigint { return x + 1n; }\n"
+      + "export function f(x: bigint): bigint { return helper(x); }\n",
+  });
+  const head = project({
+    "usage.ts": 'import { helper } from "./core";\n'
+      + "export function f(x: bigint): bigint { return helper(x); }\n",
+    "core.ts": "export function helper(x: bigint): bigint { return x + 2n; }\n",
+  });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: { "core.ts::helper": { file: "core.ts", name: "helper",
+      params: [{ kind: "bigint" }], async: false, exported: true } },
+    files: ["core.ts", "usage.ts"], imports: {}, cases: 20 });
+  const caller = result.equivalence["usage.ts::f"];
+  assert.equal(caller.state, "differ");
+  assert.equal(caller.evidence[0].input[0].__proofciValue, "bigint");
+});
+
+test("equivalence: the broad export path preserves bigint inputs", async () => {
+  const base = project({ "usage.ts": "export function shift(x: bigint): bigint { return x + 1n; }\n" });
+  const head = project({ "usage.ts": "export function shift(x: bigint): bigint { return x + 2n; }\n" });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 20 });
+  const entry = result.equivalence["usage.ts::shift"];
+  assert.equal(entry.state, "differ");
+  assert.equal(entry.evidence[0].input[0].__proofciValue, "bigint");
+  assert.equal(result.broad.compared, 1);
+});
+
+test("equivalence: a finite bigint-or-number union keeps both runtime arms", async () => {
+  const body = result => `export function priceKind(x: bigint | number): number {\n`
+    + `  return typeof x === "bigint" ? ${result} : 0;\n`
+    + "}\n";
+  const base = project({ "usage.ts": body("1") });
+  const head = project({ "usage.ts": body("2") });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 20 });
+  const entry = result.equivalence["usage.ts::priceKind"];
+  assert.equal(entry.state, "differ");
+  assert.equal(entry.evidence[0].input[0].__proofciValue, "bigint");
+});
+
+test("equivalence: a resolved indexed-access lock-mode union generates its modes", async () => {
+  const files = result => ({
+    "types.ts": 'export type LockRecipientInput = { mode: "timelock" } | { mode: "buybackBurn" };\n',
+    "usage.ts": 'import type { LockRecipientInput } from "./types";\n'
+      + 'export type QuickLaunchLockMode = LockRecipientInput["mode"] | "burn" | "creatorFees";\n'
+      + "export function structural(mode: QuickLaunchLockMode): boolean {\n"
+      + `  return mode === "burn" ? ${result} : false;\n`
+      + "}\n",
+  });
+  const base = project(files("true"));
+  const head = project(files("false"));
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts", "types.ts"], imports: {}, cases: 20 });
+  assert.equal(result.equivalence["usage.ts::structural"].state, "differ");
+});
+
+test("equivalence: bounded records and union-of-intersection aliases generate valid inputs", async () => {
+  const body = result => 'export type PermanentTimelockParams = {\n'
+    + '  lockMode?: "burn" | "timelock"\n'
+    + "} & (\n"
+    + '  | { chainId: number; endBlock: bigint; unlockBlock: bigint }\n'
+    + '  | { endTimeSeconds: bigint | number; unlockTimeSeconds: bigint | number }\n'
+    + ");\n"
+    + "export function permanent(params: PermanentTimelockParams): boolean {\n"
+    + `  if (params.lockMode === "burn") return ${result};\n`
+    + '  if ("endTimeSeconds" in params) return Number(params.unlockTimeSeconds) > Number(params.endTimeSeconds);\n'
+    + "  return params.unlockBlock > params.endBlock;\n"
+    + "}\n";
+  const base = project({ "usage.ts": body("true") });
+  const head = project({ "usage.ts": body("false") });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 20 });
+  assert.equal(result.equivalence["usage.ts::permanent"].state, "differ");
+});
+
+test("equivalence: nested optional record fields stay in the declared domain", async () => {
+  const body = result => 'export interface MatchParams {\n'
+    + "  chainId: number\n"
+    + "  startBlock: bigint\n"
+    + '  lock?: { mode: "burn" | "timelock"; permanent: boolean } | null\n'
+    + "}\n"
+    + "export function locked(params: MatchParams): boolean {\n"
+    + `  return params.lock?.mode === "burn" ? ${result} : false;\n`
+    + "}\n";
+  const base = project({ "usage.ts": body("true") });
+  const head = project({ "usage.ts": body("false") });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 20 });
+  assert.equal(result.equivalence["usage.ts::locked"].state, "differ");
+});
+
+test("equivalence: recursive record generation is bounded", async () => {
+  const body = result => "export interface Node { value: bigint; next?: Node }\n"
+    + "export function deep(node: Node): boolean {\n"
+    + `  return node.next ? ${result} : false;\n`
+    + "}\n";
+  const base = project({ "usage.ts": body("true") });
+  const head = project({ "usage.ts": body("false") });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 20 });
+  assert.equal(result.equivalence["usage.ts::deep"].state, "differ");
+});
+
+test("equivalence: an unresolved record field type is not widened", async () => {
+  const text = 'import type { Address } from "missing-package";\n'
+    + "export interface Params { currency: Address; amount: bigint }\n"
+    + "export function usesAddress(params: Params): bigint { return params.amount; }\n";
+  const base = project({ "usage.ts": text });
+  const head = project({ "usage.ts": text.replace("return params.amount", "return params.amount + 1n") });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["usage.ts"], imports: {}, cases: 5 });
+  const entry = result.equivalence["usage.ts::usesAddress"];
+  assert.equal(entry.state, "skipped");
+  assert.equal(entry.code, "behavior-generator");
+  assert.match(entry.reason, /currency/);
+  assert.match(entry.reason, /any|unresolved/);
 });

@@ -146,3 +146,24 @@ test("a changed async effect trace is not an exact replay", async () => {
   assert.equal(second.replay.traceMatchesRecord, false);
   assert.notEqual(second.replay.outcomeMatchesRecord && second.replay.traceMatchesRecord, true);
 });
+
+
+test("a bigint broad difference replays exactly", async () => {
+  const base = project({ "a.ts": "export function f(x: bigint): bigint { return x + 1n; }\n" });
+  const head = project({ "a.ts": "export function f(x: bigint): bigint { return x + 2n; }\n" });
+  const first = await equivalence({ root: head, base, out: join(head, "bigint-eq"),
+    signatures: {}, files: ["a.ts"], imports: {}, cases: 20 });
+  const entry = first.equivalence["a.ts::f"];
+  assert.equal(entry.state, "differ");
+  const evidence = entry.evidence[0];
+  assert.equal(evidence.input[0].__proofciValue, "bigint");
+  const replay = {
+    target: "a.ts::f", input: evidence.input, baseTrace: [], headTrace: [],
+    expected: { base: evidence.baseOutcome, head: evidence.headOutcome },
+  };
+  const second = await equivalence({ root: head, base, out: join(head, "bigint-eq-replay"),
+    signatures: { "a.ts::f": evidence.signature }, files: ["a.ts"], imports: {}, cases: 1, broad: false, replay });
+  assert.equal(second.replay.reproduced, true);
+  assert.equal(second.replay.outcomeMatchesRecord, true);
+  assert.equal(second.replay.inputText, evidence.inputText);
+});

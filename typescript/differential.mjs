@@ -34,14 +34,23 @@ let handles = 0;
 // Whether a value of `type` can hold a recursive one, through any field (types that hold each
 // other recur through a record or union described in full); and whether it must.
 const recurs = type => type.kind === "recursive" || ["array", "set", "optional"].includes(type.kind) && recurs(type.item ?? type.inner)
+  || type.kind === "union" && type.options.some(recurs)
   || type.kind === "map" && recurs(type.value)
   || type.kind === "record" && type.fields.some(f => recurs(f.type))
   || type.kind === "tagged" && type.variants.some(v => v.fields.some(f => recurs(f.type)));
 const mustRecur = type => type.kind === "recursive"
-  || type.kind === "record" && type.fields.some(f => mustRecur(f.type))
+  || type.kind === "record" && type.fields.some(f => !f.omittable && mustRecur(f.type))
+  || type.kind === "union" && type.options.every(mustRecur)
   || type.kind === "tagged" && type.variants.every(v => v.fields.some(f => mustRecur(f.type)));
 // How deep a recursive value is generated: below this, a recursive field is empty where it can be.
 const DEPTH = 3;
+
+const constantValue = type => {
+  if (type.of === "undefined") return undefined;
+  if (type.of === "null") return null;
+  if (type.of === "bigint") return BigInt(type.value);
+  return type.value;
+};
 
 // `small` generates boundary-shaped values (empty arrays and strings, 0/1,
 // literal-hypothesis values): the first cases of a target are small, so a
@@ -147,7 +156,15 @@ export function generator(seed, literals = {}, small = false) {
       }
       case "enum": return pick(type.tags).tag;
       case "handle": return { __proofciHandle: handles += 1, __class: type.name };
-      case "record": defs.set(type.lean, type); return Object.fromEntries(type.fields.map(f => [f.name, value(f.type)]));
+      case "constant": return constantValue(type);
+      case "template": return type.prefix + value({ kind: "string" }) + type.suffix;
+      case "union": {
+        const ends = type.options.filter(option => !mustRecur(option));
+        return value(pick(depth >= DEPTH && ends.length ? ends : type.options));
+      }
+      case "record":
+        defs.set(type.lean, type);
+        return Object.fromEntries(type.fields.flatMap(f => f.omittable && next() < 0.35 ? [] : [[f.name, value(f.type)]]));
       case "tagged": {
         defs.set(type.lean, type);
         // The translator refuses a recursive type with no variant that ends.
@@ -1638,7 +1655,7 @@ function sourceFiles(dir) {
       const path = join(d, e.name);
       if (e.isDirectory() && skippedDirs.size && skippedDirs.has(realpathSync(path))) continue;
       if (e.isDirectory()) walk(path);
-      else if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(e.name) && !e.name.endsWith(".d.ts")) out.push(path);
+      else if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(e.name) && !e.name.endsWith(".d.ts")) out.push(realpathSync(path));
     }
   };
   walk(dir);
@@ -1852,7 +1869,7 @@ function paramKinds(fn) {
     if (!t) return { kind: "generic" };
     if (t.kind === ts.SyntaxKind.NumberKeyword) return { kind: "number" };
     if (t.kind === ts.SyntaxKind.BooleanKeyword) return { kind: "boolean" };
-    if (t.kind === ts.SyntaxKind.BigintKeyword) return { kind: "bigint" };
+    if (t.kind === ts.SyntaxKind.BigIntKeyword) return { kind: "bigint" };
     if (t.kind === ts.SyntaxKind.StringKeyword) return { kind: "string" };
     if (ts.isArrayTypeNode(t)) return { kind: "array", item: describe(t.elementType) };
     if (ts.isTypeOperatorNode(t) && ts.isArrayTypeNode(t.type))
@@ -1891,6 +1908,9 @@ function edgeValues(type, generate) {
     case "bigint": return [0n, 1n, -1n];
     case "boolean": return [false, true];
     case "string": return ["", "a"];
+    case "constant": return [constantValue(type)];
+    case "template": return [type.prefix + type.suffix, type.prefix + "a" + type.suffix];
+    case "union": return type.options.flatMap(option => edgeValues(option, generate).slice(0, 2)).slice(0, 8);
     case "optional":
       return [type.nothing === "undefined" ? undefined : null, ...edgeValues(type.inner, generate).slice(0, 2)];
     case "array": return [[], edgeValues(type.item, generate).slice(0, 1)];
@@ -1898,7 +1918,11 @@ function edgeValues(type, generate) {
       // Generating once registers the record (and the types it nests) so a
       // recursive field below resolves instead of throwing in the generator.
       generate(type);
-      return [Object.fromEntries(type.fields.map(f => [f.name, edgeValues(f.type, generate)[0]]))];
+      const present = type.fields.map(f => [f.name, edgeValues(f.type, generate)[0]]);
+      const full = Object.fromEntries(present);
+      if (!type.fields.some(f => f.omittable)) return [full];
+      const requiredOnly = Object.fromEntries(present.filter(([name]) => !type.fields.find(f => f.name === name).omittable));
+      return [requiredOnly, full];
     }
     case "dict": return [{}];
     // A kind this table cannot type: take a generated value rather than guess —
@@ -2135,24 +2159,160 @@ function baseExportLocal(source, name, baseDir, file, depth = 0) {
 // kind, or `problem` says which parameter can't be generated and why. Unlike the
 // caller signature (which guesses generic numbers), the broad check reports the
 // function as not compared rather than feed it inputs outside its declared type.
-function exportParams(fn) {
-  const describe = t => {
+const INPUT_TYPE_LIMITS = { nodes: 90, depth: 6, union: 16, fields: 24 };
+
+const inputTypeName = (checker, type) => {
+  let text;
+  try { text = checker.typeToString(type); } catch { text = "<unprintable type>"; }
+  return text.length > 140 ? `${text.slice(0, 137)}...` : text;
+};
+
+const constantType = (of, value) => ({ kind: "constant", of, ...(of === "undefined" || of === "null" ? {} : { value }) });
+
+function inputTypeProgram(root, files, options) {
+  const rootNames = files.map(f => join(root, f)).filter(existsSync);
+  if (!rootNames.length) return null;
+  try {
+    const program = ts.createProgram(rootNames, {
+      ...options, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
+      strict: true, skipLibCheck: true, noEmit: true, allowJs: true, checkJs: false,
+      jsx: ts.JsxEmit.Preserve,
+    });
+    const checker = program.getTypeChecker();
+    const realRoot = realpathSync(root);
+    const sources = new Map();
+    for (const source of program.getSourceFiles()) {
+      let real;
+      try { real = realpathSync(source.fileName); } catch { continue; }
+      if (real.startsWith(realRoot + "/")) sources.set(relative(realRoot, real), source);
+    }
+    return { checker, source: file => sources.get(file) };
+  } catch { return null; }
+}
+
+function inputDescriber(checker) {
+  const state = { nodes: INPUT_TYPE_LIMITS.nodes, ids: new Map(), active: new Set() };
+  const keyOf = type => {
+    if (!state.ids.has(type)) state.ids.set(type, `Input${state.ids.size + 1}`);
+    return state.ids.get(type);
+  };
+  const bad = (type, detail) => ({ unsupported: `has the type \`${inputTypeName(checker, type)}\`, which has no input generator — ${detail}` });
+  const unsupportedType = type => bad(type, "it is outside the generated input types");
+
+  const describeRecord = (type, node, depth) => {
+    if (type.objectFlags & ts.ObjectFlags.Class) return bad(type, "class instances have no plain-object input generator");
+    if (type.objectFlags & (ts.ObjectFlags.Mapped | ts.ObjectFlags.ReverseMapped | ts.ObjectFlags.Tuple))
+      return bad(type, "mapped and tuple object types are not supported yet");
+    if (type.objectFlags & ts.ObjectFlags.Reference) return bad(type, "generic object references are not supported yet");
+    if (checker.getIndexInfosOfType(type).length) return bad(type, "an index signature makes the record shape unbounded");
+    if (type.getCallSignatures().length || type.getConstructSignatures().length)
+      return bad(type, "function-valued object types are not supported yet");
+    const properties = checker.getPropertiesOfType(type);
+    if (properties.length > INPUT_TYPE_LIMITS.fields)
+      return bad(type, `the record has more than ${INPUT_TYPE_LIMITS.fields} fields`);
+    const key = keyOf(type);
+    if (state.active.has(key)) return { kind: "recursive", lean: key };
+    if (depth >= INPUT_TYPE_LIMITS.depth) return bad(type, `the record is nested beyond the depth bound of ${INPUT_TYPE_LIMITS.depth}`);
+    state.active.add(key);
+    try {
+      const fields = [];
+      for (const property of properties) {
+        if (typeof property.name !== "string" || property.name.startsWith("__@"))
+          return bad(type, "a symbol-keyed record field is not supported yet");
+        const declaration = property.valueDeclaration ?? property.declarations?.[0] ?? node;
+        const propertyType = checker.getTypeOfSymbolAtLocation(property, declaration);
+        const described = describe(propertyType, declaration, depth + 1);
+        if (described.unsupported)
+          return bad(type, `field \`${property.name}\` ${described.unsupported}`);
+        fields.push({ name: property.name, type: described,
+          ...(property.flags & ts.SymbolFlags.Optional ? { omittable: true } : {}) });
+      }
+      return { kind: "record", lean: key, fields };
+    } finally {
+      state.active.delete(key);
+    }
+  };
+
+  const describe = (type, node, depth = 0) => {
+    if (state.nodes <= 0) return bad(type, `the type description is over the node budget of ${INPUT_TYPE_LIMITS.nodes}`);
+    state.nodes -= 1;
+    const flags = type.flags;
+    if (flags & ts.TypeFlags.Any) return bad(type, "an unresolved or `any` type must not be widened");
+    if (flags & ts.TypeFlags.Unknown) return bad(type, "`unknown` has no finite input domain description");
+    if (flags & (ts.TypeFlags.Never | ts.TypeFlags.Void | ts.TypeFlags.ESSymbol | ts.TypeFlags.UniqueESSymbol))
+      return unsupportedType(type);
+    if (flags & ts.TypeFlags.TypeParameter) return bad(type, "a type parameter has no concrete input domain");
+    if (flags & ts.TypeFlags.Undefined) return constantType("undefined");
+    if (flags & ts.TypeFlags.Null) return constantType("null");
+    if (flags & ts.TypeFlags.Number) return { kind: "number" };
+    if (flags & ts.TypeFlags.BigInt) return { kind: "bigint" };
+    if (flags & ts.TypeFlags.String) return { kind: "string" };
+    if (flags & ts.TypeFlags.Boolean) return { kind: "boolean" };
+    if (flags & ts.TypeFlags.StringLiteral) return constantType("string", type.value);
+    if (flags & ts.TypeFlags.NumberLiteral) return constantType("number", type.value);
+    if (flags & ts.TypeFlags.BooleanLiteral) return constantType("boolean", type.intrinsicName === "true");
+    if (flags & ts.TypeFlags.BigIntLiteral) return constantType("bigint", type.value.negative ? `-${type.value.base10Value}` : type.value.base10Value);
+    if (flags & ts.TypeFlags.TemplateLiteral) {
+      if (type.types?.length === 1 && type.texts?.length === 2 && (type.types[0].flags & ts.TypeFlags.String))
+        return { kind: "template", prefix: type.texts[0], suffix: type.texts[1] };
+      return bad(type, "only one-string-hole template literal types are supported");
+    }
+    if (type.isUnion?.()) {
+      const members = type.types;
+      if (members.length > INPUT_TYPE_LIMITS.union)
+        return bad(type, `the union has more than ${INPUT_TYPE_LIMITS.union} arms`);
+      const nothing = member => member.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined);
+      const nullish = members.filter(nothing), rest = members.filter(member => !nothing(member));
+      if (rest.length === 1 && nullish.length) {
+        const inner = describe(rest[0], node, depth + 1);
+        return inner.unsupported ? inner
+          : { kind: "optional", nothing: nullish.some(member => member.flags & ts.TypeFlags.Null) ? "null" : "undefined",
+            both: nullish.length > 1, inner };
+      }
+      const options = [];
+      for (const member of members) {
+        const described = describe(member, node, depth + 1);
+        if (described.unsupported)
+          return bad(type, `union arm \`${inputTypeName(checker, member)}\` ${described.unsupported}`);
+        options.push(described);
+      }
+      return { kind: "union", options };
+    }
+    if (type.isIntersection?.()) {
+      if (!type.types.every(member => (member.flags & ts.TypeFlags.Object) || member.isIntersection?.()))
+        return bad(type, "only intersections of object types are supported");
+      return describeRecord(type, node, depth);
+    }
+    if (checker.isArrayType(type)) {
+      const [itemType] = checker.getTypeArguments(type);
+      if (!itemType) return unsupportedType(type);
+      const item = describe(itemType, node, depth + 1);
+      return item.unsupported ? bad(type, `array item ${item.unsupported}`) : { kind: "array", item };
+    }
+    if (flags & ts.TypeFlags.Object) return describeRecord(type, node, depth);
+    return unsupportedType(type);
+  };
+  return { describe };
+}
+
+function exportParams(fn, checker = null) {
+  const syntaxDescribe = t => {
     if (!t) return { unsupported: "has no type annotation" };
     if (t.kind === ts.SyntaxKind.NumberKeyword) return { kind: "number" };
     if (t.kind === ts.SyntaxKind.BooleanKeyword) return { kind: "boolean" };
-    if (t.kind === ts.SyntaxKind.BigintKeyword) return { kind: "bigint" };
+    if (t.kind === ts.SyntaxKind.BigIntKeyword) return { kind: "bigint" };
     if (t.kind === ts.SyntaxKind.StringKeyword) return { kind: "string" };
     if (ts.isArrayTypeNode(t)) {
-      const item = describe(t.elementType);
+      const item = syntaxDescribe(t.elementType);
       return item.unsupported ? item : { kind: "array", item };
     }
     if (ts.isTypeOperatorNode(t) && ts.isArrayTypeNode(t.type)) {
-      const item = describe(t.type.elementType);
+      const item = syntaxDescribe(t.type.elementType);
       return item.unsupported ? item : { kind: "array", item };
     }
     if (ts.isTypeReferenceNode(t) && ["Array", "ReadonlyArray"].includes(t.typeName.getText())
         && t.typeArguments?.length === 1) {
-      const item = describe(t.typeArguments[0]);
+      const item = syntaxDescribe(t.typeArguments[0]);
       return item.unsupported ? item : { kind: "array", item };
     }
     if (ts.isUnionTypeNode(t)) {
@@ -2161,18 +2321,29 @@ function exportParams(fn) {
         || (ts.isTypeReferenceNode(x) && x.typeName.getText() === "undefined");
       const rest = t.types.filter(x => !nothing(x)), nullish = t.types.filter(nothing);
       if (rest.length === 1 && nullish.length) {
-        const inner = describe(rest[0]);
+        const inner = syntaxDescribe(rest[0]);
         return inner.unsupported ? inner
           : { kind: "optional", nothing: nullish.some(ts.isLiteralTypeNode) ? "null" : "undefined", inner };
       }
     }
     return { unsupported: `has the type \`${t.getText()}\`, which has no input generator` };
   };
+  const describer = checker && inputDescriber(checker);
+  const describeParameter = p => {
+    if (!p.type) return { unsupported: "has no type annotation" };
+    if (describer) {
+      try {
+        const described = describer.describe(checker.getTypeAtLocation(p), p);
+        if (described) return described;
+      } catch {
+    }
+    return syntaxDescribe(p.type);
+  };
   const params = [], problems = [];
   fn.parameters.forEach((p, index) => {
     const label = p.name?.getText() ?? `parameter ${index + 1}`;
     if (p.dotDotDotToken) { problems.push(`parameter \`${label}\` is a rest parameter`); return; }
-    const described = describe(p.type);
+    const described = describeParameter(p);
     if (described.unsupported) { problems.push(`parameter \`${label}\` ${described.unsupported}`); return; }
     params.push(p.initializer && described.kind !== "optional"
       ? { kind: "optional", nothing: "undefined", inner: described } : described);
@@ -2288,7 +2459,8 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     for (const target of Object.keys(signatures)) results[target] = { state: "new" };
     return { equivalence: results, broad: { exports: 0, compared: 0, skipped: 0 } };
   }
-  const headResolve = resolveIn(sideOptions(policyRepo, base, repository ?? root, root));
+  const headOptions = sideOptions(policyRepo, base, repository ?? root, root);
+  const headResolve = resolveIn(headOptions);
   const baseResolve = resolveIn(sideOptions(policyRepo, base, baseRepository ?? base, base));
   for (const [target, signature] of Object.entries(signatures)) {
     (headNeeds[signature.file] ??= []).push(signature.name);
@@ -2372,12 +2544,13 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       const moduleFiles = sourceFiles(root).map(f => relative(realRoot, f))
         .filter(f => !TEST_FILE.test(f));
       const affected = affectedModules(root, changed, moduleFiles, headResolve);
+      const inputTypes = inputTypeProgram(root, [...affected], headOptions);
       let capped = 0;
       for (const file of [...affected].sort()) {
         const headText = readFileSync(join(root, file), "utf8");
         let source;
         try {
-          source = ts.createSourceFile(file, headText,
+          source = inputTypes?.source(file) ?? ts.createSourceFile(file, headText,
             ts.ScriptTarget.ES2022, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
         } catch { continue; }
         const exported = exportedFunctions(source);
@@ -2431,7 +2604,8 @@ export async function equivalence({ root, out, base, repository, baseRepository,
               reason: "an `async` function is outside the broad comparison for now" };
             continue;
           }
-          const { params, problems } = exportParams(node);
+          const typed = inputTypes?.source(file) === source ? inputTypes.checker : null;
+          const { params, problems } = exportParams(node, typed);
           if (problems.length) {
             coverage.skipped += 1;
             results[key] = { state: "skipped", broad: true, code: "behavior-generator",
@@ -2636,7 +2810,7 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       results[target] = { state: "uncomparable", reason: `${target}: the \`effect\` package could not be loaded` };
       continue;
     }
-    const value = generator(seed++, literals[target] ?? {});
+    const value = generator(seed++, literals[target] ?? {}, entry.broad);
     const differences = [], evidence = [];
     const replaying = replay?.target === target;
     let count = 0;
