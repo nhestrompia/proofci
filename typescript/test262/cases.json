@@ -1,0 +1,1206 @@
+{
+  "test262": {
+    "repository": "https://github.com/tc39/test262",
+    "revision": "b0f0d0972a66d8d35665c16edba725889faef15b",
+    "license": "LICENSE-test262"
+  },
+  "extraction": "Each row is one manually selected operand-value slice of the named assertion in the pinned Test262 file. Primitive operands are passed through small typed operation wrappers so the run exercises ProofCI's real TypeScript-to-Core lowering and Core evaluator. The wrappers do not re-run the whole upstream file: reference resolution, assignment, object wrappers/coercions, and externally visible side effects in the original test are outside the slice. Expected JavaScript values are fixed independent data in this file. They use SameValue semantics: NaN is symbolic rather than a mandated payload, and every non-NaN number is bit-exact, including the sign of zero. Node is not executed as the oracle.",
+  "sources": {
+    "test/language/expressions/addition/S11.6.1_A4_T4.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/addition/S11.6.1_A4_T2.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/addition/S11.6.1_A4_T5.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/addition/S11.6.1_A4_T7.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/addition/S11.6.1_A4_T8.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/multiplication/S11.5.1_A4_T7.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/division/S11.5.2_A4_T10.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/division/S11.5.2_A4_T9.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/strict-equals/S11.9.4_A2.1_T1.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/strict-equals/S11.9.4_A4.1_T1.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/strict-equals/S11.9.4_A4.2.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/strict-equals/S11.9.4_A5.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/strict-equals/S11.9.4_A6.1.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/strict-equals/S11.9.4_A6.2.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/strict-equals/S11.9.4_A8_T1.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/strict-equals/bigint-and-bigint.js": {
+      "copyright": "Copyright (C) 2017 Josh Wolfe. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/strict-equals/bigint-and-number.js": {
+      "copyright": "Copyright (C) 2017 Josh Wolfe. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/coalesce/follows-null.js": {
+      "copyright": "Copyright (C) 2019 Leo Balter. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/coalesce/follows-undefined.js": {
+      "copyright": "Copyright (C) 2019 Leo Balter. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/coalesce/short-circuit-number-0.js": {
+      "copyright": "Copyright (C) 2019 Leo Balter. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/logical-and/S11.11.1_A3_T1.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/logical-and/S11.11.1_A3_T2.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/logical-or/S11.11.2_A3_T2.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/logical-not/S11.4.9_A3_T4.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/logical-not/S11.4.9_A3_T2.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/logical-and/S11.11.1_A3_T3.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/built-ins/Number/S9.3.1_A1.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/built-ins/Number/S9.3.1_A14.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/built-ins/Number/S9.3.1_A5_T2.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/built-ins/Number/S9.3_A3_T1.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/addition/S11.6.1_A3.1_T2.1.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/addition/S11.6.1_A3.2_T2.1.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/built-ins/Number/S9.3.1_A20.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/built-ins/Number/S9.3.1_A4_T1.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/built-ins/Number/S9.3.1_A6_T1.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/built-ins/Number/S9.3.1_A5_T1.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/subtraction/S11.6.2_A4_T8.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    },
+    "test/language/expressions/subtraction/S11.6.2_A4_T5.js": {
+      "copyright": "Copyright 2009 the Sputnik authors. All rights reserved.",
+      "license": "BSD license; see LICENSE-test262"
+    }
+  },
+  "rows": [
+    {
+      "id": "add-infinity-finite",
+      "category": "numeric",
+      "source": "test/language/expressions/addition/S11.6.1_A4_T4.js",
+      "reference": "CHECK#1",
+      "assertion": "Infinity + 1 === Infinity",
+      "function": "add",
+      "args": [
+        {
+          "type": "number",
+          "js": "Infinity",
+          "bits": "0x7ff0000000000000"
+        },
+        {
+          "type": "number",
+          "js": "1",
+          "bits": "0x3ff0000000000000"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "Infinity",
+        "bits": "0x7ff0000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "add-opposite-infinities",
+      "category": "numeric",
+      "source": "test/language/expressions/addition/S11.6.1_A4_T2.js",
+      "reference": "CHECK#1",
+      "assertion": "Infinity + -Infinity is NaN",
+      "function": "add",
+      "args": [
+        {
+          "type": "number",
+          "js": "Infinity",
+          "bits": "0x7ff0000000000000"
+        },
+        {
+          "type": "number",
+          "js": "-Infinity",
+          "bits": "0xfff0000000000000"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "NaN",
+        "nan": true
+      },
+      "status": "supported"
+    },
+    {
+      "id": "add-negzero-negzero",
+      "category": "numeric",
+      "source": "test/language/expressions/addition/S11.6.1_A4_T5.js",
+      "reference": "CHECK#1",
+      "assertion": "-0 + -0 === -0",
+      "function": "add",
+      "args": [
+        {
+          "type": "number",
+          "js": "-0",
+          "bits": "0x8000000000000000"
+        },
+        {
+          "type": "number",
+          "js": "-0",
+          "bits": "0x8000000000000000"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "-0",
+        "bits": "0x8000000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "add-poszero-negzero",
+      "category": "numeric",
+      "source": "test/language/expressions/addition/S11.6.1_A4_T5.js",
+      "reference": "CHECK#2",
+      "assertion": "+0 + -0 === +0",
+      "function": "add",
+      "args": [
+        {
+          "type": "number",
+          "js": "+0",
+          "bits": "0x0000000000000000"
+        },
+        {
+          "type": "number",
+          "js": "-0",
+          "bits": "0x8000000000000000"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "+0",
+        "bits": "0x0000000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "add-cancel-min-value",
+      "category": "numeric",
+      "source": "test/language/expressions/addition/S11.6.1_A4_T7.js",
+      "reference": "CHECK#1",
+      "assertion": "-Number.MIN_VALUE + Number.MIN_VALUE === +0",
+      "function": "add",
+      "args": [
+        {
+          "type": "number",
+          "js": "-Number.MIN_VALUE",
+          "bits": "0x8000000000000001"
+        },
+        {
+          "type": "number",
+          "js": "Number.MIN_VALUE",
+          "bits": "0x0000000000000001"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "+0",
+        "bits": "0x0000000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "add-overflow-max",
+      "category": "numeric",
+      "source": "test/language/expressions/addition/S11.6.1_A4_T8.js",
+      "reference": "CHECK#1",
+      "assertion": "Number.MAX_VALUE + Number.MAX_VALUE === Infinity",
+      "function": "add",
+      "args": [
+        {
+          "type": "number",
+          "js": "Number.MAX_VALUE",
+          "bits": "0x7fefffffffffffff"
+        },
+        {
+          "type": "number",
+          "js": "Number.MAX_VALUE",
+          "bits": "0x7fefffffffffffff"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "Infinity",
+        "bits": "0x7ff0000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "mul-underflow-positive-zero",
+      "category": "numeric",
+      "source": "test/language/expressions/multiplication/S11.5.1_A4_T7.js",
+      "reference": "CHECK#3",
+      "assertion": "Number.MIN_VALUE * 0.5 === +0",
+      "function": "mul",
+      "args": [
+        {
+          "type": "number",
+          "js": "Number.MIN_VALUE",
+          "bits": "0x0000000000000001"
+        },
+        {
+          "type": "number",
+          "js": "0.5",
+          "bits": "0x3fe0000000000000"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "+0",
+        "bits": "0x0000000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "mul-underflow-negative-zero",
+      "category": "numeric",
+      "source": "test/language/expressions/multiplication/S11.5.1_A4_T7.js",
+      "reference": "CHECK#4",
+      "assertion": "-0.5 * Number.MIN_VALUE === -0",
+      "function": "mul",
+      "args": [
+        {
+          "type": "number",
+          "js": "-0.5",
+          "bits": "0xbfe0000000000000"
+        },
+        {
+          "type": "number",
+          "js": "Number.MIN_VALUE",
+          "bits": "0x0000000000000001"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "-0",
+        "bits": "0x8000000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "mul-rounds-up-subnormal",
+      "category": "numeric",
+      "source": "test/language/expressions/multiplication/S11.5.1_A4_T7.js",
+      "reference": "CHECK#5",
+      "assertion": "Number.MIN_VALUE * 0.51 === Number.MIN_VALUE",
+      "function": "mul",
+      "args": [
+        {
+          "type": "number",
+          "js": "Number.MIN_VALUE",
+          "bits": "0x0000000000000001"
+        },
+        {
+          "type": "number",
+          "js": "0.51",
+          "bits": "0x3fe051eb851eb852"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "Number.MIN_VALUE",
+        "bits": "0x0000000000000001"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "div-underflow-tie-even",
+      "category": "numeric",
+      "source": "test/language/expressions/division/S11.5.2_A4_T10.js",
+      "reference": "CHECK#3",
+      "assertion": "Number.MIN_VALUE / 2.0 === +0",
+      "function": "div",
+      "args": [
+        {
+          "type": "number",
+          "js": "Number.MIN_VALUE",
+          "bits": "0x0000000000000001"
+        },
+        {
+          "type": "number",
+          "js": "2.0",
+          "bits": "0x4000000000000000"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "+0",
+        "bits": "0x0000000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "div-rounds-up-subnormal",
+      "category": "numeric",
+      "source": "test/language/expressions/division/S11.5.2_A4_T10.js",
+      "reference": "CHECK#5",
+      "assertion": "Number.MIN_VALUE / 1.9 === Number.MIN_VALUE",
+      "function": "div",
+      "args": [
+        {
+          "type": "number",
+          "js": "Number.MIN_VALUE",
+          "bits": "0x0000000000000001"
+        },
+        {
+          "type": "number",
+          "js": "1.9",
+          "bits": "0x3ffe666666666666"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "Number.MIN_VALUE",
+        "bits": "0x0000000000000001"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "div-overflow-max",
+      "category": "numeric",
+      "source": "test/language/expressions/division/S11.5.2_A4_T9.js",
+      "reference": "CHECK#1",
+      "assertion": "Number.MAX_VALUE / 0.9 === Infinity",
+      "function": "div",
+      "args": [
+        {
+          "type": "number",
+          "js": "Number.MAX_VALUE",
+          "bits": "0x7fefffffffffffff"
+        },
+        {
+          "type": "number",
+          "js": "0.9",
+          "bits": "0x3feccccccccccccd"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "Infinity",
+        "bits": "0x7ff0000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "sub-negzero-poszero",
+      "category": "numeric",
+      "source": "test/language/expressions/subtraction/S11.6.2_A4_T5.js",
+      "reference": "CHECK#3",
+      "assertion": "-0 - +0 === -0",
+      "function": "sub",
+      "args": [
+        {
+          "type": "number",
+          "js": "-0",
+          "bits": "0x8000000000000000"
+        },
+        {
+          "type": "number",
+          "js": "+0",
+          "bits": "0x0000000000000000"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "-0",
+        "bits": "0x8000000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "sub-overflow-max",
+      "category": "numeric",
+      "source": "test/language/expressions/subtraction/S11.6.2_A4_T8.js",
+      "reference": "CHECK#1",
+      "assertion": "Number.MAX_VALUE - -Number.MAX_VALUE === Infinity",
+      "function": "sub",
+      "args": [
+        {
+          "type": "number",
+          "js": "Number.MAX_VALUE",
+          "bits": "0x7fefffffffffffff"
+        },
+        {
+          "type": "number",
+          "js": "-Number.MAX_VALUE",
+          "bits": "0xffefffffffffffff"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "Infinity",
+        "bits": "0x7ff0000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "eq-number-same",
+      "category": "equality",
+      "source": "test/language/expressions/strict-equals/S11.9.4_A2.1_T1.js",
+      "reference": "CHECK#1",
+      "assertion": "1 === 1",
+      "function": "eq",
+      "args": [
+        {
+          "type": "number",
+          "js": "1",
+          "bits": "0x3ff0000000000000"
+        },
+        {
+          "type": "number",
+          "js": "1",
+          "bits": "0x3ff0000000000000"
+        }
+      ],
+      "expected": {
+        "type": "boolean",
+        "value": true
+      },
+      "status": "supported"
+    },
+    {
+      "id": "eq-nan-self",
+      "category": "equality",
+      "source": "test/language/expressions/strict-equals/S11.9.4_A4.1_T1.js",
+      "reference": "CHECK#3",
+      "assertion": "NaN === NaN is false",
+      "function": "eq",
+      "args": [
+        {
+          "type": "number",
+          "js": "NaN",
+          "bits": "0x7ff8000000000000"
+        },
+        {
+          "type": "number",
+          "js": "NaN",
+          "bits": "0x7ff8000000000000"
+        }
+      ],
+      "expected": {
+        "type": "boolean",
+        "value": false
+      },
+      "status": "supported"
+    },
+    {
+      "id": "eq-zero-signs",
+      "category": "equality",
+      "source": "test/language/expressions/strict-equals/S11.9.4_A4.2.js",
+      "reference": "CHECK#1",
+      "assertion": "+0 === -0",
+      "function": "eq",
+      "args": [
+        {
+          "type": "number",
+          "js": "+0",
+          "bits": "0x0000000000000000"
+        },
+        {
+          "type": "number",
+          "js": "-0",
+          "bits": "0x8000000000000000"
+        }
+      ],
+      "expected": {
+        "type": "boolean",
+        "value": true
+      },
+      "status": "supported"
+    },
+    {
+      "id": "eq-string-order",
+      "category": "equality",
+      "source": "test/language/expressions/strict-equals/S11.9.4_A5.js",
+      "reference": "CHECK#4",
+      "assertion": "\" string\" === \"string \" is false",
+      "function": "eq",
+      "args": [
+        {
+          "type": "string",
+          "value": " string"
+        },
+        {
+          "type": "string",
+          "value": "string "
+        }
+      ],
+      "expected": {
+        "type": "boolean",
+        "value": false
+      },
+      "status": "supported"
+    },
+    {
+      "id": "eq-undefined",
+      "category": "equality",
+      "source": "test/language/expressions/strict-equals/S11.9.4_A6.1.js",
+      "reference": "CHECK#1",
+      "assertion": "undefined === undefined",
+      "function": "eq",
+      "args": [
+        {
+          "type": "undefined"
+        },
+        {
+          "type": "undefined"
+        }
+      ],
+      "expected": {
+        "type": "boolean",
+        "value": true
+      },
+      "status": "supported"
+    },
+    {
+      "id": "eq-null",
+      "category": "equality",
+      "source": "test/language/expressions/strict-equals/S11.9.4_A6.2.js",
+      "reference": "CHECK#1",
+      "assertion": "null === null",
+      "function": "eq",
+      "args": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "expected": {
+        "type": "boolean",
+        "value": true
+      },
+      "status": "supported"
+    },
+    {
+      "id": "eq-boolean-number-type",
+      "category": "equality",
+      "source": "test/language/expressions/strict-equals/S11.9.4_A8_T1.js",
+      "reference": "CHECK#2",
+      "assertion": "true === 1 is false",
+      "function": "eq",
+      "args": [
+        {
+          "type": "boolean",
+          "value": true
+        },
+        {
+          "type": "number",
+          "js": "1",
+          "bits": "0x3ff0000000000000"
+        }
+      ],
+      "expected": {
+        "type": "boolean",
+        "value": false
+      },
+      "status": "supported"
+    },
+    {
+      "id": "eq-bigint-same",
+      "category": "equality",
+      "source": "test/language/expressions/strict-equals/bigint-and-bigint.js",
+      "reference": "assertion 1",
+      "assertion": "0n === 0n",
+      "function": "eq",
+      "args": [
+        {
+          "type": "bigint",
+          "value": "0"
+        },
+        {
+          "type": "bigint",
+          "value": "0"
+        }
+      ],
+      "expected": {
+        "type": "boolean",
+        "value": true
+      },
+      "status": "supported"
+    },
+    {
+      "id": "eq-bigint-number-type",
+      "category": "equality",
+      "source": "test/language/expressions/strict-equals/bigint-and-number.js",
+      "reference": "assertion 1",
+      "assertion": "0n === 0 is false",
+      "function": "eq",
+      "args": [
+        {
+          "type": "bigint",
+          "value": "0"
+        },
+        {
+          "type": "number",
+          "js": "+0",
+          "bits": "0x0000000000000000"
+        }
+      ],
+      "expected": {
+        "type": "boolean",
+        "value": false
+      },
+      "status": "supported"
+    },
+    {
+      "id": "coalesce-null",
+      "category": "nullish",
+      "source": "test/language/expressions/coalesce/follows-null.js",
+      "reference": "assertion 1",
+      "assertion": "null ?? 42 === 42",
+      "function": "coalesce",
+      "args": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "number",
+          "js": "42",
+          "bits": "0x4045000000000000"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "42",
+        "bits": "0x4045000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "coalesce-undefined",
+      "category": "nullish",
+      "source": "test/language/expressions/coalesce/follows-undefined.js",
+      "reference": "assertion 4",
+      "assertion": "undefined ?? false === false",
+      "function": "coalesce",
+      "args": [
+        {
+          "type": "undefined"
+        },
+        {
+          "type": "boolean",
+          "value": false
+        }
+      ],
+      "expected": {
+        "type": "boolean",
+        "value": false
+      },
+      "status": "supported"
+    },
+    {
+      "id": "coalesce-zero-not-nullish",
+      "category": "nullish",
+      "source": "test/language/expressions/coalesce/short-circuit-number-0.js",
+      "reference": "assertion 1",
+      "assertion": "0 ?? 1 === 0",
+      "function": "coalesce",
+      "args": [
+        {
+          "type": "number",
+          "js": "+0",
+          "bits": "0x0000000000000000"
+        },
+        {
+          "type": "number",
+          "js": "1",
+          "bits": "0x3ff0000000000000"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "+0",
+        "bits": "0x0000000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "and-false-short-circuit",
+      "category": "logical",
+      "source": "test/language/expressions/logical-and/S11.11.1_A3_T1.js",
+      "reference": "CHECK#1",
+      "assertion": "false && true === false",
+      "function": "logicalAnd",
+      "args": [
+        {
+          "type": "boolean",
+          "value": false
+        },
+        {
+          "type": "boolean",
+          "value": true
+        }
+      ],
+      "expected": {
+        "type": "boolean",
+        "value": false
+      },
+      "status": "supported"
+    },
+    {
+      "id": "and-nan-short-circuit",
+      "category": "logical",
+      "source": "test/language/expressions/logical-and/S11.11.1_A3_T2.js",
+      "reference": "CHECK#3",
+      "assertion": "NaN && 1 is NaN",
+      "function": "logicalAnd",
+      "args": [
+        {
+          "type": "number",
+          "js": "NaN",
+          "bits": "0x7ff8000000000000"
+        },
+        {
+          "type": "number",
+          "js": "1",
+          "bits": "0x3ff0000000000000"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "NaN",
+        "nan": true
+      },
+      "status": "supported"
+    },
+    {
+      "id": "or-zero-yields-negzero",
+      "category": "logical",
+      "source": "test/language/expressions/logical-or/S11.11.2_A3_T2.js",
+      "reference": "CHECK#1",
+      "assertion": "0 || -0 === -0",
+      "function": "logicalOr",
+      "args": [
+        {
+          "type": "number",
+          "js": "+0",
+          "bits": "0x0000000000000000"
+        },
+        {
+          "type": "number",
+          "js": "-0",
+          "bits": "0x8000000000000000"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "-0",
+        "bits": "0x8000000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "not-null",
+      "category": "logical",
+      "source": "test/language/expressions/logical-not/S11.4.9_A3_T4.js",
+      "reference": "CHECK#2",
+      "assertion": "!null === true",
+      "function": "logicalNot",
+      "args": [
+        {
+          "type": "null"
+        }
+      ],
+      "expected": {
+        "type": "boolean",
+        "value": true
+      },
+      "status": "supported"
+    },
+    {
+      "id": "not-nan",
+      "category": "logical",
+      "source": "test/language/expressions/logical-not/S11.4.9_A3_T2.js",
+      "reference": "CHECK#3",
+      "assertion": "!NaN === true",
+      "function": "logicalNot",
+      "args": [
+        {
+          "type": "number",
+          "js": "NaN",
+          "bits": "0x7ff8000000000000"
+        }
+      ],
+      "expected": {
+        "type": "boolean",
+        "value": true
+      },
+      "status": "supported"
+    },
+    {
+      "id": "and-empty-string",
+      "category": "logical",
+      "source": "test/language/expressions/logical-and/S11.11.1_A3_T3.js",
+      "reference": "CHECK#1",
+      "assertion": "\"\" && \"1\" === \"\"",
+      "function": "logicalAnd",
+      "args": [
+        {
+          "type": "string",
+          "value": ""
+        },
+        {
+          "type": "string",
+          "value": "1"
+        }
+      ],
+      "expected": {
+        "type": "string",
+        "value": ""
+      },
+      "status": "supported"
+    },
+    {
+      "id": "number-empty-string",
+      "category": "coercion",
+      "source": "test/built-ins/Number/S9.3.1_A1.js",
+      "reference": "assertion 1",
+      "assertion": "Number(\"\") === 0",
+      "function": "numberFromString",
+      "args": [
+        {
+          "type": "string",
+          "value": ""
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "+0",
+        "bits": "0x0000000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "number-signed-digits",
+      "category": "coercion",
+      "source": "test/built-ins/Number/S9.3.1_A14.js",
+      "reference": "assertion 1",
+      "assertion": "Number(\"+1234567890\") === 1234567890",
+      "function": "numberFromString",
+      "args": [
+        {
+          "type": "string",
+          "value": "+1234567890"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "1234567890",
+        "bits": "0x41d26580b4800000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "number-negative-digits",
+      "category": "coercion",
+      "source": "test/built-ins/Number/S9.3.1_A5_T2.js",
+      "reference": "assertion 21",
+      "assertion": "Number(\"-7\") === -7",
+      "function": "numberFromString",
+      "args": [
+        {
+          "type": "string",
+          "value": "-7"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "-7",
+        "bits": "0xc01c000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "number-true",
+      "category": "coercion",
+      "source": "test/built-ins/Number/S9.3_A3_T1.js",
+      "reference": "assertion 2",
+      "assertion": "Number(true) === 1",
+      "function": "numberFromBoolean",
+      "args": [
+        {
+          "type": "boolean",
+          "value": true
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "1",
+        "bits": "0x3ff0000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "number-false",
+      "category": "coercion",
+      "source": "test/built-ins/Number/S9.3_A3_T1.js",
+      "reference": "assertion 1",
+      "assertion": "Number(false) === +0",
+      "function": "numberFromBoolean",
+      "args": [
+        {
+          "type": "boolean",
+          "value": false
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "+0",
+        "bits": "0x0000000000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "id": "unsupported-add-boolean-number",
+      "category": "coercion",
+      "source": "test/language/expressions/addition/S11.6.1_A3.1_T2.1.js",
+      "reference": "CHECK#2",
+      "assertion": "1 + true === 2",
+      "function": "add",
+      "args": [
+        {
+          "type": "number",
+          "js": "1",
+          "bits": "0x3ff0000000000000"
+        },
+        {
+          "type": "boolean",
+          "value": true
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "2",
+        "bits": "0x4000000000000000"
+      },
+      "status": "unsupported",
+      "unsupported": {
+        "languageExclusion": "implicit boolean-to-number coercion in binary arithmetic",
+        "coreOutcome": "thrown-typeerror",
+        "coreReason": "the operand tags are outside Core.binary's modelled type pairs, so evaluation throws Core's TypeError value"
+      }
+    },
+    {
+      "id": "unsupported-add-string-number",
+      "category": "coercion",
+      "source": "test/language/expressions/addition/S11.6.1_A3.2_T2.1.js",
+      "reference": "CHECK#1",
+      "assertion": "\"1\" + 1 === \"11\"",
+      "function": "add",
+      "args": [
+        {
+          "type": "string",
+          "value": "1"
+        },
+        {
+          "type": "number",
+          "js": "1",
+          "bits": "0x3ff0000000000000"
+        }
+      ],
+      "expected": {
+        "type": "string",
+        "value": "11"
+      },
+      "status": "unsupported",
+      "unsupported": {
+        "languageExclusion": "mixed string/number concatenation coercion in binary `+`",
+        "coreOutcome": "thrown-typeerror",
+        "coreReason": "the operand tags are outside Core.binary's modelled type pairs, so evaluation throws Core's TypeError value"
+      }
+    },
+    {
+      "id": "unsupported-number-hex",
+      "category": "coercion",
+      "source": "test/built-ins/Number/S9.3.1_A20.js",
+      "reference": "assertion 2",
+      "assertion": "Number(\"0x4\") === 4",
+      "function": "numberFromString",
+      "args": [
+        {
+          "type": "string",
+          "value": "0x4"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "4",
+        "bits": "0x4010000000000000"
+      },
+      "status": "unsupported",
+      "unsupported": {
+        "languageExclusion": "hexadecimal Number(string) syntax",
+        "coreOutcome": "stuck",
+        "coreReason": "Js.numOfStr does not model hexadecimal syntax, so the primitive has no result and evaluation is stuck"
+      }
+    },
+    {
+      "id": "unsupported-number-fraction",
+      "category": "coercion",
+      "source": "test/built-ins/Number/S9.3.1_A4_T1.js",
+      "reference": "assertion 3",
+      "assertion": "Number(\"+1234.5678\") === 1234.5678",
+      "function": "numberFromString",
+      "args": [
+        {
+          "type": "string",
+          "value": "+1234.5678"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "1234.5678",
+        "bits": "0x40934a456d5cfaad"
+      },
+      "status": "unsupported",
+      "unsupported": {
+        "languageExclusion": "fractional Number(string) syntax",
+        "coreOutcome": "stuck",
+        "coreReason": "Js.numOfStr requires digits after an optional sign; the fraction is outside that subset, so the primitive has no result and evaluation is stuck"
+      }
+    },
+    {
+      "id": "unsupported-number-infinity",
+      "category": "coercion",
+      "source": "test/built-ins/Number/S9.3.1_A6_T1.js",
+      "reference": "assertion 1",
+      "assertion": "Number(\"Infinity\") === Infinity",
+      "function": "numberFromString",
+      "args": [
+        {
+          "type": "string",
+          "value": "Infinity"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "Infinity",
+        "bits": "0x7ff0000000000000"
+      },
+      "status": "unsupported",
+      "unsupported": {
+        "languageExclusion": "Infinity Number(string) syntax",
+        "coreOutcome": "stuck",
+        "coreReason": "Js.numOfStr does not model Infinity syntax, so the primitive has no result and evaluation is stuck"
+      }
+    },
+    {
+      "id": "unsupported-number-negative-zero",
+      "category": "coercion",
+      "source": "test/built-ins/Number/S9.3.1_A5_T1.js",
+      "reference": "assertion 1",
+      "assertion": "Number(\"-0\") === -0",
+      "function": "numberFromString",
+      "args": [
+        {
+          "type": "string",
+          "value": "-0"
+        }
+      ],
+      "expected": {
+        "type": "number",
+        "js": "-0",
+        "bits": "0x8000000000000000"
+      },
+      "status": "unsupported",
+      "unsupported": {
+        "languageExclusion": "the sign of zero in Number(\"-0\")",
+        "coreOutcome": "stuck",
+        "coreReason": "Js.numOfStr stops rather than erasing the sign of -0, so the primitive has no result and evaluation is stuck"
+      }
+    }
+  ]
+}
