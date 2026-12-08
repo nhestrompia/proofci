@@ -36,11 +36,26 @@ YES, NO, SKIPPED, TIMEOUT, UNAVAILABLE, UNADOPTED = (
     "yes", "no", "skipped", "timeout", "unavailable", "unadopted")
 STATES = (YES, NO, SKIPPED, TIMEOUT, UNAVAILABLE, UNADOPTED)
 STAGES = ("attempted", "translated", "compiled", "bridge_proved", "node_compared", "protected_required")
+NODE_CASE_KINDS = ("agree", "differ", "failed", "skipped")
+MEASUREMENT_SETTING_FIELDS = (
+    "seed", "sample_size", "batch_size", "bridge_timeout", "bridge_budget",
+    "bridge_jobs", "node_cases", "node_timeout", "host_timeout")
 ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def stable_json(data):
     return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def lock_payload(lock):
+    """Canonical lock payload: every frozen input and setting except the self-hash."""
+    payload = copy.deepcopy(lock)
+    payload.pop("lock_sha256", None)
+    return payload
+
+
+def lock_payload_sha256(lock):
+    return sha256_bytes(stable_json(lock_payload(lock)).encode())
 
 
 def sha256_bytes(data):
@@ -130,6 +145,17 @@ def bridge_state(status, reason=""):
     return cell(NO, reason)
 
 
+def node_case_counts(cases):
+    """Return the pinned per-function case counts, or None for malformed harness data."""
+    if not isinstance(cases, dict) or set(cases) != set(NODE_CASE_KINDS):
+        return None
+    values = {kind: cases[kind] for kind in NODE_CASE_KINDS}
+    if any(isinstance(value, bool) or not isinstance(value, int) or value < 0
+           for value in values.values()):
+        return None
+    return values
+
+
 def node_stage(target, detail, infra=None, harness_error=None):
     if harness_error:
         return cell(failure_state(harness_error), harness_error)
@@ -138,12 +164,11 @@ def node_stage(target, detail, infra=None, harness_error=None):
     cases = (detail or {}).get("cases") or {}
     skipped = (detail or {}).get("skipped") or {}
     differing = set((detail or {}).get("differ") or [])
-    own = cases.get(target)
-    if not isinstance(own, dict):
+    if target not in cases:
         return cell(UNAVAILABLE, "the Node comparison returned no per-function accounting")
-    try:
-        counts = {kind: int(own.get(kind) or 0) for kind in ("agree", "differ", "failed", "skipped")}
-    except (TypeError, ValueError):
+    own = cases.get(target)
+    counts = node_case_counts(own)
+    if counts is None:
         return cell(UNAVAILABLE, "the Node comparison returned invalid per-function accounting", cases=own)
     if counts["differ"]:
         if target in differing:
@@ -192,8 +217,27 @@ def score_rows(rows):
     stages = {}
     for stage in STAGES:
         counts = stage_counts(rows, stage)
-        stages[stage] = {"yes": counts[YES], "denominator": denominator, "states": counts,
-                         "fraction": counts[YES] / denominator if denominator else None}
+        item = {"yes": counts[YES], "denominator": denominator, "states": counts,
+                "fraction": counts[YES] / denominator if denominator else None}
+        if stage == "node_compared":
+            compared_rows = counts[YES] + counts[NO]
+            matched = differed = 0
+            for row in rows:
+                if row["stages"][stage].get("state") not in (YES, NO):
+                    continue
+                cases = node_case_counts((row["stages"][stage] or {}).get("cases"))
+                if cases is None:
+                    continue
+                matched += cases["agree"]
+                differed += cases["differ"]
+            parity_total = matched + differed
+            item["comparison_coverage"] = {
+                "rows": compared_rows, "denominator": denominator,
+                "fraction": compared_rows / denominator if denominator else None}
+            item["comparison_parity"] = {
+                "matched": matched, "differed": differed, "denominator": parity_total,
+                "fraction": matched / parity_total if parity_total else None}
+        stages[stage] = item
     refusal = Counter()
     for row in rows:
         translated = row["stages"]["translated"]
@@ -679,7 +723,7 @@ def freeze(config_path, lock_path, repo_root):
     finally:
         shutil.rmtree(temp, ignore_errors=True)
     frozen["workloads"] = frozen_workloads
-    frozen["lock_sha256"] = sha256_bytes(stable_json(frozen_workloads).encode())
+    frozen["lock_sha256"] = lock_payload_sha256(frozen)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(lock_path, json.dumps(frozen, indent=2) + "\n")
     return frozen
@@ -845,7 +889,15 @@ def markdown_report(document):
               f"Measured ProofCI revision `{meta['proofci_revision']}` with toolchain `{meta['image']}`.",
               "The historical `82/1457` number is **not comparable** and is not used anywhere in this scorecard.",
               "",
-              "Cells are independent, not mutually exclusive funnel states. For example, a function can count as both bridge-proved and Node-compared. `unadopted` and `unavailable` are explicit states rather than zero-looking blanks.", ""]
+              "Cells are independent, not mutually exclusive funnel states. For example, a function can count as both bridge-proved and Node-compared. `unadopted` and `unavailable` are explicit states rather than zero-looking blanks. For Node comparison, row coverage counts every sampled function whose comparison executed, including one that found a disagreement; input parity separately counts matched versus differed comparable inputs, so a differed input is never counted as agreement.", ""]
+    migration = meta.get("lock_digest_migration")
+    if isinstance(migration, dict):
+        lines += ["## Lock digest migration", "",
+                  "The raw measurement rows predate the lock-digest correction. They are reused only because the migration record below discloses the original measurement settings and those settings still match the checked-in lock; no measurement outcome was relabeled or rerun.",
+                  "",
+                  f"- Legacy workload-only digest: `{migration.get('legacy_workloads_sha256')}`",
+                  f"- Canonical full-lock digest: `{migration.get('canonical_lock_sha256')}`",
+                  f"- Migration reason: {migration.get('reason')}", ""]
     lines += ["## Denominator and selection", "",
               "The denominator is a deliberately scoped syntactic inventory: exported non-type function declarations, plus variables initialized directly by a function or arrow, in production `.ts` files below the selected package. It is **not** a claim to inventory the package's whole public API. Test, documentation, example, script, fixture/mock/story, generated, benchmark, declaration, dependency-vendored and build-output files or directories are excluded; so are `.mts`/`.cts`/`.tsx` files, methods, type-only exports, callables created by wrappers or other expressions, re-exports whose implementation lives in another module, and every symlinked file or directory. For `upstream-remeda`, `src/internal/` is also excluded; those helpers can still be translated as callees. The sample is a deterministic hash ordering keyed by the frozen seed and workload id, written to `scorecard.lock.json` before any upstream classification ran.", "",
               "| Workload | Evidence class | Denominator | Frozen sample | Attempted | Translated | Compiled | Bridge proved | Node compared | Existing required guarantee |",
@@ -857,7 +909,22 @@ def markdown_report(document):
             yes, den = item["yes"], item["denominator"]
             states = item["states"]
             extras = [f"{state} {count}" for state, count in states.items() if count and state not in (YES, NO)]
-            label = f"{yes}/{den} ({100 * yes / den:.1f}%)" if den else "0/0"
+            if stage == "node_compared" and "comparison_coverage" in item:
+                coverage = item["comparison_coverage"]
+                parity = item["comparison_parity"]
+                compared = coverage["rows"]
+                label = (f"{compared}/{den} rows compared ({100 * compared / den:.1f}%)"
+                         if den else "0/0 rows compared")
+                if parity["denominator"]:
+                    label += (f"; {parity['matched']}/{parity['denominator']} inputs matched "
+                              f"({100 * parity['matched'] / parity['denominator']:.1f}%)")
+                else:
+                    label += "; no comparable inputs"
+                if parity["differed"]:
+                    unit = "input" if parity["differed"] == 1 else "inputs"
+                    label += f"<br>{parity['differed']} {unit} differed"
+            else:
+                label = f"{yes}/{den} ({100 * yes / den:.1f}%)" if den else "0/0"
             if extras:
                 label += "<br>" + ", ".join(extras)
             return label
@@ -904,12 +971,14 @@ def markdown_report(document):
         lines.append(f"| {w['id']} | {yes}/{den} | {prot.get('exit_code')} |")
     lines += ["", "## Uncertainty", "",
               "Intervals are Wilson 95% intervals for the frozen hash sample treated as a simple random sample. They quantify binomial sampling uncertainty only; they do not cover selection bias in the chosen repositories, installer differences, host load, or the fact that downstream stages are conditional on translation.", "",
-              "| Workload | Translated/sample (95% Wilson) | Bridge-proved/sample | Node-compared/sample |", "|---|---|---|---|"]
+              "| Workload | Translated/sample (95% Wilson) | Bridge-proved/sample | Node rows compared/sample |", "|---|---|---|---|"]
     for w in document["workloads"]:
         s = w["score"]
         def interval(stage):
             item = s["stages"][stage]
             yes, n = item["yes"], item["denominator"]
+            if stage == "node_compared":
+                yes = (item.get("comparison_coverage") or {}).get("rows", yes)
             got = wilson_interval(yes, n)
             return f"{yes}/{n} [{got['low']:.3f}, {got['high']:.3f}]" if got else "0/0"
         lines.append(f"| {w['id']} | {interval('translated')} | {interval('bridge_proved')} | {interval('node_compared')} |")
@@ -929,9 +998,70 @@ def validate_lock_payload(lock):
     recorded = lock.get("lock_sha256")
     if not isinstance(recorded, str) or not re.fullmatch(r"[0-9a-f]{64}", recorded):
         raise ValueError("scorecard lock is missing a valid lowercase sha256 payload hash")
-    actual = sha256_bytes(stable_json(lock.get("workloads") or []).encode())
+    actual = lock_payload_sha256(lock)
     if actual != recorded:
         raise ValueError(f"scorecard lock payload hash mismatch: recorded {recorded}, computed {actual}")
+
+
+def legacy_workloads_sha256(lock):
+    return sha256_bytes(stable_json(lock.get("workloads") or []).encode())
+
+
+def validate_lock_digest_migration(lock, metadata, errors):
+    migration = metadata.get("lock_digest_migration")
+    if migration is None:
+        return
+    if not isinstance(migration, dict):
+        errors.append("lock digest migration disclosure is not an object")
+        return
+    for field in ("reason", "previous_algorithm", "current_algorithm", "raw_evidence_reuse"):
+        if not isinstance(migration.get(field), str) or not migration[field].strip():
+            errors.append(f"lock digest migration does not disclose {field}")
+    if migration.get("legacy_workloads_sha256") != legacy_workloads_sha256(lock):
+        errors.append("lock digest migration legacy workload hash does not match the locked workloads")
+    if migration.get("canonical_lock_sha256") != lock.get("lock_sha256"):
+        errors.append("lock digest migration canonical hash does not match the checked-in lock")
+    settings = migration.get("measurement_settings")
+    if not isinstance(settings, dict):
+        errors.append("lock digest migration does not disclose the original measurement settings")
+        return
+    sentinel = object()
+    for field in MEASUREMENT_SETTING_FIELDS:
+        if settings.get(field, sentinel) != lock.get(field, sentinel):
+            errors.append(f"lock digest migration measurement setting {field} does not match the lock")
+    if settings.get("proofci", sentinel) != lock.get("proofci", sentinel):
+        errors.append("lock digest migration measurement setting proofci does not match the lock")
+
+
+def validate_reused_row_shape(prefix, row, errors):
+    stages = row.get("stages") or {}
+    for stage in STAGES:
+        cell_value = stages.get(stage)
+        if not isinstance(cell_value, dict):
+            errors.append(f"{prefix} row {row.get('function')} {stage} cell is not an object")
+            continue
+        state = cell_value.get("state")
+        if state not in STATES:
+            errors.append(f"{prefix} row {row.get('function')} {stage} state {state!r} is not pinned")
+    node_value = stages.get("node_compared")
+    node = node_value if isinstance(node_value, dict) else {}
+    state = node.get("state")
+    has_cases = "cases" in node
+    counts = node_case_counts(node.get("cases")) if has_cases else None
+    if has_cases and counts is None:
+        errors.append(f"{prefix} row {row.get('function')} node_compared cases are not the pinned nonnegative-integer count shape")
+        return
+    if state in (YES, NO) and not has_cases:
+        errors.append(f"{prefix} row {row.get('function')} node_compared {state} has no pinned cases counts")
+        return
+    if counts is None:
+        return
+    if state == YES and not (counts["agree"] > 0 and counts["differ"] == 0):
+        errors.append(f"{prefix} row {row.get('function')} node_compared yes contradicts stored agreement/difference counts")
+    elif state == NO and counts["differ"] == 0:
+        errors.append(f"{prefix} row {row.get('function')} node_compared no contradicts stored difference counts")
+    elif state == SKIPPED and (counts["agree"] or counts["differ"]):
+        errors.append(f"{prefix} row {row.get('function')} node_compared skipped contradicts stored agreement/difference counts")
 
 
 def validate_evidence_matches_lock(lock, document):
@@ -946,6 +1076,7 @@ def validate_evidence_matches_lock(lock, document):
             errors.append(f"{field} is {metadata.get(field)!r}, not locked {proofci.get(key)!r}")
     if lock.get("lock_sha256") and metadata.get("lock_sha256") != lock.get("lock_sha256"):
         errors.append(f"lock_sha256 is {metadata.get('lock_sha256')!r}, not locked {lock.get('lock_sha256')!r}")
+    validate_lock_digest_migration(lock, metadata, errors)
     if (document.get("selection") or {}).get("seed") != lock.get("seed"):
         errors.append("selection seed does not match the lock")
     locked = lock.get("workloads") or []
@@ -960,13 +1091,24 @@ def validate_evidence_matches_lock(lock, document):
                       "package_tree_sha256", "lockfile"):
             if result.get(field) != workload.get(field):
                 errors.append(f"{prefix} {field} does not match the lock")
-        rows = result.get("rows") or []
-        functions = [row.get("function") for row in rows]
+        rows_value = result.get("rows")
+        if not isinstance(rows_value, list):
+            errors.append(f"{prefix} rows are not a list")
+            rows = []
+        else:
+            rows = rows_value
+        functions = [row.get("function") if isinstance(row, dict) else None for row in rows]
         if functions != list(workload.get("sample") or []):
             errors.append(f"{prefix} rows do not match the locked sample")
         for row in rows:
-            if set((row.get("stages") or {}).keys()) != set(STAGES):
+            if not isinstance(row, dict):
+                errors.append(f"{prefix} row is not an object")
+                continue
+            row_stages = row.get("stages")
+            if not isinstance(row_stages, dict) or set(row_stages) != set(STAGES):
                 errors.append(f"{prefix} row {row.get('function')} does not have exactly the pinned stage cells")
+            else:
+                validate_reused_row_shape(prefix, row, errors)
     if errors:
         raise ValueError("evidence does not match the checked-in scorecard lock: " + "; ".join(errors[:12]))
 

@@ -12,7 +12,32 @@
     },
     "historical_numbers": "82/1457 is historical only and is not comparable with this denominator or stage accounting",
     "protection_measured_at": "2026-12-08T00:52:29Z",
-    "lock_sha256": "9793762a0e98213555ceeaf141c18c5b05d04ded0d02788498b1f44a41476cc0"
+    "lock_sha256": "ef440424dfc8fd9de899152bfe07000d69b46d085081db4590ea4fd7892e22f1",
+    "lock_digest_migration": {
+      "reason": "correct lock digest coverage from the workload list alone to the canonical full lock so measurement-setting drift invalidates evidence reuse",
+      "migrated_at": "2026-12-08T02:22:23Z",
+      "previous_algorithm": "sha256(canonical JSON of lock.workloads)",
+      "current_algorithm": "sha256(canonical JSON of the full lock except lock_sha256)",
+      "legacy_workloads_sha256": "9793762a0e98213555ceeaf141c18c5b05d04ded0d02788498b1f44a41476cc0",
+      "canonical_lock_sha256": "ef440424dfc8fd9de899152bfe07000d69b46d085081db4590ea4fd7892e22f1",
+      "raw_evidence_reuse": "raw rows are reused only for the originally frozen measurement settings disclosed here; translation, compile, bridge, Node, and protection outcomes were not reclassified or rerun",
+      "measurement_settings": {
+        "seed": "proofci-typescript-scorecard-v1",
+        "sample_size": 32,
+        "batch_size": 8,
+        "bridge_timeout": 120,
+        "bridge_budget": 900,
+        "bridge_jobs": 4,
+        "node_cases": null,
+        "node_timeout": 300,
+        "host_timeout": 7200,
+        "proofci": {
+          "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+          "image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7",
+          "image_digest": "sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7"
+        }
+      }
+    }
   },
   "selection": {
     "seed": "proofci-typescript-scorecard-v1",
@@ -1376,7 +1401,18 @@
               "unavailable": 1,
               "unadopted": 0
             },
-            "fraction": 0.0
+            "fraction": 0.0,
+            "comparison_coverage": {
+              "rows": 0,
+              "denominator": 32,
+              "fraction": 0.0
+            },
+            "comparison_parity": {
+              "matched": 0,
+              "differed": 0,
+              "denominator": 0,
+              "fraction": null
+            }
           },
           "protected_required": {
             "yes": 0,
@@ -3007,7 +3043,18 @@
               "unavailable": 0,
               "unadopted": 0
             },
-            "fraction": 0.0
+            "fraction": 0.0,
+            "comparison_coverage": {
+              "rows": 0,
+              "denominator": 32,
+              "fraction": 0.0
+            },
+            "comparison_parity": {
+              "matched": 0,
+              "differed": 0,
+              "denominator": 0,
+              "fraction": null
+            }
           },
           "protected_required": {
             "yes": 0,
@@ -3745,7 +3792,18 @@
               "unavailable": 0,
               "unadopted": 0
             },
-            "fraction": 1.0
+            "fraction": 1.0,
+            "comparison_coverage": {
+              "rows": 3,
+              "denominator": 3,
+              "fraction": 1.0
+            },
+            "comparison_parity": {
+              "matched": 544,
+              "differed": 0,
+              "denominator": 544,
+              "fraction": 1.0
+            }
           },
           "protected_required": {
             "yes": 3,
@@ -4381,7 +4439,18 @@
               "unavailable": 0,
               "unadopted": 0
             },
-            "fraction": 1.0
+            "fraction": 1.0,
+            "comparison_coverage": {
+              "rows": 3,
+              "denominator": 3,
+              "fraction": 1.0
+            },
+            "comparison_parity": {
+              "matched": 979,
+              "differed": 0,
+              "denominator": 979,
+              "fraction": 1.0
+            }
           },
           "protected_required": {
             "yes": 3,
@@ -4963,7 +5032,18 @@
               "unavailable": 0,
               "unadopted": 0
             },
-            "fraction": 1.0
+            "fraction": 1.0,
+            "comparison_coverage": {
+              "rows": 3,
+              "denominator": 3,
+              "fraction": 1.0
+            },
+            "comparison_parity": {
+              "matched": 521,
+              "differed": 0,
+              "denominator": 521,
+              "fraction": 1.0
+            }
           },
           "protected_required": {
             "yes": 3,

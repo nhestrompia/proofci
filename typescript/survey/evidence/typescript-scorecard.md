@@ -3,7 +3,15 @@
 Measured ProofCI revision `33f3ea0bee8f2c195d0d075f095d9c3c79efaf91` with toolchain `ghcr.io/nhestrompia/proofci-toolchain@sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7`.
 The historical `82/1457` number is **not comparable** and is not used anywhere in this scorecard.
 
-Cells are independent, not mutually exclusive funnel states. For example, a function can count as both bridge-proved and Node-compared. `unadopted` and `unavailable` are explicit states rather than zero-looking blanks.
+Cells are independent, not mutually exclusive funnel states. For example, a function can count as both bridge-proved and Node-compared. `unadopted` and `unavailable` are explicit states rather than zero-looking blanks. For Node comparison, row coverage counts every sampled function whose comparison executed, including one that found a disagreement; input parity separately counts matched versus differed comparable inputs, so a differed input is never counted as agreement.
+
+## Lock digest migration
+
+The raw measurement rows predate the lock-digest correction. They are reused only because the migration record below discloses the original measurement settings and those settings still match the checked-in lock; no measurement outcome was relabeled or rerun.
+
+- Legacy workload-only digest: `9793762a0e98213555ceeaf141c18c5b05d04ded0d02788498b1f44a41476cc0`
+- Canonical full-lock digest: `ef440424dfc8fd9de899152bfe07000d69b46d085081db4590ea4fd7892e22f1`
+- Migration reason: correct lock digest coverage from the workload list alone to the canonical full lock so measurement-setting drift invalidates evidence reuse
 
 ## Denominator and selection
 
@@ -11,11 +19,11 @@ The denominator is a deliberately scoped syntactic inventory: exported non-type 
 
 | Workload | Evidence class | Denominator | Frozen sample | Attempted | Translated | Compiled | Bridge proved | Node compared | Existing required guarantee |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| upstream-uniswap-liquidity-launcher | upstream | 105 | 32/105 (30.5%) | 32/32 (100.0%) | 1/32 (3.1%) | 1/32 (3.1%)<br>skipped 31 | 1/32 (3.1%)<br>skipped 31 | 0/32 (0.0%)<br>skipped 31, unavailable 1 | 0/32 (0.0%)<br>unadopted 32 |
-| upstream-remeda | upstream | 163 | 32/163 (19.6%) | 32/32 (100.0%) | 0/32 (0.0%) | 0/32 (0.0%)<br>skipped 32 | 0/32 (0.0%)<br>skipped 32 | 0/32 (0.0%)<br>skipped 32 | 0/32 (0.0%)<br>unadopted 32 |
-| overlay-uniswap-sdk | overlay-fixture | 3 | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 2/3 (66.7%) | 3/3 (100.0%) | 3/3 (100.0%) |
-| overlay-remeda-purry | overlay-fixture | 3 | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 0/3 (0.0%) | 3/3 (100.0%) | 3/3 (100.0%) |
-| synthetic-ledger-control | synthetic | 3 | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) |
+| upstream-uniswap-liquidity-launcher | upstream | 105 | 32/105 (30.5%) | 32/32 (100.0%) | 1/32 (3.1%) | 1/32 (3.1%)<br>skipped 31 | 1/32 (3.1%)<br>skipped 31 | 0/32 rows compared (0.0%); no comparable inputs<br>skipped 31, unavailable 1 | 0/32 (0.0%)<br>unadopted 32 |
+| upstream-remeda | upstream | 163 | 32/163 (19.6%) | 32/32 (100.0%) | 0/32 (0.0%) | 0/32 (0.0%)<br>skipped 32 | 0/32 (0.0%)<br>skipped 32 | 0/32 rows compared (0.0%); no comparable inputs<br>skipped 32 | 0/32 (0.0%)<br>unadopted 32 |
+| overlay-uniswap-sdk | overlay-fixture | 3 | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 2/3 (66.7%) | 3/3 rows compared (100.0%); 544/544 inputs matched (100.0%) | 3/3 (100.0%) |
+| overlay-remeda-purry | overlay-fixture | 3 | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 0/3 (0.0%) | 3/3 rows compared (100.0%); 979/979 inputs matched (100.0%) | 3/3 (100.0%) |
+| synthetic-ledger-control | synthetic | 3 | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 rows compared (100.0%); 521/521 inputs matched (100.0%) | 3/3 (100.0%) |
 
 ## Dependency installation
 
@@ -114,7 +122,7 @@ For fixture workloads, `protected_required` means an already checked-in required
 
 Intervals are Wilson 95% intervals for the frozen hash sample treated as a simple random sample. They quantify binomial sampling uncertainty only; they do not cover selection bias in the chosen repositories, installer differences, host load, or the fact that downstream stages are conditional on translation.
 
-| Workload | Translated/sample (95% Wilson) | Bridge-proved/sample | Node-compared/sample |
+| Workload | Translated/sample (95% Wilson) | Bridge-proved/sample | Node rows compared/sample |
 |---|---|---|---|
 | upstream-uniswap-liquidity-launcher | 1/32 [0.005, 0.157] | 1/32 [0.005, 0.157] | 0/32 [0.000, 0.107] |
 | upstream-remeda | 0/32 [0.000, 0.107] | 0/32 [0.000, 0.107] | 0/32 [0.000, 0.107] |

@@ -34,6 +34,41 @@ class ScorecardAccountingTest(unittest.TestCase):
         self.assertEqual(score["stages"]["compiled"]["yes"], 0)
         self.assertEqual(score["denominator"], 2)
 
+    def test_node_score_preserves_execution_coverage_and_input_parity(self):
+        differing = row("src/a.ts::f", node="no")
+        differing["stages"]["node_compared"]["cases"] = {
+            "agree": 0, "differ": 1, "failed": 0, "skipped": 0}
+        score = scorecard.score_rows([differing])
+        node = score["stages"]["node_compared"]
+        self.assertEqual(node["yes"], 0)
+        self.assertEqual(node["comparison_coverage"], {"rows": 1, "denominator": 1, "fraction": 1.0})
+        self.assertEqual(node["comparison_parity"], {
+            "matched": 0, "differed": 1, "denominator": 1, "fraction": 0.0})
+        document = {
+            "metadata": {"proofci_revision": "rev", "image": "image"},
+            "workloads": [{
+                "id": "diff-workload", "kind": "synthetic", "inventory": {"denominator": 1},
+                "sample_coverage": 1.0, "score": score, "dependencies": {}, "latency": {},
+                "protection": {}, "drift_checks": []}],
+            "reproduce": {"commands": ""}}
+        report = scorecard.markdown_report(document)
+        row_line = next(line for line in report.splitlines() if line.startswith("| diff-workload |"))
+        self.assertIn("1/1 rows compared (100.0%)", row_line)
+        self.assertIn("0/1 inputs matched (0.0%)", row_line)
+        self.assertIn("1 input differed", row_line)
+
+    def test_node_score_aggregates_mixed_matched_and_differed_inputs(self):
+        differing = row("src/a.ts::f", node="no")
+        differing["stages"]["node_compared"]["cases"] = {
+            "agree": 2, "differ": 1, "failed": 0, "skipped": 0}
+        matching = row("src/a.ts::g", node="yes")
+        matching["stages"]["node_compared"]["cases"] = {
+            "agree": 4, "differ": 0, "failed": 0, "skipped": 0}
+        node = scorecard.score_rows([differing, matching])["stages"]["node_compared"]
+        self.assertEqual(node["comparison_coverage"]["rows"], 2)
+        self.assertEqual(node["comparison_parity"], {
+            "matched": 6, "differed": 1, "denominator": 7, "fraction": 6 / 7})
+
     def test_skips_and_timeouts_are_not_successes_or_unavailable(self):
         rows = [row("a.ts::skip", bridge="skipped"),
                 row("b.ts::timeout", bridge="timeout"),
@@ -152,6 +187,29 @@ class ScorecardStageClassificationTest(unittest.TestCase):
             "src/a.ts::f": {"agree": 2, "differ": 0, "failed": 1, "skipped": 0}}}
         self.assertEqual(scorecard.node_stage("src/a.ts::f", detail)["state"], "yes")
 
+    def test_node_case_counts_must_be_nonnegative_integers(self):
+        reproduction = {"differ": [], "skipped": {}, "cases": {"f": {"agree": -1}}}
+        result = scorecard.node_stage("f", reproduction)
+        self.assertEqual(result["state"], "unavailable")
+        self.assertIn("invalid", result["reason"])
+        for value in (-1, True, False, "1", 1.5, 1.0, None):
+            with self.subTest(value=value):
+                detail = {"differ": [], "skipped": {}, "cases": {"f": {
+                    "agree": value, "differ": 0, "failed": 0, "skipped": 0}}}
+                result = scorecard.node_stage("f", detail)
+                self.assertEqual(result["state"], "unavailable")
+                self.assertIn("invalid", result["reason"])
+
+    def test_node_case_counts_require_the_pinned_shape(self):
+        for cases in ({"agree": 1, "differ": 0, "failed": 0},
+                      {"agree": 1, "differ": 0, "failed": 0, "skipped": 0, "extra": 0},
+                      ["agree"]):
+            with self.subTest(cases=cases):
+                detail = {"differ": [], "skipped": {}, "cases": {"f": cases}}
+                result = scorecard.node_stage("f", detail)
+                self.assertEqual(result["state"], "unavailable")
+                self.assertIn("invalid", result["reason"])
+
     def test_node_zero_cases_without_a_skip_reason_is_unavailable(self):
         detail = {"differ": [], "skipped": {}, "cases": {
             "src/a.ts::f": {"agree": 0, "differ": 0, "failed": 0, "skipped": 0}}}
@@ -198,7 +256,7 @@ def minimal_lock():
                            "inventory": {"denominator": 1, "sha256": "inventoryhash", "files": 1},
                            "package_tree_sha256": "treehash", "sample": ["src/a.ts::f"],
                            "sample_coverage": 1.0, "selection_seed": "seed\0fixture"}]}
-    lock["lock_sha256"] = scorecard.sha256_bytes(scorecard.stable_json(lock["workloads"]).encode())
+    lock["lock_sha256"] = scorecard.lock_payload_sha256(lock)
     return lock
 
 
@@ -235,13 +293,121 @@ class ScorecardEvidenceValidationTest(unittest.TestCase):
             scorecard.validate_evidence_matches_lock(lock, mixed_sample)
 
         hashed = json.loads(json.dumps(lock))
-        hashed["lock_sha256"] = scorecard.sha256_bytes(scorecard.stable_json(hashed["workloads"]).encode())
+        hashed["lock_sha256"] = scorecard.lock_payload_sha256(hashed)
         bound = json.loads(json.dumps(document))
         bound["metadata"]["lock_sha256"] = hashed["lock_sha256"]
         scorecard.validate_evidence_matches_lock(hashed, bound)
         bound["metadata"]["lock_sha256"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "lock_sha256"):
             scorecard.validate_evidence_matches_lock(hashed, bound)
+
+    def test_lock_digest_is_canonical_full_lock_except_self_hash(self):
+        lock = minimal_lock()
+        payload = json.loads(json.dumps(lock))
+        payload.pop("lock_sha256")
+        self.assertEqual(lock["lock_sha256"], scorecard.sha256_bytes(
+            scorecard.stable_json(payload).encode()))
+
+    def test_lock_digest_covers_every_measurement_affecting_field(self):
+        lock = minimal_lock()
+        document = minimal_document(lock)
+        mutations = [
+            ("seed", "other-seed"), ("sample_size", 2), ("batch_size", 4),
+            ("bridge_timeout", 60), ("bridge_budget", 450), ("bridge_jobs", 1),
+            ("node_cases", 1), ("node_timeout", 30), ("host_timeout", 60),
+            ("created_at", "2026-01-01T00:00:00Z")]
+        for field, value in mutations:
+            with self.subTest(field=field):
+                mutated = json.loads(json.dumps(lock))
+                mutated[field] = value
+                with self.assertRaisesRegex(ValueError, "payload hash mismatch"):
+                    scorecard.validate_evidence_matches_lock(mutated, document)
+        for field in ("revision", "image", "image_digest"):
+            with self.subTest(field="proofci." + field):
+                mutated = json.loads(json.dumps(lock))
+                mutated["proofci"][field] = "changed"
+                with self.assertRaisesRegex(ValueError, "payload hash mismatch"):
+                    scorecard.validate_evidence_matches_lock(mutated, document)
+
+    def test_validate_rejects_reused_rows_whose_node_state_contradicts_counts(self):
+        lock = minimal_lock()
+        base = minimal_document(lock)
+        invalid_cases = [
+            ("yes", {"agree": 0, "differ": 0, "failed": 0, "skipped": 0}, "agreement"),
+            ("yes", {"agree": 1, "differ": 1, "failed": 0, "skipped": 0}, "agreement"),
+            ("no", {"agree": 1, "differ": 0, "failed": 0, "skipped": 0}, "difference"),
+            ("skipped", {"agree": 1, "differ": 0, "failed": 0, "skipped": 0}, "skipped"),
+        ]
+        for state, cases, message in invalid_cases:
+            with self.subTest(state=state, cases=cases):
+                document = json.loads(json.dumps(base))
+                node = document["workloads"][0]["rows"][0]["stages"]["node_compared"]
+                node["state"] = state
+                node["cases"] = cases
+                with self.assertRaisesRegex(ValueError, message):
+                    scorecard.validate_evidence_matches_lock(lock, document)
+
+    def test_validate_rejects_malformed_reused_rows_and_node_counts(self):
+        lock = minimal_lock()
+        base = minimal_document(lock)
+        document = json.loads(json.dumps(base))
+        document["workloads"][0]["rows"][0]["stages"]["node_compared"]["state"] = "perhaps"
+        with self.assertRaisesRegex(ValueError, "state"):
+            scorecard.validate_evidence_matches_lock(lock, document)
+        for value in (-1, True, "1", 1.5, 1.0):
+            with self.subTest(value=value):
+                document = json.loads(json.dumps(base))
+                node = document["workloads"][0]["rows"][0]["stages"]["node_compared"]
+                node["state"] = "yes"
+                node["cases"] = {"agree": value, "differ": 0, "failed": 0, "skipped": 0}
+                with self.assertRaisesRegex(ValueError, "cases"):
+                    scorecard.validate_evidence_matches_lock(lock, document)
+        document = json.loads(json.dumps(base))
+        node = document["workloads"][0]["rows"][0]["stages"]["node_compared"]
+        node["state"] = "yes"
+        node["cases"] = {"agree": 1, "differ": 0, "failed": 0}
+        with self.assertRaisesRegex(ValueError, "cases"):
+            scorecard.validate_evidence_matches_lock(lock, document)
+
+    def test_validate_requires_stored_counts_for_positive_or_negative_node_rows(self):
+        lock = minimal_lock()
+        base = minimal_document(lock)
+        for state in ("yes", "no"):
+            with self.subTest(state=state):
+                document = json.loads(json.dumps(base))
+                document["workloads"][0]["rows"][0]["stages"]["node_compared"]["state"] = state
+                with self.assertRaisesRegex(ValueError, "cases"):
+                    scorecard.validate_evidence_matches_lock(lock, document)
+
+    def test_validate_rejects_non_object_reused_rows_without_crashing(self):
+        lock = minimal_lock()
+        document = minimal_document(lock)
+        document["workloads"][0]["rows"][0] = "not-a-row"
+        with self.assertRaisesRegex(ValueError, "not an object"):
+            scorecard.validate_evidence_matches_lock(lock, document)
+
+    def test_lock_digest_migration_must_be_explicit_and_match_settings(self):
+        lock = minimal_lock()
+        document = minimal_document(lock)
+        settings = {"seed": lock["seed"], "sample_size": lock["sample_size"],
+                    "proofci": lock["proofci"]}
+        migration = {"reason": "digest coverage correction", "previous_algorithm": "workloads",
+                     "current_algorithm": "full lock", "raw_evidence_reuse": "settings unchanged",
+                     "legacy_workloads_sha256": scorecard.legacy_workloads_sha256(lock),
+                     "canonical_lock_sha256": lock["lock_sha256"],
+                     "measurement_settings": settings}
+        document["metadata"]["lock_digest_migration"] = migration
+        scorecard.validate_evidence_matches_lock(lock, document)
+        for field in ("reason", "previous_algorithm", "current_algorithm", "raw_evidence_reuse"):
+            with self.subTest(field=field):
+                invalid = json.loads(json.dumps(document))
+                del invalid["metadata"]["lock_digest_migration"][field]
+                with self.assertRaisesRegex(ValueError, "migration"):
+                    scorecard.validate_evidence_matches_lock(lock, invalid)
+        invalid = json.loads(json.dumps(document))
+        invalid["metadata"]["lock_digest_migration"]["measurement_settings"]["seed"] = "other"
+        with self.assertRaisesRegex(ValueError, "seed"):
+            scorecard.validate_evidence_matches_lock(lock, invalid)
 
     def test_regenerate_is_deterministic_and_reproduction_uses_checked_in_lock(self):
         lock = minimal_lock()
@@ -304,6 +470,16 @@ class ScorecardEvidenceValidationTest(unittest.TestCase):
         lock = json.loads(lock_path.read_text())
         document = json.loads(evidence_path.read_text())
         scorecard.validate_evidence_matches_lock(lock, document)
+        scorecard.check_evidence(lock_path, evidence_path)
+        mutated = json.loads(json.dumps(lock))
+        mutated["node_cases"] = 1
+        with self.assertRaisesRegex(ValueError, "payload hash mismatch"):
+            scorecard.validate_evidence_matches_lock(mutated, document)
+        migration = document["metadata"]["lock_digest_migration"]
+        self.assertEqual(migration["legacy_workloads_sha256"], scorecard.legacy_workloads_sha256(lock))
+        self.assertEqual(migration["canonical_lock_sha256"], lock["lock_sha256"])
+        self.assertEqual(migration["measurement_settings"]["node_cases"], lock["node_cases"])
+        self.assertIn("not reclassified", migration["raw_evidence_reuse"])
         for workload in document["workloads"]:
             for row in workload["rows"]:
                 node = row["stages"]["node_compared"]
@@ -425,7 +601,7 @@ class ScorecardMeasurementAttributionTest(unittest.TestCase):
                 "selection_seed": "seed\0w",
             }],
         }
-        lock["lock_sha256"] = scorecard.sha256_bytes(scorecard.stable_json(lock["workloads"]).encode())
+        lock["lock_sha256"] = scorecard.lock_payload_sha256(lock)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             lock_path = root / "lock.json"
