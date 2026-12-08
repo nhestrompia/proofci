@@ -31,7 +31,9 @@ An output directory can be reused. The harness removes only the fixed artifact
 names it is about to replace; it never recursively deletes the caller-supplied
 tree. Unrelated files and directories are preserved. A symlink in an artifact
 path is unlinked rather than followed, so its target is not modified or
-deleted.
+deleted. Lean source assembly and compiled artifacts use a fresh private
+scratch directory inside each container invocation, so an `.olean` cannot be
+reused across a changed source tree or image because of its timestamp.
 
 ## Fixtures
 
@@ -85,13 +87,20 @@ exists, the honest detector is the independent Node/dynamic differential.
 
 A mutant detection has a narrow meaning. The correct and wrong modules must both
 build, both comparisons must exit successfully, and every expected output row
-must be present exactly once. On a case the fixture marks as modeled, detection
+must be present exactly once. A row is valid only in the pilot's
+`<case> <precondition> <report>` grammar, with the expected number of echoed
+inputs. Outcomes and echoed inputs must use the supported primitive encoding:
+canonical non-NaN numeric bit patterns within 64 bits (with `NaN` spelled
+literally), UTF-16 string code units within range, and canonical bigint
+literals. The echoed inputs must match the case's recorded inputs exactly. On a
+case the fixture marks as modeled, detection
 requires a precondition-valid completed correct result that agrees with Node
 and a precondition-valid completed wrong result that differs under the same
-comparison rule. Missing rows, malformed rows, errors, timeouts, changed or
-false preconditions, and `stuck` results are classified but never counted as
-detections. Cases the fixture marks as unmodeled are excluded from detection;
-they are evidence about the boundary of the dynamic model, not agreements.
+comparison rule. Missing rows, empty or malformed rows or metadata, errors,
+timeouts, changed or false preconditions, input-echo mismatches, and `stuck`
+results are classified but never counted as detections. Cases the fixture marks
+as unmodeled are excluded from detection; they are evidence about the boundary
+of the dynamic model, not agreements.
 
 ## Bounds
 

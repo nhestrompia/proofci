@@ -35,17 +35,17 @@ function diagnostic(text) {
 }
 
 function decodeValue(x) {
-  if (x && typeof x === "object" && !Array.isArray(x)) {
-    if (Object.hasOwn(x, "undefined")) return undefined;
-    if (Object.hasOwn(x, "null")) return null;
-    if (Object.hasOwn(x, "string")) return x.string;
-    if (Object.hasOwn(x, "boolean")) return x.boolean;
+  if (x && typeof x === "object" && !Array.isArray(x) && Object.keys(x).length === 1) {
+    if (Object.hasOwn(x, "undefined") && x.undefined === true) return undefined;
+    if (Object.hasOwn(x, "null") && x.null === true) return null;
+    if (Object.hasOwn(x, "string") && typeof x.string === "string") return x.string;
+    if (Object.hasOwn(x, "boolean") && typeof x.boolean === "boolean") return x.boolean;
     if (Object.hasOwn(x, "number")) {
       const n = x.number;
       if (n === "NaN") return NaN;
       if (n === "Infinity") return Infinity;
       if (n === "-Infinity") return -Infinity;
-      if (typeof n === "number") return n;
+      if (typeof n === "number" && Number.isFinite(n)) return n;
     }
   }
   throw new Error(`unsupported case value ${JSON.stringify(x)}`);
@@ -113,7 +113,99 @@ function diffLine(namespace, fn, id, args) {
 }
 
 function sameBehavior(a, b) {
-  return a === b || (typeof a === "string" && typeof b === "string" && a.startsWith("throw") && b.startsWith("throw"));
+  return a === b;
+}
+
+const UINT64_MAX = (1n << 64n) - 1n;
+const UINT52_MASK = (1n << 52n) - 1n;
+
+function validNumberEncoding(text) {
+  if (text === "NaN") return true;
+  if (!/^#(?:0|[1-9][0-9]*)$/.test(text)) return false;
+  const value = BigInt(text.slice(1));
+  if (value > UINT64_MAX) return false;
+  const exponent = (value >> 52n) & 0x7ffn;
+  const mantissa = value & UINT52_MASK;
+  return !(exponent === 0x7ffn && mantissa !== 0n);
+}
+
+function validStringEncoding(text) {
+  const m = text.match(/^s\[((?:0|[1-9][0-9]*)(?:,(?:0|[1-9][0-9]*))*)?\]$/);
+  if (!m) return false;
+  return (m[1] ?? "").split(",").filter((x) => x !== "").every((x) => Number(x) <= 0xffff);
+}
+
+function validBigIntEncoding(text) {
+  return /^(?:0|[1-9][0-9]*|-[1-9][0-9]*)n$/.test(text);
+}
+
+function validPrimitiveEncoding(text) {
+  return ["undefined", "null", "true", "false"].includes(text)
+    || validNumberEncoding(text)
+    || validStringEncoding(text)
+    || validBigIntEncoding(text);
+}
+
+function parsePilotPayload(text, inputs) {
+  if (text === "stuck") return { ok: true, stuck: true };
+  const parts = text.split("|");
+  const wantedParts = inputs.length === 0 ? 2 : inputs.length + 1;
+  if (parts.length !== wantedParts || (inputs.length === 0 && parts[1] !== "")) {
+    return { ok: false, problem: `expected ${inputs.length} echoed input${inputs.length === 1 ? "" : "s"}` };
+  }
+  const [outcome, ...echo] = inputs.length === 0 ? [parts[0]] : parts;
+  if (outcome !== "throw" && !validPrimitiveEncoding(outcome)) return { ok: false, problem: "outcome is outside the pilot primitive result encoding" };
+  if (echo.some((x) => !validPrimitiveEncoding(x))) return { ok: false, problem: "an echoed input is outside the pilot primitive encoding" };
+  return { ok: true, stuck: false, outcome, inputs: echo };
+}
+
+function sameInputs(actual, expected) {
+  return actual.length === expected.length && actual.every((x, i) => x === expected[i]);
+}
+
+function validateExpectedMetadata(raw) {
+  const errors = [];
+  const rows = [];
+  const seen = new Set();
+  if (!Array.isArray(raw)) return { rows, errors: [{ row: null, problem: "expected case metadata is not an array" }] };
+  raw.forEach((entry, index) => {
+    const label = entry && typeof entry === "object" && typeof entry.id === "string" && entry.id ? entry.id : `row ${index}`;
+    const fail = (problem) => errors.push({ row: label, problem });
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || Object.keys(entry).length === 0) {
+      fail("empty or malformed metadata row");
+      return;
+    }
+    const { id, target, module, model, expected, inputs } = entry;
+    let valid = true;
+    const need = (condition, problem) => { if (!condition) { fail(problem); valid = false; } };
+    need(typeof id === "string" && /^\S+#(?:0|[1-9][0-9]*)$/.test(id), "missing or malformed case id");
+    need(typeof target === "string" && target.length > 0, "missing target");
+    need(typeof module === "string" && module.length > 0, "missing module");
+    need(model === undefined || ["modeled", "unmodeled"].includes(model), "unsupported model");
+    need(Array.isArray(inputs) && inputs.every((x) => typeof x === "string" && validPrimitiveEncoding(x)), "missing or malformed input metadata");
+    need(typeof expected === "string" && expected.length > 0, "missing expected outcome payload");
+    if (!valid) return;
+    if (seen.has(id)) {
+      fail("duplicate metadata case id");
+      return;
+    }
+    seen.add(id);
+    const parsed = parsePilotPayload(expected, inputs);
+    if (!parsed.ok) {
+      fail(`malformed expected payload: ${parsed.problem}`);
+      return;
+    }
+    if (parsed.stuck) {
+      fail("Node expectation payload cannot be stuck");
+      return;
+    }
+    if (!sameInputs(parsed.inputs, inputs)) {
+      fail("expected payload does not echo its input metadata");
+      return;
+    }
+    rows.push({ ...entry, model: model ?? "modeled", expectedOutcome: parsed.outcome });
+  });
+  return { rows, errors };
 }
 
 const coreArtifactNames = [
@@ -289,14 +381,34 @@ function makeArtifacts(config, configDir, outDir) {
       const rows = JSON.parse(child.stdout);
       const expected = new Map();
       const duplicateRows = [];
-      for (const row of rows) {
-        if (expected.has(row.id)) duplicateRows.push(row.id);
-        expected.set(row.id, row.expected);
+      const malformedRows = [];
+      if (!Array.isArray(rows)) {
+        errors.push({ phase: "node-differential-input-generation", message: "Node expectation output is not an array" });
+      } else {
+        rows.forEach((row, index) => {
+          if (!row || typeof row !== "object" || Array.isArray(row)
+            || typeof row.id !== "string" || !row.id
+            || typeof row.expected !== "string" || !row.expected) {
+            malformedRows.push(`row ${index}`);
+            return;
+          }
+          if (expected.has(row.id)) duplicateRows.push(row.id);
+          else expected.set(row.id, row.expected);
+        });
       }
       if (duplicateRows.length) errors.push({ phase: "node-differential-input-generation", message: `duplicate Node expectation rows: ${duplicateRows.join(", ")}` });
+      if (malformedRows.length) errors.push({ phase: "node-differential-input-generation", message: `empty or malformed Node expectation rows: ${malformedRows.join(", ")}` });
       for (const job of pendingNode) {
         if (!expected.has(job.id)) {
           errors.push({ phase: "node-differential-input-generation", message: `missing Node expectation row: ${job.id}` });
+          continue;
+        }
+        const args = job.encodedArgs.map(decodeValue);
+        const inputs = args.map((x) => show(x));
+        const expectedPayload = expected.get(job.id);
+        const parsed = parsePilotPayload(expectedPayload, inputs);
+        if (!parsed.ok || parsed.stuck || !sameInputs(parsed.inputs, inputs)) {
+          errors.push({ phase: "node-differential-input-generation", message: `malformed Node expectation row: ${job.id}` });
           continue;
         }
         allCases.push({
@@ -305,8 +417,10 @@ function makeArtifacts(config, configDir, outDir) {
           module: job.module,
           function: job.function,
           model: job.model,
-          args: job.encodedArgs.map(decodeValue),
-          expected: expected.get(job.id),
+          args,
+          inputs,
+          expected: expectedPayload,
+          expectedOutcome: parsed.outcome,
         });
       }
     }
@@ -342,7 +456,7 @@ function makeArtifacts(config, configDir, outDir) {
     }
   }
 
-  writeJson(path.join(outDir, "expected.json"), allCases.map(({ id, target, module, model, expected }) => ({ id, target, module, model, expected })));
+  writeJson(path.join(outDir, "expected.json"), allCases.map(({ id, target, module, model, inputs, expected }) => ({ id, target, module, model, inputs, expected })));
   const report = {
     version: 1,
     enabled: true,
@@ -365,27 +479,42 @@ function parseOutput(file) {
   const rows = new Map();
   const malformed = [];
   if (!fs.existsSync(file)) return { rows, malformed, missing_file: true };
-  fs.readFileSync(file, "utf8").split("\n").forEach((line, index) => {
-    if (!line.trim()) return;
-    const [id, pre, ...rest] = line.trim().split(/\s+/);
-    if (!id?.includes("#") || !pre || !rest.length) {
-      malformed.push({ line: index + 1, text: line });
+  const outputLines = fs.readFileSync(file, "utf8").split("\n");
+  outputLines.forEach((line, index) => {
+    if (!line.trim()) {
+      if (!(index === outputLines.length - 1 && line === "")) malformed.push({ line: index + 1, text: line, problem: "empty output row" });
       return;
     }
+    const strict = line.match(/^(\S+) (true|false) (\S+)$/);
+    let id, pre, payload, grammar = true;
+    if (strict) {
+      [id, pre, payload] = strict.slice(1);
+    } else {
+      malformed.push({ line: index + 1, text: line });
+      const loose = line.trim().split(/\s+/);
+      [id, pre] = loose;
+      payload = loose.slice(2).join(" ");
+      grammar = false;
+    }
+    if (!id?.includes("#")) return;
     const row = rows.get(id);
     if (row) row.count++;
-    else rows.set(id, { pre, out: rest.join(" "), count: 1, line: index + 1 });
+    else rows.set(id, { pre, out: payload, count: 1, line: index + 1, grammar });
   });
   return { rows, malformed, missing_file: false };
 }
 
-function rowKind(row) {
-  if (!row) return "missing";
-  if (row.count !== 1) return "duplicate";
-  if (!["true", "false"].includes(row.pre)) return "malformed";
-  if (row.pre !== "true") return "precondition-false";
-  if (row.out === "stuck") return "unmodeled";
-  return "completed";
+function classifyDynamicRow(row, c) {
+  if (!row) return { kind: "missing" };
+  if (row.count !== 1) return { kind: "duplicate" };
+  if (!row.grammar || !["true", "false"].includes(row.pre) || !row.out) return { kind: "malformed", problem: "row does not match `<case> <precondition> <report>`" };
+  const inputs = Array.isArray(c.inputs) ? c.inputs : [];
+  const parsed = parsePilotPayload(row.out, inputs);
+  if (!parsed.ok) return { kind: "malformed", problem: parsed.problem };
+  if (row.pre !== "true") return { kind: "precondition-false", outcome: parsed.stuck ? "stuck" : parsed.outcome, inputs: parsed.inputs ?? [] };
+  if (parsed.stuck) return { kind: "unmodeled" };
+  if (!sameInputs(parsed.inputs, inputs)) return { kind: "input-mismatch", outcome: parsed.outcome, inputs: parsed.inputs };
+  return { kind: "completed", outcome: parsed.outcome, inputs: parsed.inputs };
 }
 
 function rowCoverage(rows, expectedIds) {
@@ -475,7 +604,8 @@ function stateProblem(label, state) {
 
 function checkArtifacts(outDir, wallSeconds) {
   const report = readJson(path.join(outDir, "dynamic-pilot-report.json"));
-  const expected = readJson(path.join(outDir, "expected.json"));
+  const expectedMetadata = validateExpectedMetadata(readJson(path.join(outDir, "expected.json")));
+  const expected = expectedMetadata.rows;
   const correct = parseOutput(path.join(outDir, "correct.stdout"));
   const wrong = parseOutput(path.join(outDir, "wrong.stdout"));
   const correctRun = executionState(outDir, "correct");
@@ -493,6 +623,7 @@ function checkArtifacts(outDir, wallSeconds) {
     unexpected_completed: 0,
     duplicate: 0,
     malformed: correct.malformed.length,
+    input_mismatch: 0,
   };
   const differences = [];
   const caseResults = [];
@@ -502,7 +633,8 @@ function checkArtifacts(outDir, wallSeconds) {
   for (const c of expected) {
     const model = c.model ?? report.expected_evidence?.cases?.[c.id]?.model ?? "modeled";
     const row = correct.rows.get(c.id);
-    const kind = rowKind(row);
+    const rowInfo = classifyDynamicRow(row, c);
+    const kind = rowInfo.kind;
     const t = perTarget.get(c.target) ?? { attempted: 0, compared: 0, agree: 0, stuck: 0, differ: 0, missing: 0, precondition_false: 0 };
     perTarget.set(c.target, t);
     t.attempted++;
@@ -517,9 +649,13 @@ function checkArtifacts(outDir, wallSeconds) {
       classification = "duplicate";
       differences.push({ id: c.id, kind, problem: "duplicate dynamic Lean output row" });
     } else if (kind === "malformed") {
-      stats.malformed++;
+      if (row?.grammar !== false) stats.malformed++;
       classification = kind;
-      differences.push({ id: c.id, kind, problem: "malformed dynamic Lean output row" });
+      differences.push({ id: c.id, kind, problem: rowInfo.problem ?? "malformed dynamic Lean output row" });
+    } else if (kind === "input-mismatch") {
+      stats.input_mismatch++;
+      classification = kind;
+      differences.push({ id: c.id, kind, problem: "dynamic Lean output echoed different inputs", lean_inputs: rowInfo.inputs, expected_inputs: c.inputs });
     } else if (kind === "precondition-false") {
       stats.precondition_false++;
       t.precondition_false++;
@@ -539,7 +675,7 @@ function checkArtifacts(outDir, wallSeconds) {
       stats.unexpected_completed++;
       classification = "unexpected-completed";
       differences.push({ id: c.id, kind: classification, problem: "dynamic model completed a case the fixture expects to be unmodeled" });
-    } else if (sameBehavior(row.out, c.expected)) {
+    } else if (sameBehavior(rowInfo.outcome, c.expectedOutcome)) {
       stats.agree++;
       t.agree++;
       t.compared++;
@@ -572,14 +708,16 @@ function checkArtifacts(outDir, wallSeconds) {
       const model = c.model ?? report.expected_evidence?.cases?.[c.id]?.model ?? "modeled";
       const good = correct.rows.get(c.id);
       const bad = wrong.rows.get(c.id);
-      const correctKind = rowKind(good);
-      const wrongKind = rowKind(bad);
-      const baselineUsable = model === "modeled" && correctKind === "completed" && sameBehavior(good.out, c.expected);
+      const correctInfo = classifyDynamicRow(good, c);
+      const wrongInfo = classifyDynamicRow(bad, c);
+      const correctKind = correctInfo.kind;
+      const wrongKind = wrongInfo.kind;
+      const baselineUsable = model === "modeled" && correctKind === "completed" && sameBehavior(correctInfo.outcome, c.expectedOutcome);
       let classification;
       if (model === "unmodeled") classification = "expected-unmodeled-excluded";
       else if (!baselineUsable) classification = "baseline-unusable";
       else if (wrongKind !== "completed") classification = wrongKind;
-      else if (sameBehavior(bad.out, c.expected)) classification = "same-behavior";
+      else if (sameBehavior(wrongInfo.outcome, c.expectedOutcome)) classification = "same-behavior";
       else classification = "difference";
       if (classification === "difference") differenceCases.push(c.id);
       if (model === "modeled" && (classification !== "difference" && classification !== "same-behavior")) invalidCases.push({ id: c.id, classification });
@@ -594,11 +732,13 @@ function checkArtifacts(outDir, wallSeconds) {
         wrong_dynamic: bad?.out ?? "missing",
       });
     }
+    const invalidCorrectRows = caseResults.filter((row) => ["malformed", "input-mismatch"].includes(row.correct_kind)).map((row) => row.id);
+    const invalidWrongRows = rows.filter((row) => ["malformed", "input-mismatch"].includes(row.wrong)).map((row) => row.id);
     const buildsOk = dynBuild.state === "ok" && [...Object.values(correctBuilds), wrongBuild].every((x) => x.state === "ok");
     const executionsOk = correctRun.state === "ok" && wrongRun.state === "ok";
-    const rowsOk = correctRows.ok && wrongRows.ok && !correct.malformed.length && !wrong.malformed.length;
+    const rowsOk = correctRows.ok && wrongRows.ok && !correct.malformed.length && !wrong.malformed.length && !invalidCorrectRows.length && !invalidWrongRows.length;
     const modeledCoverageOk = invalidCases.length === 0;
-    const complete = buildsOk && executionsOk && rowsOk && modeledCoverageOk && mutationExpected.length > 0;
+    const complete = expectedMetadata.errors.length === 0 && buildsOk && executionsOk && rowsOk && modeledCoverageOk && mutationExpected.length > 0;
     mutation.detected = complete && differenceCases.length > 0;
     mutation.detected_cases = complete ? differenceCases : [];
     mutation.rejected_difference_cases = complete ? [] : differenceCases;
@@ -609,6 +749,8 @@ function checkArtifacts(outDir, wallSeconds) {
       rows_ok: rowsOk,
       modeled_coverage_ok: modeledCoverageOk,
       invalid_cases: invalidCases,
+      invalid_correct_rows: invalidCorrectRows,
+      invalid_wrong_rows: invalidWrongRows,
       dyn_build: dynBuild,
       correct_module_builds: correctBuilds,
       wrong_module_build: wrongBuild,
@@ -665,9 +807,10 @@ function checkArtifacts(outDir, wallSeconds) {
     differential: stats,
   };
   const problems = [];
+  if (expectedMetadata.errors.length) problems.push("the expected case metadata is empty, duplicated, or malformed");
   if (contractViolations.length) problems.push("the fixture evidence contract was not preserved");
-  if (!correctRows.ok || correct.malformed.length) problems.push("the correct dynamic comparison rows are missing, duplicated, malformed, or unexpected");
-  if (mutation.status === "generated" && (!wrongRows.ok || wrong.malformed.length)) problems.push("the wrong dynamic comparison rows are missing, duplicated, malformed, or unexpected");
+  if (!correctRows.ok || correct.malformed.length || stats.malformed || stats.input_mismatch) problems.push("the correct dynamic comparison rows are missing, duplicated, malformed, or unexpected");
+  if (mutation.status === "generated" && (!wrongRows.ok || wrong.malformed.length || mutation.control?.invalid_wrong_rows?.length)) problems.push("the wrong dynamic comparison rows are missing, duplicated, malformed, or unexpected");
   for (const [label, state] of [["Dyn.lean build", dynBuild], ["the correct dynamic comparison", correctRun], ["the wrong dynamic comparison", wrongRun], ["the dynamic-only proof", proofRun]]) {
     const problem = stateProblem(label, state);
     if (problem) problems.push(problem);
@@ -684,6 +827,7 @@ function checkArtifacts(outDir, wallSeconds) {
   if (stats.differ) problems.push("the correct dynamic view has genuine disagreements with Node");
   if (stats.missing) problems.push("the correct dynamic comparison is missing expected case rows");
   if (stats.precondition_false) problems.push("a dynamic precondition is false or changed");
+  if (stats.input_mismatch) problems.push("a dynamic comparison row echoed the wrong inputs");
   if (stats.unexpected_stuck) problems.push("a fixture case expected to be modeled became stuck");
   if (stats.unexpected_completed) problems.push("a fixture case expected to be unmodeled completed");
   if (report.expected_evidence?.mutation?.required && mutation.status !== "generated") problems.push("the required wrong lowering was not generated");
@@ -699,6 +843,7 @@ function checkArtifacts(outDir, wallSeconds) {
   report.problems = problems;
   report.coverage = coverage;
   report.contract_violations = contractViolations;
+  report.metadata_errors = expectedMetadata.errors;
   report.case_results = caseResults;
   report.differences = differences.slice(0, 20);
   report.proof = {

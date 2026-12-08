@@ -53,6 +53,20 @@ class DynamicUnionPilotConfigTest(unittest.TestCase):
         self.assertIn('timeout "$SECONDS_LIMIT" lean -o "$OUT/$mod.olean"', script)
         self.assertIn('timeout "$SECONDS_LIMIT" lean "$file"', script)
 
+    def test_repeated_run_ignores_older_dyn_timestamps_and_image_oleans(self):
+        script = (ROOT / "typescript/dynamic-union-pilot-lean.sh").read_text()
+        self.assertIn('SCRATCH=$(mktemp -d /tmp/dynamic-union-pilot.XXXXXX)', script)
+        self.assertIn('OUT="$SCRATCH/olean"', script)
+        self.assertIn('SRC="$SCRATCH/src"', script)
+        self.assertIn('cp /src/spike/dynamic/Dyn.lean "$SRC/Dyn.lean"', script)
+        self.assertIn('cp "$PILOT/$f" "$SRC/$f"', script)
+        self.assertIn('cp /src/tests/fixtures/dynamic-union-pilot/proofs/PilotProofs.lean "$SRC/PilotProofs.lean"', script)
+        self.assertNotIn('cp "$PILOT"/*.lean', script)
+        self.assertNotIn('-ot Dyn.lean', script)
+        self.assertNotIn('OUT="$PILOT/olean"', script)
+        self.assertNotIn('rm -rf', script)
+        self.assertNotIn('echo 0 >"$PILOT/dyn-build.status"', script)
+
     def test_docker_timeout_has_explicit_container_cleanup(self):
         harness = (ROOT / "typescript/dynamic-union-pilot.mjs").read_text()
         self.assertIn('"--name", container', harness)

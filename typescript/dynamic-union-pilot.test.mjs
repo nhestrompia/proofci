@@ -76,7 +76,7 @@ test("check fails when the correct dynamic view disagrees with Node", () => {
   const out = generate();
   fakeLeanOutputs(out);
   const correct = fs.readFileSync(path.join(out, "correct.stdout"), "utf8").split("\n");
-  correct[0] = correct[0].replace(/^(\S+ true ).*$/, "$1undefined");
+  correct[0] = correct[0].replace(/^(\S+ true )[^|]+(\|.*)$/, "$1undefined$2");
   fs.writeFileSync(path.join(out, "correct.stdout"), correct.join("\n"));
   const result = run(["check", "--out", out]);
   assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
@@ -130,6 +130,99 @@ test("stuck wrong outcomes are unmodeled control rows, not detections", () => {
   assert.equal(report.mutation.rows.filter((row) => row.model === "modeled" && row.wrong === "unmodeled").length, 7);
   assert.equal(report.mutation.control.modeled_coverage_ok, false);
   assert.match(report.problems.join("\n"), /did not produce complete valid comparison evidence/);
+});
+
+test("unreadable wrong outcomes are malformed control rows, not detections", () => {
+  const out = generate();
+  fakeLeanOutputs(out);
+  const lines = fs.readFileSync(path.join(out, "wrong.stdout"), "utf8").trim().split("\n")
+    .map((line) => {
+      const [id, pre] = line.split(/\s+/);
+      return `${id} ${pre} unreadable-row`;
+    });
+  fs.writeFileSync(path.join(out, "wrong.stdout"), `${lines.join("\n")}\n`);
+  const result = run(["check", "--out", out]);
+  assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
+  const report = readJson(path.join(out, "dynamic-pilot-report.json"));
+  assert.equal(report.mutation.detected, false);
+  assert.deepEqual(report.mutation.detected_cases, []);
+  assert.equal(report.mutation.rows.filter((row) => row.model === "modeled" && row.wrong === "malformed").length, 7);
+  assert.equal(report.mutation.control.rows_ok, false);
+  assert.match(report.problems.join("\n"), /wrong dynamic comparison rows/);
+});
+
+test("wrong row grammar, empty rows, and missing input echoes are malformed baseline payloads", () => {
+  const out = generate();
+  fakeLeanOutputs(out);
+  const correctFile = path.join(out, "correct.stdout");
+  const lines = fs.readFileSync(correctFile, "utf8").trim().split("\n");
+  lines[0] = `${lines[0]} extra`;
+  lines[1] = lines[1].replace(/\|.*$/, "");
+  lines.splice(2, 0, "");
+  fs.writeFileSync(correctFile, `${lines.join("\n")}\n`);
+  const result = run(["check", "--out", out]);
+  assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
+  const report = readJson(path.join(out, "dynamic-pilot-report.json"));
+  assert.deepEqual(report.case_results.slice(0, 2).map((row) => row.correct_kind), ["malformed", "malformed"]);
+  assert.equal(report.coverage.differential.differ, 0);
+  assert.equal(report.mutation.detected, false);
+  assert.match(report.problems.join("\n"), /correct dynamic comparison rows/);
+});
+
+test("out-of-range and non-canonical NaN bit patterns are not completed outcomes", () => {
+  const out = generate();
+  fakeLeanOutputs(out);
+  const correctFile = path.join(out, "correct.stdout");
+  const lines = fs.readFileSync(correctFile, "utf8").trim().split("\n");
+  for (const [index, bits] of [[0, "18446744073709551616"], [1, "9221120237041090560"]]) {
+    lines[index] = lines[index].replace(/^(\S+ true )[^|]+(\|.*)$/, `$1#${bits}$2`);
+  }
+  fs.writeFileSync(correctFile, `${lines.join("\n")}\n`);
+  const result = run(["check", "--out", out]);
+  assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
+  const report = readJson(path.join(out, "dynamic-pilot-report.json"));
+  assert.deepEqual(report.case_results.slice(0, 2).map((row) => row.correct_kind), ["malformed", "malformed"]);
+  assert.equal(report.coverage.differential.agree, 9);
+  assert.equal(report.mutation.detected, false);
+});
+
+test("valid but wrong echoed inputs are not semantic agreements or mutant detections", () => {
+  const out = generate();
+  fakeLeanOutputs(out);
+  const correctFile = path.join(out, "correct.stdout");
+  const correct = fs.readFileSync(correctFile, "utf8").trim().split("\n");
+  correct[0] = correct[0].replace(/\|.*$/, "|null");
+  fs.writeFileSync(correctFile, `${correct.join("\n")}\n`);
+  const wrongFile = path.join(out, "wrong.stdout");
+  const wrong = fs.readFileSync(wrongFile, "utf8").trim().split("\n");
+  wrong[1] = wrong[1].replace(/\|.*$/, "|null");
+  fs.writeFileSync(wrongFile, `${wrong.join("\n")}\n`);
+  const result = run(["check", "--out", out]);
+  assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
+  const report = readJson(path.join(out, "dynamic-pilot-report.json"));
+  assert.equal(report.case_results[0].classification, "input-mismatch");
+  assert.equal(report.coverage.differential.differ, 0);
+  assert.equal(report.mutation.rows.find((row) => row.id === "PilotNumber.toFloat#1").wrong, "input-mismatch");
+  assert.equal(report.mutation.detected, false);
+  assert.deepEqual(report.mutation.detected_cases, []);
+  assert.match(report.problems.join("\n"), /echoed the wrong inputs/);
+});
+
+test("duplicate and empty expected metadata rows invalidate the comparison contract", () => {
+  const out = generate();
+  fakeLeanOutputs(out);
+  const expectedFile = path.join(out, "expected.json");
+  const expected = readJson(expectedFile);
+  expected.push(expected[0], {});
+  fs.writeFileSync(expectedFile, `${JSON.stringify(expected, null, 2)}\n`);
+  const result = run(["check", "--out", out]);
+  assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
+  const report = readJson(path.join(out, "dynamic-pilot-report.json"));
+  assert.ok(report.metadata_errors.some((row) => row.problem === "duplicate metadata case id"));
+  assert.ok(report.metadata_errors.some((row) => row.problem === "empty or malformed metadata row"));
+  assert.equal(report.mutation.detected, false);
+  assert.deepEqual(report.mutation.detected_cases, []);
+  assert.match(report.problems.join("\n"), /expected case metadata/);
 });
 
 test("a changed wrong precondition is distinguished from a behavior difference", () => {
