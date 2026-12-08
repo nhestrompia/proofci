@@ -2037,6 +2037,7 @@ export class Scope {
       ts.forEachChild(node, child => walk(child, nested ?? (ts.isFunctionLike(node) && node !== fn && !this.isForEachBody(node) ? node : null)));
     };
     this.owned = new Set();
+    this.caughtExtras = new Set(); // mapper parameters that carry a promise rejection as a caught `Error`
     this.evolving = new Map(); // `let x;` variables and their types
     walk(fn, null);
     this.checkOwnership();
@@ -2358,7 +2359,9 @@ export class Scope {
       break;
     }
     if (!ts.isIdentifier(node)) return undefined;
-    const declaration = this.symbol(node)?.valueDeclaration;
+    const symbol = this.symbol(node);
+    if (this.caughtExtras.has(symbol)) return node;
+    const declaration = symbol?.valueDeclaration;
     return declaration && ts.isVariableDeclaration(declaration) && ts.isCatchClause(declaration.parent) ? node : undefined;
   }
 
@@ -4862,6 +4865,12 @@ export class Scope {
         return `(Js.Eff.pure ⟨${serviceHandle(tagged.entry.id)}⟩ : Proofci.Effects.Eff Js.Handle)`;
       }
       case "try": return this.effectTry(args, node, env, lines);
+      case "promise": {
+        if (args.length !== 1) throw this.t.fail(node, "`Effect.promise` takes one zero-argument thunk");
+        const operation = this.promiseOperation(args[0], node, env, lines, "promise");
+        return `(Js.Eff.tryCatch ${operation} (fun _ => Js.Eff.die))`;
+      }
+      case "tryPromise": return this.effectTryPromise(args, node, env, lines);
       case "gen": {
         const gen = args.length === 1 && unwrap(args[0]);
         if (!gen || !ts.isFunctionExpression(gen) || !gen.asteriskToken) {
@@ -5072,6 +5081,69 @@ export class Scope {
     return `(do\n${body.map(l => `    ${l}`).join("\n")})`;
   }
 
+  // The one callback shape phase 3 models: `() => declaredEffect(args)`, or a block whose
+  // only statement is `return declaredEffect(args)`. Anything else can hide work before the
+  // call, start several operations, or use the abort signal, none of which the sequential
+  // oracle model reads. The call itself still goes through the normal `effects` policy path:
+  // its signature, narrowing, argument conversion and history entry are the ones `await` uses.
+  promiseOperation(fnNode, node, env, lines, member) {
+    const fn = unwrap(fnNode);
+    if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) {
+      throw this.t.fail(fnNode, `\`Effect.${member}\` takes a zero-argument thunk whose body is one declared \`effects\` call`);
+    }
+    if (fn.parameters.length) {
+      throw this.t.fail(fn, `\`Effect.${member}\` thunks that take an \`AbortSignal\` are not supported — interruption is outside the model`);
+    }
+    if (fn.asteriskToken || fn.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)) {
+      throw this.t.fail(fn, `\`Effect.${member}\` needs a plain zero-argument thunk returning one declared promise operation`);
+    }
+    let returned;
+    if (ts.isBlock(fn.body)) {
+      if (fn.body.statements.length !== 1 || !ts.isReturnStatement(fn.body.statements[0]) || !fn.body.statements[0].expression) {
+        throw this.t.fail(fn.body, `\`Effect.${member}\`'s thunk must be exactly one declared \`effects\` call — extra statements or several operations are not supported`);
+      }
+      returned = fn.body.statements[0].expression;
+    } else returned = fn.body;
+    const call = unwrap(returned);
+    if (!ts.isCallExpression(call)) {
+      throw this.t.fail(fn.body, `\`Effect.${member}\`'s thunk must return one declared \`effects\` call directly`);
+    }
+    const effect = this.effectFor(unwrap(call.expression), call, env);
+    if (!effect) {
+      throw this.t.fail(call, `\`Effect.${member}\` only wraps a call listed under \`effects\` — the callback's other promise shapes are not supported`);
+    }
+    const signature = this.checker.getResolvedSignature(call);
+    if (!signature) throw this.t.fail(call, `\`Effect.${member}\`'s declared operation has no resolved signature`);
+    // `declareEffect` requires a Promise or Effect return. A service method returning an
+    // Effect is not a promise operation, so say no plainly before the generic type failure.
+    if (this.t.effectOf(signature.getReturnType(), call)) {
+      throw this.t.fail(call, `\`Effect.${member}\` wraps a promise operation, not a service method that already returns an \`Effect\` — \`yield*\` that method instead`);
+    }
+    return this.effectCall(effect, signature, call, env, lines, true);
+  }
+
+  // `Effect.tryPromise({ try: () => declaredEffect(args), catch: u => new E(…) })`.
+  // A rejection (or a synchronous throw before the promise exists) is the same oracle
+  // answer an awaited outside call produces; `tryCatch` routes it through the typed mapper.
+  // A mapper that itself throws stays a defect because its body is ordinary Effect code.
+  effectTryPromise(args, node, env, lines) {
+    if (args.length !== 1) throw this.t.fail(node, "`Effect.tryPromise` takes `{ try: () => …, catch: u => … }`");
+    const arg = unwrap(args[0]);
+    if (!ts.isObjectLiteralExpression(arg)) {
+      throw this.t.fail(arg, "`Effect.tryPromise` without a `catch` maps to `UnknownError`, which is not a supported `TaggedError` — use `{ try, catch }`");
+    }
+    let tryFn, catchFn;
+    for (const p of arg.properties) {
+      if (!ts.isPropertyAssignment(p) || !ts.isIdentifier(p.name)) throw this.t.fail(p, "`Effect.tryPromise` takes `{ try: () => …, catch: u => … }`");
+      if (p.name.text === "try") tryFn = p.initializer;
+      else if (p.name.text === "catch") catchFn = p.initializer;
+      else throw this.t.fail(p, `\`Effect.tryPromise\`'s \`${p.name.text}\` is not supported`);
+    }
+    if (!tryFn || !catchFn) throw this.t.fail(node, "`Effect.tryPromise` needs both `try` and `catch`");
+    const operation = this.promiseOperation(tryFn, node, env, lines, "tryPromise");
+    return `(Js.Eff.tryCatch ${operation} ${this.tryHandler(catchFn, env, node)})`;
+  }
+
   // `Effect.try({ try: () => …, catch: u => new E(…) })` — one thrown failure, mapped to `_tag`d errors.
   effectTry(args, node, env, lines) {
     let tryFn, catchFn;
@@ -5103,6 +5175,7 @@ export class Scope {
     const [out] = this.t.failureEntries(returns, fn);
     if (!out) throw this.t.fail(fn, "`Effect.try`'s `catch` must produce a `TaggedError`");
     const sub = this.effScope(fn);
+    sub.caughtExtras.add(this.symbol(fn.parameters[0].name));
     const lean = `e_${fn.parameters[0].name.text}`;
     const inner = new Map(env);
     inner.set(this.symbol(fn.parameters[0].name), { lean, exn: true });

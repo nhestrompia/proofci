@@ -1810,6 +1810,95 @@ test("a method on any other union receiver is refused plainly", () => {
     /a method call on a `P \| undefined` receiver is only supported/);
 });
 
+
+// -------------------------------------------------------------------------------- Effect promises
+
+function effectPromiseProject(body, target = "f") {
+  const root = join(dir, `p${count++}`);
+  mkdirSync(root);
+  writeFileSync(join(root, "package.json"), `{"type":"module","dependencies":{"effect":"4.1.5"}}\n`);
+  writeFileSync(join(root, "world.ts"), `export async function getCount(id: string): Promise<number> { throw new Error("outside"); }\n`);
+  writeFileSync(join(root, "a.ts"), `import { Effect, Schema } from "effect";\nimport { getCount } from "./world";\nclass LoadError extends Schema.TaggedError<LoadError>()("LoadError", { message: Schema.String }) {}\n${body}\n`);
+  symlinkSync(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(root, "node_modules"), "dir");
+  const effects = [{ id: "getCount", call: "world.ts::getCount", signature: "(id: string): Promise<number>", kind: "read" }];
+  return { root, result: translate({ root, module: "M", targets: [`a.ts::${target}`], requireTypes: true, effects }) };
+}
+
+test("Effect.tryPromise around a declared operation is one oracle step with a typed rejection", () => {
+  const { result } = effectPromiseProject(`export function f(id: string): Effect.Effect<number, LoadError> {
+    return Effect.gen(function* () {
+      const n = yield* Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: u instanceof Error ? u.message : "bad" }) });
+      return n + 1;
+    });
+  }`);
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /Js\.Eff\.tryCatch \(Proofci\.Effects\.call \.getCount id\)/);
+  assert.match(result.source, /Js\.Eff\.fail \(Proofci\.Effects\.Failure\.LoadError/);
+  assert.match(result.source, /e_u\.message/);
+  assert.deepEqual(result.effects["a.ts::f"], ["getCount"]);
+  assert.equal(result.effectList[0].id, "getCount");
+});
+
+test("Effect.promise maps fulfilment and treats rejection as a defect", () => {
+  const { result } = effectPromiseProject(`export function f(id: string): Effect.Effect<number> {
+    return Effect.promise(() => getCount(id));
+  }`);
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /Js\.Eff\.tryCatch \(Proofci\.Effects\.call \.getCount id\) \(fun _ => Js\.Eff\.die\)\)/);
+});
+
+test("the pinned upstream statMediaFile shape uses a declared method as the promise operation", () => {
+  const root = join(dir, `p${count++}`);
+  mkdirSync(root);
+  writeFileSync(join(root, "package.json"), `{"type":"module"}\n`);
+  writeFileSync(join(root, "world.ts"), `export interface Stats { size: number }\nexport interface FileHandle { stat(): Promise<Stats> }\nexport interface OpenMediaFile { readonly handle: FileHandle }\n`);
+  writeFileSync(join(root, "a.ts"), `import { Effect, Schema } from "effect";\nimport type { OpenMediaFile } from "./world";\nclass MediaFileStatError extends Schema.TaggedError<MediaFileStatError>()("MediaFileStatError", { path: Schema.String, cause: Schema.String }) {}\nexport const statMediaFile = Effect.fn("statMediaFile")(function* (filePath: string, file: OpenMediaFile) {\n  return yield* Effect.tryPromise({\n    try: () => file.handle.stat(),\n    catch: cause => new MediaFileStatError({ path: filePath, cause: cause instanceof Error ? cause.message : "stat failed" }),\n  });\n});\n`);
+  symlinkSync(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(root, "node_modules"), "dir");
+  const result = translate({ root, module: "M", targets: ["a.ts::statMediaFile"], requireTypes: true,
+    effects: [{ id: "stat", method: "FileHandle#stat", signature: "(): Promise<Stats>", kind: "read" }] });
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /Proofci\.Effects\.call \.stat file\.handle/);
+  assert.deepEqual(result.effects["a.ts::statMediaFile"], ["stat"]);
+});
+
+test("unmodelled Effect promise callback shapes, concurrency and interruption are refused", () => {
+  const cases = [
+    [`export function f(id: string): Effect.Effect<number> { return Effect.promise(() => Promise.resolve(id.length)); }`, /only wraps a call listed under `effects`/],
+    [`export function f(id: string): Effect.Effect<number> { return Effect.promise((signal) => getCount(id)); }`, /AbortSignal.*interruption/],
+    [`export function f(id: string): Effect.Effect<number> { return Effect.promise(() => { const n = id.length; return getCount(id); }); }`, /exactly one declared `effects` call/],
+    [`export function f(id: string): Effect.Effect<number[]> { return Effect.promise(() => Promise.all([getCount(id)])); }`, /only wraps a call listed under `effects`/],
+    [`export function f(id: string): Effect.Effect<number, LoadError> { return Effect.tryPromise(() => getCount(id)); }`, /UnknownError/],
+  ];
+  for (const [body, pattern] of cases) {
+    const { result } = effectPromiseProject(body);
+    const reason = result.failures["a.ts::f"] ?? result.fatal;
+    assert.ok(reason, `accepted:\n${body}`);
+    assert.match(reason, pattern);
+  }
+});
+
+test("the pinned Effect runtime comparison covers success, typed failure, history and promise defects", async () => {
+  const root = join(dir, `p${count++}`);
+  mkdirSync(root);
+  writeFileSync(join(root, "package.json"), `{"type":"module","dependencies":{"effect":"4.1.5"}}\n`);
+  writeFileSync(join(root, "world.ts"), `export async function getCount(id: string): Promise<number> { throw new Error("outside"); }\n`);
+  writeFileSync(join(root, "a.ts"), `import { Effect, Schema } from "effect";\nimport { getCount } from "./world";\nclass LoadError extends Schema.TaggedError<LoadError>()("LoadError", { message: Schema.String }) {}\nexport function f(id: string): Effect.Effect<number, LoadError> {\n  return Effect.gen(function* () {\n    const n = yield* Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: u instanceof Error ? u.message : "bad" }) });\n    return n + 1;\n  });\n}\nexport function g(id: string): Effect.Effect<number> { return Effect.promise(() => getCount(id)); }\n`);
+  symlinkSync(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(root, "node_modules"), "dir");
+  const policy = [{ id: "getCount", call: "world.ts::getCount", signature: "(id: string): Promise<number>", kind: "read" }];
+  const result = translate({ root, module: "M", targets: ["a.ts::f", "a.ts::g"], requireTypes: true, effects: policy });
+  assert.deepEqual(result.failures, {});
+  const out = join(root, "diff");
+  mkdirSync(out);
+  const { skipped } = await differential({ root, out, module: "M", signatures: result.signatures, files: result.files,
+    imports: result.imports, effects: result.effectList, effectsUsed: result.effects, cases: 40 });
+  assert.deepEqual(skipped, []);
+  const lean = readFileSync(join(out, "Differential.lean"), "utf8");
+  assert.ok((lean.match(/Js\.agreeAsync/g) ?? []).length > 0, lean);
+  assert.ok((lean.match(/Js\.agreeDefectAsync/g) ?? []).length >= 2, `defect cases missing`);
+  assert.match(lean, /Js\.Settled\.failed \(Proofci\.Effects\.Failure\.LoadError/);
+  assert.match(lean, /match e0 with \| ⟨Proofci\.Effects\.Op\.getCount, a, _⟩/);
+});
+
 // The `ts-effect` example's `ReplayStore` service, its tag class kept private unless `exported`.
 function serviceProject(exported = false) {
   const example = join(dirname(fileURLToPath(import.meta.url)), "../examples/ts-effect");
