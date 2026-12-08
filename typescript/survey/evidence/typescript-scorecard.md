@@ -7,7 +7,7 @@ Cells are independent, not mutually exclusive funnel states. For example, a func
 
 ## Denominator and selection
 
-The denominator is every exported named function in production TypeScript files below the selected package. Test, documentation, generated, benchmark, declaration and build-output files are excluded. For `upstream-remeda`, `src/internal/` is excluded from the public-API denominator; those helpers can still be translated as callees. The sample is a deterministic hash ordering keyed by the frozen seed and workload id, written to `scorecard.lock.json` before any upstream classification ran.
+The denominator is a deliberately scoped syntactic inventory: exported non-type function declarations, plus variables initialized directly by a function or arrow, in production `.ts` files below the selected package. It is **not** a claim to inventory the package's whole public API. Test, documentation, example, script, fixture/mock/story, generated, benchmark, declaration, dependency-vendored and build-output files or directories are excluded; so are `.mts`/`.cts`/`.tsx` files, methods, type-only exports, callables created by wrappers or other expressions, re-exports whose implementation lives in another module, and every symlinked file or directory. For `upstream-remeda`, `src/internal/` is also excluded; those helpers can still be translated as callees. The sample is a deterministic hash ordering keyed by the frozen seed and workload id, written to `scorecard.lock.json` before any upstream classification ran.
 
 | Workload | Evidence class | Denominator | Frozen sample | Attempted | Translated | Compiled | Bridge proved | Node compared | Existing required guarantee |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -154,9 +154,9 @@ Intervals are Wilson 95% intervals for the frozen hash sample treated as a simpl
 ## Reproduce
 
 ```sh
-python3 typescript/survey/scorecard.py freeze --config typescript/survey/scorecard.config.json --lock typescript/survey/scorecard.lock.json --repo-root .
 python3 typescript/survey/scorecard.py run --lock typescript/survey/scorecard.lock.json --work-dir .scratch/scorecard-run --out-dir typescript/survey/evidence --repo-root . --skip-protection
 python3 typescript/survey/scorecard.py protect --lock typescript/survey/scorecard.lock.json --evidence typescript/survey/evidence/typescript-scorecard.json --work-dir .scratch/scorecard-protection --repo-root .
+python3 typescript/survey/scorecard.py check --lock typescript/survey/scorecard.lock.json --evidence typescript/survey/evidence/typescript-scorecard.json
 ```
 
 Raw per-function rows, exact commands, container output tails, install records and report metadata are in the companion JSON artifact.

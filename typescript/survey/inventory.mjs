@@ -1,13 +1,21 @@
-// Inventory the exported named functions a scorecard workload can target.
-// This only parses source text: sampling and denominator freezes must happen
-// before the translator classifies any function.
+// Inventory the deliberately scoped callable surface a scorecard workload targets:
+// exported non-type function declarations and variables initialized directly by a
+// function or arrow in production `.ts` files. This is a syntactic source
+// inventory, not a claim about a package's whole public API. Re-export-only
+// callables, wrapper-created callables, methods, `.mts`/`.cts`/`.tsx` files and
+// type-only exports are outside the metric. Symlinks are never followed: a link
+// can escape the package or close a directory loop, so linked files and
+// directories are excluded conservatively.
+//
+// Sampling and denominator freezes must happen before the translator classifies
+// any function.
 //
 // Usage: node survey/inventory.mjs <config.json>
 // config: { root, exclude?: string[] }
 // Prints { targets, files } as stable, package-relative POSIX paths.
 
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import ts from "typescript";
 
@@ -22,7 +30,8 @@ export function sourceFiles(root, exclude = []) {
       const path = join(directory, name);
       const rel = relative(root, path).split(sep).join("/");
       let stat;
-      try { stat = statSync(path); } catch { continue; }
+      try { stat = lstatSync(path); } catch { continue; }
+      if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) {
         if (!SKIP_DIR.test(`${rel}/`) && !extra.some(pattern => pattern.test(`${rel}/`))) walk(path);
         continue;

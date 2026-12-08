@@ -11,7 +11,8 @@
       "python": "3.14.7"
     },
     "historical_numbers": "82/1457 is historical only and is not comparable with this denominator or stage accounting",
-    "protection_measured_at": "2026-12-08T00:52:29Z"
+    "protection_measured_at": "2026-12-08T00:52:29Z",
+    "lock_sha256": "9793762a0e98213555ceeaf141c18c5b05d04ded0d02788498b1f44a41476cc0"
   },
   "selection": {
     "seed": "proofci-typescript-scorecard-v1",
@@ -1489,7 +1490,7 @@
     },
     {
       "id": "upstream-remeda",
-      "label": "Remeda upstream public utilities",
+      "label": "Remeda upstream exported callable utilities",
       "kind": "upstream",
       "source": {
         "type": "git",
@@ -1500,7 +1501,7 @@
           "^src/internal/"
         ],
         "license": "MIT",
-        "provenance": "v2.62.4 tag commit; internal helpers are excluded from the public-API denominator"
+        "provenance": "v2.62.4 tag commit; internal helpers are excluded from the scoped exported-callable denominator"
       },
       "inventory": {
         "denominator": 163,
@@ -5023,6 +5024,6 @@
     }
   },
   "reproduce": {
-    "commands": "python3 typescript/survey/scorecard.py freeze --config typescript/survey/scorecard.config.json --lock typescript/survey/scorecard.lock.json --repo-root .\npython3 typescript/survey/scorecard.py run --lock typescript/survey/scorecard.lock.json --work-dir .scratch/scorecard-run --out-dir typescript/survey/evidence --repo-root . --skip-protection\npython3 typescript/survey/scorecard.py protect --lock typescript/survey/scorecard.lock.json --evidence typescript/survey/evidence/typescript-scorecard.json --work-dir .scratch/scorecard-protection --repo-root ."
+    "commands": "python3 typescript/survey/scorecard.py run --lock typescript/survey/scorecard.lock.json --work-dir .scratch/scorecard-run --out-dir typescript/survey/evidence --repo-root . --skip-protection\npython3 typescript/survey/scorecard.py protect --lock typescript/survey/scorecard.lock.json --evidence typescript/survey/evidence/typescript-scorecard.json --work-dir .scratch/scorecard-protection --repo-root .\npython3 typescript/survey/scorecard.py check --lock typescript/survey/scorecard.lock.json --evidence typescript/survey/evidence/typescript-scorecard.json"
   }
 }

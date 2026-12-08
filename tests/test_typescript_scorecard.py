@@ -1,5 +1,12 @@
+import contextlib
 import importlib.util
+import json
+import os
+import subprocess
+import tempfile
+import types
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -79,6 +86,403 @@ class ScorecardAccountingTest(unittest.TestCase):
         self.assertEqual(summary["n"], 4)
         self.assertEqual(summary["median"], 4.0)
         self.assertEqual(summary["max"], 9.0)
+
+
+class ScorecardStageClassificationTest(unittest.TestCase):
+    def test_skipped_protection_measurement_is_not_negative_evidence(self):
+        rows = [scorecard.initial_row("src/a.ts::same")]
+        summary = scorecard.apply_protection(rows, None, "overlay-fixture")
+        self.assertEqual(rows[0]["stages"]["protected_required"]["state"], "skipped")
+        self.assertEqual(summary["state"], "skipped")
+        self.assertNotEqual(rows[0]["stages"]["protected_required"].get("reason"),
+                            "no existing required guarantee names this function")
+
+    def test_reported_protection_error_is_unavailable_not_a_refusal(self):
+        rows = [scorecard.initial_row("src/a.ts::same")]
+        protection = {"report": {"error": "proofci local did not print JSON"}, "exit_code": 2}
+        summary = scorecard.apply_protection(rows, protection, "overlay-fixture")
+        self.assertEqual(rows[0]["stages"]["protected_required"]["state"], "unavailable")
+        self.assertEqual(summary["state"], "unavailable")
+
+    def test_timed_out_protection_measurement_is_timeout(self):
+        rows = [scorecard.initial_row("src/a.ts::same")]
+        protection = {"timeout": True, "error": "proofci local did not finish in 3600 seconds", "exit_code": None}
+        scorecard.apply_protection(rows, protection, "overlay-fixture")
+        self.assertEqual(rows[0]["stages"]["protected_required"]["state"], "timeout")
+
+    def test_infrastructure_guarantee_is_unavailable_not_a_negative(self):
+        rows = [scorecard.initial_row("src/a.ts::same")]
+        protection = {"report": {"guarantees": [
+            {"function": "src/a.ts::same", "required": True, "status": "error",
+             "infrastructure": True, "reason": "the proof compiler did not start"}
+        ]}, "exit_code": 1}
+        scorecard.apply_protection(rows, protection, "overlay-fixture")
+        self.assertEqual(rows[0]["stages"]["protected_required"]["state"], "unavailable")
+
+    def test_unverified_required_guarantee_is_negative_evidence(self):
+        rows = [scorecard.initial_row("src/a.ts::same")]
+        protection = {"report": {"guarantees": [
+            {"function": "src/a.ts::same", "required": True, "status": "unproven",
+             "infrastructure": False, "reason": "no proof checked"}
+        ]}, "exit_code": 1}
+        scorecard.apply_protection(rows, protection, "overlay-fixture")
+        self.assertEqual(rows[0]["stages"]["protected_required"]["state"], "no")
+
+    def test_missing_guarantees_key_is_invalid_evidence_not_absence(self):
+        rows = [scorecard.initial_row("src/a.ts::same")]
+        protection = {"report": {"passed": False}, "exit_code": 1}
+        scorecard.apply_protection(rows, protection, "overlay-fixture")
+        self.assertEqual(rows[0]["stages"]["protected_required"]["state"], "unavailable")
+
+    def test_node_disagreement_requires_counted_cases(self):
+        cases = {"agree": 3, "differ": 1, "failed": 0, "skipped": 0}
+        detail = {"differ": ["src/a.ts::f"], "skipped": {}, "cases": {"src/a.ts::f": cases}}
+        result = scorecard.node_stage("src/a.ts::f", detail)
+        self.assertEqual(result["state"], "no")
+        self.assertIn("disagreement", result["reason"])
+
+    def test_node_differ_without_function_cases_is_unavailable(self):
+        detail = {"differ": ["src/a.ts::f"], "skipped": {}, "cases": {}}
+        result = scorecard.node_stage("src/a.ts::f", detail)
+        self.assertEqual(result["state"], "unavailable")
+        self.assertNotEqual(result["state"], "no")
+
+    def test_node_positive_requires_at_least_one_agreeing_comparison(self):
+        detail = {"differ": [], "skipped": {}, "cases": {
+            "src/a.ts::f": {"agree": 2, "differ": 0, "failed": 1, "skipped": 0}}}
+        self.assertEqual(scorecard.node_stage("src/a.ts::f", detail)["state"], "yes")
+
+    def test_node_zero_cases_without_a_skip_reason_is_unavailable(self):
+        detail = {"differ": [], "skipped": {}, "cases": {
+            "src/a.ts::f": {"agree": 0, "differ": 0, "failed": 0, "skipped": 0}}}
+        result = scorecard.node_stage("src/a.ts::f", detail)
+        self.assertEqual(result["state"], "unavailable")
+
+    def test_node_declared_skip_and_model_only_cases_are_skipped(self):
+        target = "src/a.ts::f"
+        skipped_detail = {"differ": [], "skipped": {target: "generic bounds are not executable"}, "cases": {
+            target: {"agree": 0, "differ": 0, "failed": 0, "skipped": 0}}}
+        self.assertEqual(scorecard.node_stage(target, skipped_detail)["state"], "skipped")
+        model_detail = {"differ": [], "skipped": {}, "cases": {
+            target: {"agree": 0, "differ": 0, "failed": 2, "skipped": 1}}}
+        self.assertEqual(scorecard.node_stage(target, model_detail)["state"], "skipped")
+
+    def test_node_infrastructure_timeout_is_timeout(self):
+        detail = {"differ": ["src/a.ts::f"], "skipped": {}, "cases": {}}
+        result = scorecard.node_stage(
+            "src/a.ts::f", detail,
+            infra="the Node process that runs the comparison did not finish in time")
+        self.assertEqual(result["state"], "timeout")
+
+    def test_bridge_status_classification(self):
+        self.assertEqual(scorecard.bridge_state("proved", "")["state"], "yes")
+        self.assertEqual(scorecard.bridge_state(
+            "tested", "the bridge proof did not finish in 120 seconds")["state"], "timeout")
+        self.assertEqual(scorecard.bridge_state(
+            "tested", "it relies on the assumed outside call `net`, which has no code to bridge")["state"], "skipped")
+        self.assertEqual(scorecard.bridge_state(
+            "tested", "the bridge is not installed in this toolchain image")["state"], "unavailable")
+        self.assertEqual(scorecard.bridge_state(
+            "tested", "the bridge theorem did not check: STUCK at the return")["state"], "no")
+        self.assertEqual(scorecard.bridge_state(
+            "tested", "the bridge could not be generated: callee rejected: unsupported construct")["state"], "no")
+
+
+def minimal_lock():
+    source = {"type": "proofci-example", "revision": "0123456789abcdef0123456789abcdef01234567",
+              "path": "examples/fixture", "package": ".", "exclude": []}
+    lock = {"version": 1, "seed": "seed", "sample_size": 1,
+            "proofci": {"revision": "proofrev", "image": "image", "image_digest": "digest"},
+            "workloads": [{"id": "fixture", "label": "Fixture", "kind": "overlay-fixture", "adoption": "overlay",
+                           "source": source, "lockfile": {}, "sample_size": 1,
+                           "inventory": {"denominator": 1, "sha256": "inventoryhash", "files": 1},
+                           "package_tree_sha256": "treehash", "sample": ["src/a.ts::f"],
+                           "sample_coverage": 1.0, "selection_seed": "seed\0fixture"}]}
+    lock["lock_sha256"] = scorecard.sha256_bytes(scorecard.stable_json(lock["workloads"]).encode())
+    return lock
+
+
+def minimal_document(lock):
+    workload = lock["workloads"][0]
+    rows = [scorecard.initial_row(workload["sample"][0])]
+    result = {"id": workload["id"], "label": workload["label"], "kind": workload["kind"],
+              "source": workload["source"], "inventory": workload["inventory"], "sample": workload["sample"],
+              "sample_coverage": workload["sample_coverage"], "package_tree_sha256": workload["package_tree_sha256"],
+              "lockfile": workload["lockfile"], "dependencies": {"state": "not-needed"}, "drift_checks": [],
+              "protection": {"state": "skipped"}, "rows": rows, "batches": [],
+              "score": scorecard.score_rows(rows), "latency": scorecard.percentile_stage_rows(rows, [])}
+    return {"schema": 1, "metadata": {"proofci_revision": lock["proofci"]["revision"],
+                                      "image": lock["proofci"]["image"],
+                                      "image_digest": lock["proofci"]["image_digest"],
+                                      "lock_sha256": lock["lock_sha256"]},
+            "selection": {"seed": lock["seed"]}, "workloads": [result],
+            "latency": scorecard.summarize_latency([result]),
+            "reproduce": {"commands": scorecard.reproduction_commands()}}
+
+
+class ScorecardEvidenceValidationTest(unittest.TestCase):
+    def test_validate_rejects_mixed_image_or_sample_before_reuse(self):
+        lock = minimal_lock()
+        document = minimal_document(lock)
+        scorecard.validate_evidence_matches_lock(lock, document)
+        mixed_image = json.loads(json.dumps(document))
+        mixed_image["metadata"]["image"] = "other-image"
+        with self.assertRaisesRegex(ValueError, "image"):
+            scorecard.validate_evidence_matches_lock(lock, mixed_image)
+        mixed_sample = json.loads(json.dumps(document))
+        mixed_sample["workloads"][0]["sample"] = ["src/other.ts::g"]
+        with self.assertRaisesRegex(ValueError, "sample"):
+            scorecard.validate_evidence_matches_lock(lock, mixed_sample)
+
+        hashed = json.loads(json.dumps(lock))
+        hashed["lock_sha256"] = scorecard.sha256_bytes(scorecard.stable_json(hashed["workloads"]).encode())
+        bound = json.loads(json.dumps(document))
+        bound["metadata"]["lock_sha256"] = hashed["lock_sha256"]
+        scorecard.validate_evidence_matches_lock(hashed, bound)
+        bound["metadata"]["lock_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "lock_sha256"):
+            scorecard.validate_evidence_matches_lock(hashed, bound)
+
+    def test_regenerate_is_deterministic_and_reproduction_uses_checked_in_lock(self):
+        lock = minimal_lock()
+        document = minimal_document(lock)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock_path = root / "scorecard.lock.json"
+            evidence_path = root / "typescript-scorecard.json"
+            lock_path.write_text(json.dumps(lock))
+            evidence_path.write_text(json.dumps(document, indent=2) + "\n")
+            evidence_path.with_suffix(".md").write_text("stale\n")
+            first = scorecard.regenerate_evidence(lock_path, evidence_path)
+            first_json = evidence_path.read_bytes()
+            first_md = evidence_path.with_suffix(".md").read_bytes()
+            second = scorecard.regenerate_evidence(lock_path, evidence_path)
+            self.assertEqual(first, second)
+            self.assertEqual(first_json, evidence_path.read_bytes())
+            self.assertEqual(first_md, evidence_path.with_suffix(".md").read_bytes())
+            commands = first["reproduce"]["commands"]
+            self.assertNotIn("scorecard.py freeze", commands)
+            self.assertIn("scorecard.py run", commands)
+            self.assertIn("scorecard.py protect", commands)
+            self.assertIn("scorecard.py check", commands)
+            scorecard.check_evidence(lock_path, evidence_path)
+
+    def test_check_rejects_stale_markdown(self):
+        lock = minimal_lock()
+        document = minimal_document(lock)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock_path = root / "scorecard.lock.json"
+            evidence_path = root / "typescript-scorecard.json"
+            lock_path.write_text(json.dumps(lock))
+            evidence_path.write_text(json.dumps(document))
+            evidence_path.with_suffix(".md").write_text("stale\n")
+            with self.assertRaisesRegex(ValueError, "markdown"):
+                scorecard.check_evidence(lock_path, evidence_path)
+
+    def test_protect_rejects_mixed_evidence_before_measuring_or_writing(self):
+        lock = minimal_lock()
+        document = minimal_document(lock)
+        document["metadata"]["image"] = "other-image"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock_path = root / "scorecard.lock.json"
+            evidence_path = root / "typescript-scorecard.json"
+            original = json.dumps(document, indent=2) + "\n"
+            lock_path.write_text(json.dumps(lock))
+            evidence_path.write_text(original)
+            materialize = mock.Mock(side_effect=AssertionError("must not measure mismatched evidence"))
+            with mock.patch.object(scorecard, "materialize_example", materialize):
+                with self.assertRaisesRegex(ValueError, "image"):
+                    scorecard.protect_existing_evidence(lock_path, evidence_path, root / "work", root)
+            self.assertEqual(evidence_path.read_text(), original)
+            materialize.assert_not_called()
+
+    def test_checked_in_evidence_uses_the_pinned_node_detail_schema_honestly(self):
+        lock_path = ROOT / "typescript" / "survey" / "scorecard.lock.json"
+        evidence_path = ROOT / "typescript" / "survey" / "evidence" / "typescript-scorecard.json"
+        lock = json.loads(lock_path.read_text())
+        document = json.loads(evidence_path.read_text())
+        scorecard.validate_evidence_matches_lock(lock, document)
+        for workload in document["workloads"]:
+            for row in workload["rows"]:
+                node = row["stages"]["node_compared"]
+                cases = node.get("cases")
+                if node["state"] == "yes":
+                    self.assertIsInstance(cases, dict, row["function"])
+                    self.assertGreater(cases.get("agree", 0), 0, row["function"])
+                if node["state"] == "no":
+                    self.assertIsInstance(cases, dict, row["function"])
+                    self.assertGreater(cases.get("differ", 0), 0, row["function"])
+                if cases is not None:
+                    self.assertEqual(set(cases), {"agree", "differ", "failed", "skipped"}, row["function"])
+                    self.assertTrue(all(isinstance(value, int) and value >= 0 for value in cases.values()), row["function"])
+                if workload["kind"] == "upstream":
+                    self.assertEqual(row["stages"]["protected_required"]["state"], "unadopted", row["function"])
+                self.assertNotIn("locked install failed", row["stages"]["translated"].get("reason", ""), row["function"])
+
+
+class ScorecardGitMaterializationTest(unittest.TestCase):
+    def test_git_input_is_archived_from_pinned_object_not_mutable_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            origin = root / "origin"
+            origin.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=origin, check=True)
+            (origin / "file.txt").write_text("pinned\n")
+            subprocess.run(["git", "add", "file.txt"], cwd=origin, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit", "-q", "-m", "pinned"], cwd=origin, check=True)
+            revision = subprocess.check_output(["git", "-C", str(origin), "rev-parse", "HEAD"], text=True).strip()
+            cache = root / "cache"
+            cache.mkdir()
+            mutable = cache / "fixture"
+            subprocess.run(["git", "clone", "-q", str(origin), str(mutable)], check=True)
+            subprocess.run(["git", "-C", str(mutable), "checkout", "-q", revision], check=True)
+            (mutable / "file.txt").write_text("contaminated\n")
+            dest = root / "dest"
+            scorecard.materialize_git({"url": str(origin), "revision": revision, "id": "fixture"}, cache, dest)
+            self.assertEqual((dest / "file.txt").read_text(), "pinned\n")
+            self.assertFalse((dest / ".git").exists())
+
+
+class ScorecardMeasurementAttributionTest(unittest.TestCase):
+    def test_batch_compile_failure_is_split_before_attributing_functions(self):
+        from proofci import bridge, lean, typescript
+
+        targets = ["src/good1.ts::good1", "src/good2.ts::good2", "src/bad.ts::bad"]
+
+        def fake_extract(checkout, package, work, functions, vendor_dir=None):
+            extraction = types.SimpleNamespace(
+                module="Fixture", lean_file=work / "Fixture.lean", failures={},
+                signatures={target: {"file": target.split("::", 1)[0], "name": target.rsplit("::", 1)[1]}
+                            for target in functions},
+                assumed={}, assumptions={}, effects={}, effect_list=[], service_list=[], files=[], imports={},
+                checkout=checkout, binds=(), root=checkout, policy=checkout, effect_entries=[])
+            extraction.targets = list(functions)
+            return extraction
+
+        def fake_assemble(root, extracted_file, module, contract_dir, proofs_dir):
+            extraction = fake_assemble.extractions.pop(0)
+            return types.SimpleNamespace(root=root, crate_module=module, targets=extraction.targets)
+
+        extract_calls = []
+        def recording_extract(*args, **kwargs):
+            extract_calls.append(list(args[3]))
+            extraction = fake_extract(*args, **kwargs)
+            fake_assemble.extractions.append(extraction)
+            return extraction
+        fake_assemble.extractions = []
+
+        def fake_build(ws):
+            if "src/bad.ts::bad" in ws.targets:
+                return "Lean error inside bad"
+            if len(ws.targets) > 1:
+                return "one batch member broke the shared compile"
+            return None
+
+        def fake_bridge_run(extraction, work, functions, **kwargs):
+            return {target: types.SimpleNamespace(status=bridge.PROVED, reason="", seconds=0.1)
+                    for target in functions}
+
+        def fake_differential(*args, **kwargs):
+            extraction = args[4]
+            detail = kwargs.get("detail")
+            if detail is not None:
+                detail.update(differ=[], skipped={}, cases={
+                    target: {"agree": 1, "differ": 0, "failed": 0, "skipped": 0}
+                    for target in extraction.targets})
+            return [], [], None
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(typescript, "extract", side_effect=recording_extract), \
+                mock.patch.object(lean, "assemble", side_effect=fake_assemble), \
+                mock.patch.object(lean, "build_translation", side_effect=fake_build), \
+                mock.patch.object(bridge, "run", side_effect=fake_bridge_run), \
+                mock.patch.object(typescript, "differential", side_effect=fake_differential):
+            result = scorecard.measure_in_image({
+                "checkout": tmp, "package": ".", "work": str(Path(tmp) / "work"),
+                "targets": targets, "batch_size": 3, "bridge_jobs": 1})
+        rows = {row["function"]: row for row in result["rows"]}
+        self.assertEqual(rows["src/good1.ts::good1"]["stages"]["compiled"]["state"], "yes")
+        self.assertEqual(rows["src/good2.ts::good2"]["stages"]["compiled"]["state"], "yes")
+        self.assertEqual(rows["src/bad.ts::bad"]["stages"]["compiled"]["state"], "no")
+        self.assertEqual(rows["src/good1.ts::good1"]["stages"]["node_compared"]["state"], "yes")
+        self.assertEqual(rows["src/bad.ts::bad"]["stages"]["node_compared"]["state"], "skipped")
+        self.assertGreater(len(extract_calls), 1)
+        self.assertNotIn("one batch member broke the shared compile",
+                         rows["src/good1.ts::good1"]["stages"]["compiled"].get("reason", ""))
+
+    def test_failed_locked_install_is_unavailable_and_never_measured_as_product_refusal(self):
+        lock = {
+            "seed": "seed", "proofci": {"revision": "proofrev", "image": "image", "image_digest": "digest"},
+            "workloads": [{
+                "id": "w", "label": "W", "kind": "upstream", "adoption": "none",
+                "source": {"type": "proofci-example", "revision": "rev", "path": "example", "package": ".", "exclude": []},
+                "lockfile": {"path": "package-lock.json", "manager": "npm", "sha256": "lockhash"},
+                "sample_size": 1, "inventory": {"denominator": 1, "sha256": "inv", "files": 1},
+                "package_tree_sha256": "tree", "sample": ["src/a.ts::f"], "sample_coverage": 1.0,
+                "selection_seed": "seed\0w",
+            }],
+        }
+        lock["lock_sha256"] = scorecard.sha256_bytes(scorecard.stable_json(lock["workloads"]).encode())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock_path = root / "lock.json"
+            lock_path.write_text(json.dumps(lock))
+            work = root / "work"
+            work.mkdir()
+            sentinel = work / "sentinel.txt"
+            sentinel.write_text("keep")
+            measure = mock.Mock(side_effect=AssertionError("measurement must not run after install failure"))
+            with mock.patch.object(scorecard, "materialize_example", side_effect=lambda *args: (Path(args[-1]).mkdir(parents=True, exist_ok=True), Path(args[-1]))[1]), \
+                    mock.patch.object(scorecard, "validate_drift", return_value=[{"name": "frozen", "passed": True, "detail": "ok"}]), \
+                    mock.patch.object(scorecard, "install_locked", return_value={"state": "failed", "reason": "locked install failed", "log_tail": "npm error"}), \
+                    mock.patch.object(scorecard, "measure_in_container", measure):
+                document, json_path, _ = scorecard.run_scorecard(lock_path, work, root / "out", root)
+            row = document["workloads"][0]["rows"][0]
+            self.assertEqual(row["stages"]["translated"]["state"], "unavailable")
+            self.assertIn("locked install failed", row["stages"]["translated"]["reason"])
+            self.assertEqual(row["stages"]["compiled"]["state"], "skipped")
+            self.assertEqual(document["workloads"][0]["score"]["stages"]["translated"]["states"]["no"], 0)
+            measure.assert_not_called()
+            self.assertEqual(sentinel.read_text(), "keep")
+            self.assertTrue(json_path.is_file())
+
+
+class ScorecardScratchTest(unittest.TestCase):
+    def test_scratch_is_fresh_child_and_preserves_parent_contents_and_symlinks(self):
+        with tempfile.TemporaryDirectory() as parent, tempfile.TemporaryDirectory() as outside:
+            root = Path(parent) / "work"
+            root.mkdir()
+            sentinel = root / "sentinel.txt"
+            sentinel.write_text("keep")
+            target = Path(outside) / "outside.txt"
+            target.write_text("outside")
+            link = root / "linked"
+            link.symlink_to(target)
+            with contextlib.ExitStack() as stack:
+                first = stack.enter_context(scorecard.temporary_scratch(root, "run"))
+                second = stack.enter_context(scorecard.temporary_scratch(root, "run"))
+                self.assertNotEqual(first, second)
+                self.assertEqual(first.parent, root)
+                self.assertTrue(first.is_dir())
+                (first / "child.txt").write_text("scratch")
+            self.assertFalse(first.exists())
+            self.assertFalse(second.exists())
+            self.assertEqual(sentinel.read_text(), "keep")
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(os.readlink(link), str(target))
+            self.assertEqual(target.read_text(), "outside")
+
+    def test_tree_hash_does_not_follow_symlinked_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src" / "f.ts").write_text("export function f() {}\n")
+            (root / "src" / "loop").symlink_to(root, target_is_directory=True)
+            digest = scorecard.sha256_tree(root)
+            self.assertEqual(digest, scorecard.sha256_tree(root))
 
 
 class ScorecardCiCostTest(unittest.TestCase):

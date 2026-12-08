@@ -38,7 +38,7 @@
     },
     {
       "id": "upstream-remeda",
-      "label": "Remeda upstream public utilities",
+      "label": "Remeda upstream exported callable utilities",
       "kind": "upstream",
       "adoption": "none",
       "source": {
@@ -48,7 +48,7 @@
         "package": "packages/remeda",
         "exclude": ["^src/internal/"],
         "license": "MIT",
-        "provenance": "v2.62.4 tag commit; internal helpers are excluded from the public-API denominator"
+        "provenance": "v2.62.4 tag commit; internal helpers are excluded from the scoped exported-callable denominator"
       },
       "lockfile": {
         "path": "package-lock.json",

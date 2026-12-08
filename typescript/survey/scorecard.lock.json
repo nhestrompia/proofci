@@ -76,11 +76,12 @@
         "src/salts.ts::computeInitializerSalt",
         "src/salts.ts::computeLauncherSalt"
       ],
-      "sample_coverage": 0.3047619047619048
+      "sample_coverage": 0.3047619047619048,
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000upstream-uniswap-liquidity-launcher"
     },
     {
       "id": "upstream-remeda",
-      "label": "Remeda upstream public utilities",
+      "label": "Remeda upstream exported callable utilities",
       "kind": "upstream",
       "adoption": "none",
       "source": {
@@ -92,7 +93,7 @@
           "^src/internal/"
         ],
         "license": "MIT",
-        "provenance": "v2.62.4 tag commit; internal helpers are excluded from the public-API denominator"
+        "provenance": "v2.62.4 tag commit; internal helpers are excluded from the scoped exported-callable denominator"
       },
       "lockfile": {
         "path": "package-lock.json",
@@ -141,7 +142,8 @@
         "src/swapProps.ts::swapProps",
         "src/takeLastWhile.ts::takeLastWhile"
       ],
-      "sample_coverage": 0.19631901840490798
+      "sample_coverage": 0.19631901840490798,
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000upstream-remeda"
     },
     {
       "id": "overlay-uniswap-sdk",
@@ -169,7 +171,8 @@
         "src/config/price.ts::deriveAuctionTickSpacing",
         "src/phases.ts::getActiveSpendingPhase"
       ],
-      "sample_coverage": 1.0
+      "sample_coverage": 1.0,
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000overlay-uniswap-sdk"
     },
     {
       "id": "overlay-remeda-purry",
@@ -199,7 +202,8 @@
         "src/divide.ts::divide",
         "src/join.ts::join"
       ],
-      "sample_coverage": 1.0
+      "sample_coverage": 1.0,
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000overlay-remeda-purry"
     },
     {
       "id": "synthetic-ledger-control",
@@ -226,9 +230,10 @@
         "src/ledger.ts::sumAmounts",
         "src/ledger.ts::transfer"
       ],
-      "sample_coverage": 1.0
+      "sample_coverage": 1.0,
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000synthetic-ledger-control"
     }
   ],
   "created_at": "2026-12-08T00:30:46Z",
-  "lock_sha256": "845dc0714f3f7c69edb210a871ce81d0a87b3f305c754c30ce6f53002682733e"
+  "lock_sha256": "9793762a0e98213555ceeaf141c18c5b05d04ded0d02788498b1f44a41476cc0"
 }
