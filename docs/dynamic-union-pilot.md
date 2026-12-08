@@ -116,8 +116,8 @@ The pilot is deliberately small and fixed:
   `Dyn.lean` and generated-module compilation), and a 240-second Docker
   timeout. A timed-out container is removed by name rather than left running;
 - the advisory workflow itself has a 15-minute timeout;
-- when the label is absent the workflow job does not start, so normal CI does
-  no pilot work.
+- unlabeled PRs run the harness unit tests. The Docker and Lean pilot job
+  runs only when explicitly enabled.
 
 ## Measured result
 
@@ -148,9 +148,7 @@ reported:
 The disabled report covered 0 targets and 0 cases and reported `0.000001`
 seconds on the final local run. That timing means disabled harness report
 generation only; it excludes Node process startup, checkout, dependency
-installation, and workflow orchestration. More importantly, label-absent CI
-does not start the job, pull the image, install anything, run Node comparison
-cases, or run Lean.
+installation, and workflow orchestration. On unlabeled PRs, CI skips the advisory job and its image pull.
 
 ## Limits
 

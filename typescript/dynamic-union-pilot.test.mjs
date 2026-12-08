@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -8,15 +8,22 @@ import { fileURLToPath } from "node:url";
 import { runDocker } from "./dynamic-union-pilot.mjs";
 
 const harness = fileURLToPath(new URL("./dynamic-union-pilot.mjs", import.meta.url));
-function tmpdir() { return fs.mkdtempSync(path.join(os.tmpdir(), "dynamic-union-pilot-test-")); }
+const suiteDir = fs.mkdtempSync(path.join(os.tmpdir(), "dynamic-union-pilot-test-"));
+function tmpdir() { return fs.mkdtempSync(path.join(suiteDir, "case-")); }
 function run(args, cwd = path.resolve(".")) {
   return spawnSync(process.execPath, [harness, ...args], { cwd, encoding: "utf8" });
 }
 function readJson(file) { return JSON.parse(fs.readFileSync(file, "utf8")); }
-function generate() {
-  const out = tmpdir();
-  const result = run(["generate", "--out", out]);
+const fixture = tmpdir();
+before(() => {
+  const result = run(["generate", "--out", fixture]);
   assert.equal(result.status, 0, result.stderr);
+});
+after(() => fs.rmSync(suiteDir, { recursive: true, force: true }));
+
+function copyFixture() {
+  const out = tmpdir();
+  fs.cpSync(fixture, out, { recursive: true });
   return out;
 }
 function fakeLeanOutputs(out) {
@@ -34,7 +41,7 @@ function fakeLeanOutputs(out) {
 }
 
 test("generation records real union refusals, dynamic evidence kinds, diagnostics, and the wrong view", () => {
-  const out = generate();
+  const out = copyFixture();
   const report = readJson(path.join(out, "dynamic-pilot-report.json"));
   const byTarget = Object.fromEntries(report.targets.map((t) => [t.target, t]));
   assert.equal(byTarget["src/number.ts::toFloat"].typed.code, "type-union");
@@ -54,7 +61,7 @@ test("generation records real union refusals, dynamic evidence kinds, diagnostic
 });
 
 test("check compares Node expectations with dynamic Lean output and detects the intentional wrong lowering", () => {
-  const out = generate();
+  const out = copyFixture();
   fakeLeanOutputs(out);
   const result = run(["check", "--out", out, "--wall", "0.001"]);
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
@@ -73,7 +80,7 @@ test("check compares Node expectations with dynamic Lean output and detects the 
 });
 
 test("check fails when the correct dynamic view disagrees with Node", () => {
-  const out = generate();
+  const out = copyFixture();
   fakeLeanOutputs(out);
   const correct = fs.readFileSync(path.join(out, "correct.stdout"), "utf8").split("\n");
   correct[0] = correct[0].replace(/^(\S+ true )[^|]+(\|.*)$/, "$1undefined$2");
@@ -98,7 +105,7 @@ test("disabled mode performs no pilot work and reports zero coverage", () => {
 });
 
 test("an empty timed-out wrong run is an invalid control, not seven detections", () => {
-  const out = generate();
+  const out = copyFixture();
   fakeLeanOutputs(out);
   fs.writeFileSync(path.join(out, "wrong.stdout"), "");
   fs.writeFileSync(path.join(out, "wrong.status"), "124\n");
@@ -114,7 +121,7 @@ test("an empty timed-out wrong run is an invalid control, not seven detections",
 });
 
 test("stuck wrong outcomes are unmodeled control rows, not detections", () => {
-  const out = generate();
+  const out = copyFixture();
   fakeLeanOutputs(out);
   const lines = fs.readFileSync(path.join(out, "wrong.stdout"), "utf8").trim().split("\n")
     .map((line) => {
@@ -133,7 +140,7 @@ test("stuck wrong outcomes are unmodeled control rows, not detections", () => {
 });
 
 test("unreadable wrong outcomes are malformed control rows, not detections", () => {
-  const out = generate();
+  const out = copyFixture();
   fakeLeanOutputs(out);
   const lines = fs.readFileSync(path.join(out, "wrong.stdout"), "utf8").trim().split("\n")
     .map((line) => {
@@ -152,7 +159,7 @@ test("unreadable wrong outcomes are malformed control rows, not detections", () 
 });
 
 test("wrong row grammar, empty rows, and missing input echoes are malformed baseline payloads", () => {
-  const out = generate();
+  const out = copyFixture();
   fakeLeanOutputs(out);
   const correctFile = path.join(out, "correct.stdout");
   const lines = fs.readFileSync(correctFile, "utf8").trim().split("\n");
@@ -170,7 +177,7 @@ test("wrong row grammar, empty rows, and missing input echoes are malformed base
 });
 
 test("out-of-range and non-canonical NaN bit patterns are not completed outcomes", () => {
-  const out = generate();
+  const out = copyFixture();
   fakeLeanOutputs(out);
   const correctFile = path.join(out, "correct.stdout");
   const lines = fs.readFileSync(correctFile, "utf8").trim().split("\n");
@@ -187,7 +194,7 @@ test("out-of-range and non-canonical NaN bit patterns are not completed outcomes
 });
 
 test("valid but wrong echoed inputs are not semantic agreements or mutant detections", () => {
-  const out = generate();
+  const out = copyFixture();
   fakeLeanOutputs(out);
   const correctFile = path.join(out, "correct.stdout");
   const correct = fs.readFileSync(correctFile, "utf8").trim().split("\n");
@@ -209,7 +216,7 @@ test("valid but wrong echoed inputs are not semantic agreements or mutant detect
 });
 
 test("duplicate and empty expected metadata rows invalidate the comparison contract", () => {
-  const out = generate();
+  const out = copyFixture();
   fakeLeanOutputs(out);
   const expectedFile = path.join(out, "expected.json");
   const expected = readJson(expectedFile);
@@ -226,7 +233,7 @@ test("duplicate and empty expected metadata rows invalidate the comparison contr
 });
 
 test("a changed wrong precondition is distinguished from a behavior difference", () => {
-  const out = generate();
+  const out = copyFixture();
   fakeLeanOutputs(out);
   const lines = fs.readFileSync(path.join(out, "wrong.stdout"), "utf8").trim().split("\n")
     .map((line) => line.replace(/^(\S+) true /, "$1 false "));
@@ -241,7 +248,7 @@ test("a changed wrong precondition is distinguished from a behavior difference",
 });
 
 test("duplicated correct rows fail row completeness instead of being overwritten", () => {
-  const out = generate();
+  const out = copyFixture();
   fakeLeanOutputs(out);
   const correct = fs.readFileSync(path.join(out, "correct.stdout"), "utf8");
   fs.writeFileSync(path.join(out, "correct.stdout"), `${correct}${correct.split("\n")[0]}\n`);
@@ -254,7 +261,7 @@ test("duplicated correct rows fail row completeness instead of being overwritten
 });
 
 test("silent comparison coverage loss fails against the fixture contract", () => {
-  const out = generate();
+  const out = copyFixture();
   fakeLeanOutputs(out);
   const expectedFile = path.join(out, "expected.json");
   const expected = readJson(expectedFile);
@@ -271,7 +278,7 @@ test("silent comparison coverage loss fails against the fixture contract", () =>
 });
 
 test("reusing an output directory preserves unrelated files, directories, and symlinks", () => {
-  const out = generate();
+  const out = copyFixture();
   const keepFile = path.join(out, "keep.txt");
   const keepDir = path.join(out, "keep-dir");
   const target = path.join(out, "symlink-target.txt");
@@ -281,7 +288,7 @@ test("reusing an output directory preserves unrelated files, directories, and sy
   fs.writeFileSync(path.join(keepDir, "nested.txt"), "nested\n");
   fs.writeFileSync(target, "target\n");
   fs.symlinkSync(target, link);
-  const oleanTarget = fs.mkdtempSync(path.join(os.tmpdir(), "dynamic-union-pilot-olean-"));
+  const oleanTarget = tmpdir();
   fs.writeFileSync(path.join(oleanTarget, "victim.txt"), "victim\n");
   fs.symlinkSync(oleanTarget, path.join(out, "olean"), "dir");
   const result = run(["generate", "--out", out]);
@@ -296,7 +303,7 @@ test("reusing an output directory preserves unrelated files, directories, and sy
 });
 
 test("difference rows do not count when the wrong module build did not succeed", () => {
-  const out = generate();
+  const out = copyFixture();
   fakeLeanOutputs(out);
   fs.writeFileSync(path.join(out, "PilotNumberWrong.build.status"), "1\n");
   const result = run(["check", "--out", out]);
@@ -310,7 +317,7 @@ test("difference rows do not count when the wrong module build did not succeed",
 });
 
 test("a missing target or refusal cannot pass against the fixture contract", () => {
-  const out = generate();
+  const out = copyFixture();
   fakeLeanOutputs(out);
   const reportFile = path.join(out, "dynamic-pilot-report.json");
   const generated = readJson(reportFile);
@@ -326,7 +333,7 @@ test("a missing target or refusal cannot pass against the fixture contract", () 
 });
 
 test("the required mutation must be generated before comparison evidence counts", () => {
-  const out = generate();
+  const out = copyFixture();
   fakeLeanOutputs(out);
   const reportFile = path.join(out, "dynamic-pilot-report.json");
   const generated = readJson(reportFile);
@@ -340,7 +347,7 @@ test("the required mutation must be generated before comparison evidence counts"
 });
 
 test("a docker timeout force-removes the named container without waiting for it", async () => {
-  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "dynamic-union-fake-docker-bin-"));
+  const bin = tmpdir();
   const log = path.join(bin, "docker.log");
   const docker = path.join(bin, "docker");
   fs.writeFileSync(docker, `#!/bin/sh
