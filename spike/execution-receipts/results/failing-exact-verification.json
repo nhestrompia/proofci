@@ -1,0 +1,50 @@
+{
+  "receipt": "/Users/nhestrompia/.t3/worktrees/proofci/t3-f1b7eeff-689d1000ce6c8365/spike/execution-receipts/results/failing-exact-receipt.bin",
+  "cryptographic_verify": {
+    "ok": true,
+    "seconds": 0.06571999995503575,
+    "stdout": "\u2705 Receipt is valid!",
+    "stderr": "",
+    "exit": 0
+  },
+  "journal_offset": 269345,
+  "journal_bytes": 1139,
+  "journal": {
+    "action_ref": "nhestrompia/proofci@c6820b0ea57ae553edd53a35c52b1ee18211a905",
+    "base_divisor": "100",
+    "base_manifest_sha256": "e4edfe48ec1918970c55d1a72fe5f01e93a52ec07857bd43c3afb4b3d161f312",
+    "behavior_cases_per_function": 1,
+    "behavior_matches_report": true,
+    "boundary": "behavior execution, input generation, evidence cross-checks and verdict aggregation inside guest; TypeScript translation, Node semantics fidelity, Lean/kernel/nanoda proof checking, bridge proof, package install and image provenance outside guest",
+    "candidate_divisor": "99",
+    "candidate_manifest_sha256": "c17d9e5dc0445dd94938a19e543249c0da880d61480f4e0176ca47bf35c134a3",
+    "case": "failing",
+    "full_behavior_corpus": false,
+    "pricing_differences": 1,
+    "pricing_evidence_matches_report": true,
+    "pricing_first_input": "990n",
+    "proofci_verifier_seconds_x10": 655,
+    "receipt_verdict": "fail-behavior",
+    "report_consistent": true,
+    "report_sha256": "284219203da45f1a25f1624cd39449722900a1aaee7ae1a778c2d5549a02220a",
+    "reported_passed": false,
+    "required_guarantees_reported_verified": false,
+    "schema": 1,
+    "tick_spacing_differences": 1,
+    "tick_spacing_evidence_matches_report": true,
+    "tick_spacing_first_input": "26166669n"
+  },
+  "checks": {
+    "case": true,
+    "base_manifest_sha256": true,
+    "candidate_manifest_sha256": true,
+    "report_sha256": true,
+    "action_ref": true,
+    "report_consistent": true,
+    "behavior_matches_report": true,
+    "pricing_evidence_matches_report": true,
+    "tick_spacing_evidence_matches_report": true,
+    "verdict": true
+  },
+  "semantic_status": "pass"
+}
