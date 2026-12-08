@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "seed": "proofci-typescript-scorecard-v1",
+  "sample_size": 32,
+  "batch_size": 8,
+  "bridge_timeout": 120,
+  "bridge_budget": 900,
+  "bridge_jobs": 4,
+  "node_cases": null,
+  "node_timeout": 300,
+  "host_timeout": 7200,
+  "proofci": {
+    "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+    "image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7",
+    "image_digest": "sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7"
+  },
+  "workloads": [
+    {
+      "id": "upstream-uniswap-liquidity-launcher",
+      "label": "Uniswap liquidity-launcher-sdk upstream",
+      "kind": "upstream",
+      "adoption": "none",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/Uniswap/sdks.git",
+        "revision": "187a6218bc100f25d16905a5d6b3df9ca91fd8f6",
+        "package": "sdks/liquidity-launcher-sdk",
+        "exclude": [],
+        "license": "MIT",
+        "provenance": "public upstream revision used by examples/ts-real; no fork"
+      },
+      "lockfile": {
+        "path": "bun.lock",
+        "manager": "bun",
+        "scripts": "disabled"
+      },
+      "sample_size": 32
+    },
+    {
+      "id": "upstream-remeda",
+      "label": "Remeda upstream public utilities",
+      "kind": "upstream",
+      "adoption": "none",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/remeda/remeda.git",
+        "revision": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+        "package": "packages/remeda",
+        "exclude": ["^src/internal/"],
+        "license": "MIT",
+        "provenance": "v2.62.4 tag commit; internal helpers are excluded from the public-API denominator"
+      },
+      "lockfile": {
+        "path": "package-lock.json",
+        "manager": "npm",
+        "scripts": "disabled"
+      },
+      "sample_size": 32
+    },
+    {
+      "id": "overlay-uniswap-sdk",
+      "label": "ProofCI ts-real overlay: Uniswap SDK pricing",
+      "kind": "overlay-fixture",
+      "adoption": "overlay",
+      "source": {
+        "type": "proofci-example",
+        "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+        "path": "examples/ts-real",
+        "package": ".",
+        "exclude": [],
+        "upstream": "Uniswap/sdks@187a6218bc100f25d16905a5d6b3df9ca91fd8f6 plus actualbudget/actual@a3a1c7fc41f891dc91936a488ef08f695c982580"
+      },
+      "lockfile": null,
+      "sample_size": 32
+    },
+    {
+      "id": "overlay-remeda-purry",
+      "label": "ProofCI ts-remeda overlay: purry dispatch",
+      "kind": "overlay-fixture",
+      "adoption": "overlay",
+      "source": {
+        "type": "proofci-example",
+        "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+        "path": "examples/ts-remeda",
+        "package": ".",
+        "exclude": ["^src/internal/"],
+        "upstream": "remeda/remeda@v2.62.4 helper files, with adapted public functions"
+      },
+      "lockfile": null,
+      "sample_size": 32
+    },
+    {
+      "id": "synthetic-ledger-control",
+      "label": "ProofCI ts-bank synthetic control",
+      "kind": "synthetic",
+      "adoption": "synthetic-fixture",
+      "source": {
+        "type": "proofci-example",
+        "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+        "path": "examples/ts-bank",
+        "package": ".",
+        "exclude": []
+      },
+      "lockfile": null,
+      "sample_size": 32
+    }
+  ]
+}

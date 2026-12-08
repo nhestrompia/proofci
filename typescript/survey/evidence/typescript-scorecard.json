@@ -1,0 +1,5028 @@
+{
+  "schema": 1,
+  "metadata": {
+    "generated_at": "2026-12-08T00:40:56Z",
+    "proofci_revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+    "image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7",
+    "image_digest": "sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7",
+    "host": {
+      "platform": "macOS-26.6-arm64-arm-64bit-Mach-O",
+      "machine": "arm64",
+      "python": "3.14.7"
+    },
+    "historical_numbers": "82/1457 is historical only and is not comparable with this denominator or stage accounting",
+    "protection_measured_at": "2026-12-08T00:52:29Z"
+  },
+  "selection": {
+    "seed": "proofci-typescript-scorecard-v1",
+    "method": "sort by sha256(seed, workload id, target); fixed sample in scorecard.lock.json before classification"
+  },
+  "workloads": [
+    {
+      "id": "upstream-uniswap-liquidity-launcher",
+      "label": "Uniswap liquidity-launcher-sdk upstream",
+      "kind": "upstream",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/Uniswap/sdks.git",
+        "revision": "187a6218bc100f25d16905a5d6b3df9ca91fd8f6",
+        "package": "sdks/liquidity-launcher-sdk",
+        "exclude": [],
+        "license": "MIT",
+        "provenance": "public upstream revision used by examples/ts-real; no fork"
+      },
+      "inventory": {
+        "denominator": 105,
+        "sha256": "280baa947125e5992f456e998a96212519fa70158e7dd13656cd6cafc787053c",
+        "files": 25
+      },
+      "sample": [
+        "src/addresses.ts::getCreatorFeesPositionRecipient",
+        "src/addresses.ts::getInstantLaunchContracts",
+        "src/addresses.ts::getInstantLaunchStrategy",
+        "src/addresses.ts::getLauncherAddresses",
+        "src/addresses.ts::selectTokenFactory",
+        "src/build.ts::buildPermit2ApproveLauncherTx",
+        "src/config/blocks.ts::hasKnownBlockTime",
+        "src/config/positions.ts::percentToTickOffset",
+        "src/encode.ts::encodeAuctionParams",
+        "src/encode.ts::encodeConfigData",
+        "src/encode.ts::encodeCreateToken",
+        "src/encode.ts::encodeErc20Approve",
+        "src/encode.ts::encodeMigrate",
+        "src/encode.ts::encodePermit2Approve",
+        "src/encode.ts::encodeTokenSplitterConfig",
+        "src/format.ts::formatFeePercent",
+        "src/instantLaunch.ts::getInstantLaunchPoolKeys",
+        "src/instantLaunch.ts::quoteInstantLaunchBuy",
+        "src/instantLaunchFees.ts::creatorFeesAccumulated",
+        "src/lock.ts::buildLockRecipient",
+        "src/poolId.ts::computeGraffiti",
+        "src/quickLaunch.ts::isPermanentTimelock",
+        "src/reads.ts::erc20AllowanceCall",
+        "src/reads.ts::erc20BalanceCall",
+        "src/reads.ts::getErc20Decimals",
+        "src/reads.ts::getRegisteredInitializer",
+        "src/reads.ts::permit2AllowanceCall",
+        "src/reads.ts::predictTokenAddressCall",
+        "src/reads.ts::readContract",
+        "src/reads.ts::remainingSupplyCall",
+        "src/salts.ts::computeInitializerSalt",
+        "src/salts.ts::computeLauncherSalt"
+      ],
+      "sample_coverage": 0.3047619047619048,
+      "package_tree_sha256": "f1d7c8a7f2022067ff417ed9b99f41ee9ff19843524cae27a86be6366bdb55f5",
+      "lockfile": {
+        "path": "bun.lock",
+        "manager": "bun",
+        "scripts": "disabled",
+        "sha256": "91f0dece569c17732c5b7771242d28d651905776f928cef2f46ea718fade5645"
+      },
+      "dependencies": {
+        "state": "installed",
+        "manager": "bun",
+        "installer_version": "1.3.14",
+        "scripts": "disabled",
+        "lockfile": "bun.lock",
+        "lockfile_sha256": "91f0dece569c17732c5b7771242d28d651905776f928cef2f46ea718fade5645",
+        "modules": [
+          ".",
+          "sdks/flashtestations-sdk",
+          "sdks/liquidity-launcher-sdk",
+          "sdks/permit2-sdk",
+          "sdks/router-sdk",
+          "sdks/sdk-core",
+          "sdks/smart-wallet-sdk",
+          "sdks/tamperproof-transactions",
+          "sdks/uniswapx-sdk/integration",
+          "sdks/uniswapx-sdk",
+          "sdks/universal-router-sdk",
+          "sdks/v2-sdk",
+          "sdks/v3-sdk",
+          "sdks/v4-sdk"
+        ],
+        "seconds": 1.147,
+        "isolation": "private copied checkout; no lifecycle scripts"
+      },
+      "drift_checks": [
+        {
+          "name": "inventory denominator unchanged",
+          "passed": true,
+          "detail": "frozen 105, now 105"
+        },
+        {
+          "name": "inventory hash unchanged",
+          "passed": true,
+          "detail": "280baa947125e5992f456e998a96212519fa70158e7dd13656cd6cafc787053c"
+        },
+        {
+          "name": "sample selection unchanged",
+          "passed": true,
+          "detail": "32 deterministic targets"
+        },
+        {
+          "name": "package tree hash unchanged",
+          "passed": true,
+          "detail": "f1d7c8a7f2022067ff417ed9b99f41ee9ff19843524cae27a86be6366bdb55f5"
+        },
+        {
+          "name": "dependency lockfile unchanged",
+          "passed": true,
+          "detail": "91f0dece569c17732c5b7771242d28d651905776f928cef2f46ea718fade5645"
+        },
+        {
+          "name": "upstream has no adoption manifest",
+          "passed": true,
+          "detail": "proofci manifest absent"
+        }
+      ],
+      "rows": [
+        {
+          "function": "src/addresses.ts::getCreatorFeesPositionRecipient",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/chains.ts:6: reading a module-level `let` or `var`",
+              "hint": "declare it `const`, or pass the value as a parameter"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/addresses.ts::getInstantLaunchContracts",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/addresses.ts:707: `[]` is only supported on arrays for now",
+              "hint": "use a `Map` and `m.get(k)`, or read the field by name"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/addresses.ts::getInstantLaunchStrategy",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/chains.ts:6: reading a module-level `let` or `var`",
+              "hint": "declare it `const`, or pass the value as a parameter"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/addresses.ts::getLauncherAddresses",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/addresses.ts:201: `[]` is only supported on arrays for now",
+              "hint": "use a `Map` and `m.get(k)`, or read the field by name"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/addresses.ts::selectTokenFactory",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "yes"
+            },
+            "compiled": {
+              "state": "yes",
+              "seconds": 166.169
+            },
+            "bridge_proved": {
+              "state": "yes",
+              "seconds": 66.7
+            },
+            "node_compared": {
+              "state": "unavailable",
+              "reason": "the Node process that runs the comparison exited with status 1; its last output was: e (file:///opt/proofci/typescript/differential.mjs:960:18) at differential (file:///opt/proofci/typescript/differential.mjs:1417:20) at file:///opt/proofci/typescript/differential.mjs:2846:36 at ModuleJob.run (node:internal/modules/esm/module_job:439:25) at async node:internal/modules/esm/loader:643:26 at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5) Node.js v24.19.0"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          },
+          "bridge_status": "proved"
+        },
+        {
+          "function": "src/build.ts::buildPermit2ApproveLauncherTx",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "/work/batch-1/extract/code/node_modules/.bun/viem@2.47.2+1fb4c65d43e298b9/node_modules/viem/_types/constants/number.d.ts is outside the translated package",
+              "hint": "use types and functions of the package itself; for a call into another package, list the call under `assumes` in proofci.yaml (a named import from a package, a function of its inputs; see docs/typescript.md#outside-calls), or under `effects` if it is awaited"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/config/blocks.ts::hasKnownBlockTime",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/config/blocks.ts:17: only a variable or field can be tested against null for now",
+              "hint": "store the value in a `const` and test that"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/config/positions.ts::percentToTickOffset",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "../v3-sdk/src/utils/tickMath.ts:13: reading a module-level `let` or `var`",
+              "hint": "declare it `const`, or pass the value as a parameter"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/encode.ts::encodeAuctionParams",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/encode.ts:140: this function has no source in the package",
+              "hint": "list it under `assumes` in proofci.yaml as `call: viem::encodeAbiParameters`, `signature: \"(params: readonly [{ readonly name: \"auctionParameters\"; readonly type: \"tuple\"; readonly components: readonly [{ readonly name: \"currency\"; readonly type: \"address\"; }, { readonly name: \"tokensRecipient\"; readonly type: \"address\"; }, ... 8 more ..., { ...; }]; }], values: readonly [...]): `0x${string}`\"` (only for a function whose result depends on nothing but its arguments)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/encode.ts::encodeConfigData",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/encode.ts:149: this function has no source in the package",
+              "hint": "list it under `assumes` in proofci.yaml as `call: viem::encodeAbiParameters`, `signature: \"(params: readonly [{ readonly name: \"migratorParameters\"; readonly type: \"tuple\"; readonly components: readonly [{ readonly name: \"token\"; readonly type: \"address\"; }, { readonly name: \"currency\"; readonly type: \"address\"; }, ... 6 more ..., { ...; }]; }, { ...; }], values: readonly [...]): `0x${string}`\"` (only for a function whose result depends on nothing but its arguments)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/encode.ts::encodeCreateToken",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/encode.ts:229: this function has no source in the package",
+              "hint": "list it under `assumes` in proofci.yaml as `call: viem::encodeFunctionData`, `signature: \"(parameters: EncodeFunctionDataParameters<readonly [{ readonly type: \"event\"; readonly name: \"TokenCreated\"; readonly inputs: readonly [{ readonly name: \"tokenAddress\"; readonly type: \"address\"; readonly indexed: true; }]; }, { readonly type: \"event\"; readonly name: \"TokenDistributed\"; readonly inputs: readonly [...]; }, ... 4 more ..., { ...; }], \"createToken\", true, readonly [factory: ...], \"createToken\" | ... 3 more ... | \"multicall\">): `0x${string}`\"` (only for a function whose result depends on nothing but its arguments)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/encode.ts::encodeErc20Approve",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "/work/batch-2/extract/code/node_modules/.bun/viem@2.47.2+1fb4c65d43e298b9/node_modules/viem/_types/constants/number.d.ts is outside the translated package",
+              "hint": "use types and functions of the package itself; for a call into another package, list the call under `assumes` in proofci.yaml (a named import from a package, a function of its inputs; see docs/typescript.md#outside-calls), or under `effects` if it is awaited"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/encode.ts::encodeMigrate",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/encode.ts:279: this function has no source in the package",
+              "hint": "list it under `assumes` in proofci.yaml as `call: viem::encodeFunctionData`, `signature: \"(parameters: EncodeFunctionDataParameters<readonly [{ readonly type: \"function\"; readonly name: \"registeredPoolIds\"; readonly stateMutability: \"view\"; readonly inputs: readonly [{ readonly name: \"poolId\"; readonly type: \"bytes32\"; }]; readonly outputs: readonly [...]; }, { ...; }, { ...; }], \"migrate\", true, readonly [...], \"registeredPoolIds\" | ... 1 more ... | \"migrate\">): `0x${string}`\"` (only for a function whose result depends on nothing but its arguments)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/encode.ts::encodePermit2Approve",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "/work/batch-2/extract/code/node_modules/.bun/viem@2.47.2+1fb4c65d43e298b9/node_modules/viem/_types/constants/number.d.ts is outside the translated package",
+              "hint": "use types and functions of the package itself; for a call into another package, list the call under `assumes` in proofci.yaml (a named import from a package, a function of its inputs; see docs/typescript.md#outside-calls), or under `effects` if it is awaited"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/encode.ts::encodeTokenSplitterConfig",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/encode.ts:157: this function has no source in the package",
+              "hint": "list it under `assumes` in proofci.yaml as `call: viem::encodeAbiParameters`, `signature: \"(params: readonly [{ readonly name: \"splits\"; readonly type: \"tuple[]\"; readonly components: readonly [{ readonly name: \"recipient\"; readonly type: \"address\"; }, { readonly name: \"amount\"; readonly type: \"uint256\"; }]; }], values: readonly [...]): `0x${string}`\"` (only for a function whose result depends on nothing but its arguments)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/format.ts::formatFeePercent",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/format.ts:16: a double can't be printed yet \u2014 format it in the host, or compare against an exact value",
+              "hint": "format the value in the host and pass it back as a `string`, or compare against an exact `number`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/instantLaunch.ts::getInstantLaunchPoolKeys",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/instantLaunch.ts:363: this call isn't to a function the translator can see",
+              "hint": "call a module-level function of the package by name; methods of objects and classes can't be called yet"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/instantLaunch.ts::quoteInstantLaunchBuy",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/instantLaunch.ts:417: the type `undefined` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/instantLaunchFees.ts::creatorFeesAccumulated",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/instantLaunchFees.ts:112: only a built-in error class, or a subclass whose constructor is just `super(...)`, can be thrown",
+              "hint": "throw a built-in error (`new Error(m)`, `new RangeError(m)`), or give the class a constructor that only calls `super(...)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/lock.ts::buildLockRecipient",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/lock.ts:23: unions must be tagged records\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/poolId.ts::computeGraffiti",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/poolId.ts:31: this function has no source in the package",
+              "hint": "list it under `assumes` in proofci.yaml as `call: viem::keccak256`, `signature: \"(value: `0x${string}` | ByteArray, to_?: \"hex\" | undefined): `0x${string}`\"` (only for a function whose result depends on nothing but its arguments)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/quickLaunch.ts::isPermanentTimelock",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/quickLaunch.ts:374: unions must be tagged records\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/reads.ts::erc20AllowanceCall",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/reads.ts:142: the type `readonly [{ readonly type: \"event\"; readonly name: \"Approval\"; readonly inputs: readonly [{ readonly indexed: true; readonly name: \"owner\"; readonly type: \"address\"; }, { readonly indexed: true; readonly name: \"spender\"; readonly type: \"address\"; }, { ...; }]; }, ... 9 more ..., { ...; }]` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/reads.ts::erc20BalanceCall",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/reads.ts:139: the type `readonly [{ readonly type: \"event\"; readonly name: \"Approval\"; readonly inputs: readonly [{ readonly indexed: true; readonly name: \"owner\"; readonly type: \"address\"; }, { readonly indexed: true; readonly name: \"spender\"; readonly type: \"address\"; }, { ...; }]; }, ... 9 more ..., { ...; }]` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/reads.ts::getErc20Decimals",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/reads.ts:154: the type `undefined` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/reads.ts::getRegisteredInitializer",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/reads.ts:53: the type `undefined` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/reads.ts::permit2AllowanceCall",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/reads.ts:145: the type `readonly [{ readonly type: \"function\"; readonly name: \"allowance\"; readonly stateMutability: \"view\"; readonly inputs: readonly [{ readonly name: \"user\"; readonly type: \"address\"; }, { readonly name: \"token\"; readonly type: \"address\"; }, { ...; }]; readonly outputs: readonly [...]; }, { ...; }]` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/reads.ts::predictTokenAddressCall",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/reads.ts:201: the type `AbiConstructor | AbiError | AbiEvent | AbiFallback | AbiFunction | AbiReceive` is not supported yet\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/reads.ts::readContract",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/reads.ts:33: the type `undefined` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/reads.ts::remainingSupplyCall",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/reads.ts:94: the type `readonly [{ readonly type: \"function\"; readonly name: \"sweepUnsoldTokens\"; readonly stateMutability: \"nonpayable\"; readonly inputs: readonly []; readonly outputs: readonly []; }, { readonly type: \"function\"; readonly name: \"isGraduated\"; readonly stateMutability: \"view\"; readonly inputs: readonly []; readonly output...` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/salts.ts::computeInitializerSalt",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/salts.ts:13: this function has no source in the package",
+              "hint": "list it under `assumes` in proofci.yaml as `call: viem::keccak256`, `signature: \"(value: `0x${string}` | ByteArray, to_?: \"hex\" | undefined): `0x${string}`\"` (only for a function whose result depends on nothing but its arguments)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/salts.ts::computeLauncherSalt",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/salts.ts:13: this function has no source in the package",
+              "hint": "list it under `assumes` in proofci.yaml as `call: viem::keccak256`, `signature: \"(value: `0x${string}` | ByteArray, to_?: \"hex\" | undefined): `0x${string}`\"` (only for a function whose result depends on nothing but its arguments)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        }
+      ],
+      "batches": [
+        {
+          "batch": 1,
+          "targets": [
+            "src/addresses.ts::getCreatorFeesPositionRecipient",
+            "src/addresses.ts::getInstantLaunchContracts",
+            "src/addresses.ts::getInstantLaunchStrategy",
+            "src/addresses.ts::getLauncherAddresses",
+            "src/addresses.ts::selectTokenFactory",
+            "src/build.ts::buildPermit2ApproveLauncherTx",
+            "src/config/blocks.ts::hasKnownBlockTime",
+            "src/config/positions.ts::percentToTickOffset"
+          ],
+          "translation_seconds": 11.063,
+          "compile_seconds": 166.169,
+          "compile_problem": null,
+          "bridge_seconds": 75.873,
+          "node_seconds": 0.507,
+          "node_notes": [],
+          "node_infra": "the Node process that runs the comparison exited with status 1; its last output was: e (file:///opt/proofci/typescript/differential.mjs:960:18) at differential (file:///opt/proofci/typescript/differential.mjs:1417:20) at file:///opt/proofci/typescript/differential.mjs:2846:36 at ModuleJob.run (node:internal/modules/esm/module_job:439:25) at async node:internal/modules/esm/loader:643:26 at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5) Node.js v24.19.0",
+          "node_differ": []
+        },
+        {
+          "batch": 2,
+          "targets": [
+            "src/encode.ts::encodeAuctionParams",
+            "src/encode.ts::encodeConfigData",
+            "src/encode.ts::encodeCreateToken",
+            "src/encode.ts::encodeErc20Approve",
+            "src/encode.ts::encodeMigrate",
+            "src/encode.ts::encodePermit2Approve",
+            "src/encode.ts::encodeTokenSplitterConfig",
+            "src/format.ts::formatFeePercent"
+          ],
+          "translation_seconds": 5.21
+        },
+        {
+          "batch": 3,
+          "targets": [
+            "src/instantLaunch.ts::getInstantLaunchPoolKeys",
+            "src/instantLaunch.ts::quoteInstantLaunchBuy",
+            "src/instantLaunchFees.ts::creatorFeesAccumulated",
+            "src/lock.ts::buildLockRecipient",
+            "src/poolId.ts::computeGraffiti",
+            "src/quickLaunch.ts::isPermanentTimelock",
+            "src/reads.ts::erc20AllowanceCall",
+            "src/reads.ts::erc20BalanceCall"
+          ],
+          "translation": {
+            "state": "split",
+            "reason": "src/reads.ts:139: the type `readonly [{ readonly type: \"event\"; readonly name: \"Approval\"; readonly inputs: readonly [{ readonly indexed: true; readonly name: \"owner\"; readonly type: \"address\"; }, { readonly indexed: true; readonly name: \"spender\"; readonly type: \"address\"; }, { ...; }]; }, ... 9 more ..., { ...; }]` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 9.599
+          }
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/instantLaunch.ts::getInstantLaunchPoolKeys"
+          ],
+          "translation_seconds": 5.504,
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/instantLaunch.ts::quoteInstantLaunchBuy"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/instantLaunch.ts:417: the type `undefined` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 4.556
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/instantLaunchFees.ts::creatorFeesAccumulated"
+          ],
+          "translation_seconds": 2.726,
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/lock.ts::buildLockRecipient"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/lock.ts:23: unions must be tagged records\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`",
+            "seconds": 2.724
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/poolId.ts::computeGraffiti"
+          ],
+          "translation_seconds": 2.175,
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/quickLaunch.ts::isPermanentTimelock"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/quickLaunch.ts:374: unions must be tagged records\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`",
+            "seconds": 2.497
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/reads.ts::erc20AllowanceCall"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/reads.ts:142: the type `readonly [{ readonly type: \"event\"; readonly name: \"Approval\"; readonly inputs: readonly [{ readonly indexed: true; readonly name: \"owner\"; readonly type: \"address\"; }, { readonly indexed: true; readonly name: \"spender\"; readonly type: \"address\"; }, { ...; }]; }, ... 9 more ..., { ...; }]` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 1.624
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/reads.ts::erc20BalanceCall"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/reads.ts:139: the type `readonly [{ readonly type: \"event\"; readonly name: \"Approval\"; readonly inputs: readonly [{ readonly indexed: true; readonly name: \"owner\"; readonly type: \"address\"; }, { readonly indexed: true; readonly name: \"spender\"; readonly type: \"address\"; }, { ...; }]; }, ... 9 more ..., { ...; }]` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 1.653
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 4,
+          "targets": [
+            "src/reads.ts::getErc20Decimals",
+            "src/reads.ts::getRegisteredInitializer",
+            "src/reads.ts::permit2AllowanceCall",
+            "src/reads.ts::predictTokenAddressCall",
+            "src/reads.ts::readContract",
+            "src/reads.ts::remainingSupplyCall",
+            "src/salts.ts::computeInitializerSalt",
+            "src/salts.ts::computeLauncherSalt"
+          ],
+          "translation": {
+            "state": "split",
+            "reason": "src/reads.ts:94: the type `readonly [{ readonly type: \"function\"; readonly name: \"sweepUnsoldTokens\"; readonly stateMutability: \"nonpayable\"; readonly inputs: readonly []; readonly outputs: readonly []; }, { readonly type: \"function\"; readonly name: \"isGraduated\"; readonly stateMutability: \"view\"; readonly inputs: readonly []; readonly output...` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 2.206
+          }
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/reads.ts::getErc20Decimals"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/reads.ts:154: the type `undefined` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 1.756
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/reads.ts::getRegisteredInitializer"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/reads.ts:53: the type `undefined` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 2.383
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/reads.ts::permit2AllowanceCall"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/reads.ts:145: the type `readonly [{ readonly type: \"function\"; readonly name: \"allowance\"; readonly stateMutability: \"view\"; readonly inputs: readonly [{ readonly name: \"user\"; readonly type: \"address\"; }, { readonly name: \"token\"; readonly type: \"address\"; }, { ...; }]; readonly outputs: readonly [...]; }, { ...; }]` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 1.988
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/reads.ts::predictTokenAddressCall"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/reads.ts:201: the type `AbiConstructor | AbiError | AbiEvent | AbiFallback | AbiFunction | AbiReceive` is not supported yet\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`",
+            "seconds": 2.137
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/reads.ts::readContract"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/reads.ts:33: the type `undefined` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 2.099
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/reads.ts::remainingSupplyCall"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/reads.ts:94: the type `readonly [{ readonly type: \"function\"; readonly name: \"sweepUnsoldTokens\"; readonly stateMutability: \"nonpayable\"; readonly inputs: readonly []; readonly outputs: readonly []; }, { readonly type: \"function\"; readonly name: \"isGraduated\"; readonly stateMutability: \"view\"; readonly inputs: readonly []; readonly output...` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 2.172
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/salts.ts::computeInitializerSalt"
+          ],
+          "translation_seconds": 2.373,
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/salts.ts::computeLauncherSalt"
+          ],
+          "translation_seconds": 2.105,
+          "split_from_batch": 4
+        }
+      ],
+      "container": {
+        "exit_code": 0,
+        "wall_seconds": 312.109,
+        "stderr_tail": ""
+      },
+      "protection": {
+        "state": "unadopted",
+        "reason": "no ProofCI adoption exists upstream"
+      },
+      "protection_report": null,
+      "score": {
+        "denominator": 32,
+        "stages": {
+          "attempted": {
+            "yes": 32,
+            "denominator": 32,
+            "states": {
+              "yes": 32,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "translated": {
+            "yes": 1,
+            "denominator": 32,
+            "states": {
+              "yes": 1,
+              "no": 31,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.03125
+          },
+          "compiled": {
+            "yes": 1,
+            "denominator": 32,
+            "states": {
+              "yes": 1,
+              "no": 0,
+              "skipped": 31,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.03125
+          },
+          "bridge_proved": {
+            "yes": 1,
+            "denominator": 32,
+            "states": {
+              "yes": 1,
+              "no": 0,
+              "skipped": 31,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.03125
+          },
+          "node_compared": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 31,
+              "timeout": 0,
+              "unavailable": 1,
+              "unadopted": 0
+            },
+            "fraction": 0.0
+          },
+          "protected_required": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 32
+            },
+            "fraction": 0.0
+          }
+        },
+        "refusal_reasons": [
+          {
+            "reason": "src/reads.ts:N: the type `_` is not supported yet",
+            "count": 8
+          },
+          {
+            "reason": "src/encode.ts:N: this function has no source in the package",
+            "count": 5
+          },
+          {
+            "reason": "/work/batch-N/extract/code/node_modules/.bun/viem@N.N.N+1fb4c65d43e298b9/node_modules/viem/_types/constants/number.d.ts is outside the translated package",
+            "count": 3
+          },
+          {
+            "reason": "src/chains.ts:N: reading a module-level `_` or `_`",
+            "count": 2
+          },
+          {
+            "reason": "src/addresses.ts:N: `_` is only supported on arrays for now",
+            "count": 2
+          },
+          {
+            "reason": "src/salts.ts:N: this function has no source in the package",
+            "count": 2
+          },
+          {
+            "reason": "src/config/blocks.ts:N: only a variable or field can be tested against null for now",
+            "count": 1
+          },
+          {
+            "reason": "../v3-sdk/src/utils/tickMath.ts:N: reading a module-level `_` or `_`",
+            "count": 1
+          },
+          {
+            "reason": "src/format.ts:N: a double can't be printed yet \u2014 format it in the host, or compare against an exact value",
+            "count": 1
+          },
+          {
+            "reason": "src/instantLaunch.ts:N: this call isn't to a function the translator can see",
+            "count": 1
+          },
+          {
+            "reason": "src/instantLaunch.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/instantLaunchFees.ts:N: only a built-in error class, or a subclass whose constructor is just `_`, can be thrown",
+            "count": 1
+          },
+          {
+            "reason": "src/lock.ts:N: unions must be tagged records",
+            "count": 1
+          },
+          {
+            "reason": "src/poolId.ts:N: this function has no source in the package",
+            "count": 1
+          },
+          {
+            "reason": "src/quickLaunch.ts:N: unions must be tagged records",
+            "count": 1
+          }
+        ]
+      },
+      "latency": {
+        "bridge_proved_per_function": {
+          "n": 1,
+          "median": 66.7,
+          "p90": 66.7,
+          "max": 66.7
+        },
+        "translation_batch_wall": {
+          "n": 20,
+          "median": 2.29,
+          "p90": 9.599,
+          "max": 11.063
+        },
+        "compile_batch_wall": {
+          "n": 1,
+          "median": 166.169,
+          "p90": 166.169,
+          "max": 166.169
+        },
+        "bridge_batch_wall": {
+          "n": 1,
+          "median": 75.873,
+          "p90": 75.873,
+          "max": 75.873
+        },
+        "node_batch_wall": {
+          "n": 1,
+          "median": 0.507,
+          "p90": 0.507,
+          "max": 0.507
+        }
+      }
+    },
+    {
+      "id": "upstream-remeda",
+      "label": "Remeda upstream public utilities",
+      "kind": "upstream",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/remeda/remeda.git",
+        "revision": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+        "package": "packages/remeda",
+        "exclude": [
+          "^src/internal/"
+        ],
+        "license": "MIT",
+        "provenance": "v2.62.4 tag commit; internal helpers are excluded from the public-API denominator"
+      },
+      "inventory": {
+        "denominator": 163,
+        "sha256": "c6e194db00b00ad6400bad51a496f593985cb9f3d3967c8681809386e10c7f7b",
+        "files": 164
+      },
+      "sample": [
+        "src/allPass.ts::allPass",
+        "src/anyPass.ts::anyPass",
+        "src/clone.ts::clone",
+        "src/conditional.ts::conditional",
+        "src/dropLast.ts::dropLast",
+        "src/dropWhile.ts::dropWhile",
+        "src/flat.ts::flat",
+        "src/fromKeys.ts::fromKeys",
+        "src/hasSubObject.ts::hasSubObject",
+        "src/intersection.ts::intersection",
+        "src/isDate.ts::isDate",
+        "src/isDeepEqual.ts::isDeepEqual",
+        "src/isEmptyish.ts::isEmptyish",
+        "src/isNonNull.ts::isNonNull",
+        "src/isNot.ts::isNot",
+        "src/isNullish.ts::isNullish",
+        "src/isStrictEqual.ts::isStrictEqual",
+        "src/isSymbol.ts::isSymbol",
+        "src/mapToObj.ts::mapToObj",
+        "src/median.ts::median",
+        "src/nthBy.ts::nthBy",
+        "src/objOf.ts::objOf",
+        "src/partialBind.ts::partialBind",
+        "src/partialLastBind.ts::partialLastBind",
+        "src/prop.ts::prop",
+        "src/purry.ts::purry",
+        "src/set.ts::set",
+        "src/sortBy.ts::sortBy",
+        "src/sortedIndexBy.ts::sortedIndexBy",
+        "src/sum.ts::sum",
+        "src/swapProps.ts::swapProps",
+        "src/takeLastWhile.ts::takeLastWhile"
+      ],
+      "sample_coverage": 0.19631901840490798,
+      "package_tree_sha256": "4db3f58fae8881d220b99f2effc8a35f5b9aa3591abc2a062b67488fb84ad8a6",
+      "lockfile": {
+        "path": "package-lock.json",
+        "manager": "npm",
+        "scripts": "disabled",
+        "sha256": "b7019cf92bfc929ec33d7c4d01bc98d5fa2f9c6e25258372bd2d46839bf7f40b"
+      },
+      "dependencies": {
+        "state": "installed",
+        "manager": "npm",
+        "installer_version": "11.17.0",
+        "scripts": "disabled",
+        "lockfile": "package-lock.json",
+        "lockfile_sha256": "b7019cf92bfc929ec33d7c4d01bc98d5fa2f9c6e25258372bd2d46839bf7f40b",
+        "modules": [
+          ".",
+          "packages/docs"
+        ],
+        "seconds": 5.644,
+        "isolation": "private copied checkout; no lifecycle scripts"
+      },
+      "drift_checks": [
+        {
+          "name": "inventory denominator unchanged",
+          "passed": true,
+          "detail": "frozen 163, now 163"
+        },
+        {
+          "name": "inventory hash unchanged",
+          "passed": true,
+          "detail": "c6e194db00b00ad6400bad51a496f593985cb9f3d3967c8681809386e10c7f7b"
+        },
+        {
+          "name": "sample selection unchanged",
+          "passed": true,
+          "detail": "32 deterministic targets"
+        },
+        {
+          "name": "package tree hash unchanged",
+          "passed": true,
+          "detail": "4db3f58fae8881d220b99f2effc8a35f5b9aa3591abc2a062b67488fb84ad8a6"
+        },
+        {
+          "name": "dependency lockfile unchanged",
+          "passed": true,
+          "detail": "b7019cf92bfc929ec33d7c4d01bc98d5fa2f9c6e25258372bd2d46839bf7f40b"
+        },
+        {
+          "name": "upstream has no adoption manifest",
+          "passed": true,
+          "detail": "proofci manifest absent"
+        }
+      ],
+      "rows": [
+        {
+          "function": "src/allPass.ts::allPass",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/allPass.ts:8: empty records are not supported\nHow to fix: call a module-level function by name inside an inline callback (`xs.map(x => g(x))`); function values and function types have no translation yet"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/anyPass.ts::anyPass",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/anyPass.ts:8: empty records are not supported\nHow to fix: call a module-level function by name inside an inline callback (`xs.map(x => g(x))`); function values and function types have no translation yet"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/clone.ts::clone",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/clone.ts:47: `refFrom` is changed in place, but it may be shared with the caller",
+              "hint": "change a copy (`const next = [...xs]` or `{ ...obj }`) and return it"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/conditional.ts::conditional",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/conditional.ts:9: `toString` is not a plain field\nHow to fix: declare it as a field (`name: T`), not a method, getter or computed key"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/dropLast.ts::dropLast",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/dropLast.ts:24: the type `T[number]` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/dropWhile.ts::dropWhile",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/dropWhile.ts:24: the type `T[number]` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/flat.ts::flat",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/flat.ts:87: the type `IsInteger<Depth> extends true ? Depth : never` is not supported yet\nHow to fix: pass the plain values the function needs (strings, numbers, an interface) instead of the library object `IsInteger`; library and DOM types are opaque outside `async` code"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/fromKeys.ts::fromKeys",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/fromKeys.ts:76: this code turns off compiler errors with a `@ts-` comment",
+              "hint": "remove the `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` comment and fix the error it hides"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/hasSubObject.ts::hasSubObject",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/hasSubObject.ts:121: `Object.entries` returns tuples, which are not supported yet",
+              "hint": "loop over `Object.keys(r)` and read `r[k]`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/intersection.ts::intersection",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/intersection.ts:26: `T` could itself be `null` or `undefined`, which a union with them would hide; write `T extends {}` to rule that out\nHow to fix: write `T extends {}` on the type parameter, so `T | undefined` adds exactly one value"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/isDate.ts::isDate",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/isDate.ts:13: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/isDeepEqual.ts::isDeepEqual",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/isDeepEqual.ts:40: the type `T extends Exclude<T, S> ? S : never` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/isEmptyish.ts::isEmptyish",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/isEmptyish.ts:189: the type `ShouldNotNarrow<T> extends true ? never : T | Readonly<Emptyish<NoInfer<T>>>` is not supported yet\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/isNonNull.ts::isNonNull",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/isNonNull.ts:15: `T` could itself be `null` or `undefined`, which a union with them would hide; write `T extends {}` to rule that out\nHow to fix: write `T extends {}` on the type parameter, so `T | undefined` adds exactly one value"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/isNot.ts::isNot",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/isNot.ts:25: the type `IsUnknown<GuardType<T>> extends true ? (data: unknown) => data is never : T` is not supported yet\nHow to fix: call a module-level function by name inside an inline callback (`xs.map(x => g(x))`); function values and function types have no translation yet"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/isNullish.ts::isNullish",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/isNullish.ts:19: `T` could itself be `null` or `undefined`, which a union with them would hide; write `T extends {}` to rule that out\nHow to fix: write `T extends {}` on the type parameter, so `T | undefined` adds exactly one value"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/isStrictEqual.ts::isStrictEqual",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/isStrictEqual.ts:35: the type `T extends Exclude<T, S> ? S : never` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/isSymbol.ts::isSymbol",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/isSymbol.ts:15: the type `symbol | T` is not supported yet\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/mapToObj.ts::mapToObj",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/mapToObj.ts:37: the type `[K, V]` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/median.ts::median",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/median.ts:4: unions must be tagged records\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/nthBy.ts::nthBy",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/nthBy.ts:28: the type `readonly [OrderRule<T[number]>, ...OrderRule<T[number]>[]]` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/objOf.ts::objOf",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/objOf.ts:14: the type `Record<K, T>` is not supported yet\nHow to fix: use `Record<string, V>` (string keys), or an interface with named fields"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/partialBind.ts::partialBind",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/partialBind.ts:59: this code turns off compiler errors with a `@ts-` comment",
+              "hint": "remove the `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` comment and fix the error it hides"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/partialLastBind.ts::partialLastBind",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/partialLastBind.ts:68: this code turns off compiler errors with a `@ts-` comment",
+              "hint": "remove the `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` comment and fix the error it hides"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/prop.ts::prop",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/prop.ts:26: this type is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/purry.ts::purry",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/purry.ts:54: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/set.ts::set",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/set.ts:60: this code turns off compiler errors with a `@ts-` comment",
+              "hint": "remove the `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` comment and fix the error it hides"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/sortBy.ts::sortBy",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/sortBy.ts:37: the type `readonly [OrderRule<T[number]>, ...OrderRule<T[number]>[]]` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/sortedIndexBy.ts::sortedIndexBy",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/sortedIndexBy.ts:99: `sortedIndexBy` is overloaded and its declared signatures don't pick one data-first and at most one data-last call form",
+              "hint": "declare one data-first overload (`f(data, arg): R`) and at most one data-last overload (`f(arg): (data) => R`)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not compile"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/sum.ts::sum",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/sum.ts:4: this type is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/swapProps.ts::swapProps",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/swapProps.ts:3: empty records are not supported\nHow to fix: give the type at least one field, or drop the value: a type with no fields (`{}`) carries nothing a proof could use"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/takeLastWhile.ts::takeLastWhile",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/internal/types/NarrowedArray.ts:17: this type is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        }
+      ],
+      "batches": [
+        {
+          "batch": 1,
+          "targets": [
+            "src/allPass.ts::allPass",
+            "src/anyPass.ts::anyPass",
+            "src/clone.ts::clone",
+            "src/conditional.ts::conditional",
+            "src/dropLast.ts::dropLast",
+            "src/dropWhile.ts::dropWhile",
+            "src/flat.ts::flat",
+            "src/fromKeys.ts::fromKeys"
+          ],
+          "translation": {
+            "state": "split",
+            "reason": "src/internal/types/Callback.ts:9: a type that recurs through an inline object type is not supported yet\nHow to fix: declare the inline object as a named `interface`, so the types that hold each other are all declared (`interface Node { kids: Edge[] } interface Edge { to: Node }`)",
+            "seconds": 2.947
+          }
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/allPass.ts::allPass"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/allPass.ts:8: empty records are not supported\nHow to fix: call a module-level function by name inside an inline callback (`xs.map(x => g(x))`); function values and function types have no translation yet",
+            "seconds": 2.56
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/anyPass.ts::anyPass"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/anyPass.ts:8: empty records are not supported\nHow to fix: call a module-level function by name inside an inline callback (`xs.map(x => g(x))`); function values and function types have no translation yet",
+            "seconds": 2.079
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/clone.ts::clone"
+          ],
+          "translation_seconds": 1.641,
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/conditional.ts::conditional"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/conditional.ts:9: `toString` is not a plain field\nHow to fix: declare it as a field (`name: T`), not a method, getter or computed key",
+            "seconds": 1.927
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/dropLast.ts::dropLast"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/dropLast.ts:24: the type `T[number]` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 1.821
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/dropWhile.ts::dropWhile"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/dropWhile.ts:24: the type `T[number]` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 2.559
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/flat.ts::flat"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/flat.ts:87: the type `IsInteger<Depth> extends true ? Depth : never` is not supported yet\nHow to fix: pass the plain values the function needs (strings, numbers, an interface) instead of the library object `IsInteger`; library and DOM types are opaque outside `async` code",
+            "seconds": 3.926
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/fromKeys.ts::fromKeys"
+          ],
+          "translation_seconds": 1.863,
+          "split_from_batch": 1
+        },
+        {
+          "batch": 2,
+          "targets": [
+            "src/hasSubObject.ts::hasSubObject",
+            "src/intersection.ts::intersection",
+            "src/isDate.ts::isDate",
+            "src/isDeepEqual.ts::isDeepEqual",
+            "src/isEmptyish.ts::isEmptyish",
+            "src/isNonNull.ts::isNonNull",
+            "src/isNot.ts::isNot",
+            "src/isNullish.ts::isNullish"
+          ],
+          "translation": {
+            "state": "split",
+            "reason": "src/isNullish.ts:19: `T` could itself be `null` or `undefined`, which a union with them would hide; write `T extends {}` to rule that out\nHow to fix: write `T extends {}` on the type parameter, so `T | undefined` adds exactly one value",
+            "seconds": 1.987
+          }
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/hasSubObject.ts::hasSubObject"
+          ],
+          "translation_seconds": 1.665,
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/intersection.ts::intersection"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/intersection.ts:26: `T` could itself be `null` or `undefined`, which a union with them would hide; write `T extends {}` to rule that out\nHow to fix: write `T extends {}` on the type parameter, so `T | undefined` adds exactly one value",
+            "seconds": 1.657
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/isDate.ts::isDate"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/isDate.ts:13: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.292
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/isDeepEqual.ts::isDeepEqual"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/isDeepEqual.ts:40: the type `T extends Exclude<T, S> ? S : never` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 1.487
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/isEmptyish.ts::isEmptyish"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/isEmptyish.ts:189: the type `ShouldNotNarrow<T> extends true ? never : T | Readonly<Emptyish<NoInfer<T>>>` is not supported yet\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`",
+            "seconds": 1.477
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/isNonNull.ts::isNonNull"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/isNonNull.ts:15: `T` could itself be `null` or `undefined`, which a union with them would hide; write `T extends {}` to rule that out\nHow to fix: write `T extends {}` on the type parameter, so `T | undefined` adds exactly one value",
+            "seconds": 1.04
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/isNot.ts::isNot"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/isNot.ts:25: the type `IsUnknown<GuardType<T>> extends true ? (data: unknown) => data is never : T` is not supported yet\nHow to fix: call a module-level function by name inside an inline callback (`xs.map(x => g(x))`); function values and function types have no translation yet",
+            "seconds": 1.15
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/isNullish.ts::isNullish"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/isNullish.ts:19: `T` could itself be `null` or `undefined`, which a union with them would hide; write `T extends {}` to rule that out\nHow to fix: write `T extends {}` on the type parameter, so `T | undefined` adds exactly one value",
+            "seconds": 1.285
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 3,
+          "targets": [
+            "src/isStrictEqual.ts::isStrictEqual",
+            "src/isSymbol.ts::isSymbol",
+            "src/mapToObj.ts::mapToObj",
+            "src/median.ts::median",
+            "src/nthBy.ts::nthBy",
+            "src/objOf.ts::objOf",
+            "src/partialBind.ts::partialBind",
+            "src/partialLastBind.ts::partialLastBind"
+          ],
+          "translation": {
+            "state": "split",
+            "reason": "src/partialLastBind.ts:68: empty records are not supported\nHow to fix: call a module-level function by name inside an inline callback (`xs.map(x => g(x))`); function values and function types have no translation yet",
+            "seconds": 1.343
+          }
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/isStrictEqual.ts::isStrictEqual"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/isStrictEqual.ts:35: the type `T extends Exclude<T, S> ? S : never` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 1.08
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/isSymbol.ts::isSymbol"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/isSymbol.ts:15: the type `symbol | T` is not supported yet\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`",
+            "seconds": 1.317
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/mapToObj.ts::mapToObj"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/mapToObj.ts:37: the type `[K, V]` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple",
+            "seconds": 3.349
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/median.ts::median"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/median.ts:4: unions must be tagged records\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`",
+            "seconds": 2.473
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/nthBy.ts::nthBy"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/nthBy.ts:28: the type `readonly [OrderRule<T[number]>, ...OrderRule<T[number]>[]]` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 1.391
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/objOf.ts::objOf"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/objOf.ts:14: the type `Record<K, T>` is not supported yet\nHow to fix: use `Record<string, V>` (string keys), or an interface with named fields",
+            "seconds": 1.342
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/partialBind.ts::partialBind"
+          ],
+          "translation_seconds": 1.889,
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/partialLastBind.ts::partialLastBind"
+          ],
+          "translation_seconds": 1.272,
+          "split_from_batch": 3
+        },
+        {
+          "batch": 4,
+          "targets": [
+            "src/prop.ts::prop",
+            "src/purry.ts::purry",
+            "src/set.ts::set",
+            "src/sortBy.ts::sortBy",
+            "src/sortedIndexBy.ts::sortedIndexBy",
+            "src/sum.ts::sum",
+            "src/swapProps.ts::swapProps",
+            "src/takeLastWhile.ts::takeLastWhile"
+          ],
+          "translation": {
+            "state": "split",
+            "reason": "src/takeLastWhile.ts:24: empty records are not supported\nHow to fix: call a module-level function by name inside an inline callback (`xs.map(x => g(x))`); function values and function types have no translation yet",
+            "seconds": 2.341
+          }
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/prop.ts::prop"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/prop.ts:26: this type is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 1.723
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/purry.ts::purry"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/purry.ts:54: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.022
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/set.ts::set"
+          ],
+          "translation_seconds": 1.171,
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/sortBy.ts::sortBy"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/sortBy.ts:37: the type `readonly [OrderRule<T[number]>, ...OrderRule<T[number]>[]]` is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 1.071
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/sortedIndexBy.ts::sortedIndexBy"
+          ],
+          "translation_seconds": 1.153,
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/sum.ts::sum"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/sum.ts:4: this type is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 1.299
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/swapProps.ts::swapProps"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/swapProps.ts:3: empty records are not supported\nHow to fix: give the type at least one field, or drop the value: a type with no fields (`{}`) carries nothing a proof could use",
+            "seconds": 1.597
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/takeLastWhile.ts::takeLastWhile"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/internal/types/NarrowedArray.ts:17: this type is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 1.683
+          },
+          "split_from_batch": 4
+        }
+      ],
+      "container": {
+        "exit_code": 0,
+        "wall_seconds": 63.331,
+        "stderr_tail": ""
+      },
+      "protection": {
+        "state": "unadopted",
+        "reason": "no ProofCI adoption exists upstream"
+      },
+      "protection_report": null,
+      "score": {
+        "denominator": 32,
+        "stages": {
+          "attempted": {
+            "yes": 32,
+            "denominator": 32,
+            "states": {
+              "yes": 32,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "translated": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 32,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0
+          },
+          "compiled": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0
+          },
+          "bridge_proved": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0
+          },
+          "node_compared": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0
+          },
+          "protected_required": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 32
+            },
+            "fraction": 0.0
+          }
+        },
+        "refusal_reasons": [
+          {
+            "reason": "src/allPass.ts:N: empty records are not supported",
+            "count": 1
+          },
+          {
+            "reason": "src/anyPass.ts:N: empty records are not supported",
+            "count": 1
+          },
+          {
+            "reason": "src/clone.ts:N: `_` is changed in place, but it may be shared with the caller",
+            "count": 1
+          },
+          {
+            "reason": "src/conditional.ts:N: `_` is not a plain field",
+            "count": 1
+          },
+          {
+            "reason": "src/dropLast.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/dropWhile.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/flat.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/fromKeys.ts:N: this code turns off compiler errors with a `_` comment",
+            "count": 1
+          },
+          {
+            "reason": "src/hasSubObject.ts:N: `_` returns tuples, which are not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/intersection.ts:N: `_` could itself be `_` or `_`, which a union with them would hide; write `_` to rule that out",
+            "count": 1
+          },
+          {
+            "reason": "src/isDate.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/isDeepEqual.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/isEmptyish.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/isNonNull.ts:N: `_` could itself be `_` or `_`, which a union with them would hide; write `_` to rule that out",
+            "count": 1
+          },
+          {
+            "reason": "src/isNot.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/isNullish.ts:N: `_` could itself be `_` or `_`, which a union with them would hide; write `_` to rule that out",
+            "count": 1
+          },
+          {
+            "reason": "src/isStrictEqual.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/isSymbol.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/mapToObj.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/median.ts:N: unions must be tagged records",
+            "count": 1
+          },
+          {
+            "reason": "src/nthBy.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/objOf.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/partialBind.ts:N: this code turns off compiler errors with a `_` comment",
+            "count": 1
+          },
+          {
+            "reason": "src/partialLastBind.ts:N: this code turns off compiler errors with a `_` comment",
+            "count": 1
+          },
+          {
+            "reason": "src/prop.ts:N: this type is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/purry.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/set.ts:N: this code turns off compiler errors with a `_` comment",
+            "count": 1
+          },
+          {
+            "reason": "src/sortBy.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/sortedIndexBy.ts:N: `_` is overloaded and its declared signatures don't pick one data-first and at most one data-last call form",
+            "count": 1
+          },
+          {
+            "reason": "src/sum.ts:N: this type is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/swapProps.ts:N: empty records are not supported",
+            "count": 1
+          },
+          {
+            "reason": "src/internal/types/NarrowedArray.ts:N: this type is not supported yet",
+            "count": 1
+          }
+        ]
+      },
+      "latency": {
+        "bridge_proved_per_function": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        },
+        "translation_batch_wall": {
+          "n": 36,
+          "median": 1.619,
+          "p90": 2.56,
+          "max": 3.926
+        },
+        "compile_batch_wall": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        },
+        "bridge_batch_wall": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        },
+        "node_batch_wall": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        }
+      }
+    },
+    {
+      "id": "overlay-uniswap-sdk",
+      "label": "ProofCI ts-real overlay: Uniswap SDK pricing",
+      "kind": "overlay-fixture",
+      "source": {
+        "type": "proofci-example",
+        "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+        "path": "examples/ts-real",
+        "package": ".",
+        "exclude": [],
+        "upstream": "Uniswap/sdks@187a6218bc100f25d16905a5d6b3df9ca91fd8f6 plus actualbudget/actual@a3a1c7fc41f891dc91936a488ef08f695c982580"
+      },
+      "inventory": {
+        "denominator": 3,
+        "sha256": "e9ec87fad49024c32c876c666a72a6d41b584040b32cca1b742c320550ac5708",
+        "files": 3
+      },
+      "sample": [
+        "src/config/price.ts::deriveAuctionPricing",
+        "src/config/price.ts::deriveAuctionTickSpacing",
+        "src/phases.ts::getActiveSpendingPhase"
+      ],
+      "sample_coverage": 1.0,
+      "package_tree_sha256": "7448b64521ec275954f7f69d1363c96292a7df8d59b391db1ef65f24dc1ee6aa",
+      "lockfile": {},
+      "dependencies": {
+        "state": "not-needed",
+        "reason": "the workload declares no runtime dependency lockfile"
+      },
+      "drift_checks": [
+        {
+          "name": "inventory denominator unchanged",
+          "passed": true,
+          "detail": "frozen 3, now 3"
+        },
+        {
+          "name": "inventory hash unchanged",
+          "passed": true,
+          "detail": "e9ec87fad49024c32c876c666a72a6d41b584040b32cca1b742c320550ac5708"
+        },
+        {
+          "name": "sample selection unchanged",
+          "passed": true,
+          "detail": "3 deterministic targets"
+        },
+        {
+          "name": "package tree hash unchanged",
+          "passed": true,
+          "detail": "7448b64521ec275954f7f69d1363c96292a7df8d59b391db1ef65f24dc1ee6aa"
+        }
+      ],
+      "rows": [
+        {
+          "function": "src/config/price.ts::deriveAuctionPricing",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "yes"
+            },
+            "compiled": {
+              "state": "yes",
+              "seconds": 7.178
+            },
+            "bridge_proved": {
+              "state": "yes",
+              "seconds": 4.3
+            },
+            "node_compared": {
+              "state": "yes",
+              "cases": {
+                "agree": 200,
+                "differ": 0,
+                "failed": 0,
+                "skipped": 0
+              }
+            },
+            "protected_required": {
+              "state": "yes",
+              "reason": "an existing required guarantee verified in this run"
+            }
+          },
+          "bridge_status": "proved"
+        },
+        {
+          "function": "src/config/price.ts::deriveAuctionTickSpacing",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "yes"
+            },
+            "compiled": {
+              "state": "yes",
+              "seconds": 7.178
+            },
+            "bridge_proved": {
+              "state": "yes",
+              "seconds": 4.1
+            },
+            "node_compared": {
+              "state": "yes",
+              "cases": {
+                "agree": 200,
+                "differ": 0,
+                "failed": 0,
+                "skipped": 0
+              }
+            },
+            "protected_required": {
+              "state": "yes",
+              "reason": "an existing required guarantee verified in this run"
+            }
+          },
+          "bridge_status": "proved"
+        },
+        {
+          "function": "src/phases.ts::getActiveSpendingPhase",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "yes"
+            },
+            "compiled": {
+              "state": "yes",
+              "seconds": 7.178
+            },
+            "bridge_proved": {
+              "state": "no",
+              "reason": "the bridge theorem did not check: Tactic `introN` failed: There are no additional binders or `let` bindings in the goal to introduce",
+              "seconds": 4.3
+            },
+            "node_compared": {
+              "state": "yes",
+              "cases": {
+                "agree": 144,
+                "differ": 0,
+                "failed": 56,
+                "skipped": 0
+              }
+            },
+            "protected_required": {
+              "state": "yes",
+              "reason": "an existing required guarantee verified in this run"
+            }
+          },
+          "bridge_status": "tested"
+        }
+      ],
+      "batches": [
+        {
+          "batch": 1,
+          "targets": [
+            "src/config/price.ts::deriveAuctionPricing",
+            "src/config/price.ts::deriveAuctionTickSpacing",
+            "src/phases.ts::getActiveSpendingPhase"
+          ],
+          "translation_seconds": 0.436,
+          "compile_seconds": 7.178,
+          "compile_problem": null,
+          "bridge_seconds": 5.25,
+          "node_seconds": 5.656,
+          "node_notes": [
+            "compared with Node: 544 results agree, 56 inputs left the safe-integer model"
+          ],
+          "node_infra": null,
+          "node_differ": []
+        }
+      ],
+      "container": {
+        "exit_code": 0,
+        "wall_seconds": 18.996,
+        "stderr_tail": ""
+      },
+      "protection": {
+        "state": "measured",
+        "passed": false,
+        "exit_code": 1,
+        "seconds": 546.259
+      },
+      "protection_report": {
+        "seconds": 546.259,
+        "exit_code": 1,
+        "report": {
+          "version": 1,
+          "passed": false,
+          "language": "typescript",
+          "policy_source": "base",
+          "policy_changes": [],
+          "invalid_contract": false,
+          "policy_approvers": null,
+          "guarantees": [
+            {
+              "target": "tick-spacing",
+              "guarantee": "positive",
+              "function": "src/config/price.ts::deriveAuctionTickSpacing",
+              "theorem": "tick_spacing_positive",
+              "required": true,
+              "status": "verified",
+              "reason": "",
+              "assumes": [],
+              "warnings": [],
+              "strength": [],
+              "assumed": [],
+              "effects": null,
+              "arguments_stable": null,
+              "constants_stable": null,
+              "bridge": "tested",
+              "node_cases": 200,
+              "not_compared": null,
+              "hint": null,
+              "claim": "Tick spacing is always positive, whatever the input.",
+              "previous_claim": null,
+              "statement": "theorem tick_spacing_positive (raw : Int) : deriveAuctionTickSpacing raw \u2983 t => 0 < t \u2984",
+              "hypotheses": [],
+              "statement_view": "for all raw: deriveAuctionTickSpacing(raw) returns (without panicking/throwing) t with 0 < t",
+              "scope": null,
+              "inputs": null,
+              "excluded": null,
+              "infrastructure": false,
+              "proof_cause": null,
+              "errors": []
+            },
+            {
+              "target": "pricing",
+              "guarantee": "on-a-tick",
+              "function": "src/config/price.ts::deriveAuctionPricing",
+              "theorem": "floor_on_tick",
+              "required": true,
+              "status": "verified",
+              "reason": "",
+              "assumes": [],
+              "warnings": [],
+              "strength": [],
+              "assumed": [],
+              "effects": null,
+              "arguments_stable": null,
+              "constants_stable": null,
+              "bridge": "tested",
+              "node_cases": 200,
+              "not_compared": null,
+              "hint": null,
+              "claim": "The floor is on a tick boundary and never above the requested price, so the contract's `floorPrice % tickSpacing == 0` check cannot revert.",
+              "previous_claim": null,
+              "statement": "theorem floor_on_tick (raw : Int) (h : 0 \u2264 raw) : deriveAuctionPricing raw \u2983 p => 0 < p.tickSpacing \u2227 p.floorPriceX96 % p.tickSpacing = 0 \u2227 p.floorPriceX96 \u2264 raw \u2984",
+              "hypotheses": [
+                "h : 0 \u2264 raw"
+              ],
+              "statement_view": "for all raw where 0 \u2264 raw: deriveAuctionPricing(raw) returns (without panicking/throwing) p with 0 < p.tickSpacing && p.floorPriceX96 % p.tickSpacing = 0 && p.floorPriceX96 \u2264 raw",
+              "scope": null,
+              "inputs": null,
+              "excluded": null,
+              "infrastructure": false,
+              "proof_cause": null,
+              "errors": []
+            },
+            {
+              "target": "pricing",
+              "guarantee": "bounded-drift",
+              "function": "src/config/price.ts::deriveAuctionPricing",
+              "theorem": "floor_drift_bounded",
+              "required": true,
+              "status": "verified",
+              "reason": "",
+              "assumes": [],
+              "warnings": [],
+              "strength": [],
+              "assumed": [],
+              "effects": null,
+              "arguments_stable": null,
+              "constants_stable": null,
+              "bridge": "tested",
+              "node_cases": 200,
+              "not_compared": null,
+              "hint": null,
+              "claim": "The doc comment's claim: the floor drifts by less than 1/100 of the requested price.",
+              "previous_claim": null,
+              "statement": "theorem floor_drift_bounded (raw : Int) (h : 0 < raw) : deriveAuctionPricing raw \u2983 p => (raw - p.floorPriceX96) * 100 < raw \u2984",
+              "hypotheses": [
+                "h : 0 < raw"
+              ],
+              "statement_view": "for all raw where 0 < raw: deriveAuctionPricing(raw) returns (without panicking/throwing) p with (raw - p.floorPriceX96) * 100 < raw (exact integers)",
+              "scope": null,
+              "inputs": null,
+              "excluded": null,
+              "infrastructure": false,
+              "proof_cause": null,
+              "errors": []
+            },
+            {
+              "target": "spending-phase",
+              "guarantee": "last-started",
+              "function": "src/phases.ts::getActiveSpendingPhase",
+              "theorem": "active_phase_is_last_started",
+              "required": true,
+              "status": "verified",
+              "reason": "",
+              "assumes": [],
+              "warnings": [],
+              "strength": [],
+              "assumed": [],
+              "effects": null,
+              "arguments_stable": null,
+              "constants_stable": null,
+              "bridge": "tested",
+              "node_cases": 144,
+              "not_compared": null,
+              "hint": null,
+              "claim": "The last phase in the leading run of started phases. A missing `fromAge` means the phase starts immediately.",
+              "previous_claim": null,
+              "statement": "theorem active_phase_is_last_started (p : MonteCarloSpendingPhase) (ps : List MonteCarloSpendingPhase) (age : Js.Num) : getActiveSpendingPhase (p :: ps) age \u2983 r => r = ((p :: ps).takeWhile (fun q => q.fromAge.all (fun a => a.val \u2264 age.val))).getLast?.getD p \u2984",
+              "hypotheses": [],
+              "statement_view": "for all p, ps, age: getActiveSpendingPhase([p, ...ps], age) returns (without panicking/throwing) r with r = (([p, ...ps]).takeWhile((q) => q.fromAge.all((a) => a \u2264 age))).getLast?.getOrElse(p)",
+              "scope": null,
+              "inputs": "integers",
+              "excluded": null,
+              "infrastructure": false,
+              "proof_cause": null,
+              "errors": []
+            },
+            {
+              "target": "spending-phase",
+              "guarantee": "earliest-before-any",
+              "function": "src/phases.ts::getActiveSpendingPhase",
+              "theorem": "active_phase_before_any",
+              "required": true,
+              "status": "verified",
+              "reason": "",
+              "assumes": [],
+              "warnings": [],
+              "strength": [],
+              "assumed": [],
+              "effects": null,
+              "arguments_stable": null,
+              "constants_stable": null,
+              "bridge": "tested",
+              "node_cases": 144,
+              "not_compared": null,
+              "hint": null,
+              "claim": "Before any phase has started, the earliest one is active.",
+              "previous_claim": null,
+              "statement": "theorem active_phase_before_any (p : MonteCarloSpendingPhase) (ps : List MonteCarloSpendingPhase) (age : Js.Num) (h : p.fromAge.all (fun a => a.val \u2264 age.val) = false) : getActiveSpendingPhase (p :: ps) age \u2983 r => r = p \u2984",
+              "hypotheses": [
+                "h : p.fromAge.all (fun a => a.val \u2264 age.val) = false"
+              ],
+              "statement_view": "for all p, ps, age where p.fromAge.all((a) => a \u2264 age) = false: getActiveSpendingPhase([p, ...ps], age) returns (without panicking/throwing) r with r = p",
+              "scope": null,
+              "inputs": "integers",
+              "excluded": null,
+              "infrastructure": false,
+              "proof_cause": null,
+              "errors": []
+            }
+          ],
+          "disagreements": [],
+          "functions": [
+            {
+              "function": "src/config/price.ts::deriveAuctionPricing",
+              "status": "tested",
+              "reason": "the bridge proof did not finish in 120 seconds",
+              "seconds": 120.2,
+              "guarantees": [
+                "pricing/on-a-tick",
+                "pricing/bounded-drift"
+              ],
+              "warnings": [
+                "nothing in the repository calls `deriveAuctionPricing`; these guarantees don't cover shipped code"
+              ],
+              "node_cases": 200,
+              "node": {
+                "agree": 200,
+                "differ": 0,
+                "failed": 0,
+                "skipped": 0
+              },
+              "not_compared": "",
+              "assumptions": []
+            },
+            {
+              "function": "src/config/price.ts::deriveAuctionTickSpacing",
+              "status": "tested",
+              "reason": "the bridge proof did not finish in 120 seconds",
+              "seconds": 120.2,
+              "guarantees": [
+                "tick-spacing/positive"
+              ],
+              "warnings": [],
+              "node_cases": 200,
+              "node": {
+                "agree": 200,
+                "differ": 0,
+                "failed": 0,
+                "skipped": 0
+              },
+              "not_compared": "",
+              "assumptions": []
+            },
+            {
+              "function": "src/phases.ts::getActiveSpendingPhase",
+              "status": "tested",
+              "reason": "the bridge proof did not finish in 120 seconds",
+              "seconds": 120.2,
+              "guarantees": [
+                "spending-phase/last-started",
+                "spending-phase/earliest-before-any"
+              ],
+              "warnings": [
+                "nothing in the repository calls `getActiveSpendingPhase`; these guarantees don't cover shipped code"
+              ],
+              "node_cases": 144,
+              "node": {
+                "agree": 144,
+                "differ": 0,
+                "failed": 56,
+                "skipped": 0
+              },
+              "not_compared": "",
+              "assumptions": []
+            }
+          ],
+          "bridge_summary": {
+            "proved": 0,
+            "tested": 3,
+            "failed": 0
+          },
+          "downgrades": [
+            {
+              "function": "src/config/price.ts::deriveAuctionPricing",
+              "was": "unknown",
+              "now": "tested",
+              "reason": "the base branch could not be checked, so whether this function was proved there is unknown",
+              "accepted": false
+            },
+            {
+              "function": "src/config/price.ts::deriveAuctionTickSpacing",
+              "was": "unknown",
+              "now": "tested",
+              "reason": "the base branch could not be checked, so whether this function was proved there is unknown",
+              "accepted": false
+            },
+            {
+              "function": "src/phases.ts::getActiveSpendingPhase",
+              "was": "unknown",
+              "now": "tested",
+              "reason": "the base branch could not be checked, so whether this function was proved there is unknown",
+              "accepted": false
+            }
+          ],
+          "stale_accepts": [],
+          "stale_changes": [],
+          "first_adoption": false,
+          "escapes": [],
+          "mutants": [],
+          "mutant_counts": {
+            "killed": 0,
+            "survived": 0,
+            "equivalent": 0,
+            "invalid": 0,
+            "skipped": 0,
+            "error": 0
+          },
+          "behavior": [],
+          "reproductions": [],
+          "require_strength": false,
+          "require_general": false,
+          "require_fractional": false,
+          "proof_diagnostics": null,
+          "notes": [
+            "compared with Node: 544 results agree, 56 inputs left the safe-integer model",
+            "behaviour compared with the base: 3 functions, 0 differ",
+            "the hypotheses of `active_phase_before_any` (spending-phase/earliest-before-any) could not be checked against any of the 60 generated inputs"
+          ],
+          "timings_seconds": {
+            "extract": 1.3,
+            "equivalence": 1.2,
+            "bridge": 123.7,
+            "ratchet": 7.1,
+            "contract": 772.3,
+            "vacuity": 261.6,
+            "proofs": 390.9,
+            "mutation": 0.0,
+            "total": 544.1
+          },
+          "policy_approved": false,
+          "base": "0ceaa530d22b8ea1c4580d6e42784d20325fb35d"
+        },
+        "stderr_tail": " generated inputs but not proved for that function. A repository can refuse such functions with `require_bridge` in `proofci.yaml`.\n\n### Proved on the base branch, not proved now\n\n| | Function | On the base | In this pull request | Accepted | Why |\n|---|---|---|---|---|---|\n| \u26d4 | `src/config/price.ts::deriveAuctionPricing` | unknown | tested, not proved | no | the base branch could not be checked, so whether this function was proved there is unknown |\n| \u26d4 | `src/config/price.ts::deriveAuctionTickSpacing` | unknown | tested, not proved | no | the base branch could not be checked, so whether this function was proved there is unknown |\n| \u26d4 | `src/phases.ts::getActiveSpendingPhase` | unknown | tested, not proved | no | the base branch could not be checked, so whether this function was proved there is unknown |\n\nA maintainer accepts a downgrade by listing the function under `accept_downgrades` in `proofci.yaml`; that is a policy change and is approved the same way. The pull request's own `accept_downgrades` does not count.\n\n### Notes\n\n- compared with Node: 544 results agree, 56 inputs left the safe-integer model\n- behaviour compared with the base: 3 functions, 0 differ\n- the hypotheses of `active_phase_before_any` (spending-phase/earliest-before-any) could not be checked against any of the 60 generated inputs\n\nVerified means the Lean kernel (and nanoda) accepted a proof of the exact protected statement about the code as translated by ProofCI's TypeScript translator. It covers only the listed guarantees.\n\nFor TypeScript, the table above says how far that translation is trusted: *proved* functions have a checked theorem that the Lean view means what the code means under ProofCI's model of JavaScript; *tested, not proved* ones are only compared with Node, on the number of cases shown; *not compared with Node* ones are neither.\n\nTimings: extract 1.3s, equivalence 1.2s, bridge 123.7s, ratchet 7.1s, contract 772.3s, vacuity 261.6s, proofs 390.9s, mutation 0.0s, total 544.1s\n\n\n"
+      },
+      "score": {
+        "denominator": 3,
+        "stages": {
+          "attempted": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "translated": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "compiled": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "bridge_proved": {
+            "yes": 2,
+            "denominator": 3,
+            "states": {
+              "yes": 2,
+              "no": 1,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.6666666666666666
+          },
+          "node_compared": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "protected_required": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          }
+        },
+        "refusal_reasons": []
+      },
+      "latency": {
+        "bridge_proved_per_function": {
+          "n": 3,
+          "median": 4.3,
+          "p90": 4.3,
+          "max": 4.3
+        },
+        "translation_batch_wall": {
+          "n": 1,
+          "median": 0.436,
+          "p90": 0.436,
+          "max": 0.436
+        },
+        "compile_batch_wall": {
+          "n": 1,
+          "median": 7.178,
+          "p90": 7.178,
+          "max": 7.178
+        },
+        "bridge_batch_wall": {
+          "n": 1,
+          "median": 5.25,
+          "p90": 5.25,
+          "max": 5.25
+        },
+        "node_batch_wall": {
+          "n": 1,
+          "median": 5.656,
+          "p90": 5.656,
+          "max": 5.656
+        }
+      }
+    },
+    {
+      "id": "overlay-remeda-purry",
+      "label": "ProofCI ts-remeda overlay: purry dispatch",
+      "kind": "overlay-fixture",
+      "source": {
+        "type": "proofci-example",
+        "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+        "path": "examples/ts-remeda",
+        "package": ".",
+        "exclude": [
+          "^src/internal/"
+        ],
+        "upstream": "remeda/remeda@v2.62.4 helper files, with adapted public functions"
+      },
+      "inventory": {
+        "denominator": 3,
+        "sha256": "d3bd4a43a00d0fb1e3dbc077d058fc127cd84994c7377a3862423e75961e3a4b",
+        "files": 3
+      },
+      "sample": [
+        "src/clamp.ts::clamp",
+        "src/divide.ts::divide",
+        "src/join.ts::join"
+      ],
+      "sample_coverage": 1.0,
+      "package_tree_sha256": "df3d7936bb514bf4986e917d7d338db7e6fd972c8c4cfbd403fa55a83154ca17",
+      "lockfile": {},
+      "dependencies": {
+        "state": "not-needed",
+        "reason": "the workload declares no runtime dependency lockfile"
+      },
+      "drift_checks": [
+        {
+          "name": "inventory denominator unchanged",
+          "passed": true,
+          "detail": "frozen 3, now 3"
+        },
+        {
+          "name": "inventory hash unchanged",
+          "passed": true,
+          "detail": "d3bd4a43a00d0fb1e3dbc077d058fc127cd84994c7377a3862423e75961e3a4b"
+        },
+        {
+          "name": "sample selection unchanged",
+          "passed": true,
+          "detail": "3 deterministic targets"
+        },
+        {
+          "name": "package tree hash unchanged",
+          "passed": true,
+          "detail": "df3d7936bb514bf4986e917d7d338db7e6fd972c8c4cfbd403fa55a83154ca17"
+        }
+      ],
+      "rows": [
+        {
+          "function": "src/clamp.ts::clamp",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "yes"
+            },
+            "compiled": {
+              "state": "yes",
+              "seconds": 1.147
+            },
+            "bridge_proved": {
+              "state": "no",
+              "reason": "the bridge theorem did not check: STUCK at the return: the returned value did not match; it was last working on the return (Core source: `[Stmt.ret`)",
+              "seconds": 4.2
+            },
+            "node_compared": {
+              "state": "yes",
+              "cases": {
+                "agree": 400,
+                "differ": 0,
+                "failed": 0,
+                "skipped": 0
+              }
+            },
+            "protected_required": {
+              "state": "yes",
+              "reason": "an existing required guarantee verified in this run"
+            }
+          },
+          "bridge_status": "tested"
+        },
+        {
+          "function": "src/divide.ts::divide",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "yes"
+            },
+            "compiled": {
+              "state": "yes",
+              "seconds": 1.147
+            },
+            "bridge_proved": {
+              "state": "no",
+              "reason": "the bridge could not be generated: callee rejected: src/divide.ts:21: `divideImplementation` is used from both safe-integer and double code \u2014 give each mode its own copy"
+            },
+            "node_compared": {
+              "state": "yes",
+              "cases": {
+                "agree": 179,
+                "differ": 0,
+                "failed": 221,
+                "skipped": 0
+              }
+            },
+            "protected_required": {
+              "state": "yes",
+              "reason": "an existing required guarantee verified in this run"
+            }
+          },
+          "bridge_status": "tested"
+        },
+        {
+          "function": "src/join.ts::join",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "yes"
+            },
+            "compiled": {
+              "state": "yes",
+              "seconds": 1.147
+            },
+            "bridge_proved": {
+              "state": "no",
+              "reason": "the bridge theorem did not check: STUCK at the return: the returned value did not match; it was last working on the return (Core source: `[Stmt.ret (Expr.prim Prim.join [Expr.var \"data\", Expr.var \"glue\"])]`)",
+              "seconds": 1.3
+            },
+            "node_compared": {
+              "state": "yes",
+              "cases": {
+                "agree": 400,
+                "differ": 0,
+                "failed": 0,
+                "skipped": 0
+              }
+            },
+            "protected_required": {
+              "state": "yes",
+              "reason": "an existing required guarantee verified in this run"
+            }
+          },
+          "bridge_status": "tested"
+        }
+      ],
+      "batches": [
+        {
+          "batch": 1,
+          "targets": [
+            "src/clamp.ts::clamp",
+            "src/divide.ts::divide",
+            "src/join.ts::join"
+          ],
+          "translation_seconds": 0.382,
+          "compile_seconds": 1.147,
+          "compile_problem": null,
+          "bridge_seconds": 5.13,
+          "node_seconds": 10.069,
+          "node_notes": [
+            "compared with Node: 979 results agree, 221 inputs left the safe-integer model"
+          ],
+          "node_infra": null,
+          "node_differ": []
+        }
+      ],
+      "container": {
+        "exit_code": 0,
+        "wall_seconds": 17.007,
+        "stderr_tail": ""
+      },
+      "protection": {
+        "state": "measured",
+        "passed": false,
+        "exit_code": 1,
+        "seconds": 555.104
+      },
+      "protection_report": {
+        "seconds": 555.104,
+        "exit_code": 1,
+        "report": {
+          "version": 1,
+          "passed": false,
+          "language": "typescript",
+          "policy_source": "base",
+          "policy_changes": [],
+          "invalid_contract": false,
+          "policy_approvers": null,
+          "guarantees": [
+            {
+              "target": "clamp",
+              "guarantee": "bounded",
+              "function": "src/clamp.ts::clamp",
+              "theorem": "clamp_bounded",
+              "required": true,
+              "status": "verified",
+              "reason": "",
+              "assumes": [],
+              "warnings": [],
+              "strength": [],
+              "assumed": [],
+              "effects": null,
+              "arguments_stable": null,
+              "constants_stable": null,
+              "bridge": "tested",
+              "node_cases": 400,
+              "not_compared": null,
+              "hint": null,
+              "claim": "`clamp` returns the value or one of the limits \u2014 never anything else.",
+              "previous_claim": null,
+              "statement": "theorem clamp_bounded (value : Js.Num) (limits : Limits) : clamp value limits \u2983 r => r = value \u2228 limits.min = some r \u2228 limits.max = some r \u2984",
+              "hypotheses": [],
+              "statement_view": "for all value, limits: clamp(value, limits) returns (without panicking/throwing) r with r = value || limits.min = Some(r) || limits.max = Some(r)",
+              "scope": null,
+              "inputs": "integers",
+              "excluded": null,
+              "infrastructure": false,
+              "proof_cause": null,
+              "errors": []
+            },
+            {
+              "target": "clamp",
+              "guarantee": "last-bounded",
+              "function": "src/clamp.ts::clamp",
+              "theorem": "clamp_last_bounded",
+              "required": true,
+              "status": "verified",
+              "reason": "",
+              "assumes": [],
+              "warnings": [],
+              "strength": [],
+              "assumed": [],
+              "effects": null,
+              "arguments_stable": null,
+              "constants_stable": null,
+              "bridge": "tested",
+              "node_cases": 400,
+              "not_compared": null,
+              "hint": null,
+              "claim": "The data-last form `clamp(limits)(value)` computes the same clamp.",
+              "previous_claim": null,
+              "statement": "theorem clamp_last_bounded (value : Js.Num) (limits : Limits) : clamp.last limits value \u2983 r => r = value \u2228 limits.min = some r \u2228 limits.max = some r \u2984",
+              "hypotheses": [],
+              "statement_view": "for all value, limits: last(limits, value) returns (without panicking/throwing) r with r = value || limits.min = Some(r) || limits.max = Some(r)",
+              "scope": null,
+              "inputs": "integers",
+              "excluded": null,
+              "infrastructure": false,
+              "proof_cause": null,
+              "errors": []
+            },
+            {
+              "target": "divide",
+              "guarantee": "by-self",
+              "function": "src/divide.ts::divide",
+              "theorem": "divide_by_self",
+              "required": true,
+              "status": "verified",
+              "reason": "",
+              "assumes": [],
+              "warnings": [],
+              "strength": [],
+              "assumed": [],
+              "effects": null,
+              "arguments_stable": null,
+              "constants_stable": null,
+              "bridge": "tested",
+              "node_cases": 219,
+              "not_compared": null,
+              "hint": null,
+              "claim": "Dividing a non-zero number by itself is one.",
+              "previous_claim": null,
+              "statement": "theorem divide_by_self (value : Js.Num) (nonzero : value.val \u2260 0) : divide value value \u2983 r => r.val = 1 \u2984",
+              "hypotheses": [
+                "nonzero : value.val \u2260 0"
+              ],
+              "statement_view": "for all value where value \u2260 0: divide(value, value) returns (without panicking/throwing) r with r = 1",
+              "scope": null,
+              "inputs": "integers",
+              "excluded": null,
+              "infrastructure": false,
+              "proof_cause": null,
+              "errors": []
+            },
+            {
+              "target": "divide",
+              "guarantee": "last-by-self",
+              "function": "src/divide.ts::divide",
+              "theorem": "divide_last_by_self",
+              "required": true,
+              "status": "verified",
+              "reason": "",
+              "assumes": [],
+              "warnings": [],
+              "strength": [],
+              "assumed": [],
+              "effects": null,
+              "arguments_stable": null,
+              "constants_stable": null,
+              "bridge": "tested",
+              "node_cases": 219,
+              "not_compared": null,
+              "hint": null,
+              "claim": "The data-last form `divide(divisor)(value)` computes the same quotient.",
+              "previous_claim": null,
+              "statement": "theorem divide_last_by_self (value : Js.Num) (nonzero : value.val \u2260 0) : divide.last value value \u2983 r => r.val = 1 \u2984",
+              "hypotheses": [
+                "nonzero : value.val \u2260 0"
+              ],
+              "statement_view": "for all value where value \u2260 0: last(value, value) returns (without panicking/throwing) r with r = 1",
+              "scope": null,
+              "inputs": "integers",
+              "excluded": null,
+              "infrastructure": false,
+              "proof_cause": null,
+              "errors": []
+            },
+            {
+              "target": "join",
+              "guarantee": "singleton",
+              "function": "src/join.ts::join",
+              "theorem": "join_singleton_id",
+              "required": true,
+              "status": "verified",
+              "reason": "",
+              "assumes": [],
+              "warnings": [],
+              "strength": [],
+              "assumed": [],
+              "effects": null,
+              "arguments_stable": null,
+              "constants_stable": null,
+              "bridge": "tested",
+              "node_cases": 400,
+              "not_compared": null,
+              "hint": null,
+              "claim": "Joining a single element is the element, whatever the glue.",
+              "previous_claim": null,
+              "statement": "theorem join_singleton_id (x : Js.Str) (glue : Js.Str) : join [x] glue \u2983 r => r = x \u2984",
+              "hypotheses": [],
+              "statement_view": "for all x, glue: join([x], glue) returns (without panicking/throwing) r with r = x",
+              "scope": null,
+              "inputs": null,
+              "excluded": null,
+              "infrastructure": false,
+              "proof_cause": null,
+              "errors": []
+            },
+            {
+              "target": "join",
+              "guarantee": "last-singleton",
+              "function": "src/join.ts::join",
+              "theorem": "join_last_singleton",
+              "required": true,
+              "status": "verified",
+              "reason": "",
+              "assumes": [],
+              "warnings": [],
+              "strength": [],
+              "assumed": [],
+              "effects": null,
+              "arguments_stable": null,
+              "constants_stable": null,
+              "bridge": "tested",
+              "node_cases": 400,
+              "not_compared": null,
+              "hint": null,
+              "claim": "The data-last form `join(glue)(data)` joins a single element to itself.",
+              "previous_claim": null,
+              "statement": "theorem join_last_singleton (x : Js.Str) (glue : Js.Str) : join.last glue [x] \u2983 r => r = x \u2984",
+              "hypotheses": [],
+              "statement_view": "for all x, glue: last(glue, [x]) returns (without panicking/throwing) r with r = x",
+              "scope": null,
+              "inputs": null,
+              "excluded": null,
+              "infrastructure": false,
+              "proof_cause": null,
+              "errors": []
+            }
+          ],
+          "disagreements": [],
+          "functions": [
+            {
+              "function": "src/clamp.ts::clamp",
+              "status": "tested",
+              "reason": "the bridge proof did not finish in 120 seconds",
+              "seconds": 120.2,
+              "guarantees": [
+                "clamp/bounded",
+                "clamp/last-bounded"
+              ],
+              "warnings": [
+                "nothing in the repository calls `clamp`; these guarantees don't cover shipped code"
+              ],
+              "node_cases": 400,
+              "node": {
+                "agree": 400,
+                "differ": 0,
+                "failed": 0,
+                "skipped": 0
+              },
+              "not_compared": "",
+              "assumptions": []
+            },
+            {
+              "function": "src/divide.ts::divide",
+              "status": "tested",
+              "reason": "the bridge could not be generated: callee rejected: src/divide.ts:21: `divideImplementation` is used from both safe-integer and double code \u2014 give each mode its own copy",
+              "seconds": null,
+              "guarantees": [
+                "divide/by-self",
+                "divide/last-by-self"
+              ],
+              "warnings": [
+                "nothing in the repository calls `divide`; these guarantees don't cover shipped code"
+              ],
+              "node_cases": 219,
+              "node": {
+                "agree": 219,
+                "differ": 0,
+                "failed": 181,
+                "skipped": 0
+              },
+              "not_compared": "",
+              "assumptions": []
+            },
+            {
+              "function": "src/join.ts::join",
+              "status": "tested",
+              "reason": "the bridge proof did not finish in 120 seconds",
+              "seconds": 120.2,
+              "guarantees": [
+                "join/singleton",
+                "join/last-singleton"
+              ],
+              "warnings": [],
+              "node_cases": 400,
+              "node": {
+                "agree": 400,
+                "differ": 0,
+                "failed": 0,
+                "skipped": 0
+              },
+              "not_compared": "",
+              "assumptions": []
+            }
+          ],
+          "bridge_summary": {
+            "proved": 0,
+            "tested": 3,
+            "failed": 0
+          },
+          "downgrades": [
+            {
+              "function": "src/clamp.ts::clamp",
+              "was": "unknown",
+              "now": "tested",
+              "reason": "the base branch could not be checked, so whether this function was proved there is unknown",
+              "accepted": false
+            },
+            {
+              "function": "src/join.ts::join",
+              "was": "unknown",
+              "now": "tested",
+              "reason": "the base branch could not be checked, so whether this function was proved there is unknown",
+              "accepted": false
+            }
+          ],
+          "stale_accepts": [],
+          "stale_changes": [],
+          "first_adoption": false,
+          "escapes": [],
+          "mutants": [],
+          "mutant_counts": {
+            "killed": 0,
+            "survived": 0,
+            "equivalent": 0,
+            "invalid": 0,
+            "skipped": 0,
+            "error": 0
+          },
+          "behavior": [],
+          "reproductions": [],
+          "require_strength": false,
+          "require_general": false,
+          "require_fractional": false,
+          "proof_diagnostics": null,
+          "notes": [
+            "compared with Node: 1019 results agree, 181 inputs left the safe-integer model",
+            "behaviour compared with the base: 3 functions, 0 differ",
+            "the hypotheses of `divide_by_self` (divide/by-self) could not be checked against any of the 60 generated inputs",
+            "the hypotheses of `divide_last_by_self` (divide/last-by-self) could not be checked against any of the 60 generated inputs"
+          ],
+          "timings_seconds": {
+            "extract": 1.4,
+            "equivalence": 1.6,
+            "bridge": 123.8,
+            "ratchet": 2.0,
+            "contract": 772.8,
+            "vacuity": 283.7,
+            "proofs": 389.9,
+            "mutation": 0.0,
+            "total": 553.9
+          },
+          "policy_approved": false,
+          "base": "3219d8e95e6879ef26654079fec8046e27b08d1a"
+        },
+        "stderr_tail": "Tested, not proved** means the guarantee holds of the Lean view, and that the view matches what JavaScript does has been tested on generated inputs but not proved for that function. A repository can refuse such functions with `require_bridge` in `proofci.yaml`.\n\n### Proved on the base branch, not proved now\n\n| | Function | On the base | In this pull request | Accepted | Why |\n|---|---|---|---|---|---|\n| \u26d4 | `src/clamp.ts::clamp` | unknown | tested, not proved | no | the base branch could not be checked, so whether this function was proved there is unknown |\n| \u26d4 | `src/join.ts::join` | unknown | tested, not proved | no | the base branch could not be checked, so whether this function was proved there is unknown |\n\nA maintainer accepts a downgrade by listing the function under `accept_downgrades` in `proofci.yaml`; that is a policy change and is approved the same way. The pull request's own `accept_downgrades` does not count.\n\n### Notes\n\n- compared with Node: 1019 results agree, 181 inputs left the safe-integer model\n- behaviour compared with the base: 3 functions, 0 differ\n- the hypotheses of `divide_by_self` (divide/by-self) could not be checked against any of the 60 generated inputs\n- the hypotheses of `divide_last_by_self` (divide/last-by-self) could not be checked against any of the 60 generated inputs\n\nVerified means the Lean kernel (and nanoda) accepted a proof of the exact protected statement about the code as translated by ProofCI's TypeScript translator. It covers only the listed guarantees.\n\nFor TypeScript, the table above says how far that translation is trusted: *proved* functions have a checked theorem that the Lean view means what the code means under ProofCI's model of JavaScript; *tested, not proved* ones are only compared with Node, on the number of cases shown; *not compared with Node* ones are neither.\n\nTimings: extract 1.4s, equivalence 1.6s, bridge 123.8s, ratchet 2.0s, contract 772.8s, vacuity 283.7s, proofs 389.9s, mutation 0.0s, total 553.9s\n\n\n"
+      },
+      "score": {
+        "denominator": 3,
+        "stages": {
+          "attempted": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "translated": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "compiled": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "bridge_proved": {
+            "yes": 0,
+            "denominator": 3,
+            "states": {
+              "yes": 0,
+              "no": 3,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0
+          },
+          "node_compared": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "protected_required": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          }
+        },
+        "refusal_reasons": []
+      },
+      "latency": {
+        "bridge_proved_per_function": {
+          "n": 2,
+          "median": 2.75,
+          "p90": 4.2,
+          "max": 4.2
+        },
+        "translation_batch_wall": {
+          "n": 1,
+          "median": 0.382,
+          "p90": 0.382,
+          "max": 0.382
+        },
+        "compile_batch_wall": {
+          "n": 1,
+          "median": 1.147,
+          "p90": 1.147,
+          "max": 1.147
+        },
+        "bridge_batch_wall": {
+          "n": 1,
+          "median": 5.13,
+          "p90": 5.13,
+          "max": 5.13
+        },
+        "node_batch_wall": {
+          "n": 1,
+          "median": 10.069,
+          "p90": 10.069,
+          "max": 10.069
+        }
+      }
+    },
+    {
+      "id": "synthetic-ledger-control",
+      "label": "ProofCI ts-bank synthetic control",
+      "kind": "synthetic",
+      "source": {
+        "type": "proofci-example",
+        "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+        "path": "examples/ts-bank",
+        "package": ".",
+        "exclude": []
+      },
+      "inventory": {
+        "denominator": 3,
+        "sha256": "f2d475d5dc2fbed4ba59b5632dfcc98af1e9846349901266aae03d34f4904925",
+        "files": 1
+      },
+      "sample": [
+        "src/ledger.ts::calculateFee",
+        "src/ledger.ts::sumAmounts",
+        "src/ledger.ts::transfer"
+      ],
+      "sample_coverage": 1.0,
+      "package_tree_sha256": "7698affc4811591314e8cd9d89f303c07dc517047e9e8da1e0eae2dd7decbb34",
+      "lockfile": {},
+      "dependencies": {
+        "state": "not-needed",
+        "reason": "the workload declares no runtime dependency lockfile"
+      },
+      "drift_checks": [
+        {
+          "name": "inventory denominator unchanged",
+          "passed": true,
+          "detail": "frozen 3, now 3"
+        },
+        {
+          "name": "inventory hash unchanged",
+          "passed": true,
+          "detail": "f2d475d5dc2fbed4ba59b5632dfcc98af1e9846349901266aae03d34f4904925"
+        },
+        {
+          "name": "sample selection unchanged",
+          "passed": true,
+          "detail": "3 deterministic targets"
+        },
+        {
+          "name": "package tree hash unchanged",
+          "passed": true,
+          "detail": "7698affc4811591314e8cd9d89f303c07dc517047e9e8da1e0eae2dd7decbb34"
+        }
+      ],
+      "rows": [
+        {
+          "function": "src/ledger.ts::calculateFee",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "yes"
+            },
+            "compiled": {
+              "state": "yes",
+              "seconds": 1.53
+            },
+            "bridge_proved": {
+              "state": "yes",
+              "seconds": 2.3
+            },
+            "node_compared": {
+              "state": "yes",
+              "cases": {
+                "agree": 140,
+                "differ": 0,
+                "failed": 60,
+                "skipped": 0
+              }
+            },
+            "protected_required": {
+              "state": "yes",
+              "reason": "an existing required guarantee verified in this run"
+            }
+          },
+          "bridge_status": "proved"
+        },
+        {
+          "function": "src/ledger.ts::sumAmounts",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "yes"
+            },
+            "compiled": {
+              "state": "yes",
+              "seconds": 1.53
+            },
+            "bridge_proved": {
+              "state": "yes",
+              "seconds": 2.3
+            },
+            "node_compared": {
+              "state": "yes",
+              "cases": {
+                "agree": 184,
+                "differ": 0,
+                "failed": 16,
+                "skipped": 0
+              }
+            },
+            "protected_required": {
+              "state": "yes",
+              "reason": "an existing required guarantee verified in this run"
+            }
+          },
+          "bridge_status": "proved"
+        },
+        {
+          "function": "src/ledger.ts::transfer",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "yes"
+            },
+            "compiled": {
+              "state": "yes",
+              "seconds": 1.53
+            },
+            "bridge_proved": {
+              "state": "yes",
+              "seconds": 2.4
+            },
+            "node_compared": {
+              "state": "yes",
+              "cases": {
+                "agree": 197,
+                "differ": 0,
+                "failed": 3,
+                "skipped": 0
+              }
+            },
+            "protected_required": {
+              "state": "yes",
+              "reason": "an existing required guarantee verified in this run"
+            }
+          },
+          "bridge_status": "proved"
+        }
+      ],
+      "batches": [
+        {
+          "batch": 1,
+          "targets": [
+            "src/ledger.ts::calculateFee",
+            "src/ledger.ts::sumAmounts",
+            "src/ledger.ts::transfer"
+          ],
+          "translation_seconds": 0.792,
+          "compile_seconds": 1.53,
+          "compile_problem": null,
+          "bridge_seconds": 3.393,
+          "node_seconds": 7.267,
+          "node_notes": [
+            "compared with Node: 521 results agree, 79 inputs left the safe-integer model"
+          ],
+          "node_infra": null,
+          "node_differ": []
+        }
+      ],
+      "container": {
+        "exit_code": 0,
+        "wall_seconds": 13.443,
+        "stderr_tail": ""
+      },
+      "protection": {
+        "state": "measured",
+        "passed": false,
+        "exit_code": 1,
+        "seconds": 546.276
+      },
+      "protection_report": {
+        "seconds": 546.276,
+        "exit_code": 1,
+        "report": {
+          "version": 1,
+          "passed": false,
+          "language": "typescript",
+          "policy_source": "base",
+          "policy_changes": [],
+          "invalid_contract": false,
+          "policy_approvers": null,
+          "guarantees": [
+            {
+              "target": "fees",
+              "guarantee": "capped",
+              "function": "src/ledger.ts::calculateFee",
+              "theorem": "fee_capped",
+              "required": true,
+              "status": "verified",
+              "reason": "",
+              "assumes": [],
+              "warnings": [],
+              "strength": [],
+              "assumed": [],
+              "effects": null,
+              "arguments_stable": null,
+              "constants_stable": null,
+              "bridge": "tested",
+              "node_cases": 168,
+              "not_compared": null,
+              "hint": null,
+              "claim": "The fee never exceeds the cap, and computing it stays in safe integers.",
+              "previous_claim": null,
+              "statement": "theorem fee_capped (amount rate : Js.Num) (h : amount.val * rate.val \u2264 9007199254740991) (h' : -9007199254740991 \u2264 amount.val * rate.val) : calculateFee amount rate \u2983 fee => fee.val \u2264 500 \u2984",
+              "hypotheses": [
+                "h : amount.val * rate.val \u2264 9007199254740991",
+                "h' : -9007199254740991 \u2264 amount.val * rate.val"
+              ],
+              "statement_view": "for all amount, rate where amount * rate \u2264 9007199254740991 (exact integers) and -9007199254740991 \u2264 amount * rate (exact integers): calculateFee(amount, rate) returns (without panicking/throwing) fee with fee \u2264 500",
+              "scope": null,
+              "inputs": "integers",
+              "excluded": null,
+              "infrastructure": false,
+              "proof_cause": null,
+              "errors": []
+            },
+            {
+              "target": "transfer",
+              "guarantee": "conservation",
+              "function": "src/ledger.ts::transfer",
+              "theorem": "transfer_conserves",
+              "required": true,
+              "status": "verified",
+              "reason": "",
+              "assumes": [],
+              "warnings": [],
+              "strength": [],
+              "assumed": [],
+              "effects": null,
+              "arguments_stable": null,
+              "constants_stable": null,
+              "bridge": "tested",
+              "node_cases": 198,
+              "not_compared": null,
+              "hint": null,
+              "claim": "A successful transfer moves money without creating or destroying any.",
+              "previous_claim": null,
+              "statement": "theorem transfer_conserves (a : Accounts) (amount : Js.Num) (hfrom : 0 \u2264 a.from.val) (hto : 0 \u2264 a.to.val) (htotal : a.from.val + a.to.val \u2264 9007199254740991) : transfer a amount \u2983 r => \u2200 b, r = some b \u2192 b.from.val + b.to.val = a.from.val + a.to.val \u2227 0 \u2264 b.from.val \u2984",
+              "hypotheses": [
+                "hfrom : 0 \u2264 a.from.val",
+                "hto : 0 \u2264 a.to.val",
+                "htotal : a.from.val + a.to.val \u2264 9007199254740991"
+              ],
+              "statement_view": "for all a, amount where 0 \u2264 a.from and 0 \u2264 a.to and a.from + a.to \u2264 9007199254740991 (exact integers): transfer(a, amount) returns (without panicking/throwing) r with for all b, r = Some(b) implies b.from + b.to = a.from + a.to && 0 \u2264 b.from (exact integers)",
+              "scope": null,
+              "inputs": "integers",
+              "excluded": null,
+              "infrastructure": false,
+              "proof_cause": null,
+              "errors": []
+            },
+            {
+              "target": "transfer",
+              "guarantee": "rejects-overdraft",
+              "function": "src/ledger.ts::transfer",
+              "theorem": "transfer_rejects_overdraft",
+              "required": true,
+              "status": "verified",
+              "reason": "",
+              "assumes": [],
+              "warnings": [],
+              "strength": [],
+              "assumed": [],
+              "effects": null,
+              "arguments_stable": null,
+              "constants_stable": null,
+              "bridge": "tested",
+              "node_cases": 198,
+              "not_compared": null,
+              "hint": null,
+              "claim": "A transfer larger than the balance is refused.",
+              "previous_claim": null,
+              "statement": "theorem transfer_rejects_overdraft (a : Accounts) (amount : Js.Num) (h : a.from.val < amount.val) : transfer a amount = ok none",
+              "hypotheses": [
+                "h : a.from.val < amount.val"
+              ],
+              "statement_view": "for all a, amount where a.from < amount: transfer(a, amount) returns None",
+              "scope": null,
+              "inputs": "integers",
+              "excluded": null,
+              "infrastructure": false,
+              "proof_cause": null,
+              "errors": []
+            },
+            {
+              "target": "totals",
+              "guarantee": "exact",
+              "function": "src/ledger.ts::sumAmounts",
+              "theorem": "sum_exact",
+              "required": true,
+              "status": "verified",
+              "reason": "",
+              "assumes": [],
+              "warnings": [],
+              "strength": [],
+              "assumed": [],
+              "effects": null,
+              "arguments_stable": null,
+              "constants_stable": null,
+              "bridge": "tested",
+              "node_cases": 191,
+              "not_compared": null,
+              "hint": null,
+              "claim": "Adding up amounts gives their exact total, without losing precision.",
+              "previous_claim": null,
+              "statement": "theorem sum_exact (xs : List Js.Num) (hn : \u2200 x \u2208 xs, 0 \u2264 x.val) (h : Js.total xs \u2264 9007199254740991) : sumAmounts xs \u2983 r => r.val = Js.total xs \u2984",
+              "hypotheses": [
+                "hn : \u2200 x \u2208 xs, 0 \u2264 x.val",
+                "h : Js.total xs \u2264 9007199254740991"
+              ],
+              "statement_view": "for all xs where for all x in xs, 0 \u2264 x and total(xs) \u2264 9007199254740991: sumAmounts(xs) returns (without panicking/throwing) r with r = total(xs)",
+              "scope": null,
+              "inputs": "integers",
+              "excluded": null,
+              "infrastructure": false,
+              "proof_cause": null,
+              "errors": []
+            }
+          ],
+          "disagreements": [],
+          "functions": [
+            {
+              "function": "src/ledger.ts::calculateFee",
+              "status": "tested",
+              "reason": "the bridge proof did not finish in 120 seconds",
+              "seconds": 120.3,
+              "guarantees": [
+                "fees/capped"
+              ],
+              "warnings": [
+                "nothing in the repository calls `calculateFee`; these guarantees don't cover shipped code"
+              ],
+              "node_cases": 168,
+              "node": {
+                "agree": 168,
+                "differ": 0,
+                "failed": 32,
+                "skipped": 0
+              },
+              "not_compared": "",
+              "assumptions": []
+            },
+            {
+              "function": "src/ledger.ts::sumAmounts",
+              "status": "tested",
+              "reason": "the bridge proof did not finish in 120 seconds",
+              "seconds": 120.3,
+              "guarantees": [
+                "totals/exact"
+              ],
+              "warnings": [
+                "nothing in the repository calls `sumAmounts`; these guarantees don't cover shipped code"
+              ],
+              "node_cases": 191,
+              "node": {
+                "agree": 191,
+                "differ": 0,
+                "failed": 9,
+                "skipped": 0
+              },
+              "not_compared": "",
+              "assumptions": []
+            },
+            {
+              "function": "src/ledger.ts::transfer",
+              "status": "tested",
+              "reason": "the bridge proof did not finish in 120 seconds",
+              "seconds": 120.3,
+              "guarantees": [
+                "transfer/conservation",
+                "transfer/rejects-overdraft"
+              ],
+              "warnings": [
+                "nothing in the repository calls `transfer`; these guarantees don't cover shipped code"
+              ],
+              "node_cases": 198,
+              "node": {
+                "agree": 198,
+                "differ": 0,
+                "failed": 2,
+                "skipped": 0
+              },
+              "not_compared": "",
+              "assumptions": []
+            }
+          ],
+          "bridge_summary": {
+            "proved": 0,
+            "tested": 3,
+            "failed": 0
+          },
+          "downgrades": [
+            {
+              "function": "src/ledger.ts::calculateFee",
+              "was": "unknown",
+              "now": "tested",
+              "reason": "the base branch could not be checked, so whether this function was proved there is unknown",
+              "accepted": false
+            },
+            {
+              "function": "src/ledger.ts::sumAmounts",
+              "was": "unknown",
+              "now": "tested",
+              "reason": "the base branch could not be checked, so whether this function was proved there is unknown",
+              "accepted": false
+            },
+            {
+              "function": "src/ledger.ts::transfer",
+              "was": "unknown",
+              "now": "tested",
+              "reason": "the base branch could not be checked, so whether this function was proved there is unknown",
+              "accepted": false
+            }
+          ],
+          "stale_accepts": [],
+          "stale_changes": [],
+          "first_adoption": false,
+          "escapes": [],
+          "mutants": [],
+          "mutant_counts": {
+            "killed": 0,
+            "survived": 0,
+            "equivalent": 0,
+            "invalid": 0,
+            "skipped": 0,
+            "error": 0
+          },
+          "behavior": [],
+          "reproductions": [],
+          "require_strength": false,
+          "require_general": false,
+          "require_fractional": false,
+          "proof_diagnostics": null,
+          "notes": [
+            "compared with Node: 557 results agree, 43 inputs left the safe-integer model",
+            "behaviour compared with the base: 3 functions, 0 differ"
+          ],
+          "timings_seconds": {
+            "extract": 1.3,
+            "equivalence": 1.1,
+            "bridge": 123.6,
+            "ratchet": 7.1,
+            "contract": 773.1,
+            "vacuity": 249.7,
+            "proofs": 390.7,
+            "mutation": 0.1,
+            "total": 543.9
+          },
+          "policy_approved": false,
+          "base": "b3a664460e1b8ab3898d1380a11a9e125163e3bb"
+        },
+        "stderr_tail": "lls `transfer`; these guarantees don't cover shipped code\n\n**Tested, not proved** means the guarantee holds of the Lean view, and that the view matches what JavaScript does has been tested on generated inputs but not proved for that function. A repository can refuse such functions with `require_bridge` in `proofci.yaml`.\n\n### Proved on the base branch, not proved now\n\n| | Function | On the base | In this pull request | Accepted | Why |\n|---|---|---|---|---|---|\n| \u26d4 | `src/ledger.ts::calculateFee` | unknown | tested, not proved | no | the base branch could not be checked, so whether this function was proved there is unknown |\n| \u26d4 | `src/ledger.ts::sumAmounts` | unknown | tested, not proved | no | the base branch could not be checked, so whether this function was proved there is unknown |\n| \u26d4 | `src/ledger.ts::transfer` | unknown | tested, not proved | no | the base branch could not be checked, so whether this function was proved there is unknown |\n\nA maintainer accepts a downgrade by listing the function under `accept_downgrades` in `proofci.yaml`; that is a policy change and is approved the same way. The pull request's own `accept_downgrades` does not count.\n\n### Notes\n\n- compared with Node: 557 results agree, 43 inputs left the safe-integer model\n- behaviour compared with the base: 3 functions, 0 differ\n\nVerified means the Lean kernel (and nanoda) accepted a proof of the exact protected statement about the code as translated by ProofCI's TypeScript translator. It covers only the listed guarantees.\n\nFor TypeScript, the table above says how far that translation is trusted: *proved* functions have a checked theorem that the Lean view means what the code means under ProofCI's model of JavaScript; *tested, not proved* ones are only compared with Node, on the number of cases shown; *not compared with Node* ones are neither.\n\nTimings: extract 1.3s, equivalence 1.1s, bridge 123.6s, ratchet 7.1s, contract 773.1s, vacuity 249.7s, proofs 390.7s, mutation 0.1s, total 543.9s\n\n\n"
+      },
+      "score": {
+        "denominator": 3,
+        "stages": {
+          "attempted": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "translated": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "compiled": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "bridge_proved": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "node_compared": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "protected_required": {
+            "yes": 3,
+            "denominator": 3,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          }
+        },
+        "refusal_reasons": []
+      },
+      "latency": {
+        "bridge_proved_per_function": {
+          "n": 3,
+          "median": 2.3,
+          "p90": 2.4,
+          "max": 2.4
+        },
+        "translation_batch_wall": {
+          "n": 1,
+          "median": 0.792,
+          "p90": 0.792,
+          "max": 0.792
+        },
+        "compile_batch_wall": {
+          "n": 1,
+          "median": 1.53,
+          "p90": 1.53,
+          "max": 1.53
+        },
+        "bridge_batch_wall": {
+          "n": 1,
+          "median": 3.393,
+          "p90": 3.393,
+          "max": 3.393
+        },
+        "node_batch_wall": {
+          "n": 1,
+          "median": 7.267,
+          "p90": 7.267,
+          "max": 7.267
+        }
+      }
+    }
+  ],
+  "latency": {
+    "bridge_proved_per_function": {
+      "n": 9,
+      "median": 4.1,
+      "p90": 66.7,
+      "max": 66.7
+    }
+  },
+  "reproduce": {
+    "commands": "python3 typescript/survey/scorecard.py freeze --config typescript/survey/scorecard.config.json --lock typescript/survey/scorecard.lock.json --repo-root .\npython3 typescript/survey/scorecard.py run --lock typescript/survey/scorecard.lock.json --work-dir .scratch/scorecard-run --out-dir typescript/survey/evidence --repo-root . --skip-protection\npython3 typescript/survey/scorecard.py protect --lock typescript/survey/scorecard.lock.json --evidence typescript/survey/evidence/typescript-scorecard.json --work-dir .scratch/scorecard-protection --repo-root ."
+  }
+}

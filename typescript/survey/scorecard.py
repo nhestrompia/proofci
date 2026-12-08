@@ -1,0 +1,936 @@
+#!/usr/bin/env python3
+"""Reproducible TypeScript coverage scorecard.
+
+Host mode freezes inputs, materializes pinned public revisions, installs locked
+dependencies in isolated copies with lifecycle scripts disabled, and drives the
+pinned ProofCI toolchain image. Image mode performs the measurement with the
+production translator, Lean compiler, bridge and Node differential.
+
+The accounting is deliberately not a funnel of mutually exclusive states: each
+sampled function has independent cells for every stage. A function can be bridge
+proved and Node compared; a skipped downstream stage does not erase an upstream
+success.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+import tarfile
+import tempfile
+import time
+from collections import Counter
+from pathlib import Path
+
+YES, NO, SKIPPED, TIMEOUT, UNAVAILABLE, UNADOPTED = (
+    "yes", "no", "skipped", "timeout", "unavailable", "unadopted")
+STATES = (YES, NO, SKIPPED, TIMEOUT, UNAVAILABLE, UNADOPTED)
+STAGES = ("attempted", "translated", "compiled", "bridge_proved", "node_compared", "protected_required")
+ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def stable_json(data):
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def sha256_tree(root, skip_names=(".git", "node_modules")):
+    """Hash relative paths and bytes of regular files/symlink targets below root."""
+    root = Path(root)
+    h = hashlib.sha256()
+    for path in sorted(p for p in root.rglob("*") if not any(part in skip_names for part in p.parts)):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            h.update(b"L\0" + rel.encode() + b"\0" + os.readlink(path).encode() + b"\0")
+        elif path.is_file():
+            h.update(b"F\0" + rel.encode() + b"\0" + path.read_bytes() + b"\0")
+    return h.hexdigest()
+
+
+def run_quiet(argv, cwd=None, timeout=120, input_bytes=None):
+    return subprocess.run(argv, cwd=cwd, input=input_bytes, capture_output=True, timeout=timeout)
+
+
+def require_command(argv, cwd=None, timeout=120, input_bytes=None):
+    result = run_quiet(argv, cwd, timeout, input_bytes)
+    if result.returncode != 0:
+        raise RuntimeError(f"command failed ({' '.join(map(str, argv))}):\n{result.stderr.decode(errors='replace')[-2000:]}")
+    return result.stdout
+
+
+def cell(state, reason="", **extra):
+    out = {"state": state}
+    if reason:
+        out["reason"] = reason
+    out.update({k: v for k, v in extra.items() if v is not None})
+    return out
+
+
+def initial_row(target):
+    return {"function": target, "stages": {
+        "attempted": cell(YES),
+        "translated": cell(UNAVAILABLE, "measurement did not reach translation"),
+        "compiled": cell(SKIPPED, "translation did not succeed"),
+        "bridge_proved": cell(SKIPPED, "translation did not compile"),
+        "node_compared": cell(SKIPPED, "translation did not compile"),
+        "protected_required": cell(UNAVAILABLE, "adoption evidence was not measured"),
+    }}
+
+
+def normalize_reason(text, limit=180):
+    """Group a refusal without hiding its construct: first line, locations and numbers folded."""
+    if not text:
+        return "unspecified"
+    first = str(text).splitlines()[0]
+    first = re.sub(r"^[^:]*\.ts:\d+:\d+:?\s*", "", first)
+    first = re.sub(r"`[^`]*`", "`_`", first)
+    first = re.sub(r"\b\d+\b", "N", first)
+    return first[:limit]
+
+
+def stage_counts(rows, stage):
+    counts = Counter(row["stages"][stage]["state"] for row in rows)
+    return {state: counts.get(state, 0) for state in STATES}
+
+
+def score_rows(rows):
+    denominator = len(rows)
+    stages = {}
+    for stage in STAGES:
+        counts = stage_counts(rows, stage)
+        stages[stage] = {"yes": counts[YES], "denominator": denominator, "states": counts,
+                         "fraction": counts[YES] / denominator if denominator else None}
+    refusal = Counter()
+    for row in rows:
+        translated = row["stages"]["translated"]
+        if translated["state"] == NO:
+            refusal[normalize_reason(translated.get("reason", ""))] += 1
+    return {"denominator": denominator, "stages": stages,
+            "refusal_reasons": [{"reason": reason, "count": count} for reason, count in refusal.most_common()]}
+
+
+def latency_summary(values):
+    values = sorted(float(v) for v in values if v is not None)
+    if not values:
+        return {"n": 0, "median": None, "p90": None, "max": None}
+    index = min(len(values) - 1, int(0.9 * (len(values) - 1) + 0.999999))
+    return {"n": len(values), "median": round(statistics.median(values), 3),
+            "p90": round(values[index], 3), "max": round(values[-1], 3)}
+
+
+def wilson_interval(yes, n):
+    if not n:
+        return None
+    z = 1.959963984540054
+    p = yes / n
+    den = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / den
+    radius = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / den
+    return {"low": round(max(0, centre - radius), 4), "high": round(min(1, centre + radius), 4), "confidence": 0.95}
+
+
+def select_sample(targets, size, seed):
+    keyed = sorted(targets, key=lambda target: sha256_bytes(f"{seed}\0{target}".encode()) + "\0" + target)
+    return sorted(keyed[:min(size, len(keyed))])
+
+
+def chunks(items, size):
+    return [items[at:at + size] for at in range(0, len(items), size)]
+
+
+def inventory(node_script, package_root, exclude):
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+        json.dump({"root": str(package_root), "exclude": exclude}, handle)
+        config = handle.name
+    try:
+        output = require_command(["node", str(node_script), config], timeout=120)
+        return json.loads(output)
+    finally:
+        Path(config).unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- image modes
+
+def image_install(spec):
+    """Install dependencies inside the pinned image. Kept for npm/pnpm/yarn parity;
+    the host runner currently uses its own isolated npm/bun installers so Bun
+    workspaces can be measured too."""
+    from proofci import typescript
+    modules = typescript.install(Path(spec["checkout"]), spec["package"], Path(spec["vendor"]), Path(spec["work"]))
+    return {"modules": modules or []}
+
+
+def extraction_failure_rows(rows, batch, state, reason):
+    for target in batch:
+        row = rows[target]
+        row["stages"]["translated"] = cell(state, reason)
+        for stage in ("compiled", "bridge_proved", "node_compared"):
+            row["stages"][stage] = cell(SKIPPED, "translation did not succeed")
+
+
+def measure_in_image(spec):
+    from proofci import bridge, lean, typescript
+    from proofci.extract import InfrastructureFailure, Unsupported
+
+    checkout = Path(spec["checkout"])
+    package = spec.get("package") or "."
+    work = Path(spec["work"])
+    vendor = Path(spec["vendor"]) if spec.get("vendor") else None
+    targets = sorted(spec["targets"])
+    rows = {target: initial_row(target) for target in targets}
+    batches_out = []
+    batch_size = int(spec.get("batch_size") or 8)
+    bridge_timeout = int(spec.get("bridge_timeout") or 120)
+    bridge_budget = int(spec.get("bridge_budget") or 900)
+    node_timeout = int(spec.get("node_timeout") or 300)
+
+    for batch_number, batch in enumerate(chunks(targets, batch_size), 1):
+        batch_work = work / f"batch-{batch_number}"
+        extract_work = batch_work / "extract"
+        extract_work.mkdir(parents=True, exist_ok=True)
+        batch_record = {"batch": batch_number, "targets": batch}
+        started = time.monotonic()
+        try:
+            extraction = typescript.extract(checkout, package, extract_work, batch, vendor_dir=vendor)
+        except InfrastructureFailure as error:
+            extraction_failure_rows(rows, batch, UNAVAILABLE, str(error))
+            batch_record["translation"] = {"state": UNAVAILABLE, "reason": str(error),
+                                           "seconds": round(time.monotonic() - started, 3)}
+            batches_out.append(batch_record)
+            continue
+        except Unsupported as error:
+            # A batch can die on a type or file only one target reaches. That must not
+            # contaminate its neighbours: retry singly so every named function gets its
+            # own verdict. A singleton failure is the function's own refusal.
+            if len(batch) > 1:
+                batch_record["translation"] = {"state": "split", "reason": str(error),
+                                               "seconds": round(time.monotonic() - started, 3)}
+                batches_out.append(batch_record)
+                for target in batch:
+                    safe = sha256_bytes(target.encode())[:12]
+                    child_spec = dict(spec, targets=[target], work=str(batch_work / f"single-{safe}"))
+                    child = measure_in_image(child_spec)
+                    rows[target] = child["rows"][0]
+                    for child_batch in child["batches"]:
+                        child_batch["split_from_batch"] = batch_number
+                        batches_out.append(child_batch)
+                continue
+            extraction_failure_rows(rows, batch, NO, str(error))
+            batch_record["translation"] = {"state": NO, "reason": str(error),
+                                           "seconds": round(time.monotonic() - started, 3)}
+            batches_out.append(batch_record)
+            continue
+        except Exception as error:
+            extraction_failure_rows(rows, batch, UNAVAILABLE, f"scorecard measurement failed: {error}")
+            batch_record["translation"] = {"state": UNAVAILABLE, "reason": str(error),
+                                           "seconds": round(time.monotonic() - started, 3)}
+            batches_out.append(batch_record)
+            continue
+
+        batch_record["translation_seconds"] = round(time.monotonic() - started, 3)
+        failures = dict(extraction.failures)
+        for target in batch:
+            if target in failures:
+                reason, hint = typescript.split_hint(failures[target])
+                rows[target]["stages"]["translated"] = cell(NO, reason, hint=hint)
+            else:
+                rows[target]["stages"]["translated"] = cell(YES)
+        live = [target for target in batch if target not in failures]
+        if not live:
+            batches_out.append(batch_record)
+            continue
+
+        policy = batch_work / "empty-policy"
+        policy.mkdir(parents=True, exist_ok=True)
+        (policy / "Contract.lean").write_text("")
+        (policy / "Proofs.lean").write_text("")
+        try:
+            ws = lean.assemble(batch_work / "lean", extraction.lean_file, extraction.module, policy, policy)
+            started_compile = time.monotonic()
+            problem = lean.build_translation(ws)
+            compile_seconds = round(time.monotonic() - started_compile, 3)
+        except Exception as error:
+            ws, problem, compile_seconds = None, f"scorecard compile harness failed: {error}", None
+        batch_record["compile_seconds"] = compile_seconds
+        batch_record["compile_problem"] = problem
+        compiled = problem is None
+        for target in live:
+            rows[target]["stages"]["compiled"] = cell(YES, seconds=compile_seconds) if compiled else cell(NO, problem or "translation did not compile")
+        if not compiled:
+            batches_out.append(batch_record)
+            continue
+
+        started_bridge = time.monotonic()
+        try:
+            bridge_results = bridge.run(extraction, batch_work, live,
+                                        timeout=bridge_timeout, budget=bridge_budget,
+                                        jobs=int(spec.get("bridge_jobs") or 4))
+            bridge_error = None
+        except Exception as error:
+            bridge_results, bridge_error = {}, str(error)
+        batch_record["bridge_seconds"] = round(time.monotonic() - started_bridge, 3)
+        for target in live:
+            if bridge_error is not None:
+                rows[target]["stages"]["bridge_proved"] = cell(UNAVAILABLE, bridge_error)
+                continue
+            status = bridge_results.get(target)
+            if status is None:
+                rows[target]["stages"]["bridge_proved"] = cell(UNAVAILABLE, "the bridge runner returned no status")
+                continue
+            reason = status.reason or ""
+            if status.status == bridge.PROVED:
+                state = YES
+            elif "did not finish" in reason or "time budget" in reason or "timed out" in reason:
+                state = TIMEOUT
+            elif "not installed" in reason or "could not be run" in reason:
+                state = UNAVAILABLE
+            else:
+                state = NO
+            rows[target]["stages"]["bridge_proved"] = cell(state, reason, seconds=status.seconds)
+            rows[target]["bridge_status"] = status.status
+
+        detail = {}
+        started_node = time.monotonic()
+        try:
+            disagreements, notes, infra = typescript.differential(
+                checkout, package, batch_work, ws, extraction,
+                cases=spec.get("node_cases"), timeout=node_timeout, detail=detail)
+            node_error = None
+        except Exception as error:
+            disagreements, notes, infra, node_error = [], [], "scorecard Node harness failed", str(error)
+        batch_record["node_seconds"] = round(time.monotonic() - started_node, 3)
+        batch_record["node_notes"] = notes
+        batch_record["node_infra"] = infra
+        batch_record["node_differ"] = sorted(disagreements)
+        cases = detail.get("cases", {})
+        skipped = detail.get("skipped", {})
+        differing = set(detail.get("differ", []))
+        for target in live:
+            own = cases.get(target)
+            if node_error is not None:
+                state, reason = UNAVAILABLE, node_error
+            elif infra:
+                state = TIMEOUT if "did not finish" in infra or "timeout" in infra.lower() else UNAVAILABLE
+                reason = infra
+            elif own is None:
+                state, reason = UNAVAILABLE, "the Node comparison returned no per-function accounting"
+            elif target in differing:
+                state, reason = NO, "the Node comparison ran and found a disagreement"
+            elif own.get("agree", 0) > 0:
+                state, reason = YES, ""
+            elif target in skipped:
+                state, reason = SKIPPED, skipped[target]
+            elif own.get("failed", 0) or own.get("skipped", 0):
+                state, reason = SKIPPED, "every generated input left the model or was skipped"
+            else:
+                state, reason = NO, "no generated input was compared with Node"
+            rows[target]["stages"]["node_compared"] = cell(state, reason, cases=own)
+        batches_out.append(batch_record)
+
+    return {"rows": [rows[target] for target in targets], "batches": batches_out}
+
+
+# ---------------------------------------------------------------- host runner
+
+def copy_source(src, dest):
+    def ignore(directory, names):
+        return {name for name in names if name in {".git", "node_modules"}}
+
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(src, dest, symlinks=True, ignore=ignore)
+    return dest
+
+
+def materialize_git(source, cache, dest):
+    url, revision = source["url"], source["revision"]
+    cache.mkdir(parents=True, exist_ok=True)
+    name = re.sub(r"[^A-Za-z0-9_.-]", "-", source["id"])
+    clone = cache / name
+    if not (clone / ".git").exists():
+        require_command(["git", "clone", "--quiet", "--filter=blob:none", "--no-checkout", url, str(clone)], timeout=300)
+    if subprocess.run(["git", "-C", str(clone), "cat-file", "-e", f"{revision}^{{commit}}"], capture_output=True).returncode:
+        require_command(["git", "-C", str(clone), "fetch", "--quiet", "--depth", "1", "origin", revision], timeout=300)
+    actual = require_command(["git", "-C", str(clone), "rev-parse", "HEAD^{commit}"], timeout=30).decode().strip()
+    # rev-parse above is the clone's current HEAD; validate the pinned object itself.
+    pinned = require_command(["git", "-C", str(clone), "rev-parse", f"{revision}^{{commit}}"], timeout=30).decode().strip()
+    if pinned != revision:
+        raise RuntimeError(f"{source['id']} resolved to {pinned}, not the frozen {revision}")
+    require_command(["git", "-C", str(clone), "checkout", "--quiet", revision], timeout=120)
+    return copy_source(clone, dest)
+
+
+def materialize_example(repo_root, revision, subtree, dest):
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    archive = require_command(["git", "-C", str(repo_root), "archive", "--format=tar", f"{revision}:{subtree}"], timeout=60)
+    with tarfile.open(fileobj=__import__("io").BytesIO(archive), mode="r:") as tar:
+        tar.extractall(dest, filter="data")
+    return dest
+
+
+def npm_lockfile_safe(path):
+    text = Path(path).read_text(errors="replace")
+    data = json.loads(text)
+    bad = []
+    for key, entry in (data.get("packages") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        resolved = entry.get("resolved")
+        if isinstance(resolved, str) and resolved.startswith(("http://", "https://")) \
+                and not resolved.startswith("https://registry.npmjs.org/"):
+            bad.append(resolved)
+    if bad:
+        raise RuntimeError("npm lockfile names a non-public-registry tarball: " + ", ".join(bad[:3]))
+
+
+def bun_lockfile_safe(path):
+    text = Path(path).read_text(errors="replace")
+    forbidden = [token for token in ("git+", "github:", "file:", "link:", "http://", "https://") if token in text]
+    if forbidden:
+        raise RuntimeError("bun.lock names a non-registry or non-default-registry dependency: " + ", ".join(forbidden))
+
+
+def move_module_dirs(install_dir, vendor):
+    modules = []
+    for found in sorted(install_dir.rglob("node_modules")):
+        # Do not treat nested dependency-owned node_modules as install roots; npm's
+        # layout still works through the outer directory. Moving everything would
+        # break those nested symlinks and multiply the artifact size.
+        parts = found.relative_to(install_dir).parts
+        if "node_modules" in parts[:-1]:
+            continue
+        relative = found.parent.relative_to(install_dir)
+        destination = vendor / "modules" / relative / "node_modules"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.exists():
+            shutil.rmtree(destination)
+        shutil.move(str(found), str(destination))
+        modules.append(relative.as_posix())
+    return modules
+
+
+def install_locked(source_dir, lock, install_dir, vendor):
+    manager = lock.get("manager")
+    lockfile = lock.get("path")
+    if not lockfile:
+        return {"state": "not-needed", "reason": "the workload declares no runtime dependency lockfile"}
+    if manager not in ("npm", "bun"):
+        return {"state": "unsupported", "reason": f"{manager} lockfiles are not installed by this scorecard"}
+    lock_path = source_dir / lockfile
+    if not lock_path.is_file():
+        return {"state": "unavailable", "reason": f"frozen lockfile {lockfile} is missing"}
+    (npm_lockfile_safe if manager == "npm" else bun_lockfile_safe)(lock_path)
+    if (vendor / "dependencies.json").is_file():
+        try:
+            existing = json.loads((vendor / "dependencies.json").read_text())
+            if existing.get("lockfile_sha256") == sha256_file(lock_path) and existing.get("state") == "installed":
+                return existing | {"state": "installed", "reused": True}
+        except json.JSONDecodeError:
+            pass
+    copy_source(source_dir, install_dir)
+    cwd = install_dir / str(Path(lockfile).parent)
+    env = {"CI": "1", "npm_config_update_notifier": "false", "COREPACK_ENABLE_STRICT": "0",
+           "PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", "")}
+    if manager == "npm":
+        command = ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--registry", "https://registry.npmjs.org/"]
+    else:
+        command = ["bun", "install", "--frozen-lockfile", "--ignore-scripts"]
+    started = time.monotonic()
+    done = subprocess.run(command, cwd=cwd, env=env, capture_output=True, timeout=1800)
+    seconds = round(time.monotonic() - started, 3)
+    log = (done.stdout + done.stderr).decode(errors="replace")
+    if done.returncode != 0:
+        return {"state": "failed", "reason": "locked install failed", "log_tail": log[-2000:], "seconds": seconds}
+    if vendor.exists():
+        shutil.rmtree(vendor)
+    vendor.mkdir(parents=True)
+    modules = move_module_dirs(install_dir, vendor)
+    installer = require_command([manager, "--version"], timeout=30).decode().strip()
+    record = {"state": "installed", "manager": manager, "installer_version": installer,
+              "scripts": "disabled", "lockfile": lockfile, "lockfile_sha256": sha256_file(lock_path),
+              "modules": modules, "seconds": seconds, "isolation": "private copied checkout; no lifecycle scripts"}
+    (vendor / "dependencies.json").write_text(json.dumps(record, indent=2))
+    return record
+
+
+def docker_base(image, mounts, network):
+    command = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
+               "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
+               "--tmpfs", "/tmp:exec,mode=1777",
+               "--security-opt", f"seccomp={ROOT / 'action' / 'seccomp.json'}",
+               "--security-opt", "apparmor=unconfined", "--security-opt", "systempaths=unconfined"]
+    if network is not None:
+        command += ["--network", network]
+    for host, guest, mode in mounts:
+        command += ["-v", f"{host}:{guest}:{mode}"]
+    return command + ["--entrypoint", "python3", image]
+
+
+def measure_in_container(script, image, checkout, package, vendor, work, targets, options):
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    os.chmod(work, 0o777)
+    spec = {"checkout": "/workload", "package": package, "vendor": "/vendor" if vendor else None,
+            "work": "/work", "targets": targets, **options}
+    spec_path = work / "spec.json"
+    spec_path.write_text(json.dumps(spec))
+    mounts = [(script, "/scorecard.py", "ro"), (checkout, "/workload", "ro"),
+              (work, "/work", "rw"), (spec_path, "/spec.json", "ro")]
+    if vendor:
+        mounts.insert(2, (vendor, "/vendor", "ro"))
+    command = docker_base(image, mounts, "none") + ["/scorecard.py", "image-measure", "--spec", "/spec.json"]
+    started = time.monotonic()
+    done = subprocess.run(command, capture_output=True, timeout=options.get("host_timeout", 7200))
+    wall = round(time.monotonic() - started, 3)
+    result_path = work / "measurement.json"
+    if not result_path.is_file():
+        raise RuntimeError("toolchain measurement produced no result: " + done.stderr.decode(errors="replace")[-2000:]
+                           + done.stdout.decode(errors="replace")[-1000:])
+    result = json.loads(result_path.read_text())
+    result["container"] = {"exit_code": done.returncode, "wall_seconds": wall,
+                           "stderr_tail": done.stderr.decode(errors="replace")[-2000:]}
+    return result
+
+
+def freeze(config_path, lock_path, repo_root):
+    config = json.loads(Path(config_path).read_text())
+    node_script = ROOT / "typescript" / "survey" / "inventory.mjs"
+    frozen = dict(config)
+    frozen["version"] = 1
+    frozen["created_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    frozen_workloads = []
+    cache = repo_root / ".scratch" / "scorecard-repos"
+    temp = Path(tempfile.mkdtemp(prefix="proofci-scorecard-freeze-"))
+    try:
+        for workload in config["workloads"]:
+            item = dict(workload)
+            source = dict(item["source"])
+            source["id"] = item["id"]
+            if source["type"] == "git":
+                materialize_git(source, cache, temp / item["id"])
+                source_root = temp / item["id"]
+            elif source["type"] == "proofci-example":
+                materialize_example(repo_root, source["revision"], source["path"], temp / item["id"])
+                source_root = temp / item["id"]
+            else:
+                raise ValueError(source["type"])
+            package_root = source_root / source.get("package", ".")
+            inv = inventory(node_script, package_root, source.get("exclude", []))
+            sample = select_sample(inv["targets"], int(item.get("sample_size") or config["sample_size"]), config["seed"] + "\0" + item["id"])
+            lock = dict(item.get("lockfile") or {})
+            if lock.get("path") and (source_root / lock["path"]).is_file():
+                lock["sha256"] = sha256_file(source_root / lock["path"])
+            item["inventory"] = {"denominator": inv["denominator"], "sha256": inv["sha256"], "files": len(inv["files"])}
+            item["package_tree_sha256"] = sha256_tree(package_root)
+            item["sample"] = sample
+            item["sample_coverage"] = len(sample) / inv["denominator"] if inv["denominator"] else None
+            item["lockfile"] = lock
+            frozen_workloads.append(item)
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
+    frozen["workloads"] = frozen_workloads
+    frozen["lock_sha256"] = sha256_bytes(stable_json(frozen_workloads).encode())
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.write_text(json.dumps(frozen, indent=2) + "\n")
+    return frozen
+
+
+def validate_drift(workload, source_root, package_root, node_script):
+    checks = []
+    def add(name, passed, detail):
+        checks.append({"name": name, "passed": bool(passed), "detail": detail})
+
+    inv = inventory(node_script, package_root, workload["source"].get("exclude", []))
+    frozen_inv = workload["inventory"]
+    add("inventory denominator unchanged", inv["denominator"] == frozen_inv["denominator"],
+        f"frozen {frozen_inv['denominator']}, now {inv['denominator']}")
+    add("inventory hash unchanged", inv["sha256"] == frozen_inv["sha256"], inv["sha256"])
+    sample = select_sample(inv["targets"], len(workload["sample"]), workload["seed"] if "seed" in workload else "")
+    # The frozen seed is global plus workload id; recompute in the caller-compatible form.
+    sample = select_sample(inv["targets"], len(workload["sample"]), workload["selection_seed"])
+    add("sample selection unchanged", sample == sorted(workload["sample"]),
+        f"{len(sample)} deterministic targets")
+    tree_hash = sha256_tree(package_root)
+    add("package tree hash unchanged", tree_hash == workload["package_tree_sha256"], tree_hash)
+    lock = workload.get("lockfile") or {}
+    if lock.get("sha256"):
+        path = source_root / lock["path"]
+        actual = sha256_file(path) if path.is_file() else "missing"
+        add("dependency lockfile unchanged", actual == lock["sha256"], actual)
+    if workload.get("kind") == "upstream":
+        manifests = [path.relative_to(source_root).as_posix() for path in source_root.rglob("proofci.y*ml")
+                     if path.name in ("proofci.yaml", "proofci.yml") and ".git" not in path.parts and "node_modules" not in path.parts]
+        add("upstream has no adoption manifest", not manifests,
+            "proofci manifest absent" if not manifests else "found " + ", ".join(manifests[:3]))
+    return checks
+
+
+def protect_with_existing_example(repo_root, example_source, image, work):
+    """Run the example's own manifest in a temporary local git checkout.
+
+    The temp checkout is only a harness for `proofci local`; it is not a fork and
+    no upstream repository is modified. The measured verifier is the pinned image.
+    """
+    if work.exists():
+        shutil.rmtree(work)
+    copy_source(example_source, work)
+    require_command(["git", "init", "-q"], cwd=work)
+    require_command(["git", "add", "-A"], cwd=work)
+    require_command(["git", "-c", "user.name=ProofCI scorecard", "-c", "user.email=scorecard@example.invalid",
+                     "commit", "-q", "-m", "frozen scorecard fixture"], cwd=work)
+    started = time.monotonic()
+    done = subprocess.run([sys.executable, "-m", "proofci", "local", "--repo", str(work), "--base", "HEAD",
+                           "--policy", "base", "--image", image], cwd=repo_root,
+                          capture_output=True, text=True, timeout=3600)
+    seconds = round(time.monotonic() - started, 3)
+    try:
+        report = json.loads(done.stdout)
+    except json.JSONDecodeError:
+        report = {"error": "proofci local did not print JSON", "stdout_tail": done.stdout[-1000:],
+                  "stderr_tail": done.stderr[-2000:], "exit_code": done.returncode}
+    return {"seconds": seconds, "exit_code": done.returncode, "report": report,
+            "stderr_tail": done.stderr[-2000:]}
+
+
+def apply_protection(rows, protection, kind):
+    if kind == "upstream":
+        for row in rows:
+            row["stages"]["protected_required"] = cell(UNADOPTED, "the pinned upstream revision has no proofci.yaml")
+        return {"state": "unadopted", "reason": "no ProofCI adoption exists upstream"}
+    report = (protection or {}).get("report") or {}
+    guarantees = report.get("guarantees") or []
+    verified_by_function = {}
+    required_by_function = {}
+    for guarantee in guarantees:
+        function = guarantee.get("function")
+        if not function:
+            continue
+        required = guarantee.get("required", True)
+        required_by_function.setdefault(function, False)
+        verified_by_function.setdefault(function, False)
+        if required:
+            required_by_function[function] = True
+            if str(guarantee.get("status", "")).lower() == "verified":
+                verified_by_function[function] = True
+    for row in rows:
+        function = row["function"]
+        if verified_by_function.get(function):
+            state, reason = YES, "an existing required guarantee verified in this run"
+        elif required_by_function.get(function):
+            state, reason = NO, "an existing required guarantee did not verify in this run"
+        elif report.get("error"):
+            state, reason = UNAVAILABLE, report["error"]
+        else:
+            state, reason = NO, "no existing required guarantee names this function"
+        row["stages"]["protected_required"] = cell(state, reason)
+    return {"state": "measured", "passed": report.get("passed"), "exit_code": (protection or {}).get("exit_code"),
+            "seconds": (protection or {}).get("seconds")}
+
+
+def batch_values(batches, key):
+    values = []
+    for batch in batches:
+        value = batch.get(key)
+        if value is None and key == "translation_seconds" and isinstance(batch.get("translation"), dict):
+            value = batch["translation"].get("seconds")
+        if value is not None:
+            values.append(value)
+    return values
+
+
+def percentile_stage_rows(rows, batches=None):
+    batches = batches or []
+    bridge_values = [row["stages"]["bridge_proved"].get("seconds") for row in rows]
+    return {"bridge_proved_per_function": latency_summary(bridge_values),
+            "translation_batch_wall": latency_summary(batch_values(batches, "translation_seconds")),
+            "compile_batch_wall": latency_summary(batch_values(batches, "compile_seconds")),
+            "bridge_batch_wall": latency_summary(batch_values(batches, "bridge_seconds")),
+            "node_batch_wall": latency_summary(batch_values(batches, "node_seconds"))}
+
+
+def summarize_latency(workload_results):
+    bridge_values = []
+    for result in workload_results:
+        bridge_values += [row["stages"]["bridge_proved"].get("seconds") for row in result["rows"]]
+    return {"bridge_proved_per_function": latency_summary(bridge_values)}
+
+
+def markdown_report(document):
+    lines = []
+    meta = document["metadata"]
+    lines += ["# TypeScript coverage scorecard", "",
+              f"Measured ProofCI revision `{meta['proofci_revision']}` with toolchain `{meta['image']}`.",
+              "The historical `82/1457` number is **not comparable** and is not used anywhere in this scorecard.",
+              "",
+              "Cells are independent, not mutually exclusive funnel states. For example, a function can count as both bridge-proved and Node-compared. `unadopted` and `unavailable` are explicit states rather than zero-looking blanks.", ""]
+    lines += ["## Denominator and selection", "",
+              "The denominator is every exported named function in production TypeScript files below the selected package. Test, documentation, generated, benchmark, declaration and build-output files are excluded. For `upstream-remeda`, `src/internal/` is excluded from the public-API denominator; those helpers can still be translated as callees. The sample is a deterministic hash ordering keyed by the frozen seed and workload id, written to `scorecard.lock.json` before any upstream classification ran.", "",
+              "| Workload | Evidence class | Denominator | Frozen sample | Attempted | Translated | Compiled | Bridge proved | Node compared | Existing required guarantee |",
+              "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for w in document["workloads"]:
+        s = w["score"]
+        def fmt(stage):
+            item = s["stages"][stage]
+            yes, den = item["yes"], item["denominator"]
+            states = item["states"]
+            extras = [f"{state} {count}" for state, count in states.items() if count and state not in (YES, NO)]
+            label = f"{yes}/{den} ({100 * yes / den:.1f}%)" if den else "0/0"
+            if extras:
+                label += "<br>" + ", ".join(extras)
+            return label
+        lines.append("| {id} | {kind} | {den} | {sample}/{den} ({cov:.1f}%) | {attempted} | {translated} | {compiled} | {bridge} | {node} | {protected} |".format(
+            id=w["id"], kind=w["kind"], den=w["inventory"]["denominator"], sample=s["denominator"],
+            cov=100 * w["sample_coverage"], attempted=fmt("attempted"), translated=fmt("translated"),
+            compiled=fmt("compiled"), bridge=fmt("bridge_proved"), node=fmt("node_compared"), protected=fmt("protected_required")))
+    lines += ["", "## Dependency installation", "",
+              "| Workload | State | Detail |", "|---|---|---|"]
+    for w in document["workloads"]:
+        dep = w["dependencies"]
+        detail = dep.get("reason") or (f"{dep.get('manager')} {dep.get('installer_version')}, scripts disabled, "
+                                       f"{len(dep.get('modules') or [])} module roots")
+        lines.append(f"| {w['id']} | {dep.get('state')} | {detail} |")
+    lines += ["", "## Refusal reasons", "",
+              "Reasons are normalized only by folding source locations, quoted names and numbers; no construct is renamed.", ""]
+    for w in document["workloads"]:
+        lines.append(f"### {w['id']}")
+        if not w["score"]["refusal_reasons"]:
+            lines.append("No translation refusals in the frozen sample.")
+        for item in w["score"]["refusal_reasons"][:12]:
+            lines.append(f"- {item['count']}× {item['reason']}")
+        lines.append("")
+    lines += ["## Latency", "",
+              "Bridge values are per function. Batch wall times are operational evidence, not per-function proof latency.",
+              "", "| Scope | n | Median s | p90 s | Max s |", "|---|---:|---:|---:|---:|"]
+    for w in document["workloads"]:
+        for key, label in (("translation_batch_wall", "translation batch"),
+                           ("compile_batch_wall", "compile batch"),
+                           ("bridge_batch_wall", "bridge batch"),
+                           ("node_batch_wall", "Node batch"),
+                           ("bridge_proved_per_function", "bridge/function")):
+            lat = w["latency"].get(key, {"n": 0, "median": None, "p90": None, "max": None})
+            lines.append(f"| {w['id']} {label} | {lat['n']} | {lat['median']} | {lat['p90']} | {lat['max']} |")
+    lines += ["", "## Protection evidence", "",
+              "For fixture workloads, `protected_required` means an already checked-in required `proofci.yaml` guarantee for that exact function reached status `verified` when the pinned verifier ran. The temporary first-adoption harness exits nonzero because it has no prior accepted base state and reports conservative unknown-base downgrades; the raw JSON keeps `passed=false` and the full report rather than hiding that distinction.", ""]
+    lines += ["| Workload | Required guarantees verified | Harness exit |", "|---|---|---|"]
+    for w in document["workloads"]:
+        if w["kind"] == "upstream":
+            continue
+        prot = w.get("protection") or {}
+        yes = w["score"]["stages"]["protected_required"]["yes"]
+        den = w["score"]["stages"]["protected_required"]["denominator"]
+        lines.append(f"| {w['id']} | {yes}/{den} | {prot.get('exit_code')} |")
+    lines += ["", "## Uncertainty", "",
+              "Intervals are Wilson 95% intervals for the frozen hash sample treated as a simple random sample. They quantify binomial sampling uncertainty only; they do not cover selection bias in the chosen repositories, installer differences, host load, or the fact that downstream stages are conditional on translation.", "",
+              "| Workload | Translated/sample (95% Wilson) | Bridge-proved/sample | Node-compared/sample |", "|---|---|---|---|"]
+    for w in document["workloads"]:
+        s = w["score"]
+        def interval(stage):
+            item = s["stages"][stage]
+            yes, n = item["yes"], item["denominator"]
+            got = wilson_interval(yes, n)
+            return f"{yes}/{n} [{got['low']:.3f}, {got['high']:.3f}]" if got else "0/0"
+        lines.append(f"| {w['id']} | {interval('translated')} | {interval('bridge_proved')} | {interval('node_compared')} |")
+    lines += ["", "## Generated-data drift checks", "",
+              "| Workload | Check | Result | Detail |", "|---|---|---|---|"]
+    for w in document["workloads"]:
+        for check in w["drift_checks"]:
+            lines.append(f"| {w['id']} | {check['name']} | {'PASS' if check['passed'] else 'FAIL'} | {check['detail']} |")
+    lines += ["", "## Reproduce", "", "```sh"]
+    lines += document["reproduce"]["commands"].splitlines()
+    lines += ["```", "", "Raw per-function rows, exact commands, container output tails, install records and report metadata are in the companion JSON artifact."]
+    return "\n".join(lines) + "\n"
+
+
+
+def protect_existing_evidence(lock_path, evidence_path, work_dir, repo_root):
+    """Measure protection cells for an existing scorecard artifact.
+
+    This is an incremental evidence-generation command. It changes no pipeline
+    measurements; it fills only the independent `protected_required` cells for
+    fixture workloads whose checked-in manifests already carry guarantees.
+    """
+    lock = json.loads(Path(lock_path).read_text())
+    document = json.loads(Path(evidence_path).read_text())
+    image = lock["proofci"]["image"]
+    work_dir = Path(work_dir)
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+    sources = work_dir / "sources"
+    sources.mkdir(parents=True)
+
+    def one(result):
+        workload = next(item for item in lock["workloads"] if item["id"] == result["id"])
+        if workload["kind"] == "upstream":
+            summary = apply_protection(result["rows"], None, workload["kind"])
+            return result["id"], summary, None
+        source = workload["source"]
+        source_dir = sources / workload["id"]
+        materialize_example(repo_root, source["revision"], source["path"], source_dir)
+        protection = protect_with_existing_example(repo_root, source_dir, image,
+                                                   work_dir / "protection" / workload["id"])
+        summary = apply_protection(result["rows"], protection, workload["kind"])
+        return result["id"], summary, protection
+
+    fixture_results = [result for result in document["workloads"]]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        outcomes = list(pool.map(one, fixture_results))
+    protection_by_id = {key: (summary, protection) for key, summary, protection in outcomes}
+    for result in document["workloads"]:
+        summary, protection = protection_by_id[result["id"]]
+        result["protection"] = summary
+        result["protection_report"] = protection
+        result["score"] = score_rows(result["rows"])
+        result["latency"] = percentile_stage_rows(result["rows"], result.get("batches", []))
+    document["metadata"]["protection_measured_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    document["reproduce"]["commands"] += (
+        "\npython3 typescript/survey/scorecard.py protect --lock typescript/survey/scorecard.lock.json "
+        "--evidence typescript/survey/evidence/typescript-scorecard.json --work-dir .scratch/scorecard-protection --repo-root .")
+    evidence_path = Path(evidence_path)
+    evidence_path.write_text(json.dumps(document, indent=2) + "\n")
+    evidence_path.with_suffix(".md").write_text(markdown_report(document))
+    return document
+
+def run_scorecard(lock_path, work_dir, out_dir, repo_root, skip_protection=False):
+    lock = json.loads(Path(lock_path).read_text())
+    node_script = ROOT / "typescript" / "survey" / "inventory.mjs"
+    script = ROOT / "typescript" / "survey" / "scorecard.py"
+    work_dir = Path(work_dir)
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+    (work_dir / "sources").mkdir(parents=True)
+    image = lock["proofci"]["image"]
+    workload_results = []
+    for workload in lock["workloads"]:
+        source = workload["source"]
+        source_dir = work_dir / "sources" / workload["id"]
+        if source["type"] == "git":
+            materialize_git({**source, "id": workload["id"]}, repo_root / ".scratch" / "scorecard-repos", source_dir)
+        else:
+            materialize_example(repo_root, source["revision"], source["path"], source_dir)
+        package_root = source_dir / source.get("package", ".")
+        # Frozen seeds are stored explicitly so selection is auditable even if the config format changes.
+        workload["selection_seed"] = lock["seed"] + "\0" + workload["id"]
+        drift_checks = validate_drift(workload, source_dir, package_root, node_script)
+        failed = [check for check in drift_checks if not check["passed"]]
+        if failed:
+            raise RuntimeError(f"generated-input drift in {workload['id']}: " + "; ".join(c["name"] for c in failed))
+
+        vendor = work_dir / "vendor" / workload["id"]
+        install_dir = work_dir / "install" / workload["id"]
+        dep = install_locked(source_dir, workload.get("lockfile") or {}, install_dir, vendor)
+        use_vendor = vendor if dep.get("state") == "installed" else None
+        measurement = measure_in_container(
+            script, image, source_dir, source.get("package", "."), use_vendor,
+            work_dir / "measure" / workload["id"], workload["sample"],
+            {"batch_size": lock.get("batch_size", 8), "bridge_timeout": lock.get("bridge_timeout", 120),
+             "bridge_budget": lock.get("bridge_budget", 900), "node_timeout": lock.get("node_timeout", 300),
+             "bridge_jobs": lock.get("bridge_jobs", 4), "node_cases": lock.get("node_cases"),
+             "host_timeout": lock.get("host_timeout", 7200)})
+        rows = measurement["rows"]
+        protection = None
+        if workload["kind"] != "upstream" and not skip_protection:
+            protection = protect_with_existing_example(repo_root, source_dir, image,
+                                                       work_dir / "protection" / workload["id"])
+        protection_summary = apply_protection(rows, protection, workload["kind"])
+        score = score_rows(rows)
+        result = {"id": workload["id"], "label": workload.get("label"), "kind": workload["kind"],
+                  "source": source, "inventory": workload["inventory"], "sample": workload["sample"],
+                  "sample_coverage": workload["sample_coverage"], "package_tree_sha256": workload["package_tree_sha256"],
+                  "lockfile": workload.get("lockfile"), "dependencies": dep, "drift_checks": drift_checks,
+                  "rows": rows, "batches": measurement.get("batches", []), "container": measurement.get("container"),
+                  "protection": protection_summary, "protection_report": protection,
+                  "score": score, "latency": percentile_stage_rows(rows, measurement.get("batches", []))}
+        workload_results.append(result)
+
+    image_digest = lock["proofci"].get("image_digest")
+    document = {"schema": 1, "metadata": {
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "proofci_revision": lock["proofci"]["revision"], "image": image, "image_digest": image_digest,
+        "host": {"platform": platform.platform(), "machine": platform.machine(), "python": platform.python_version()},
+        "historical_numbers": "82/1457 is historical only and is not comparable with this denominator or stage accounting"},
+        "selection": {"seed": lock["seed"], "method": "sort by sha256(seed, workload id, target); fixed sample in scorecard.lock.json before classification"},
+        "workloads": workload_results,
+        "latency": summarize_latency(workload_results),
+        "reproduce": {"commands":
+                      "python3 typescript/survey/scorecard.py freeze --config typescript/survey/scorecard.config.json --lock typescript/survey/scorecard.lock.json --repo-root .\n"
+                      "python3 typescript/survey/scorecard.py run --lock typescript/survey/scorecard.lock.json --work-dir .scratch/scorecard-run --out-dir typescript/survey/evidence --repo-root . --skip-protection"}}
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    json_path = out_dir / "typescript-scorecard.json"
+    md_path = out_dir / "typescript-scorecard.md"
+    json_path.write_text(json.dumps(document, indent=2) + "\n")
+    md_path.write_text(markdown_report(document))
+    return document, json_path, md_path
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+    f = sub.add_parser("freeze")
+    f.add_argument("--config", type=Path, required=True)
+    f.add_argument("--lock", type=Path, required=True)
+    f.add_argument("--repo-root", type=Path, default=Path("."))
+    r = sub.add_parser("run")
+    r.add_argument("--lock", type=Path, required=True)
+    r.add_argument("--work-dir", type=Path, required=True)
+    r.add_argument("--out-dir", type=Path, required=True)
+    r.add_argument("--repo-root", type=Path, default=Path("."))
+    r.add_argument("--skip-protection", action="store_true")
+    pr = sub.add_parser("protect")
+    pr.add_argument("--lock", type=Path, required=True)
+    pr.add_argument("--evidence", type=Path, required=True)
+    pr.add_argument("--work-dir", type=Path, required=True)
+    pr.add_argument("--repo-root", type=Path, default=Path("."))
+    im = sub.add_parser("image-measure")
+    im.add_argument("--spec", type=Path, required=True)
+    ii = sub.add_parser("image-install")
+    ii.add_argument("--spec", type=Path, required=True)
+    args = parser.parse_args(argv)
+    if args.command == "freeze":
+        freeze(args.config, args.lock, args.repo_root.resolve())
+        return 0
+    if args.command == "run":
+        _, json_path, md_path = run_scorecard(args.lock, args.work_dir, args.out_dir, args.repo_root.resolve(),
+                                              skip_protection=args.skip_protection)
+        print(json.dumps({"json": str(json_path), "markdown": str(md_path)}))
+        return 0
+    if args.command == "protect":
+        protect_existing_evidence(args.lock, args.evidence, args.work_dir, args.repo_root.resolve())
+        return 0
+    if args.command == "image-measure":
+        spec = json.loads(args.spec.read_text())
+        result = measure_in_image(spec)
+        out = Path(spec["work"]) / "measurement.json"
+        out.write_text(json.dumps(result))
+        print(json.dumps({"result": str(out)}))
+        return 0
+    if args.command == "image-install":
+        spec = json.loads(args.spec.read_text())
+        print(json.dumps(image_install(spec)))
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
