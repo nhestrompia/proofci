@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "risc0_version": "3.1.0",
+  "receipt_kind": "composite",
+  "guest_image_id": "d140cdbe4f0c169eb65c9f6bec02f3356ccfc5d8a2185390fa3222c3c726e044",
+  "action_ref": "nhestrompia/proofci@c6820b0ea57ae553edd53a35c52b1ee18211a905",
+  "base_commit": "16887987c2becb9feac05025b982c7edf8230afb",
+  "head_commit": "2ebaa3a4958822d829bc0ee096b4cc4a66f4b342",
+  "proofci_image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:a9244188c54bcf9244c52e52c6ca6316f88e602d68a29a80e66fd79959d1bc77",
+  "evidence_scope": "exact-first-counterexample-inputs-only",
+  "complete_behavior_verification": false,
+  "gate_success": false,
+  "corpus": {
+    "pricing": {
+      "inputs": [
+        "990n"
+      ],
+      "sha256": "3d7e854a5fed34f57a0223ef1630a494a8e3aec479c7ef94fa3c12893f4accaf",
+      "input_count": 1
+    },
+    "tick_spacing": {
+      "inputs": [
+        "26166669n"
+      ],
+      "sha256": "105e463d786d283d2e743f0dcdef7f0709e4d697ee97ad96270e838fd5de218b",
+      "input_count": 1
+    }
+  },
+  "cases": {
+    "clean": {
+      "package_path": "benchmarks/ts-real",
+      "candidate_root": "head-clean",
+      "report": "ts-clean-report.json",
+      "expected_receipt_verdict": "pass-exact-evidence-prefix-not-complete",
+      "expected_application_passed_within_exact_scope": true,
+      "base_manifest_sha256": "e4edfe48ec1918970c55d1a72fe5f01e93a52ec07857bd43c3afb4b3d161f312",
+      "candidate_manifest_sha256": "e4edfe48ec1918970c55d1a72fe5f01e93a52ec07857bd43c3afb4b3d161f312",
+      "base_constants_sha256": "8fc6fcc511d951479985e8666c7ef1806fcd8fd654ad0971401ce8f6809d4fc1",
+      "candidate_constants_sha256": "8fc6fcc511d951479985e8666c7ef1806fcd8fd654ad0971401ce8f6809d4fc1",
+      "base_price_sha256": "fc065eca3164ed1748cda341c6427cebf51eab4efb3fe30d657d10e030e47281",
+      "candidate_price_sha256": "fc065eca3164ed1748cda341c6427cebf51eab4efb3fe30d657d10e030e47281",
+      "report_sha256": "5b29b1832a7e6c89253c50db7bcc08b0f871e6aa0fb11c477e119bcff807fef9",
+      "input_json_sha256": "a445f7ac9c9e87c67a1b50174343c69c4ffa668f3894cce8f77a25b666b876cd",
+      "input_frame_sha256": "29f17e933996633b9cd9b800424f9c2eaec23e020d078903b9e8c3d6d820a65e"
+    },
+    "failing": {
+      "package_path": "benchmarks/ts-real-failing",
+      "candidate_root": "head-failing",
+      "report": "ts-failing-report.json",
+      "expected_receipt_verdict": "fail-exact-evidence",
+      "expected_application_passed_within_exact_scope": false,
+      "base_manifest_sha256": "e4edfe48ec1918970c55d1a72fe5f01e93a52ec07857bd43c3afb4b3d161f312",
+      "candidate_manifest_sha256": "c17d9e5dc0445dd94938a19e543249c0da880d61480f4e0176ca47bf35c134a3",
+      "base_constants_sha256": "8fc6fcc511d951479985e8666c7ef1806fcd8fd654ad0971401ce8f6809d4fc1",
+      "candidate_constants_sha256": "3410efa88d58ad93ce0793e593c43f5787c49d002e8fe9f156f0f677bf3fbcc4",
+      "base_price_sha256": "fc065eca3164ed1748cda341c6427cebf51eab4efb3fe30d657d10e030e47281",
+      "candidate_price_sha256": "fc065eca3164ed1748cda341c6427cebf51eab4efb3fe30d657d10e030e47281",
+      "report_sha256": "284219203da45f1a25f1624cd39449722900a1aaee7ae1a778c2d5549a02220a",
+      "input_json_sha256": "ee48b80aa74965b6600da235a8596168947c6e2171c4a08c449fe8f7a4b452d4",
+      "input_frame_sha256": "9cb901ec5d308e99f4cedbb4b24d895cb35eb33adc66e45821e93b5166299c8b"
+    }
+  }
+}

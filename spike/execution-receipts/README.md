@@ -1,23 +1,45 @@
 # ProofCI execution-receipt feasibility spike
 
 Experimental, non-production evidence for the real TypeScript pricing defect from
-`proofci-demo` run `47890249449`.  This directory is deliberately isolated under
-`spike/`; it does not change ProofCI's verifier.
+`proofci-demo` run `47890249449`. This directory is isolated under `spike/`; it
+does not change ProofCI's verifier and is not a production gate design.
 
-## Result in one paragraph
+## Result
 
-A real RISC Zero **non-dev-mode composite receipt** was generated and verified for
-the narrowest still meaningful slice of the actual benchmark: exact replay of the
-first base-vs-candidate behavioral counterexamples, while hashing the real source
-tree, extracting `AUCTION_TICK_DIVISOR` from the real `src/constants.ts`, checking
-the real pricing arithmetic shape in `src/config/price.ts`, cross-checking the
-reported first evidence, and committing source/report/verifier identity digests.
-Even that tiny slice cost about **65–67 seconds wall**, **346–360 CPU-seconds**,
-and **3.9–5.0 GiB peak memory** on an Apple M5 with 32 GiB RAM. Receipt
-verification cost only **0.02–0.08 seconds** and receipts were **264 KiB**. The
-receipts therefore do not fit the **27.5 second complete clean-verifier budget**;
-full ProofCI verification inside this zkVM architecture is not feasible in a
-small local spike.
+A real RISC Zero **non-dev-mode composite receipt** was generated and verified
+for a deliberately narrow slice of the actual benchmark: exact replay of the two
+first base-vs-candidate behavioral counterexample inputs, using the exact
+fixture source trees, exact original report bytes, exact input corpus payloads,
+and exact commits/path/toolchain image identity.
+
+This is **not complete behavior verification** and **not gate success**. The
+journal hard-codes `complete_behavior_verification: false` and
+`gate_success: false`; the semantic verifier rejects any receipt that does not
+do so. The clean receipt verdict is `pass-exact-evidence-prefix-not-complete`,
+never `pass-full-behavior`. The failing receipt has verification outcome
+`valid-failing-exact-evidence` while `application_passed_within_exact_scope` is
+false, so a valid failing receipt cannot be confused with a passing application.
+
+The budget comparison is negative. These are different budgets and must not be
+collapsed:
+
+- the original complete clean ProofCI report spent **27.5 s** in the verifier
+  and the complete failing report spent **65.5 s**;
+- local proof generation for only this exact-evidence replay took **45.46 s**
+  clean and **94.61 s** failing on an Apple M5/32 GiB machine, before attempting
+  TypeScript translation, general Node semantics, Lean/kernel/nanoda checking,
+  sandboxing, package/image verification, or corpus generation in-guest;
+- cryptographic verification of a fixed receipt is fast locally (**0.010–0.011
+  s** typed `Receipt::verify_with_context`) and on cold hosted runners
+  (**0.015–0.023 s**), but cold installation/build of the trusted verifier
+  dominates ordinary hosted verification wall time.
+
+No whole-CI savings claim is made. The hosted receipt measurement covers only
+verification of two fixed exact-scope receipts. It does not cover hosted
+proving or the complete ProofCI Action. The independent full-Action baseline is
+preserved in `proofci-demo` at `.github/workflows/preinstalled-floor.yml` and
+the original run `47890249449`; the duplicate baseline run triggered by the
+measurement-only branch push was canceled because that baseline already existed.
 
 ## Exact benchmark evidence
 
@@ -26,161 +48,200 @@ small local spike.
 - head: `2ebaa3a4958822d829bc0ee096b4cc4a66f4b342`
 - ProofCI action: `nhestrompia/proofci@c6820b0ea57ae553edd53a35c52b1ee18211a905`
 - toolchain image: `ghcr.io/nhestrompia/proofci-toolchain@sha256:a9244188c54bcf9244c52e52c6ca6316f88e602d68a29a80e66fd79959d1bc77`
-- clean report total: **27.5 s**, pass
-- failing report total: **65.5 s**, fail
 - defect: `benchmarks/ts-real-failing/src/constants.ts` changes
   `AUCTION_TICK_DIVISOR` from `100n` to `99n`
 
-The real report corpus has 203 inputs per function. The exact ProofCI generator
-was reproduced in `tools/gen_corpus.mjs`; it reproduces the report counts and
+The full report corpus has 203 inputs per function. The exact ProofCI generator
+is reproduced in `tools/gen_corpus.mjs`; it reproduces the report counts and
 first evidence exactly:
 
 - `deriveAuctionPricing`: 53 differences, first input `990n`
 - `deriveAuctionTickSpacing`: 60 differences, first input `26166669n`
 
-## What is inside the completed guest
+The completed receipts execute only those two first inputs. The executed corpus
+payloads are pinned in `verifier-config.json` by SHA-256 and exact bigint values:
+pricing `990n`; tick spacing `26166669n`.
 
-The completed exact-replay guest (`guest/src/main.rs`):
+## Guest and verifier correctness boundary
 
-1. reads the real base and candidate file payloads;
-2. computes canonical manifest SHA-256 digests in-guest using RISC Zero's
-   accelerated SHA-256 path;
-3. extracts the divisor declaration from `src/constants.ts`;
-4. requires the exact small arithmetic shape in `src/config/price.ts`;
-5. replays the first counterexample input for pricing and tick spacing;
-6. compares the recomputed outcomes with the first evidence distilled from the
-   real report;
-7. commits a public journal containing the verdict, digests, counts, evidence
-   checks, action ref, report hash, and boundary statement.
+The guest (`guest/src/main.rs`):
 
-Completed receipts:
+1. reads the exact base and candidate fixture files;
+2. computes canonical source manifest SHA-256 digests in-guest;
+3. reads exact binary input corpus payloads and computes their SHA-256 digests
+   in-guest;
+4. reads the original report bytes and computes their SHA-256 digest in-guest;
+5. extracts the exact divisor declaration line from the pinned fixture;
+6. replays the two exact evidence inputs with the small pricing arithmetic
+   model;
+7. cross-checks the report-derived first evidence, report context, guarantee
+   statuses, counts, tested corpus size, commits, path, and toolchain image;
+8. commits all of those identity and scope fields to the journal.
 
-- `results/failing-exact-receipt.bin` — valid, semantic pass, journal verdict
-  `fail-behavior`, one pricing and one tick-spacing difference
-- `results/clean-exact-receipt.bin` — valid, semantic pass, journal verdict
-  `pass-prefix-only`, zero differences on the same evidence inputs
+The handwritten arithmetic model is valid only for the exact pinned fixture
+files. It is not a general TypeScript or JavaScript enforcement mechanism.
+Source matching by loose substring shape is intentionally gone; the semantic
+verifier compares exact manifest and file digests instead.
 
-`pass-prefix-only` is intentionally not a clean full verification verdict. It
-only covers the exact first-counterexample inputs. The clean journal's strict
-`report_consistent` field is false because the full 203-case report comparison
-was not proved; the semantic verifier accepts this explicitly scoped prefix
-result rather than overstating it.
+The host verifier (`tools/verify_receipt.py` plus `verifier/src/main.rs`):
+
+- decodes bytes with the official typed `risc0_zkvm::Receipt` API using the
+  same `bincode::deserialize` format as `cargo risczero verify`;
+- rejects `InnerReceipt::Fake` before verification and uses
+  `VerifierContext::default().with_dev_mode(false)`;
+- verifies with `Receipt::verify_with_context` against the guest image ID in
+  the checked-in trusted `verifier-config.json`, not an image ID supplied as a
+  verification-time input;
+- requires the configured composite receipt kind;
+- inspects only the authenticated `receipt.journal.bytes` exposed by the typed
+  `Receipt`; the old heuristic byte-scanning extractor is removed;
+- independently distills the pinned original report, recomputes current source,
+  report, input JSON/frame, corpus, commit, path, image, and case identities,
+  and compares them with both the trusted configuration and the authenticated
+  journal for clean and failing cases.
+
+A zero exit from `verify_receipt.py` means only that the fixed receipt and
+exact-scope evidence binding are valid. It never means complete verification,
+production gate success, or a passing application; the JSON output exposes those
+fields separately.
 
 ## Outside the guest / unconstrained or host-checked data
 
-These parts of real ProofCI are outside the guest:
+These parts of real ProofCI remain outside the guest:
 
 - TypeScript compilation and translation to Lean
-- Node.js module loading and exact JavaScript runtime semantics generally
-- deterministic corpus generation for all 203 cases (only exact evidence inputs
-  are supplied in the completed receipts)
+- general Node.js module loading and JavaScript runtime semantics
+- deterministic corpus generation for all 203 cases
+- report distillation from JSON into the small evidence input
 - Lean, Lake, kernel, nanoda and proof-script checking
 - bridge proof generation/checking
 - package installation, sandboxing, Docker image provenance and process isolation
-- distillation of the original report into the small evidence input
 
-The original reports are bound by SHA-256 in the journal, but the extraction
-from report JSON into input evidence is host-side and must be trusted or
-separately reproduced. Guarantee statuses are report evidence, not independently
-proved in the guest. The fixture has no dependency lockfile, so “locked
-dependency” binding is limited to `package.json` and the empty lock state rather
-than a lockfile hash.
+The original report bytes are hashed in-guest, but their distillation into the
+small structured evidence input is host-side and must be trusted or separately
+reproduced. Guarantee statuses are report evidence, not independently proved in
+the guest. The fixture has no dependency lockfile, so dependency binding is
+limited to the exact fixture tree digests.
 
-## Measurements
+## Local measurements
 
 Local machine: MacBook Pro, Apple M5, 32 GiB RAM, macOS; `risc0-r0vm 3.1.0`,
 `cargo-risczero 3.1.0`, RISC Zero Rust toolchain `risc0`. `RAYON_NUM_THREADS=8`.
+Receipts were generated sequentially after the guest change.
 
-| experiment | wall | CPU user | peak memory | receipt | verify wall |
+| experiment | wall | CPU user | peak memory | receipt | typed cryptographic verify |
 |---|---:|---:|---:|---:|---:|
-| trivial probe guest | 7.66 s | 19.95 s | 302 MiB peak footprint | 205 KiB | 0.06 s |
-| exact failing evidence replay | 65.35 s | 360.10 s | 4.65 GiB peak footprint | 264 KiB | 0.07 s |
-| exact clean evidence replay | 66.53 s | 345.78 s | 4.65 GiB peak footprint | 264 KiB | 0.02 s |
+| exact clean evidence replay | 45.46 s | 326.15 s | 4.66 GiB peak footprint | 273,628 bytes | 0.010005 s |
+| exact failing evidence replay | 94.61 s | 686.27 s | 9.23 GiB peak footprint | 286,916 bytes | 0.010879 s |
 
-Exact `time -l` output is in `results/*-prove.time` and
-`results/*-verify.time`. The fixed probe shows that even a near-empty composite
-receipt costs several seconds locally; the real evidence guest is far above the
-complete 27.5 s verifier budget before attempting translation or Lean checking.
+Exact `time -l` output is in `results/*-exact-prove.time`; typed verifier output
+and semantic checks are in `results/*-exact-verification.json`. The failing
+input carries the larger failing report and behavior evidence, so its proof is
+larger and more expensive than the clean input.
 
-Attempts at a six-case prefix did not complete within the small spike:
-a binary-input six-case proof was stopped after about 187 s while still proving
-(about 1.48 GiB RSS at that point). Full 203-case inputs are preserved as
-`results/{clean,failing}-input.frame`, but no full proof was produced locally.
+## Hosted cold verification measurement
+
+Measured on `nhestrompia/proofci-demo` branch
+`bench/v032-preinstalled-floor-20261207` at commit
+`07fb90c90d6d3e3d7a86b95cf94d5d85fe89ab0f`, run
+`47963733216`: <https://github.com/nhestrompia/proofci-demo/actions/runs/47963733216>.
+
+Each matrix job used a separate fresh GitHub-hosted standard Linux x64 runner
+(`ubuntu-24.04`). There were three clean and three failing samples. No hosted
+proving was run. Each job measured checkout separately from queue, installed an
+isolated pinned Rust toolchain through a SHA-256-checked rustup installer,
+downloaded crates and built the typed verifier without relying on warm Cargo or
+RISC Zero tooling, bound the checked-out benchmark inputs, cryptographically
+verified the fixed receipt, validated semantics, and uploaded the result.
+Queue is not included in verification wall.
+
+Median (range) across three samples per case:
+
+| case | queue | checkout | verifier install/download + build | binding inputs | crypto verify | artifact upload | job wall excluding queue |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| clean | 2 s (2–3 s) | 4 s (1–5 s) | 31.56 s (29.94–35.46 s) | 0.004 s | 0.015 s (0.015–0.017 s) | 1 s (1–2 s) | 41 s (39–45 s) |
+| failing | 2 s (2–43 s) | 1 s (1 s) | 39.03 s (35.43–41.02 s) | 0.006 s | 0.022 s (0.018–0.023 s) | 1 s (1–2 s) | 46 s (40–46 s) |
+
+The 43 s failing queue sample was waiting behind the other fresh jobs; it is
+queueing noise, not verification work. Publication inside the measurement script
+was 0.002–0.003 s, plus the artifact upload shown above. Per-sample raw JSON is
+in `results/hosted/`; aggregate statistics are in
+`results/hosted-verification-summary.json`.
+
+This measurement is an ordinary cold hosted verification measurement only. It
+cannot be compared as a savings against the full ProofCI Action because coverage
+does not match: the Action includes proof production/checking infrastructure,
+translation, sandboxing, package/image work, and complete report generation,
+while this measurement verifies fixed exact-scope receipts.
 
 ## Negative tests
 
-`results/failing-exact-negative-tests.json` records four passing negative tests:
+`results/clean-exact-negative-tests.json` and
+`results/failing-exact-negative-tests.json` record passing benign negative tests
+for both cases:
 
-1. flipping one byte in the receipt makes `cargo risczero verify` fail
-   cryptographically (`Receipt is invalid`);
-2. editing candidate source makes semantic verification reject the stale
-   candidate manifest digest;
-3. editing `proofci/Proofs.lean` is detected the same way;
-4. editing `proofci.yaml` is detected the same way.
+1. one flipped receipt byte fails typed cryptographic verification;
+2. checking a receipt against the wrong case rejects the independent case,
+   path, manifest, report, and verdict expectations;
+3. a small dev-mode fake receipt fixture is explicitly rejected;
+4. stale candidate source edits are rejected;
+5. stale `proofci/Proofs.lean` edits are rejected;
+6. stale `proofci.yaml` edits are rejected;
+7. stale original report edits are rejected.
 
-This distinguishes cryptographic receipt failure from semantic staleness: a
-valid receipt is still bound to the exact evidence manifest it was generated
-against.
-
-## Host/build obstacles encountered
-
-- The in-process Rust prover (`risc0-zkvm` with `prove`) could not link on this
-  Mac. Building kernels first hit the missing Apple Metal toolchain; using
-  `RISC0_SKIP_BUILD_KERNELS=1` then removed required CPU kernel symbols
-  (`_risc0_circuit_rv32im_cpu_*`, recursion and keccak symbols). Evidence:
-  `results/in-process-rust-prover-link-failure.log`.
-- `cargo risczero build` used a Docker build path here and was too slow for the
-  spike; direct compilation with the installed `+risc0` toolchain plus the
-  required encoded rustflags worked.
-- `r0vm` expects the R0BF container, not the raw ELF. `tools/package_guest.py`
-  reproduces the container using the extracted v1-compat kernel ELF in
-  `evidence/risc0-zkos-v1compat.elf`.
-- Using the unaccelerated RustCrypto `sha2` implementation in-guest was a major
-  obstacle; the final guest uses `risc0_zkvm::sha::rust_crypto::Sha256`.
-
-These are recorded in `results/proof-iteration-notes.txt`.
+The dev-mode fixtures are negative-test inputs only. They are not evidence of a
+valid proof.
 
 ## Reproduction
 
 From this directory:
 
 ```sh
-# rebuild the guest (requires rustup toolchain `risc0` and cargo-risczero/r0vm 3.1.0)
+# bootstrap the typed verifier; network is needed only for this build
+cd verifier && cargo build --release --locked && cd ..
+
+# offline after bootstrap: verify fixed receipts and exact current evidence
+python3 tools/verify_receipt.py results/failing-exact-receipt.bin failing "$PWD"
+python3 tools/verify_receipt.py results/clean-exact-receipt.bin clean "$PWD"
+python3 tools/run_negative_tests.py "$PWD" failing
+python3 tools/run_negative_tests.py "$PWD" clean
+```
+
+To rebuild the exact inputs and verifier configuration:
+
+```sh
+python3 tools/make_input.py "$PWD" clean
+python3 tools/make_input.py "$PWD" failing
+python3 tools/write_verifier_config.py "$PWD"
+```
+
+To rebuild and reprove the guest (large local CPU/memory cost; requires rustup
+toolchain `risc0` and cargo-risczero/r0vm 3.1.0):
+
+```sh
 tools/build_guest.sh
-
-# rebuild exact evidence inputs
-python3 tools/make_input.py "$PWD" clean -1
-python3 tools/make_input.py "$PWD" failing -1
-
-# prove (large local memory/CPU cost; do not run on a small hosted runner)
 export PATH="$HOME/.cargo/bin:$PATH"
+r0vm --elf guest/target/riscv32im-risc0-zkvm-elf/release/proofci-execution-receipt-guest.bin --id
+# update results/image-id.txt and verifier-config.json if the image ID changes
 ELF="$PWD/guest/target/riscv32im-risc0-zkvm-elf/release/proofci-execution-receipt-guest.bin"
 RAYON_NUM_THREADS=8 r0vm --elf "$ELF" \
   --receipt results/failing-exact-receipt.bin --receipt-kind composite \
-  < results/failing--1-input.frame
+  < results/failing-input.frame
 RAYON_NUM_THREADS=8 r0vm --elf "$ELF" \
   --receipt results/clean-exact-receipt.bin --receipt-kind composite \
-  < results/clean--1-input.frame
-
-# verify cryptographically and semantically
-ID=$(cat results/image-id.txt)
-python3 tools/verify_receipt.py results/failing-exact-receipt.bin "$ID" evidence failing
-python3 tools/verify_receipt.py results/clean-exact-receipt.bin "$ID" evidence clean
-python3 tools/run_negative_tests.py "$PWD" failing
+  < results/clean-input.frame
 ```
 
-Note: the exact image ID is sensitive to guest source and compiler/toolchain.
-The measured receipts in `results/` were produced with image ID
-`9b5bddc0ecce15d1b7906a73da5dfe4b76693ff2ba9a2534e005a25a3f7b6a12`.
+The measured receipts use guest image ID
+`d140cdbe4f0c169eb65c9f6bec02f3356ccfc5d8a2185390fa3222c3c726e044`.
 
 ## Conclusion
 
-RISC Zero receipts are cryptographically real and cheap to verify, but local
-proving cost is dominated by zkVM execution/proving rather than by the small
-amount of application arithmetic. Even exact first-counterexample replay with
-source binding costs roughly twice the entire clean ProofCI budget and uses
-gibibytes of memory. A full subprocess-heavy ProofCI chain (TypeScript compiler,
-Node, Lean/Lake/kernel/nanoda, sandbox/package management) is not a plausible
-small-spike guest. A production direction would need a much narrower verifier
-redesign around zkVM-native arithmetic/state transition checks, not a port of
-the current verifier.
+RISC Zero receipts are cryptographically real and cheap to verify once a trusted
+verifier exists. They are not cheap to produce locally, even for this very small
+exact-evidence replay. Cold hosted verification is dominated by one-time
+verifier toolchain download/build (about 30–41 seconds), not by cryptographic
+verification (about 15–23 milliseconds). This does not imply CI savings: the
+measured artifact is not a complete ProofCI verification and no production gate
+integration is proposed. A production direction would need a much narrower
+zkVM-native verifier redesign, not a port of the current verifier.

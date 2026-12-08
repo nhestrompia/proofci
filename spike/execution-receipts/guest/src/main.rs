@@ -1,5 +1,6 @@
 #![no_main]
 #![no_std]
+#![recursion_limit = "256"]
 
 extern crate alloc;
 
@@ -70,6 +71,12 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    hex(&h.finalize())
+}
+
 fn manifest_digest(files: &[EvidenceFile]) -> String {
     let mut sorted: Vec<&EvidenceFile> = files.iter().collect();
     sorted.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
@@ -88,11 +95,17 @@ fn file<'a>(files: &'a [EvidenceFile], path: &str) -> &'a EvidenceFile {
 }
 
 fn extract_divisor(constants: &str) -> i128 {
-    let marker = "export const AUCTION_TICK_DIVISOR = ";
-    let start = constants.find(marker).expect("divisor declaration missing") + marker.len();
-    let rest = &constants[start..];
-    let end = rest.find('n').expect("bigint divisor suffix missing");
-    rest[..end].parse::<i128>().expect("divisor is not an integer")
+    let prefix = "export const AUCTION_TICK_DIVISOR = ";
+    for line in constants.lines() {
+        if let Some(rest) = line.strip_prefix(prefix) {
+            if let Some(digits) = rest.strip_suffix('n') {
+                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return digits.parse::<i128>().expect("divisor is not an integer");
+                }
+            }
+        }
+    }
+    panic!("exact divisor declaration missing")
 }
 
 fn spacing(raw: i128, divisor: i128) -> i128 {
@@ -153,17 +166,23 @@ fn read_files() -> Vec<EvidenceFile> {
     out
 }
 
-fn read_i128_corpus() -> Vec<i128> {
+struct CorpusInput {
+    values: Vec<i128>,
+    sha256: String,
+}
+
+fn read_i128_corpus() -> CorpusInput {
     let frame = read_frame();
     if frame.len() < 4 || (frame.len() - 4) % 16 != 0 { panic!("malformed corpus frame") }
     let count = u32::from_le_bytes(frame[0..4].try_into().expect("corpus count")) as usize;
     if frame.len() != 4 + count * 16 { panic!("corpus length mismatch") }
-    let mut out = Vec::with_capacity(count);
+    let sha256 = sha256_hex(&frame);
+    let mut values = Vec::with_capacity(count);
     for index in 0..count {
         let start = 4 + index * 16;
-        out.push(i128::from_le_bytes(frame[start..start + 16].try_into().expect("corpus value")));
+        values.push(i128::from_le_bytes(frame[start..start + 16].try_into().expect("corpus value")));
     }
-    out
+    CorpusInput { values, sha256 }
 }
 
 struct BehaviorResult {
@@ -240,21 +259,8 @@ fn first_evidence_matches(entry: Option<&BehaviorEvidence>, got: &BehaviorResult
     }
 }
 
-fn exact_behavior_matches(entry: Option<&BehaviorEvidence>, got: &BehaviorResult) -> bool {
-    match (entry, got.count) {
-        (None, 0) => true,
-        (Some(e), _) => e.count == got.count
-            && e.tested == 203
-            && first_evidence_matches(entry, got),
-        (None, _) => false,
-    }
-}
-
-fn require_source_shape(price: &str) -> bool {
-    price.contains("const tickSpacing = floorPriceX96 / AUCTION_TICK_DIVISOR")
-        && price.contains("return tickSpacing > 0n ? tickSpacing : 1n")
-        && price.contains("const tickSpacing = deriveAuctionTickSpacing(rawFloorPriceX96)")
-        && price.contains("return { floorPriceX96: rawFloorPriceX96 - (rawFloorPriceX96 % tickSpacing), tickSpacing }")
+fn n_inputs(inputs: &[i128]) -> Vec<String> {
+    inputs.iter().map(|v| format!("{}n", v)).collect()
 }
 
 fn main() {
@@ -262,9 +268,13 @@ fn main() {
     let input: Input = serde_json::from_slice(&frame).expect("invalid experiment input");
     let base_files = read_files();
     let candidate_files = read_files();
-    let pricing_inputs = read_i128_corpus();
-    let spacing_inputs = read_i128_corpus();
-    if input.schema != 2 { panic!("unsupported input schema") }
+    let pricing_corpus = read_i128_corpus();
+    let spacing_corpus = read_i128_corpus();
+    let report_bytes = read_frame();
+    if input.schema != 3 { panic!("unsupported input schema") }
+
+    let report_sha256 = sha256_hex(&report_bytes);
+    if report_sha256 != input.report_sha256 { panic!("report bytes do not match the supplied digest") }
 
     let base_digest = manifest_digest(&base_files);
     let candidate_digest = manifest_digest(&candidate_files);
@@ -272,62 +282,76 @@ fn main() {
     let head_constants = file(&candidate_files, "src/constants.ts");
     let base_price = file(&base_files, "src/config/price.ts");
     let head_price = file(&candidate_files, "src/config/price.ts");
-    if !require_source_shape(&base_price.text) || !require_source_shape(&head_price.text) {
-        panic!("pricing source is outside the executable spike subset")
-    }
 
     let base_divisor = extract_divisor(&base_constants.text);
     let head_divisor = extract_divisor(&head_constants.text);
-    let pricing_result = compare_pricing(base_divisor, head_divisor, &pricing_inputs);
-    let spacing_result = compare_spacing(base_divisor, head_divisor, &spacing_inputs);
+    let pricing_result = compare_pricing(base_divisor, head_divisor, &pricing_corpus.values);
+    let spacing_result = compare_spacing(base_divisor, head_divisor, &spacing_corpus.values);
 
-    let full_behavior_corpus = pricing_inputs.len() == 203 && spacing_inputs.len() == 203;
-    let pricing_matches = if full_behavior_corpus {
-        exact_behavior_matches(behavior_entry(&input.report, "::deriveAuctionPricing"), &pricing_result)
-    } else {
-        first_evidence_matches(behavior_entry(&input.report, "::deriveAuctionPricing"), &pricing_result)
-    };
-    let spacing_matches = if full_behavior_corpus {
-        exact_behavior_matches(behavior_entry(&input.report, "::deriveAuctionTickSpacing"), &spacing_result)
-    } else {
-        first_evidence_matches(behavior_entry(&input.report, "::deriveAuctionTickSpacing"), &spacing_result)
-    };
-    let behavior_matches_report = pricing_matches && spacing_matches;
-    let independent_behavior_clean = pricing_result.count == 0 && spacing_result.count == 0;
+    let pricing_entry = behavior_entry(&input.report, "::deriveAuctionPricing");
+    let spacing_entry = behavior_entry(&input.report, "::deriveAuctionTickSpacing");
+    let pricing_matches = first_evidence_matches(pricing_entry, &pricing_result);
+    let spacing_matches = first_evidence_matches(spacing_entry, &spacing_result);
+    let exact_evidence_matches_report = pricing_matches && spacing_matches;
+    let passed_within_exact_scope = pricing_result.count == 0 && spacing_result.count == 0;
     let required_verified = input.report.guarantees.iter().all(|g| !g.required || g.status == "verified");
-    let recomputed_report_pass = required_verified && independent_behavior_clean && full_behavior_corpus;
-    let report_consistent = input.report.passed == recomputed_report_pass
-        && input.report.policy_source == "base"
-        && !input.report.invalid_contract
-        && input.report.replay_base == input.base_commit
+    let report_context_matches_input = input.report.replay_base == input.base_commit
         && input.report.replay_head == input.head_commit
         && input.report.replay_path == input.package_path
         && input.report.replay_image == input.proofci_image;
+    let guarantee_statuses: Vec<String> = input.report.guarantees.iter().map(|g| g.status.clone()).collect();
+    let guarantee_required: Vec<bool> = input.report.guarantees.iter().map(|g| g.required).collect();
 
     let output = json!({
-        "schema": 1,
-        "receipt_verdict": if !independent_behavior_clean { "fail-behavior" } else if full_behavior_corpus { "pass-full-behavior" } else { "pass-prefix-only" },
+        "schema": 2,
+        "receipt_verdict": if passed_within_exact_scope { "pass-exact-evidence-prefix-not-complete" } else { "fail-exact-evidence" },
+        "application_passed_within_exact_scope": passed_within_exact_scope,
+        "complete_behavior_verification": false,
+        "gate_success": false,
+        "evidence_scope": "exact-first-counterexample-inputs-only",
         "case": input.case,
-        "report_sha256": input.report_sha256,
+        "base_commit": input.base_commit,
+        "head_commit": input.head_commit,
+        "package_path": input.package_path,
+        "proofci_image": input.proofci_image,
         "action_ref": input.action_ref,
         "base_manifest_sha256": base_digest,
         "candidate_manifest_sha256": candidate_digest,
+        "base_constants_sha256": sha256_hex(base_constants.text.as_bytes()),
+        "candidate_constants_sha256": sha256_hex(head_constants.text.as_bytes()),
+        "base_price_sha256": sha256_hex(base_price.text.as_bytes()),
+        "candidate_price_sha256": sha256_hex(head_price.text.as_bytes()),
+        "pricing_corpus_sha256": pricing_corpus.sha256,
+        "tick_spacing_corpus_sha256": spacing_corpus.sha256,
+        "pricing_input_count": pricing_corpus.values.len(),
+        "tick_spacing_input_count": spacing_corpus.values.len(),
+        "pricing_inputs": n_inputs(&pricing_corpus.values),
+        "tick_spacing_inputs": n_inputs(&spacing_corpus.values),
+        "report_sha256": report_sha256,
+        "reported_passed": input.report.passed,
+        "report_policy_source": input.report.policy_source,
+        "report_invalid_contract": input.report.invalid_contract,
+        "report_context_matches_input": report_context_matches_input,
+        "report_guarantee_statuses": guarantee_statuses,
+        "report_guarantee_required": guarantee_required,
+        "required_guarantees_reported_verified": required_verified,
+        "report_pricing_count": pricing_entry.map(|e| e.count).unwrap_or(0),
+        "report_pricing_tested": pricing_entry.map(|e| e.tested).unwrap_or(0),
+        "report_pricing_first_input": pricing_entry.map(|e| e.first_input.clone()).unwrap_or_default(),
+        "report_tick_spacing_count": spacing_entry.map(|e| e.count).unwrap_or(0),
+        "report_tick_spacing_tested": spacing_entry.map(|e| e.tested).unwrap_or(0),
+        "report_tick_spacing_first_input": spacing_entry.map(|e| e.first_input.clone()).unwrap_or_default(),
         "base_divisor": base_divisor.to_string(),
         "candidate_divisor": head_divisor.to_string(),
         "pricing_differences": pricing_result.count,
         "tick_spacing_differences": spacing_result.count,
         "pricing_first_input": format!("{}n", pricing_result.first_input),
         "tick_spacing_first_input": format!("{}n", spacing_result.first_input),
-        "pricing_evidence_matches_report": pricing_matches,
-        "tick_spacing_evidence_matches_report": spacing_matches,
-        "behavior_matches_report": behavior_matches_report,
-        "required_guarantees_reported_verified": required_verified,
-        "reported_passed": input.report.passed,
-        "report_consistent": report_consistent,
+        "pricing_exact_evidence_matches_report": pricing_matches,
+        "tick_spacing_exact_evidence_matches_report": spacing_matches,
+        "exact_evidence_matches_report": exact_evidence_matches_report,
         "proofci_verifier_seconds_x10": input.report.verifier_seconds_x10,
-        "behavior_cases_per_function": pricing_inputs.len(),
-        "full_behavior_corpus": full_behavior_corpus,
-        "boundary": "behavior execution, input generation, evidence cross-checks and verdict aggregation inside guest; TypeScript translation, Node semantics fidelity, Lean/kernel/nanoda proof checking, bridge proof, package install and image provenance outside guest"
+        "boundary": "exact arithmetic replay, source manifest digests, corpus digests, report digest, evidence cross-checks and verdict aggregation inside guest; TypeScript translation, general Node semantics, corpus generation, report distillation, Lean/kernel/nanoda proof checking, bridge proof, package install and image provenance outside guest"
     });
     let bytes = serde_json::to_string(&output).expect("journal serialization").into_bytes();
     env::write_slice(&bytes);
