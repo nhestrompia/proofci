@@ -75,7 +75,7 @@ class ImageOnlyRunnerTests(unittest.TestCase):
         self.assertEqual({call[-1] for call in calls}, set(image_only.grouped_tests("models")))
         for call in calls:
             self.assertNotIn("--group", call)
-        self.assertIn("PROOFCI_IMAGE_TESTS_OK ran=4 skipped=0", out.getvalue())
+        self.assertIn("PROOFCI_IMAGE_TESTS_OK ran=5 skipped=0", out.getvalue())
 
     def test_parallel_group_bounds_nested_compiler_fanout(self):
         executors = []

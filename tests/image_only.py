@@ -27,9 +27,9 @@ TEST_GROUPS = ("all", "models", "examples")
 
 def grouped_tests(group):
     if group == "models":
-        return tuple(REQUIRED_TESTS[:4])
+        return tuple(REQUIRED_TESTS[:5])
     if group == "examples":
-        return tuple(REQUIRED_TESTS[4:])
+        return tuple(REQUIRED_TESTS[5:])
     return tuple(REQUIRED_TESTS)
 
 
