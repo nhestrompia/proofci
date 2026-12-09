@@ -1150,6 +1150,12 @@ export class Translator {
       const desc = { "Js.Str": { kind: "string" }, "Js.Num": { kind: "number" }, "Bool": { kind: "boolean" } }[lean];
       return { lean, optional: false, desc };
     }
+    if (callOf("Defect") && expr.arguments.length === 0) {
+      // The exception domain the async model has is an `Error`'s `name` and `message`.
+      // `Schema.Defect` is wider in TypeScript; construction is restricted to a caught
+      // error value in `errorParts`, so this never claims an arbitrary thrown payload.
+      return { lean: "Js.Exn", optional: false, desc: { kind: "error" } };
+    }
     if (callOf("optional") && expr.arguments.length >= 1) {
       return { ...this.schemaField(expr.arguments[0], node), optional: true };
     }
@@ -1189,11 +1195,24 @@ export class Translator {
   // The field terms of `new E({…})`, in the structure's field order (`«_tag»` is not one).
   errorParts(node, entry, scope, env, lines) {
     const arg = node.arguments?.[0] && unwrap(node.arguments[0]);
+    const defect = (value, at) => {
+      const caught = scope.caughtVariable(value);
+      const state = caught && env.get(scope.symbol(caught));
+      if (!state?.exn) {
+        throw this.fail(at, "a `Schema.Defect` field is only supported when it carries the caught `Error` unchanged — other thrown payloads are outside the model");
+      }
+      return state.lean;
+    };
     return entry.fields.map(f => {
       if (arg && ts.isObjectLiteralExpression(arg)) {
         const prop = arg.properties.find(p => (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && ts.isIdentifier(p.name) && p.name.text === f.name);
-        if (prop) return ts.isShorthandPropertyAssignment(prop) ? scope.expression(prop.name, env, lines) : scope.convert(prop.initializer, scope.typeOf(prop.initializer), env, lines);
+        if (prop) {
+          const value = ts.isShorthandPropertyAssignment(prop) ? prop.name : prop.initializer;
+          if (f.desc?.kind === "error") return defect(value, value);
+          return ts.isShorthandPropertyAssignment(prop) ? scope.expression(prop.name, env, lines) : scope.convert(prop.initializer, scope.typeOf(prop.initializer), env, lines);
+        }
       } else if (arg) {
+        if (f.desc?.kind === "error") throw this.fail(node, "a `Schema.Defect` field needs the caught `Error` passed by name");
         return `${scope.expression(arg, env, lines)}.${name(f.name)}`;
       }
       if (f.optional) return "none";
@@ -5119,7 +5138,7 @@ export class Scope {
     if (this.t.effectOf(signature.getReturnType(), call)) {
       throw this.t.fail(call, `\`Effect.${member}\` wraps a promise operation, not a service method that already returns an \`Effect\` — \`yield*\` that method instead`);
     }
-    return this.effectCall(effect, signature, call, env, lines, true);
+    return this.effectCall(effect, signature, call, env, lines, true, member);
   }
 
   // `Effect.tryPromise({ try: () => declaredEffect(args), catch: u => new E(…) })`.
@@ -5446,7 +5465,13 @@ export class Scope {
   }
 
   // `await f(args)` for a listed outside call: one step of the oracle, recorded in the history.
-  effectCall({ key, entry, receiver, owner }, signature, node, env, lines, wantApp = false) {
+  // Inside `Effect.promise`/`tryPromise` (`promiseMember`), JavaScript evaluates the receiver
+  // and arguments only when the thunk runs. The model cannot route a synchronous throw there
+  // through the promise mapper (a project helper's throw is `.panic`, with no payload), so it
+  // accepts only receiver/argument terms that need no monadic prelude: pure parameter/field/
+  // literal data whose evaluation cannot throw or call user code. Anything that would bind a
+  // computation is refused rather than silently hoisted out of the thunk.
+  effectCall({ key, entry, receiver, owner }, signature, node, env, lines, wantApp = false, promiseMember = undefined) {
     const site = signature.declaration;
     if (signature.typeParameters?.length || signature.target || site?.typeParameters?.length) throw this.t.fail(node, `\`${key}\` is generic, so it can't be an effect yet`);
     if (site?.parameters.some(p => p.dotDotDotToken)) throw this.t.fail(node, `\`${key}\` takes a rest parameter, so it can't be an effect yet`);
@@ -5468,13 +5493,17 @@ export class Scope {
     const parameters = signature.getParameters();
     if (node.arguments.length > parameters.length) throw this.t.fail(node, "too many arguments");
     const op = this.t.declareEffect(key, entry, signature, parameters, node, owner);
-    const self = receiver ? [this.expression(receiver, env, lines)] : [];
+    const argLines = promiseMember ? [] : lines;
+    const self = receiver ? [this.expression(receiver, env, argLines)] : [];
     const args = parameters.map((parameter, index) => {
       const argument = node.arguments[index];
-      if (argument) return this.convert(argument, this.checker.getTypeOfSymbolAtLocation(parameter, node), env, lines);
+      if (argument) return this.convert(argument, this.checker.getTypeOfSymbolAtLocation(parameter, node), env, argLines);
       if (!site.parameters[index].questionToken && !site.parameters[index].initializer) throw this.t.fail(node, "a missing argument");
       return "none";
     });
+    if (promiseMember && argLines.length) {
+      throw this.t.fail(node, `\`Effect.${promiseMember}\`'s operation receiver and arguments must be pure values — a helper call, index/length read, arithmetic step or other computation there can throw before the promise exists and its payload is outside the model`);
+    }
     this.t.noteEffects([entry.id]);
     args.unshift(...self);
     const arg = args.length === 0 ? "()" : args.length === 1 ? args[0] : `(${args.join(", ")})`;

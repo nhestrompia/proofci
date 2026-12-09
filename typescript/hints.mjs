@@ -535,7 +535,7 @@ const FIXED_STRING_CODES = [
   [/is concurrent or mutable state/, "effect-state"],
   [/inspects defects|inspects a `Cause`/, "effect-cause"],
   [/runs an effect — return the `Effect`/, "effect-run"],
-  [/is an asynchronous effect|Effect\.(promise|tryPromise).*(`effects`|AbortSignal|UnknownError|zero-argument thunk|one declared)/, "effect-async"],
+  [/is an asynchronous effect|Effect\.(promise|tryPromise).*(`effects`|AbortSignal|UnknownError|zero-argument thunk|one declared|receiver and arguments)/, "effect-async"],
   [/converts to `Either`\/`Option`|builds an `Option`\/`Either`/, "effect-either-option"],
   [/swaps the success and failure channels/, "effect-flip"],
   [/folds an `Effect` into a value/, "effect-match"],

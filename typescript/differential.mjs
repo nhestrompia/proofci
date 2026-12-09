@@ -183,6 +183,10 @@ export function term(type, value, defs = new Map()) {
     }
     case "boolean":
       return typeof value === "boolean" ? String(value) : undefined;
+    case "error":
+      // The model's exception domain is exactly the two observable fields every built-in
+      // `Error` carries. Extra/error-cause fields and non-`Error` thrown values stay unmodelled.
+      return value instanceof Error ? `({ «name» := ${text(value.name)}, message := ${text(value.message)} } : Js.Exn)` : undefined;
     case "bigint":
       return typeof value === "bigint" ? `(${value} : Int)` : undefined;
     case "decimal": {
@@ -283,6 +287,7 @@ export const encodeValue = value => {
     return value;
   }
   if (value === null || typeof value !== "object") return value;
+  if (value instanceof Error) return { [PROOFCI_VALUE]: "error", value: [value.name, value.message] };
   if (value._isBigNumber === true) return { [PROOFCI_VALUE]: "decimal", value: value.toString() };
   if (Array.isArray(value)) return value.map(encodeValue);
   if (value instanceof Map) return { [PROOFCI_VALUE]: "map", value: [...value].map(([k, v]) => [encodeValue(k), encodeValue(v)]) };
@@ -321,6 +326,12 @@ export const decodeValue = value => {
   if (tag === "decimal") return value.value;
   if (tag === "map") return new Map(value.value.map(([k, v]) => [decodeValue(k), decodeValue(v)]));
   if (tag === "set") return new Set(value.value.map(decodeValue));
+  if (tag === "error") {
+    if (!Array.isArray(value.value) || value.value.length !== 2 || value.value.some(v => typeof v !== "string")) malformedEncoded();
+    const error = new Error(value.value[1]);
+    error.name = value.value[0];
+    return error;
+  }
   if (tag === "object") return Object.fromEntries(value.value.map(([key, item]) => [key, decodeValue(item)]));
   malformedEncoded();
 };
@@ -330,6 +341,9 @@ export const decodeValue = value => {
 const sameValue = (a, b, depth = 0) => {
   if (Object.is(a, b)) return true;
   if (depth > 40 || a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (a instanceof Error || b instanceof Error) {
+    return a instanceof Error && b instanceof Error && a.name === b.name && a.message === b.message;
+  }
   if (Array.isArray(a) || Array.isArray(b)) {
     return Array.isArray(a) && Array.isArray(b) && a.length === b.length
       && a.every((item, index) => sameValue(item, b[index], depth + 1));
@@ -1405,7 +1419,7 @@ function tagClassOf(mod, tag) {
   return mod?.[`__proofci_${tag}`] ?? mod?.[tag] ?? mod?.default?.[tag];
 }
 
-export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, services = [], effectsUsed = {} }) {
+export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, services = [], effectsUsed = {}, effectCases = {} }) {
   const compiled = join(out, "js");
   // A call on an object (`Class#method`) has no declaration to replace: the object is the stand-in.
   const named = effects.filter(e => e.call.includes("::"));
@@ -1501,9 +1515,12 @@ export async function differential({ root, out, module, signatures, files, impor
         continue;
       }
       let unmodelled = 0;
-      for (let index = 0; index < cases; index += 1) {
-        const inputs = signature.params.map(valueFor(index));
-        const { outcome, trace } = await runAsync(fn, structuredClone(inputs).map(argV), effects, seed * 1000 + index, false, effectNs, targetServices);
+      const scripted = effectCases[target];
+      const total = scripted ? scripted.length : cases;
+      for (let index = 0; index < total; index += 1) {
+        const inputs = scripted ? scripted[index].inputs : signature.params.map(valueFor(index));
+        const script = scripted?.[index].trace;
+        const { outcome, trace } = await runAsync(fn, structuredClone(inputs).map(argV), effects, seed * 1000 + index, false, effectNs, targetServices, script);
         let expected;
         if ("exit" in outcome) {
           expected = expectedExit(effectNs, signature.result, outcome.exit);
@@ -1534,10 +1551,10 @@ export async function differential({ root, out, module, signatures, files, impor
       }
       // A target whose cases all left Node's outcome unmodelled compared nothing — that
       // must not pass silently, so it reports as left-the-model rather than agreeing.
-      if (unmodelled === cases) {
+      if (unmodelled === total) {
         skipped.push(`${target}: every case produced an unmodelled Node outcome (an interrupt or a value the model can't write)`);
       } else if (unmodelled) {
-        skipped.push(`${target}: ${unmodelled} of ${cases} cases produced an unmodelled Node outcome`);
+        skipped.push(`${target}: ${unmodelled} of ${total} cases produced an unmodelled Node outcome`);
       }
       continue;
     }

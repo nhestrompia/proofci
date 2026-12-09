@@ -1847,18 +1847,49 @@ test("Effect.promise maps fulfilment and treats rejection as a defect", () => {
   assert.match(result.source, /Js\.Eff\.tryCatch \(Proofci\.Effects\.call \.getCount id\) \(fun _ => Js\.Eff\.die\)\)/);
 });
 
+test("Effect promise operation arguments that can throw before invocation are refused", () => {
+  const bodies = [
+    [`export function key(id: string): string { if (id === "") throw new Error("empty"); return id; }
+export function f(id: string): Effect.Effect<number, LoadError> {
+  return Effect.tryPromise({ try: () => getCount(key(id)), catch: u => new LoadError({ message: "bad" }) });
+}`, /receiver and arguments must be pure values/],
+    [`export function f(id: string): Effect.Effect<number, LoadError> {
+  return Effect.tryPromise({ try: () => getCount(id[0].toUpperCase()), catch: u => new LoadError({ message: "bad" }) });
+}`, /receiver and arguments must be pure values/],
+    [`export function f(id: string): Effect.Effect<number> {
+  return Effect.promise(() => getCount(id.length === 0 ? id : id));
+}`, /receiver and arguments must be pure values/],
+  ];
+  for (const [body, pattern] of bodies) {
+    const { result } = effectPromiseProject(body);
+    const reason = result.failures["a.ts::f"] ?? result.fatal;
+    assert.ok(reason, `accepted:\n${body}`);
+    assert.match(reason, pattern);
+  }
+});
+
 test("the pinned upstream statMediaFile shape uses a declared method as the promise operation", () => {
   const root = join(dir, `p${count++}`);
   mkdirSync(root);
   writeFileSync(join(root, "package.json"), `{"type":"module"}\n`);
-  writeFileSync(join(root, "world.ts"), `export interface Stats { size: number }\nexport interface FileHandle { stat(): Promise<Stats> }\nexport interface OpenMediaFile { readonly handle: FileHandle }\n`);
-  writeFileSync(join(root, "a.ts"), `import { Effect, Schema } from "effect";\nimport type { OpenMediaFile } from "./world";\nclass MediaFileStatError extends Schema.TaggedError<MediaFileStatError>()("MediaFileStatError", { path: Schema.String, cause: Schema.String }) {}\nexport const statMediaFile = Effect.fn("statMediaFile")(function* (filePath: string, file: OpenMediaFile) {\n  return yield* Effect.tryPromise({\n    try: () => file.handle.stat(),\n    catch: cause => new MediaFileStatError({ path: filePath, cause: cause instanceof Error ? cause.message : "stat failed" }),\n  });\n});\n`);
+  writeFileSync(join(root, "world.ts"), `export interface Stats { size: bigint }\nexport interface StatOptions { bigint: true }\nexport interface FileHandle { stat(options: StatOptions): Promise<Stats> }\nexport interface OpenMediaFile { readonly handle: FileHandle }\n`);
+  writeFileSync(join(root, "a.ts"), `import { Effect, Schema } from "effect";\nimport type { OpenMediaFile } from "./world";\nclass MediaFileStatError extends Schema.TaggedError<MediaFileStatError>()("MediaFileStatError", { path: Schema.String, cause: Schema.Defect() }) {\n  override get message(): string {\n    return \`Failed to read metadata for media file '\${this.path}'.\`;\n  }\n}\nexport const statMediaFile = Effect.fn("statMediaFile")(function* (filePath: string, file: OpenMediaFile) {\n  return yield* Effect.tryPromise({\n    try: () => file.handle.stat({ bigint: true }),\n    catch: cause => new MediaFileStatError({ path: filePath, cause }),\n  });\n});\n`);
   symlinkSync(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(root, "node_modules"), "dir");
   const result = translate({ root, module: "M", targets: ["a.ts::statMediaFile"], requireTypes: true,
-    effects: [{ id: "stat", method: "FileHandle#stat", signature: "(): Promise<Stats>", kind: "read" }] });
+    effects: [{ id: "stat", method: "FileHandle#stat", signature: "(options: StatOptions): Promise<Stats>", kind: "read" }] });
   assert.deepEqual(result.failures, {});
-  assert.match(result.source, /Proofci\.Effects\.call \.stat file\.handle/);
+  assert.match(result.source, /cause : Js\.Exn/);
+  assert.match(result.source, /Proofci\.Effects\.call \.stat \(file\.handle, \(\{ bigint := true \}/);
+  assert.match(result.source, /filePath, e_cause/);
   assert.deepEqual(result.effects["a.ts::statMediaFile"], ["stat"]);
+});
+
+test("a Schema.Defect field cannot smuggle an unmodelled thrown payload", () => {
+  const { result } = effectPromiseProject(`class E extends Schema.TaggedError<E>()("E", { cause: Schema.Defect() }) {}
+export function f(): Effect.Effect<number, E> {
+  return Effect.tryPromise({ try: () => getCount("x"), catch: u => new E({ cause: { name: "Error", message: "replacement" } }) });
+}`);
+  assert.match(result.failures["a.ts::f"] ?? result.fatal ?? "", /Schema\.Defect.*caught `Error`/);
 });
 
 test("unmodelled Effect promise callback shapes, concurrency and interruption are refused", () => {

@@ -16,6 +16,7 @@ class ImageOnlyRunnerTests(unittest.TestCase):
     def test_regression_and_every_required_suite_are_named(self):
         required = set(image_only.REQUIRED_TESTS)
         self.assertIn("tests.test_effect_defects.EffectDefects.test_model_limit_before_a_node_defect_is_not_agreement", required)
+        self.assertIn("tests.test_effect_promise_semantics.EffectPromiseSemantics.test_pinned_runtime_and_generated_lean_agree_on_scripted_worlds", required)
         self.assertIn("tests.test_models.DifferentialTests.test_models_agree_with_rust", required)
         self.assertIn("tests.test_js_numbers.Numbers.test_model_agrees_with_node", required)
         self.assertIn("tests.test_js_numbers.Numbers.test_asserted_undefined_leaves_the_model", required)
