@@ -67,13 +67,16 @@ export function promiseDefect(id: string): Effect.Effect<number> {
 export function mapperDefect(id: string): Effect.Effect<number, LoadError> {
   return Effect.tryPromise({ try: () => getCount(id), catch: u => { if (u instanceof Error && u.message === "before mapper") throw new Error("mapper"); return new LoadError({ message: "mapped" }); } });
 }
+export function syncOperation(id: string): Effect.Effect<number, LoadError> {
+  return Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: u instanceof Error ? u.message : "sync bad" }) });
+}
 export const statMediaFile = Effect.fn("statMediaFile")(function* (filePath: string, file: OpenMediaFile) {
   return yield* Effect.tryPromise({ try: () => file.handle.stat({ bigint: true }), catch: cause => new MediaFileStatError({ path: filePath, cause }) });
 });
 """
 
 TARGETS = [f"src/effects.ts::{name}" for name in
-           ("statMediaFile", "once", "sequential", "constructedOnly", "promiseDefect", "mapperDefect")]
+           ("statMediaFile", "once", "sequential", "constructedOnly", "promiseDefect", "mapperDefect", "syncOperation")]
 EFFECTS = [
     Effect("getCount", "call", "src/world.ts::getCount", "(id: string): Promise<number>", "read"),
     Effect("stat", "method", "FileHandle#stat", "(options: StatOptions): Promise<Stats>", "read"),
@@ -116,6 +119,9 @@ def effect_cases():
         "src/effects.ts::mapperDefect": [
             {"inputs": ["bad"], "trace": [{"id": "getCount", "args": ["bad"], "answer": encoded_error("Error", "before mapper"), "turns": 0}]},
         ],
+        "src/effects.ts::syncOperation": [
+            {"inputs": ["sync"], "trace": [{"id": "getCount", "args": ["sync"], "answer": {**encoded_error("Error", "sync throw"), "sync": True}, "turns": 0}]},
+        ],
     }
 
 
@@ -154,10 +160,10 @@ class EffectPromiseSemantics(unittest.TestCase):
             self.assertEqual(differ, [])
             summary = re.search(r"(\d+) results agree, (\d+) inputs left", notes[-1])
             self.assertIsNotNone(summary, notes)
-            self.assertEqual((int(summary.group(1)), int(summary.group(2))), (10, 0), notes[-1])
+            self.assertEqual((int(summary.group(1)), int(summary.group(2))), (11, 0), notes[-1])
 
             generated = (batch / "differential" / "Differential.lean").read_text()
-            self.assertEqual(generated.count("Js.agreeAsync"), 8)
+            self.assertEqual(generated.count("Js.agreeAsync"), 9)
             self.assertEqual(generated.count("Js.agreeDefectAsync"), 2)
             self.assertIn("Js.Settled.failed (Proofci.Effects.Failure.LoadError", generated)
             self.assertIn("Proofci.Effects.Failure.MediaFileStatError", generated)
@@ -169,6 +175,11 @@ class EffectPromiseSemantics(unittest.TestCase):
             # Constructing an effect and not returning it records no operation at all.
             case_six = next(line for line in generated.splitlines() if 'Js.agreeAsync "6"' in line)
             self.assertIn("| [] => true", case_six)
+            # A synchronous throw from the operation itself is still one recorded call;
+            # `tryPromise` maps it onto the typed failure channel.
+            case_ten = next(line for line in generated.splitlines() if 'Js.agreeAsync "10"' in line)
+            self.assertIn("| [e0] =>", case_ten)
+            self.assertIn("[115, 121, 110, 99, 32, 116, 104, 114, 111, 119]", case_ten)
 
             # Controlled negative: the same replay must reject a wrong outcome/mapping.  The
             # first successful `once` case returned 4; claiming 5 has to be a disagreement.

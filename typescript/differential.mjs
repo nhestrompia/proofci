@@ -379,13 +379,13 @@ const sameTrace = (actual, expected) => actual.length === expected.length
   && actual.every((call, index) => sameTraceCall(call, expected[index]));
 const encodeAnswer = answer => {
   if (!answer) return undefined;
-  if ("reject" in answer) return { kind: answer.kind, reject: encodeValue(answer.reject) };
+  if ("reject" in answer) return { kind: answer.kind, reject: encodeValue(answer.reject), ...(answer.sync === true ? { sync: true } : {}) };
   if ("failed" in answer) return { failed: encodeValue(answer.failed) };
   return { value: encodeValue(answer.value) };
 };
 const decodeAnswer = answer => {
   if (!answer) return undefined;
-  if ("reject" in answer) return { kind: answer.kind, reject: decodeValue(answer.reject) };
+  if ("reject" in answer) return { kind: answer.kind, reject: decodeValue(answer.reject), ...(answer.sync === true ? { sync: true } : {}) };
   if ("failed" in answer) return { failed: decodeValue(answer.failed) };
   return { value: decodeValue(answer.value) };
 };
@@ -1248,6 +1248,9 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
         : answer.failed !== undefined ? effectModule.Effect.fail(answer.failed)
         : effectModule.Effect.succeed(answer.value);
     }
+    // A scripted synchronous throw happens before the operation can return a promise.
+    // The call is still already in the history; `Effect.tryPromise` catches it like a rejection.
+    if (answer.reject !== undefined && answer.sync === true) throw error(answer.kind, answer.reject);
     return new Promise((resolve, reject) => {
       const settle = () => (answer.reject !== undefined ? reject(error(answer.kind, answer.reject)) : resolve(answer.value));
       if (turns === 0) queueMicrotask(settle); else setTimeout(settle, turns - 1);
