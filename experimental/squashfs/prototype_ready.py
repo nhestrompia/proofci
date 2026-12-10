@@ -45,6 +45,10 @@ def validate_root(path, arch, source_commit, source_index, source_image):
         problems.append("squashfs_sha256")
     if root.get("squashfs_compressor") not in ("zstd", "lz4"):
         problems.append("squashfs_compressor")
+    block_size = root.get("squashfs_block_size")
+    if (not isinstance(block_size, int) or block_size < 4096 or block_size > 1048576
+            or block_size & (block_size - 1)):
+        problems.append("squashfs_block_size")
     if not digest_reference(root.get("runner_image")):
         problems.append("runner_image")
     if not isinstance(root.get("runner_compressed_bytes"), int) or root.get("runner_compressed_bytes", 0) <= 0:

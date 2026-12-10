@@ -228,6 +228,7 @@ class IdentityValidationTests(unittest.TestCase):
             "source_image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "2" * 64,
             "squashfs_sha256": "3" * 64,
             "squashfs_compressor": "zstd",
+            "squashfs_block_size": 131072,
             "runner_image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "4" * 64,
             "runner_compressed_bytes": 12345,
         }
@@ -238,6 +239,10 @@ class IdentityValidationTests(unittest.TestCase):
             self.assertEqual(validated, root)
             with self.assertRaises(ValueError):
                 prototype_ready.validate_root(path, "arm64", "c" * 40, root["source_index"], root["source_image"])
+            invalid = dict(root, squashfs_block_size=130000)
+            path.write_text(json.dumps(invalid))
+            with self.assertRaises(ValueError):
+                prototype_ready.validate_root(path, "amd64", "c" * 40, root["source_index"], root["source_image"])
 
 
 class ManifestComparisonTests(unittest.TestCase):
@@ -285,6 +290,7 @@ class PrototypePipelineTests(unittest.TestCase):
             "source_image": "ghcr.io/nhestrompia/proofci-toolchain@" + arch_digest,
             "squashfs_sha256": squashfs_digest,
             "squashfs_compressor": "zstd",
+            "squashfs_block_size": 131072,
             "squashfs_bytes": len(squashfs),
             "runner_image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "4" * 64,
             "runner_compressed_bytes": 12345,
@@ -357,6 +363,9 @@ class HotWarmTests(unittest.TestCase):
         self.assertLess(warm_mount.priority(Path("lean/x.olean")), warm_mount.priority(Path("aeneas/x.olean")))
         self.assertTrue(warm_mount.hot_file(Path("x.olean")))
         self.assertTrue(warm_mount.hot_file(Path("x.olean.private")))
+        self.assertTrue(warm_mount.hot_file(Path("x.olean.server")))
+        self.assertTrue(warm_mount.hot_file(Path("x.ir")))
+        self.assertTrue(warm_mount.hot_file(Path("x.ir.sig")))
         self.assertFalse(warm_mount.hot_file(Path("x.ilean")))
 
     def test_hot_warm_reads_every_matching_byte_and_reports_completion(self):
@@ -367,14 +376,15 @@ class HotWarmTests(unittest.TestCase):
             (root / "a.olean").write_bytes(b"a" * 10)
             (root / "b.olean.private").write_bytes(b"b" * 11)
             (root / "c.ilean").write_bytes(b"ignored")
+            (root / "d.ir").write_bytes(b"d" * 5)
             if hasattr(os, "symlink"):
                 os.symlink("/etc/passwd", root / "escape.olean")
             report = Path(temp) / "warm.json"
             self.assertEqual(warm_mount.warm(root, report, 1), 0)
             data = json.loads(report.read_text())
             self.assertEqual(data["status"], "complete")
-            self.assertEqual(data["candidate_files"], 2)
-            self.assertEqual(data["read_bytes"], 21)
+            self.assertEqual(data["candidate_files"], 3)
+            self.assertEqual(data["read_bytes"], 26)
 
 
 class WorkflowShapeTests(unittest.TestCase):
@@ -414,6 +424,7 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_compressor_is_an_explicit_bounded_workflow_input(self):
         inputs = self.workflow[True]["workflow_dispatch"]["inputs"] if True in self.workflow else self.workflow["on"]["workflow_dispatch"]["inputs"]
         self.assertEqual(inputs["compressor"]["default"], "zstd")
+        self.assertEqual(inputs["block_size"]["default"], "131072")
         build = "\n".join(step.get("run", "") for step in self.workflow["jobs"]["build"]["steps"])
         self.assertIn('if [[ "$COMPRESSOR" != zstd && "$COMPRESSOR" != lz4 ]]', build)
         self.assertIn('--compressor "$COMPRESSOR"', build)

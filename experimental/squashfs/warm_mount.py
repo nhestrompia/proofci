@@ -22,7 +22,7 @@ def stop(signum, frame):
 
 def hot_file(path):
     name = path.name
-    return name.endswith(".olean") or name.endswith(".olean.private")
+    return name.endswith((".olean", ".olean.private", ".olean.server", ".ir", ".ir.sig"))
 
 
 def priority(rel):
@@ -88,7 +88,7 @@ def warm(root, report_path, workers):
     for path in files:
         items.put(path)
     lock = threading.Lock()
-    stats = {"files": 0, "bytes": 0, "completed_files": 0, "completed_bytes": 0}
+    stats = {"completed_files": 0, "completed_bytes": 0}
     threads = [threading.Thread(target=worker, args=(items, stats, lock), daemon=True)
                for _ in range(max(1, workers))]
     for thread in threads:

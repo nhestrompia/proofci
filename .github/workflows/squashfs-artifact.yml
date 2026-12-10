@@ -16,7 +16,7 @@ on:
       block_size:
         description: squashfs uncompressed block size in bytes
         required: true
-        default: "1048576"
+        default: "131072"
       zstd_level:
         description: squashfs zstd compression level
         required: true
@@ -133,7 +133,7 @@ jobs:
           COMPRESSOR: ${{ inputs.compressor }}
         run: |
           set -euo pipefail
-          BLOCK_SIZE="${BLOCK_SIZE:-1048576}"
+          BLOCK_SIZE="${BLOCK_SIZE:-131072}"
           ZSTD_LEVEL="${ZSTD_LEVEL:-19}"
           COMPRESSOR="${COMPRESSOR:-zstd}"
           if [[ ! "$BLOCK_SIZE" =~ ^[0-9]+$ || ! "$ZSTD_LEVEL" =~ ^[0-9]+$ ]]; then
@@ -192,7 +192,7 @@ jobs:
             --runner-image "$RUNNER_IMAGE" \
             --runner-compressed-bytes "$RUNNER_COMPRESSED_BYTES" \
             --split-stats artifact/split-stats.json \
-            --block-size "${BLOCK_SIZE:-1048576}" \
+            --block-size "${BLOCK_SIZE:-131072}" \
             --compression-level "${ZSTD_LEVEL:-19}" \
             --compressor "${COMPRESSOR:-zstd}"
       - name: Push immutable content-addressed squashfs artifact blobs
@@ -201,9 +201,10 @@ jobs:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMPRESSOR: ${{ inputs.compressor }}
+          BLOCK_SIZE: ${{ inputs.block_size }}
         run: |
           set -euo pipefail
-          compressor_variant="${COMPRESSOR:-zstd}"
+          compressor_variant="${COMPRESSOR:-zstd}-b${BLOCK_SIZE:-131072}"
           tag="squashfs-experiment-${{ github.sha }}-${{ matrix.arch }}-${compressor_variant}"
           python3 experimental/squashfs/push_oci.py \
             --repo "$ARTIFACT_REPO" --tag "$tag" --out artifact/artifact.json \
