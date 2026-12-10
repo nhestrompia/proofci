@@ -49,7 +49,7 @@ def scan(root):
     return entries, totals
 
 
-FIELDS = {"type", "mode", "uid", "gid", "size", "sha256", "target"}
+FIELDS = {"type", "mode", "uid", "gid", "mtime", "size", "sha256", "target"}
 
 
 def compare(manifest_path, root):

@@ -67,7 +67,7 @@ def measure_prototype(args, repetition, outdir):
     ]
     run_json(command)
     state = work / "state.json"
-    cleanup_report = work.parent / f"cleanup-{repetition}.json"
+    cleanup_report = outdir / f"prototype-cleanup-{repetition}.json"
     started = time.perf_counter()
     cleanup_status = subprocess.run([sys.executable, str(HERE / "cleanup_mount.py"),
                                      "--state", str(state), "--out", str(cleanup_report)]).returncode

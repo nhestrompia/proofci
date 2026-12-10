@@ -29,6 +29,7 @@ def main(argv=None):
     parser.add_argument("--split-stats", type=Path, required=True)
     parser.add_argument("--block-size", type=int, required=True)
     parser.add_argument("--compression-level", type=int, required=True)
+    parser.add_argument("--compressor", choices=("zstd", "lz4"), required=True)
     args = parser.parse_args(argv)
     stats = json.loads(args.split_stats.read_text())
     root = {
@@ -40,6 +41,7 @@ def main(argv=None):
         "squashfs_sha256": sha256_file(args.squashfs),
         "squashfs_bytes": os.path.getsize(args.squashfs),
         "squashfs_block_size": args.block_size,
+        "squashfs_compressor": args.compressor,
         "squashfs_zstd_level": args.compression_level,
         "runner_image": args.runner_image,
         "runner_compressed_bytes": args.runner_compressed_bytes,

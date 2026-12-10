@@ -43,6 +43,8 @@ def validate_root(path, arch, source_commit, source_index, source_image):
         problems.append("source_image")
     if not re.fullmatch(r"[0-9a-f]{64}", str(root.get("squashfs_sha256", ""))):
         problems.append("squashfs_sha256")
+    if root.get("squashfs_compressor") not in ("zstd", "lz4"):
+        problems.append("squashfs_compressor")
     if not digest_reference(root.get("runner_image")):
         problems.append("runner_image")
     if not isinstance(root.get("runner_compressed_bytes"), int) or root.get("runner_compressed_bytes", 0) <= 0:
@@ -137,7 +139,14 @@ def measure_ready(args):
         opt_mount = None
         pull_events(image)
 
+    warm_hot_files = None
     if opt_mount is not None:
+        warm_report = work / "warm-hot-files.json"
+        warm_process = subprocess.Popen([
+            sys.executable, str(Path(__file__).with_name("warm_mount.py")),
+            "--mount", str(mount_dir), "--report", str(warm_report), "--workers", "2",
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        warm_hot_files = {"pid": warm_process.pid, "report": str(warm_report), "mount": str(mount_dir), "workers": 2}
         started = time.perf_counter()
         subprocess.run(["docker", "run", "--rm", "--network", "none",
                         "-v", f"{opt_mount}:/opt:ro", "--entrypoint", "/bin/sh", image, "-c", SMOKE_MOUNT],
@@ -156,6 +165,7 @@ def measure_ready(args):
         "opt_mount": opt_mount,
         "mount_dir": str(mount_dir) if opt_mount else None,
         "work": str(work),
+        "warm_hot_files": warm_hot_files,
     }
     state_path = work / "state.json"
     state_path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")

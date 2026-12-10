@@ -21,6 +21,10 @@ on:
         description: squashfs zstd compression level
         required: true
         default: "19"
+      compressor:
+        description: squashfs compressor (zstd or lz4)
+        required: true
+        default: "zstd"
 
 permissions:
   contents: read
@@ -121,25 +125,35 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "reference=ghcr.io/$ARTIFACT_REPO@$digest" >> "$GITHUB_OUTPUT"
           echo "bytes=$(docker buildx imagetools inspect --raw "$image" | python3 -c 'import json,sys; print(sum(layer.get("size",0) for layer in json.load(sys.stdin).get("layers",[])))')" >> "$GITHUB_OUTPUT"
-      - name: Stream /opt directly into a read-only zstd squashfs image
+      - name: Stream /opt directly into a read-only compressed squashfs image
         env:
           SOURCE: ${{ steps.source.outputs.image }}
           BLOCK_SIZE: ${{ inputs.block_size }}
           ZSTD_LEVEL: ${{ inputs.zstd_level }}
+          COMPRESSOR: ${{ inputs.compressor }}
         run: |
           set -euo pipefail
           BLOCK_SIZE="${BLOCK_SIZE:-1048576}"
           ZSTD_LEVEL="${ZSTD_LEVEL:-19}"
+          COMPRESSOR="${COMPRESSOR:-zstd}"
           if [[ ! "$BLOCK_SIZE" =~ ^[0-9]+$ || ! "$ZSTD_LEVEL" =~ ^[0-9]+$ ]]; then
             echo "::error::block_size and zstd_level must be decimal"
             exit 1
+          fi
+          if [[ "$COMPRESSOR" != zstd && "$COMPRESSOR" != lz4 ]]; then
+            echo "::error::compressor must be zstd or lz4"
+            exit 1
+          fi
+          compressor_options=()
+          if [[ "$COMPRESSOR" == zstd ]]; then
+            compressor_options+=(--comp-extra "level=$ZSTD_LEVEL")
           fi
           container=$(docker create "$SOURCE")
           cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
           trap cleanup EXIT
           start=$(date +%s)
           docker export "$container" | tar2sqfs --quiet --force --no-symlink-retarget \
-            --root-becomes opt --compressor zstd --comp-extra "level=$ZSTD_LEVEL" \
+            --root-becomes opt --compressor "$COMPRESSOR" "${compressor_options[@]}" \
             --block-size "$BLOCK_SIZE" artifact/proofci-opt.squashfs
           echo "compressed squashfs in $(( $(date +%s) - start ))s"
           docker rm -f "$container" >/dev/null
@@ -166,6 +180,7 @@ jobs:
           RUNNER_COMPRESSED_BYTES: ${{ steps.runner.outputs.bytes }}
           BLOCK_SIZE: ${{ inputs.block_size }}
           ZSTD_LEVEL: ${{ inputs.zstd_level }}
+          COMPRESSOR: ${{ inputs.compressor }}
         run: |
           python3 experimental/squashfs/make_root.py \
             --out artifact/root.json \
@@ -178,15 +193,18 @@ jobs:
             --runner-compressed-bytes "$RUNNER_COMPRESSED_BYTES" \
             --split-stats artifact/split-stats.json \
             --block-size "${BLOCK_SIZE:-1048576}" \
-            --compression-level "${ZSTD_LEVEL:-19}"
+            --compression-level "${ZSTD_LEVEL:-19}" \
+            --compressor "${COMPRESSOR:-zstd}"
       - name: Push immutable content-addressed squashfs artifact blobs
         id: push
         env:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMPRESSOR: ${{ inputs.compressor }}
         run: |
           set -euo pipefail
-          tag="squashfs-experiment-${{ github.sha }}-${{ matrix.arch }}"
+          compressor_variant="${COMPRESSOR:-zstd}"
+          tag="squashfs-experiment-${{ github.sha }}-${{ matrix.arch }}-${compressor_variant}"
           python3 experimental/squashfs/push_oci.py \
             --repo "$ARTIFACT_REPO" --tag "$tag" --out artifact/artifact.json \
             --file root.json=artifact/root.json \
@@ -212,6 +230,7 @@ jobs:
             echo "source_image=${{ steps.source.outputs.image }}"
             echo "runner_image=${{ steps.runner.outputs.reference }}"
             echo "squashfs_bytes=$(python3 -c 'import json; print(json.load(open("artifact/root.json"))["squashfs_bytes"])')"
+            echo "squashfs_compressor=$(python3 -c 'import json; print(json.load(open("artifact/root.json"))["squashfs_compressor"])')"
             echo "payload_uncompressed_bytes=$(python3 -c 'import json; print(json.load(open("artifact/root.json"))["payload_uncompressed_bytes"])')"
           } | tee artifact/coordinates.env
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

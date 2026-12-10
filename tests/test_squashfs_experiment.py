@@ -227,6 +227,7 @@ class IdentityValidationTests(unittest.TestCase):
             "source_index": "sha256:" + "1" * 64,
             "source_image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "2" * 64,
             "squashfs_sha256": "3" * 64,
+            "squashfs_compressor": "zstd",
             "runner_image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "4" * 64,
             "runner_compressed_bytes": 12345,
         }
@@ -283,6 +284,7 @@ class PrototypePipelineTests(unittest.TestCase):
             "source_index": index_digest,
             "source_image": "ghcr.io/nhestrompia/proofci-toolchain@" + arch_digest,
             "squashfs_sha256": squashfs_digest,
+            "squashfs_compressor": "zstd",
             "squashfs_bytes": len(squashfs),
             "runner_image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "4" * 64,
             "runner_compressed_bytes": 12345,
@@ -333,9 +335,11 @@ class PrototypePipelineTests(unittest.TestCase):
         })()
         with tempfile.TemporaryDirectory() as temp:
             args.work = Path(temp) / "work"
+            fake_popen = mock.Mock(return_value=mock.Mock(pid=4321))
             with mock.patch.object(prototype_ready, "verify_attestation", side_effect=fake_verify), \
                  mock.patch.object(prototype_ready, "pull_artifact", side_effect=fake_pull_artifact), \
-                 mock.patch.object(prototype_ready.subprocess, "run", side_effect=fake_run):
+                 mock.patch.object(prototype_ready.subprocess, "run", side_effect=fake_run), \
+                 mock.patch.object(prototype_ready.subprocess, "Popen", fake_popen):
                 report = prototype_ready.measure_ready(args)
         self.assertEqual(report["mode"], "squashfs")
         self.assertLess(events.index("verify-production"), events.index("runner-pull"))
@@ -344,6 +348,33 @@ class PrototypePipelineTests(unittest.TestCase):
         self.assertLess(events.index("mount"), events.index("smoke"))
         self.assertIn("fetch_verify_prepare_seconds", report["timings"])
 
+
+
+class HotWarmTests(unittest.TestCase):
+    def test_priority_puts_shared_runtime_before_language_specific_artifacts(self):
+        warm_mount = load("warm_mount")
+        self.assertLess(warm_mount.priority(Path("proofci/x.olean")), warm_mount.priority(Path("lean/x.olean")))
+        self.assertLess(warm_mount.priority(Path("lean/x.olean")), warm_mount.priority(Path("aeneas/x.olean")))
+        self.assertTrue(warm_mount.hot_file(Path("x.olean")))
+        self.assertTrue(warm_mount.hot_file(Path("x.olean.private")))
+        self.assertFalse(warm_mount.hot_file(Path("x.ilean")))
+
+    def test_hot_warm_reads_every_matching_byte_and_reports_completion(self):
+        warm_mount = load("warm_mount")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "mount"
+            root.mkdir()
+            (root / "a.olean").write_bytes(b"a" * 10)
+            (root / "b.olean.private").write_bytes(b"b" * 11)
+            (root / "c.ilean").write_bytes(b"ignored")
+            if hasattr(os, "symlink"):
+                os.symlink("/etc/passwd", root / "escape.olean")
+            report = Path(temp) / "warm.json"
+            self.assertEqual(warm_mount.warm(root, report, 1), 0)
+            data = json.loads(report.read_text())
+            self.assertEqual(data["status"], "complete")
+            self.assertEqual(data["candidate_files"], 2)
+            self.assertEqual(data["read_bytes"], 21)
 
 
 class WorkflowShapeTests(unittest.TestCase):
@@ -374,11 +405,19 @@ class WorkflowShapeTests(unittest.TestCase):
         validate = "\n".join(step.get("run", "") for step in self.workflow["jobs"]["validate-actions"]["steps"])
         self.assertIn("validate_actions.py", validate)
         script = (SCRIPTS / "validate_actions.py").read_text()
-        for label in ("prototype-rust-pass", "prototype-rust-fail", "prototype-ts-pass", "prototype-ts-fail",
+        for label in ("prototype-rust-pass", "prototype-rust-pass-warm", "prototype-rust-fail", "prototype-ts-pass", "prototype-ts-fail",
                       "baseline-rust-pass", "baseline-ts-pass"):
             self.assertIn(label, script)
         self.assertIn("PROOFCI_OPT_HOST_MOUNT", (ROOT / "action" / "run.py").read_text())
 
+
+    def test_compressor_is_an_explicit_bounded_workflow_input(self):
+        inputs = self.workflow[True]["workflow_dispatch"]["inputs"] if True in self.workflow else self.workflow["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(inputs["compressor"]["default"], "zstd")
+        build = "\n".join(step.get("run", "") for step in self.workflow["jobs"]["build"]["steps"])
+        self.assertIn('if [[ "$COMPRESSOR" != zstd && "$COMPRESSOR" != lz4 ]]', build)
+        self.assertIn('--compressor "$COMPRESSOR"', build)
+        self.assertIn('--compressor "${COMPRESSOR:-zstd}"', build)
 
 
 if __name__ == "__main__":

@@ -3,10 +3,22 @@
 
 import argparse
 import json
+import os
 import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
+
+
+def warm_process_matches(pid, warm):
+    try:
+        parts = Path(f"/proc/{int(pid)}/cmdline").read_bytes().split(b"\0")
+    except (OSError, ValueError):
+        return False
+    text = [part.decode(errors="replace") for part in parts]
+    return (any(part.endswith("warm_mount.py") for part in text)
+            and str(warm.get("report")) in text and str(warm.get("mount", "")) in text)
 
 
 def main(argv=None):
@@ -17,6 +29,30 @@ def main(argv=None):
     started = time.perf_counter()
     state = json.loads(args.state.read_text())
     errors = []
+    warm_report = None
+    warm = state.get("warm_hot_files") or {}
+    warm_pid = warm.get("pid")
+    if warm_pid and warm_process_matches(warm_pid, warm):
+        try:
+            os.kill(int(warm_pid), signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, ValueError):
+            pass
+        else:
+            deadline = time.perf_counter() + 5
+            while time.perf_counter() < deadline:
+                try:
+                    os.kill(int(warm_pid), 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            else:
+                os.kill(int(warm_pid), signal.SIGKILL)
+    report_path = warm.get("report")
+    if report_path and Path(report_path).is_file():
+        try:
+            warm_report = json.loads(Path(report_path).read_text())
+        except json.JSONDecodeError as error:
+            errors.append(f"hot-cache warm report unreadable: {error}")
     mount = state.get("mount_dir")
     if mount:
         result = subprocess.run(["sudo", "umount", mount], text=True, capture_output=True)
@@ -25,7 +61,7 @@ def main(argv=None):
     work = Path(state["work"])
     shutil.rmtree(work, ignore_errors=True)
     seconds = time.perf_counter() - started
-    report = {"cleanup_seconds": round(seconds, 3), "errors": errors}
+    report = {"cleanup_seconds": round(seconds, 3), "errors": errors, "warm_hot_files": warm_report}
     if args.out:
         args.out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     print(json.dumps(report, sort_keys=True))

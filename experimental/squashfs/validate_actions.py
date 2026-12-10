@@ -66,6 +66,11 @@ def validate(args):
     # and the original TypeScript example, plus a one-line TypeScript defect.
     cases.append(action_case(outdir, workroot, "prototype-rust-pass",
                              "tests/fixtures/action-ledger-pass", image, "pass", mount))
+    # A repeated positive case separates the one-time compressed-filesystem
+    # cache cost from the check itself. It is timing evidence, not an extra
+    # correctness control.
+    cases.append(action_case(outdir, workroot, "prototype-rust-pass-warm",
+                             "tests/fixtures/action-ledger-pass", image, "pass", mount))
     cases.append(action_case(outdir, workroot, "prototype-rust-fail",
                              "tests/fixtures/action-ledger-fail", image, "fail", mount))
     cases.append(action_case(outdir, workroot, "prototype-ts-pass",
@@ -80,7 +85,8 @@ def validate(args):
     try:
         state_path = Path(state["work"]) / "state.json"
         completed = subprocess.run([sys.executable, str(HERE / "cleanup_mount.py"),
-                                    "--state", str(state_path)], text=True, capture_output=True)
+                                    "--state", str(state_path),
+                                    "--out", str(outdir / "prototype-cleanup.json")], text=True, capture_output=True)
         cleanup_status = completed.returncode
         if completed.returncode:
             cleanup_error = completed.stderr[-1000:] or completed.stdout[-1000:]
@@ -128,8 +134,12 @@ def validate(args):
                     "difference_seconds": round(prototype_total - baseline_total, 3),
                     "reduction_percent": round((1 - prototype_total / baseline_total) * 100, 2),
                 }
-    correct = (len(cases) == 4 and len(baseline_cases) == 2 and
+    correct = (len(cases) == 5 and len(baseline_cases) == 2 and
                all(case.get("correct") for case in cases + baseline_cases))
+    prototype_cleanup = None
+    cleanup_report_path = outdir / "prototype-cleanup.json"
+    if cleanup_report_path.is_file():
+        prototype_cleanup = load(cleanup_report_path)
     return {
         "schema": "proofci-squashfs-action-validation-v1",
         "arch": args.arch,
@@ -138,6 +148,7 @@ def validate(args):
         "prototype_cleanup_seconds": prototype_cleanup_seconds,
         "prototype_cleanup_status": cleanup_status,
         "prototype_cleanup_error": cleanup_error,
+        "prototype_cleanup": prototype_cleanup,
         "baseline_ready": baseline_ready_report,
         "baseline_cleanup_seconds": baseline_cleanup_seconds,
         "cases": cases,
