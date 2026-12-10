@@ -56,6 +56,8 @@ def measure_prototype(args, repetition, outdir):
         "--artifact", args.artifact,
         "--production-repository", args.production_repository,
         "--source-commit", args.source_commit,
+        "--source-index", args.source_index,
+        "--source-image", args.source_image,
         "--arch", args.arch,
         "--work", str(work),
         "--out", str(report_path),
@@ -113,6 +115,8 @@ def main(argv=None):
     parser.add_argument("--artifact", required=True)
     parser.add_argument("--production-repository", required=True)
     parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--source-index", required=True)
+    parser.add_argument("--source-image", required=True)
     parser.add_argument("--arch", required=True)
     parser.add_argument("--order", choices=("baseline-first", "prototype-first"), required=True)
     parser.add_argument("--repetitions", type=int, default=2)

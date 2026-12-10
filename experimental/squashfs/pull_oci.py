@@ -187,7 +187,7 @@ def safe_title(title):
     return title
 
 
-def pull_artifact(reference, outdir, username, password):
+def pull_artifact(reference, outdir, username, password, layer_callback=None):
     outdir.mkdir(parents=True, exist_ok=True)
     repo, manifest_digest = parse_reference(reference)
     token = registry_token(repo, username, password)
@@ -229,6 +229,8 @@ def pull_artifact(reference, outdir, username, password):
         files[title] = str(destination)
         layers.append({"title": title, "digest": digest, "bytes": written, "seconds": round(seconds, 3),
                        "sha256_validated": actual, **details})
+        if layer_callback is not None:
+            layer_callback(title, destination)
         print(f"validated {title} bytes={written} seconds={seconds:.3f} digest={digest}")
     report = {
         "schema": "proofci-oci-artifact-pull-v1",

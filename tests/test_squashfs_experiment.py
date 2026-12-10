@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import yaml
@@ -265,6 +266,84 @@ class PairedComparisonTests(unittest.TestCase):
         self.assertEqual(result["mean_reduction_percent"], 60.0)
         self.assertEqual(result["mean_difference_seconds"], -55.0)
         self.assertGreater(result["stdev_reduction_percent"], 0)
+
+
+class PrototypePipelineTests(unittest.TestCase):
+    def test_runner_pull_waits_for_both_attestations_while_download_can_continue(self):
+        index_digest = "sha256:" + "1" * 64
+        arch_digest = "sha256:" + "2" * 64
+        squashfs = b"squashfs payload"
+        squashfs_digest = hashlib.sha256(squashfs).hexdigest()
+        events = []
+
+        root = {
+            "schema": "proofci-squashfs-root-v1",
+            "arch": "amd64",
+            "source_commit": "c" * 40,
+            "source_index": index_digest,
+            "source_image": "ghcr.io/nhestrompia/proofci-toolchain@" + arch_digest,
+            "squashfs_sha256": squashfs_digest,
+            "squashfs_bytes": len(squashfs),
+            "runner_image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "4" * 64,
+            "runner_compressed_bytes": 12345,
+            "payload_uncompressed_bytes": len(squashfs),
+            "payload_files": 1,
+        }
+
+        def fake_pull_artifact(reference, outdir, username, password, layer_callback=None):
+            outdir.mkdir(parents=True, exist_ok=True)
+            root_path = outdir / "root.json"
+            payload_path = outdir / "proofci-opt.squashfs"
+            root_path.write_text(json.dumps(root))
+            events.append("root-downloaded")
+            if layer_callback:
+                layer_callback("root.json", root_path)
+            payload_path.write_bytes(squashfs)
+            events.append("payload-downloaded")
+            return ({"root.json": str(root_path), "proofci-opt.squashfs": str(payload_path)},
+                    {"layers": [
+                        {"title": "root.json", "digest": "sha256:" + hashlib.sha256(root_path.read_bytes()).hexdigest(), "bytes": root_path.stat().st_size},
+                        {"title": "proofci-opt.squashfs", "digest": "sha256:" + squashfs_digest, "bytes": len(squashfs)},
+                    ]})
+
+        def fake_verify(reference, *args):
+            events.append("verify-production" if reference.startswith("oci://") else "verify-artifact")
+
+        def fake_run(command, **kwargs):
+            if command[:2] == ["docker", "pull"]:
+                events.append("runner-pull")
+            elif command[:2] == ["docker", "run"]:
+                events.append("smoke")
+            elif command[:2] == ["sudo", "mount"]:
+                events.append("mount")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        args = type("Args", (), {
+            "artifact": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "a" * 64,
+            "production_repository": "ghcr.io/nhestrompia/proofci-toolchain",
+            "source_commit": "c" * 40,
+            "source_index": index_digest,
+            "source_image": "ghcr.io/nhestrompia/proofci-toolchain@" + arch_digest,
+            "arch": "amd64",
+            "signer_repo": "nhestrompia/proofci",
+            "production_signer_workflow": "nhestrompia/proofci/.github/workflows/ci.yml",
+            "experiment_signer_workflow": "nhestrompia/proofci/.github/workflows/squashfs-artifact.yml",
+            "experiment_source_ref": "refs/heads/t3/cold-toolchain-delivery",
+            "experiment_source_digest": "b" * 40,
+        })()
+        with tempfile.TemporaryDirectory() as temp:
+            args.work = Path(temp) / "work"
+            with mock.patch.object(prototype_ready, "verify_attestation", side_effect=fake_verify), \
+                 mock.patch.object(prototype_ready, "pull_artifact", side_effect=fake_pull_artifact), \
+                 mock.patch.object(prototype_ready.subprocess, "run", side_effect=fake_run):
+                report = prototype_ready.measure_ready(args)
+        self.assertEqual(report["mode"], "squashfs")
+        self.assertLess(events.index("verify-production"), events.index("runner-pull"))
+        self.assertLess(events.index("verify-artifact"), events.index("runner-pull"))
+        self.assertLess(events.index("runner-pull"), events.index("mount"))
+        self.assertLess(events.index("mount"), events.index("smoke"))
+        self.assertIn("fetch_verify_prepare_seconds", report["timings"])
+
 
 
 class WorkflowShapeTests(unittest.TestCase):

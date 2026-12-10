@@ -2,6 +2,7 @@
 """Verify, fetch, mount and smoke-test the disposable squashfs toolchain."""
 
 import argparse
+import concurrent.futures
 import json
 import os
 import re
@@ -11,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from baseline_ready import SMOKE, resolve_production
+from baseline_ready import SMOKE
 from experiment_common import digest_reference, run, verify_attestation
 from measure_docker_pull import pull_events
 from pull_oci import pull_artifact
@@ -54,33 +55,61 @@ def validate_root(path, arch, source_commit, source_index, source_image):
 def measure_ready(args):
     total_start = time.perf_counter()
     timings = {}
-    index_digest, arch_digest, resolve_seconds, arch_seconds = resolve_production(
-        args.production_repository, args.source_commit, args.arch)
-    timings["production_resolve_seconds"] = round(resolve_seconds + arch_seconds, 3)
-    started = time.perf_counter()
-    verify_attestation(f"oci://{args.production_repository}@{index_digest}", args.signer_repo,
-                       args.production_signer_workflow, "refs/heads/main", args.source_commit)
-    timings["production_attestation_seconds"] = round(time.perf_counter() - started, 3)
-    source_image = f"{args.production_repository}@{arch_digest}"
 
     work = args.work
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
     artifact_dir = work / "artifact"
-    pull_report_path = work / "artifact-pull.json"
-    started = time.perf_counter()
     username = os.environ.get("GHCR_USER") or os.environ.get("GITHUB_ACTOR")
     password = os.environ.get("GHCR_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    files, artifact_pull = pull_artifact(args.artifact, artifact_dir, username, password)
-    timings["artifact_fetch_validate_seconds"] = round(time.perf_counter() - started, 3)
+
+    # The artifact bytes are inert until the attested root has been checked, so
+    # production-image verification, root verification, small runner pull
+    # and large payload download can overlap. Nothing is mounted or run
+    # until every verification future below has succeeded.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        def production_identity():
+            timings["production_started_at"] = round(time.perf_counter() - total_start, 3)
+            started = time.perf_counter()
+            verify_attestation(f"oci://{args.production_repository}@{args.source_index}", args.signer_repo,
+                               args.production_signer_workflow, "refs/heads/main", args.source_commit)
+            timings["production_attestation_seconds"] = round(time.perf_counter() - started, 3)
+            return args.source_index, args.source_image
+
+        production_future = executor.submit(production_identity)
+        runner_future = None
+
+        def verify_root_and_pull_runner(root_path):
+            timings["artifact_attestation_started_at"] = round(time.perf_counter() - total_start, 3)
+            started = time.perf_counter()
+            verify_attestation(str(root_path), args.signer_repo, args.experiment_signer_workflow,
+                               args.experiment_source_ref, args.experiment_source_digest)
+            timings["artifact_attestation_seconds"] = round(time.perf_counter() - started, 3)
+            index_digest, source_image = production_future.result()
+            root = validate_root(root_path, args.arch, args.source_commit, index_digest, source_image)
+            timings["runner_image_pull_started_at"] = round(time.perf_counter() - total_start, 3)
+            started = time.perf_counter()
+            subprocess.run(["docker", "pull", "-q", root["runner_image"]], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            timings["runner_image_pull_seconds"] = round(time.perf_counter() - started, 3)
+            return root, index_digest, source_image
+
+        def layer_ready(title, path):
+            nonlocal runner_future
+            if title == "root.json" and runner_future is None:
+                runner_future = executor.submit(verify_root_and_pull_runner, Path(path))
+
+        started = time.perf_counter()
+        files, artifact_pull = pull_artifact(args.artifact, artifact_dir, username, password,
+                                             layer_callback=layer_ready)
+        timings["artifact_fetch_validate_seconds"] = round(time.perf_counter() - started, 3)
+        if runner_future is None:
+            raise ValueError("the artifact did not contain a root.json layer")
+        root, index_digest, source_image = runner_future.result()
+        timings["fetch_verify_prepare_seconds"] = round(time.perf_counter() - total_start, 3)
 
     root_path = Path(files["root.json"])
-    started = time.perf_counter()
-    verify_attestation(str(root_path), args.signer_repo, args.experiment_signer_workflow,
-                       args.experiment_source_ref, args.experiment_source_digest)
-    timings["artifact_attestation_seconds"] = round(time.perf_counter() - started, 3)
-    root = validate_root(root_path, args.arch, args.source_commit, index_digest, source_image)
     layer_digests = {layer["title"]: layer["digest"] for layer in artifact_pull["layers"]}
     if layer_digests.get("proofci-opt.squashfs") != "sha256:" + root["squashfs_sha256"]:
         raise ValueError("the downloaded squashfs digest does not match the attested root")
@@ -89,11 +118,6 @@ def measure_ready(args):
         raise ValueError("the downloaded squashfs size does not match the attested root")
 
     squashfs = Path(files["proofci-opt.squashfs"])
-    started = time.perf_counter()
-    subprocess.run(["docker", "pull", "-q", root["runner_image"]], check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    timings["runner_image_pull_seconds"] = round(time.perf_counter() - started, 3)
-
     mount_dir = work / "mount"
     mode = "squashfs"
     fallback = None
@@ -162,6 +186,8 @@ def main(argv=None):
     parser.add_argument("--artifact", required=True)
     parser.add_argument("--production-repository", required=True)
     parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--source-index", required=True)
+    parser.add_argument("--source-image", required=True)
     parser.add_argument("--arch", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
