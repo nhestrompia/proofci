@@ -3,13 +3,14 @@
 
 import argparse
 import base64
+import concurrent.futures
 import hashlib
+import http.client
 import json
 import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -49,6 +50,111 @@ def curl_json(url, token, accept):
     return result.stdout
 
 
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(4 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def range_slices(size, parts):
+    if parts <= 1 or size <= 0:
+        return [(0, size - 1)] if size else []
+    length = (size + parts - 1) // parts
+    slices = []
+    for start in range(0, size, length):
+        slices.append((start, min(size, start + length) - 1))
+    return slices
+
+
+def open_range(url, token, start, end):
+    current = url
+    for _ in range(8):
+        parsed = urllib.parse.urlsplit(current)
+        if parsed.scheme not in ("http", "https"):
+            raise RuntimeError(f"unsupported blob redirect scheme {parsed.scheme}")
+        connection_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+        connection = connection_cls(parsed.netloc, timeout=60)
+        target = parsed.path + (("?" + parsed.query) if parsed.query else "")
+        headers = {"Range": f"bytes={start}-{end}"}
+        if parsed.netloc == "ghcr.io":
+            headers["Authorization"] = f"Bearer {token}"
+        connection.request("GET", target, headers=headers)
+        response = connection.getresponse()
+        if response.status in (301, 302, 303, 307, 308):
+            location = response.getheader("Location")
+            response.read()
+            connection.close()
+            if not location:
+                raise RuntimeError("blob redirect had no location")
+            current = urllib.parse.urljoin(current, location)
+            continue
+        if response.status != 206:
+            body = response.read().decode(errors="replace")[:300]
+            connection.close()
+            raise RuntimeError(f"range GET bytes={start}-{end} returned {response.status}: {body}")
+        expected = f"bytes {start}-{end}/"
+        actual = response.getheader("Content-Range", "")
+        if not actual.startswith(expected):
+            connection.close()
+            raise RuntimeError(f"unexpected Content-Range {actual!r} for bytes={start}-{end}")
+        return connection, response
+    raise RuntimeError("too many blob redirects")
+
+
+def download_range(url, token, start, end, fd):
+    for attempt in range(2):
+        connection = None
+        try:
+            connection, response = open_range(url, token, start, end)
+            written = 0
+            offset = start
+            while offset <= end:
+                block = response.read(min(4 << 20, end + 1 - offset))
+                if not block:
+                    break
+                view = memoryview(block)
+                while view:
+                    count = os.pwrite(fd, view, offset)
+                    if count <= 0:
+                        raise RuntimeError(f"could not write blob range at offset {offset}")
+                    view = view[count:]
+                    offset += count
+                    written += count
+            if offset != end + 1:
+                raise RuntimeError(f"short range bytes={start}-{end}: got {written}")
+            return written
+        except Exception:
+            if attempt == 1:
+                raise
+        finally:
+            if connection is not None:
+                connection.close()
+    raise AssertionError("unreachable")
+
+
+def stream_blob_parallel(url, token, expected_digest, destination, expected_size, parts):
+    started = time.perf_counter()
+    fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        os.ftruncate(fd, expected_size)
+        slices = range_slices(expected_size, parts)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(slices)) as executor:
+            futures = [executor.submit(download_range, url, token, start, end, fd) for start, end in slices]
+            written = sum(future.result() for future in futures)
+        if written != expected_size:
+            raise RuntimeError(f"parallel blob size mismatch: expected {expected_size}, got {written}")
+    finally:
+        os.close(fd)
+    downloaded = time.perf_counter()
+    actual = sha256_file(destination)
+    if "sha256:" + actual != expected_digest:
+        destination.unlink(missing_ok=True)
+        raise RuntimeError(f"blob digest mismatch for {destination.name}: expected {expected_digest}, got sha256:{actual}")
+    return actual, expected_size, round(downloaded - started, 3), round(time.perf_counter() - downloaded, 3), len(slices)
+
+
 def stream_blob(url, token, expected_digest, destination):
     command = ["curl", "-fsSL", "-H", f"Authorization: Bearer {token}", url]
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -82,6 +188,7 @@ def safe_title(title):
 
 
 def pull_artifact(reference, outdir, username, password):
+    outdir.mkdir(parents=True, exist_ok=True)
     repo, manifest_digest = parse_reference(reference)
     token = registry_token(repo, username, password)
     manifest_url = f"https://ghcr.io/v2/{repo}/manifests/{manifest_digest}"
@@ -102,16 +209,26 @@ def pull_artifact(reference, outdir, username, password):
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
             raise RuntimeError(f"invalid layer digest for {title}")
         destination = outdir / title
-        started = time.perf_counter()
-        actual, written = stream_blob(f"https://ghcr.io/v2/{repo}/blobs/{digest}", token, digest, destination)
-        seconds = time.perf_counter() - started
         expected_size = layer.get("size")
+        if not isinstance(expected_size, int) or expected_size < 0:
+            raise RuntimeError(f"invalid layer size for {title}")
+        started = time.perf_counter()
+        details = {}
+        if expected_size >= 64 * 1024 * 1024:
+            actual, written, download_seconds, hash_seconds, part_count = stream_blob_parallel(
+                f"https://ghcr.io/v2/{repo}/blobs/{digest}", token, digest, destination, expected_size, 3)
+            details = {"range_parts": part_count, "download_seconds": download_seconds,
+                       "hash_seconds": hash_seconds, "method": "parallel-ranges"}
+        else:
+            actual, written = stream_blob(f"https://ghcr.io/v2/{repo}/blobs/{digest}", token, digest, destination)
+            details = {"method": "single-stream"}
+        seconds = time.perf_counter() - started
         if expected_size != written:
             destination.unlink(missing_ok=True)
             raise RuntimeError(f"blob size mismatch for {title}: expected {expected_size}, got {written}")
         files[title] = str(destination)
         layers.append({"title": title, "digest": digest, "bytes": written, "seconds": round(seconds, 3),
-                       "sha256_validated": actual})
+                       "sha256_validated": actual, **details})
         print(f"validated {title} bytes={written} seconds={seconds:.3f} digest={digest}")
     report = {
         "schema": "proofci-oci-artifact-pull-v1",

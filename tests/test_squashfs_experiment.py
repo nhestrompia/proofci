@@ -1,6 +1,8 @@
 """Focused unit tests for the disposable squashfs cold-delivery harness."""
 
 import hashlib
+import http.server
+import threading
 import importlib.util
 import io
 import json
@@ -121,6 +123,55 @@ class RunnerExportTests(unittest.TestCase):
             ], input=stream.getvalue(), capture_output=True)
             self.assertNotEqual(completed.returncode, 0)
             self.assertIn(b"unsupported device", completed.stderr)
+
+
+class ParallelRangeDownloadTests(unittest.TestCase):
+    def test_parallel_ranges_assemble_and_validate_exact_digest(self):
+        data = bytes((index * 37 + 11) % 256 for index in range(1024 * 1024 + 17))
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                match = __import__("re").fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
+                if not match:
+                    self.send_error(400)
+                    return
+                start, end = int(match.group(1)), int(match.group(2))
+                block = data[start:end + 1]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+                self.send_header("Content-Length", str(len(block)))
+                self.end_headers()
+                self.wfile.write(block)
+
+            def log_message(self, format, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                destination = Path(temp) / "blob"
+                url = f"http://127.0.0.1:{server.server_port}/blob"
+                digest = "sha256:" + hashlib.sha256(data).hexdigest()
+                actual, written, download_seconds, hash_seconds, part_count = pull_oci.stream_blob_parallel(
+                    url, "unused", digest, destination, len(data), 3)
+                self.assertEqual(actual, hashlib.sha256(data).hexdigest())
+                self.assertEqual(written, len(data))
+                self.assertEqual(destination.read_bytes(), data)
+                self.assertEqual(part_count, 3)
+                self.assertGreaterEqual(download_seconds, 0)
+                self.assertGreaterEqual(hash_seconds, 0)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_range_slices_cover_every_byte_once(self):
+        slices = pull_oci.range_slices(10, 3)
+        self.assertEqual(slices, [(0, 3), (4, 7), (8, 9)])
+        covered = [byte for start, end in slices for byte in range(start, end + 1)]
+        self.assertEqual(covered, list(range(10)))
+
 
 
 class PullTrackerTests(unittest.TestCase):
