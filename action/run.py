@@ -61,6 +61,17 @@ def host_user():
     return f"{os.getuid()}:{os.getgid()}"
 
 
+def prototype_opt_mount():
+    """Experimental read-only host mount that replaces the image's /opt tree."""
+    mount = os.environ.get("PROOFCI_OPT_HOST_MOUNT")
+    if not mount:
+        return []
+    path = Path(mount)
+    if not path.is_absolute() or not path.is_dir():
+        fail("the experimental /opt host mount is not an absolute directory")
+    return ["-v", f"{path}:/opt:ro"]
+
+
 def fresh_output_dir(policy):
     """An empty report directory owned by this invocation of the check."""
     root = WORK / "out"
@@ -88,6 +99,7 @@ def fetch(base, head, policy, vendor):
     command = [
         "docker", "run", "--rm", "--user", host_user(), *SANDBOX_OPTS, "--memory", "4g", "--pids-limit", "1024",
         "-v", f"{base}:/base:ro", "-v", f"{head}:/head:ro", "-v", f"{vendor}:/vendor",
+        *prototype_opt_mount(),
         os.environ["IMAGE"], "fetch", "--base", "/base", "--head", "/head", "--policy", policy, "--out", "/vendor",
     ]
     status = subprocess.run(command).returncode
@@ -138,7 +150,7 @@ def run_image(base, head, policy, out):
         "--cpus", str(os.cpu_count() or 2), "--memory", "8g", "--pids-limit", "4096",
         "-v", f"{base}:/base:ro", "-v", f"{head}:/head:ro", "-v", f"{out}:/out",
         "-v", f"{vendor}:/vendor:ro",
-        *bridge_limits(), *replay_env(policy),
+        *prototype_opt_mount(), *bridge_limits(), *replay_env(policy),
         "-e", f"PROOFCI_REPLAY_IMAGE={os.environ.get('IMAGE_DIGEST') or os.environ['IMAGE']}",
         "-e", f"PROOFCI_REPLAY_BASE={os.environ.get('BASE_SHA', '')}",
         "-e", f"PROOFCI_REPLAY_HEAD={os.environ.get('HEAD_SHA', '')}",

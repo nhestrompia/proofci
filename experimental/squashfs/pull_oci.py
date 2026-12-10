@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Pull the title-addressed experimental OCI artifact and validate every digest."""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def parse_reference(reference):
+    match = re.fullmatch(r"ghcr\.io/([A-Za-z0-9._/-]+)@(sha256:[0-9a-f]{64})", reference)
+    if not match:
+        raise ValueError(f"expected ghcr.io/owner/repo@sha256:<64 hex>, got {reference}")
+    return match.group(1), match.group(2)
+
+
+def registry_token(repo, username, password):
+    scope = f"repository:{repo}:pull"
+    url = "https://ghcr.io/token?" + urllib.parse.urlencode({"scope": scope})
+    request = urllib.request.Request(url)
+    request.add_header("Authorization", "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode())
+    with urllib.request.urlopen(request, timeout=30) as response:
+        token = json.load(response).get("token")
+    if not token:
+        raise RuntimeError("GHCR returned no pull token")
+    return token
+
+
+def curl_json(url, token, accept):
+    command = ["curl", "-fsSL", "-H", f"Authorization: Bearer {token}", "-H", f"Accept: {accept}", url]
+    result = subprocess.run(command, capture_output=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"curl failed for {url}: {result.stderr.decode(errors='replace')[:500]}")
+    return result.stdout
+
+
+def stream_blob(url, token, expected_digest, destination):
+    command = ["curl", "-fsSL", "-H", f"Authorization: Bearer {token}", url]
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert process.stdout is not None
+    digest = hashlib.sha256()
+    written = 0
+    with open(destination, "wb") as handle:
+        while True:
+            block = process.stdout.read(4 << 20)
+            if not block:
+                break
+            digest.update(block)
+            handle.write(block)
+            written += len(block)
+    stderr = process.stderr.read().decode(errors="replace") if process.stderr else ""
+    status = process.wait()
+    if status != 0:
+        destination.unlink(missing_ok=True)
+        raise RuntimeError(f"blob download failed: {stderr[:500]}")
+    actual = digest.hexdigest()
+    if "sha256:" + actual != expected_digest:
+        destination.unlink(missing_ok=True)
+        raise RuntimeError(f"blob digest mismatch for {destination.name}: expected {expected_digest}, got sha256:{actual}")
+    return actual, written
+
+
+def safe_title(title):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", title):
+        raise ValueError(f"unsafe artifact layer title {title!r}")
+    return title
+
+
+def pull_artifact(reference, outdir, username, password):
+    repo, manifest_digest = parse_reference(reference)
+    token = registry_token(repo, username, password)
+    manifest_url = f"https://ghcr.io/v2/{repo}/manifests/{manifest_digest}"
+    started = time.perf_counter()
+    raw = curl_json(manifest_url, token, OCI_MANIFEST)
+    manifest_seconds = time.perf_counter() - started
+    actual_manifest = "sha256:" + sha256_bytes(raw)
+    if actual_manifest != manifest_digest:
+        raise RuntimeError(f"manifest digest mismatch: expected {manifest_digest}, got {actual_manifest}")
+    manifest = json.loads(raw)
+    if manifest.get("mediaType") != OCI_MANIFEST:
+        raise RuntimeError(f"unexpected artifact mediaType {manifest.get('mediaType')}")
+    files = {}
+    layers = []
+    for layer in manifest.get("layers", []):
+        title = safe_title((layer.get("annotations") or {}).get("org.opencontainers.image.title", ""))
+        digest = layer.get("digest", "")
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            raise RuntimeError(f"invalid layer digest for {title}")
+        destination = outdir / title
+        started = time.perf_counter()
+        actual, written = stream_blob(f"https://ghcr.io/v2/{repo}/blobs/{digest}", token, digest, destination)
+        seconds = time.perf_counter() - started
+        expected_size = layer.get("size")
+        if expected_size != written:
+            destination.unlink(missing_ok=True)
+            raise RuntimeError(f"blob size mismatch for {title}: expected {expected_size}, got {written}")
+        files[title] = str(destination)
+        layers.append({"title": title, "digest": digest, "bytes": written, "seconds": round(seconds, 3),
+                       "sha256_validated": actual})
+        print(f"validated {title} bytes={written} seconds={seconds:.3f} digest={digest}")
+    report = {
+        "schema": "proofci-oci-artifact-pull-v1",
+        "reference": reference,
+        "manifest_seconds": round(manifest_seconds, 3),
+        "layers": layers,
+        "bytes": sum(layer["bytes"] for layer in layers),
+        "transfer_seconds": round(sum(layer["seconds"] for layer in layers) + manifest_seconds, 3),
+    }
+    return files, report
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--reference", required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--report", type=Path, required=True)
+    args = parser.parse_args(argv)
+    username = os.environ.get("GHCR_USER") or os.environ.get("GITHUB_ACTOR")
+    password = os.environ.get("GHCR_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not username or not password:
+        print("pull_oci: GHCR_USER/GITHUB_ACTOR and GHCR_TOKEN/GITHUB_TOKEN are required", file=sys.stderr)
+        return 2
+    args.out.mkdir(parents=True, exist_ok=True)
+    try:
+        _, report = pull_artifact(args.reference, args.out, username, password)
+    except Exception as error:
+        print(f"pull_oci: {error}", file=sys.stderr)
+        return 1
+    args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
