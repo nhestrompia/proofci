@@ -12,12 +12,24 @@ import sys
 import time
 from pathlib import Path
 
-from baseline_ready import SMOKE
-from experiment_common import digest_reference, run, verify_attestation
-from measure_docker_pull import pull_events
+from experiment_common import digest_reference, verify_attestation
 from pull_oci import pull_artifact
 
-SMOKE_MOUNT = SMOKE
+COMMON_SMOKE = ("test -x /opt/lean/bin/lean && test -x /opt/lean/bin/lake && "
+                "command -v nanoda_bin >/dev/null && "
+                "test -f /opt/proofci/lean-runtime-cache/manifest.json")
+LANGUAGE_SMOKE = {
+    "rust": (COMMON_SMOKE + " && test -x /opt/cargo/bin/cargo && test -x /opt/charon/bin/charon && "
+             "test -x /opt/aeneas/aeneas && test ! -e /opt/node"),
+    "typescript": (COMMON_SMOKE + " && test -x /opt/node/bin/node && "
+                   "test -f /opt/proofci/spike/core/.lake/build/lib/lean/Spike/Tac.olean && "
+                   "test ! -e /opt/rustup && test ! -e /opt/charon"),
+}
+READONLY_SMOKE = "if touch /opt/.proofci-write-test 2>/dev/null; then exit 1; fi"
+
+
+class MountError(RuntimeError):
+    pass
 
 
 def mount_squashfs(payload, mount_dir):
@@ -25,16 +37,37 @@ def mount_squashfs(payload, mount_dir):
     command = ["sudo", "mount", "-t", "squashfs", "-o", "ro,nosuid,nodev", str(payload), str(mount_dir)]
     result = subprocess.run(command, text=True, capture_output=True)
     if result.returncode != 0:
-        raise RuntimeError((result.stderr or result.stdout).strip() or "mount failed")
+        raise MountError((result.stderr or result.stdout).strip() or "mount failed")
 
 
-def validate_root(path, arch, source_commit, source_index, source_image):
+def unsupported_squashfs(error):
+    """Whether the host kernel cannot mount squashfs at all."""
+    text = str(error).lower()
+    return "squashfs" in text and "unknown filesystem type" in text
+
+
+def mount_options(mount_dir):
+    target = str(mount_dir)
+    try:
+        lines = Path("/proc/mounts").read_text().splitlines()
+    except OSError:
+        return set()
+    for line in lines:
+        fields = line.split()
+        if len(fields) >= 4 and fields[1] == target:
+            return set(fields[3].split(","))
+    return set()
+
+
+def validate_root(path, arch, language, source_commit, source_index, source_image):
     root = json.loads(path.read_text())
     problems = []
-    if root.get("schema") != "proofci-squashfs-root-v1":
+    if root.get("schema") != "proofci-squashfs-root-v2":
         problems.append("schema")
     if root.get("arch") != arch:
         problems.append("arch")
+    if root.get("language") != language:
+        problems.append("language")
     if root.get("source_commit") != source_commit:
         problems.append("source_commit")
     if root.get("source_index") != source_index:
@@ -56,6 +89,16 @@ def validate_root(path, arch, source_commit, source_index, source_image):
     if problems:
         raise ValueError("attested root validation failed: " + ", ".join(problems))
     return root
+
+
+def smoke(image, language, opt_mount=None):
+    command = ["docker", "run", "--rm", "--network", "none"]
+    script = LANGUAGE_SMOKE[language]
+    if opt_mount is not None:
+        command += ["--user", "0:0", "-v", f"{opt_mount}:/opt:ro"]
+        script += " && " + READONLY_SMOKE
+    command += ["--entrypoint", "/bin/sh", image, "-c", script]
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def measure_ready(args):
@@ -93,7 +136,7 @@ def measure_ready(args):
                                args.experiment_source_ref, args.experiment_source_digest)
             timings["artifact_attestation_seconds"] = round(time.perf_counter() - started, 3)
             index_digest, source_image = production_future.result()
-            root = validate_root(root_path, args.arch, args.source_commit, index_digest, source_image)
+            root = validate_root(root_path, args.arch, args.language, args.source_commit, index_digest, source_image)
             timings["runner_image_pull_started_at"] = round(time.perf_counter() - total_start, 3)
             started = time.perf_counter()
             subprocess.run(["docker", "pull", "-q", root["runner_image"]], check=True,
@@ -108,14 +151,13 @@ def measure_ready(args):
 
         started = time.perf_counter()
         files, artifact_pull = pull_artifact(args.artifact, artifact_dir, username, password,
-                                             layer_callback=layer_ready)
+                                             layer_callback=layer_ready, cache_dir=args.cache_dir)
         timings["artifact_fetch_validate_seconds"] = round(time.perf_counter() - started, 3)
         if runner_future is None:
             raise ValueError("the artifact did not contain a root.json layer")
         root, index_digest, source_image = runner_future.result()
         timings["fetch_verify_prepare_seconds"] = round(time.perf_counter() - total_start, 3)
 
-    root_path = Path(files["root.json"])
     layer_digests = {layer["title"]: layer["digest"] for layer in artifact_pull["layers"]}
     if layer_digests.get("proofci-opt.squashfs") != "sha256:" + root["squashfs_sha256"]:
         raise ValueError("the downloaded squashfs digest does not match the attested root")
@@ -127,23 +169,41 @@ def measure_ready(args):
     mount_dir = work / "mount"
     mode = "squashfs"
     fallback = None
+    options = set()
     started = time.perf_counter()
     try:
         mount_squashfs(squashfs, mount_dir)
         timings["mount_seconds"] = round(time.perf_counter() - started, 3)
+        options = mount_options(mount_dir)
+        if not {"ro", "nosuid", "nodev"}.issubset(options):
+            raise RuntimeError("the squashfs mount lost its read-only nosuid nodev options")
         image = root["runner_image"]
         opt_mount = str(mount_dir)
-    except RuntimeError as error:
-        # Only an unsupported host filesystem falls back. Digest, attestation or
-        # schema failures above are trusted-code failures and never fall back.
+    except MountError as error:
         timings["mount_seconds"] = round(time.perf_counter() - started, 3)
+        if not unsupported_squashfs(error):
+            raise
         fallback = str(error)
         mode = "fallback-signed-docker-pull"
         image = source_image
         opt_mount = None
-        pull_events(image)
+        started = time.perf_counter()
+        subprocess.run(["docker", "pull", "-q", image], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        timings["fallback_signed_image_pull_seconds"] = round(time.perf_counter() - started, 3)
+
+    state = {
+        "mode": mode,
+        "image": image,
+        "opt_mount": opt_mount,
+        "mount_dir": str(mount_dir) if opt_mount else None,
+        "work": str(work),
+        "warm_hot_files": None,
+    }
+    (work / "state.json").write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
 
     warm_hot_files = None
+    started = time.perf_counter()
     if opt_mount is not None:
         warm_report = work / "warm-hot-files.json"
         warm_process = subprocess.Popen([
@@ -151,33 +211,21 @@ def measure_ready(args):
             "--mount", str(mount_dir), "--report", str(warm_report), "--workers", "2",
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         warm_hot_files = {"pid": warm_process.pid, "report": str(warm_report), "mount": str(mount_dir), "workers": 2}
-        started = time.perf_counter()
-        subprocess.run(["docker", "run", "--rm", "--network", "none",
-                        "-v", f"{opt_mount}:/opt:ro", "--entrypoint", "/bin/sh", image, "-c", SMOKE_MOUNT],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        timings["smoke_seconds"] = round(time.perf_counter() - started, 3)
+        smoke(image, args.language, opt_mount)
     else:
-        started = time.perf_counter()
-        subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "/bin/sh", image, "-c", SMOKE],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        timings["smoke_seconds"] = round(time.perf_counter() - started, 3)
+        smoke(image, args.language)
+    timings["smoke_seconds"] = round(time.perf_counter() - started, 3)
 
     ready_seconds = time.perf_counter() - total_start
-    state = {
-        "mode": mode,
-        "image": image,
-        "opt_mount": opt_mount,
-        "mount_dir": str(mount_dir) if opt_mount else None,
-        "work": str(work),
-        "warm_hot_files": warm_hot_files,
-    }
+    state["warm_hot_files"] = warm_hot_files
     state_path = work / "state.json"
     state_path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
     return {
-        "schema": "proofci-squashfs-ready-v1",
+        "schema": "proofci-squashfs-ready-v2",
         "mode": mode,
         "fallback": fallback,
         "arch": args.arch,
+        "language": args.language,
         "artifact": args.artifact,
         "source_commit": args.source_commit,
         "source_index": index_digest,
@@ -189,6 +237,8 @@ def measure_ready(args):
         "payload_uncompressed_bytes": root["payload_uncompressed_bytes"],
         "payload_files": root["payload_files"],
         "artifact_pull": artifact_pull,
+        "mount_options": sorted(options),
+        "readonly_smoke": opt_mount is not None,
         "timings": timings,
         "ready_seconds": round(ready_seconds, 3),
         "state": state,
@@ -203,7 +253,9 @@ def main(argv=None):
     parser.add_argument("--source-index", required=True)
     parser.add_argument("--source-image", required=True)
     parser.add_argument("--arch", required=True)
+    parser.add_argument("--language", choices=tuple(LANGUAGE_SMOKE), required=True)
     parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--cache-dir", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--signer-repo", default="nhestrompia/proofci")
     parser.add_argument("--production-signer-workflow", default="nhestrompia/proofci/.github/workflows/ci.yml")

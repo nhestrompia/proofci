@@ -2,18 +2,19 @@
 
 import hashlib
 import http.server
-import threading
 import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
-from unittest import mock
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -31,10 +32,8 @@ def load(name):
 
 
 pull_oci = load("pull_oci")
-measure_docker_pull = load("measure_docker_pull")
 prototype_ready = load("prototype_ready")
 compare_manifest_tree = load("compare_manifest_tree")
-paired_cycle = load("paired_cycle")
 
 
 def add_file(tar, name, data, mode=0o644):
@@ -84,7 +83,6 @@ class RunnerExportTests(unittest.TestCase):
             ]
             completed = subprocess.run(command, input=data, capture_output=True)
             self.assertEqual(completed.returncode, 0, completed.stderr.decode())
-            names = set()
             with tarfile.open(root / "runner.tar") as runner:
                 names = set(runner.getnames())
             self.assertIn("etc/passwd", names)
@@ -126,13 +124,13 @@ class RunnerExportTests(unittest.TestCase):
             self.assertIn(b"unsupported device", completed.stderr)
 
 
-class ParallelRangeDownloadTests(unittest.TestCase):
+class TransferTests(unittest.TestCase):
     def test_parallel_ranges_assemble_and_validate_exact_digest(self):
         data = bytes((index * 37 + 11) % 256 for index in range(1024 * 1024 + 17))
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                match = __import__("re").fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
+                match = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
                 if not match:
                     self.send_error(400)
                     return
@@ -173,56 +171,90 @@ class ParallelRangeDownloadTests(unittest.TestCase):
         covered = [byte for start, end in slices for byte in range(start, end + 1)]
         self.assertEqual(covered, list(range(10)))
 
+    def test_cache_hit_avoids_network_and_corrupt_cache_refreshes(self):
+        data = b"cache-validated bytes" * 100
+        requests = []
 
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
 
-class PullTrackerTests(unittest.TestCase):
-    def test_records_transfer_verify_extract_and_tail_phases(self):
-        tracker = measure_docker_pull.PullTracker(0.0)
-        events = [
-            (0.0, "Pulling fs layer"),
-            (0.1, "Downloading"),
-            (0.5, "Verifying checksum"),
-            (0.6, "Download complete"),
-            (0.7, "Extracting"),
-            (1.5, "Pull complete"),
-        ]
-        for when, status in events:
-            tracker.event({"id": "layer", "status": status}, when)
-        report = tracker.finish(2.0)
-        self.assertEqual(report["download_union_seconds"], 0.5)
-        self.assertEqual(report["verify_union_seconds"], 0.1)
-        self.assertEqual(report["extract_union_seconds"], 0.8)
-        self.assertEqual(report["tail_after_last_download_seconds"], 1.5)
-        self.assertEqual(report["tail_after_last_extract_seconds"], 0.5)
-        self.assertEqual(report["layer_count"], 1)
+            def log_message(self, format, *args):
+                pass
 
-    def test_parallel_layer_union_and_overlap_do_not_double_count(self):
-        tracker = measure_docker_pull.PullTracker(0.0)
-        for layer, start, end, extract_end in (("a", 0.0, 1.0, 2.0), ("b", 0.5, 1.5, 2.5)):
-            tracker.event({"id": layer, "status": "Pulling fs layer"}, start)
-            tracker.event({"id": layer, "status": "Download complete"}, end)
-            tracker.event({"id": layer, "status": "Extracting"}, end)
-            tracker.event({"id": layer, "status": "Pull complete"}, extract_end)
-        report = tracker.finish(3.0)
-        self.assertEqual(report["download_union_seconds"], 1.5)
-        self.assertEqual(report["download_extract_overlap_seconds"], 0.5)
-        self.assertEqual(report["extract_union_seconds"], 1.5)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                outdir, cache = root / "out", root / "cache"
+                outdir.mkdir()
+                url = f"http://127.0.0.1:{server.server_port}/blob"
+                digest = "sha256:" + hashlib.sha256(data).hexdigest()
+                first = pull_oci.fetch_blob(url, "unused", digest, "proofci-opt.squashfs", outdir, len(data), cache)
+                self.assertEqual(first[2]["cache"], "miss")
+                self.assertEqual(len(requests), 1)
+                second = pull_oci.fetch_blob(url, "unused", digest, "proofci-opt.squashfs", outdir, len(data), cache)
+                self.assertEqual(second[2]["cache"], "hit")
+                self.assertEqual(len(requests), 1)
+                cached = pull_oci.cache_path(cache, digest, "proofci-opt.squashfs")
+                cached.write_bytes(b"corrupt" + data[7:])
+                third = pull_oci.fetch_blob(url, "unused", digest, "proofci-opt.squashfs", outdir, len(data), cache)
+                self.assertEqual(third[2]["cache"], "refresh")
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(cached.read_bytes(), data)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_corrupt_or_partial_transfer_is_not_published_to_cache(self):
+        data = b"exact payload bytes"
+        payloads = [b"corrupt payload bytes", data[:-3]]
+        current = payloads[0]
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(current)))
+                self.end_headers()
+                self.wfile.write(current)
+
+            def log_message(self, format, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                outdir, cache = root / "out", root / "cache"
+                outdir.mkdir()
+                url = f"http://127.0.0.1:{server.server_port}/blob"
+                digest = "sha256:" + hashlib.sha256(data).hexdigest()
+                for payload in payloads:
+                    current = payload
+                    with self.assertRaises(RuntimeError):
+                        pull_oci.fetch_blob(url, "unused", digest, "proofci-opt.squashfs", outdir, len(data), cache)
+                    cached = pull_oci.cache_path(cache, digest, "proofci-opt.squashfs")
+                    self.assertFalse(cached.exists())
+                    self.assertEqual(list(cache.glob("*.tmp-*")), [])
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 class IdentityValidationTests(unittest.TestCase):
-    def test_reference_and_layer_title_validation_are_strict(self):
-        repo, digest = pull_oci.parse_reference("ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "a" * 64)
-        self.assertEqual(repo, "nhestrompia/proofci-toolchain")
-        self.assertEqual(digest, "sha256:" + "a" * 64)
-        with self.assertRaises(ValueError):
-            pull_oci.parse_reference("ghcr.io/nhestrompia/proofci-toolchain:latest")
-        with self.assertRaises(ValueError):
-            pull_oci.safe_title("../root.json")
-
-    def test_attested_root_must_match_exact_source_identity(self):
-        root = {
-            "schema": "proofci-squashfs-root-v1",
+    def root(self):
+        return {
+            "schema": "proofci-squashfs-root-v2",
             "arch": "amd64",
+            "language": "rust",
             "source_commit": "c" * 40,
             "source_index": "sha256:" + "1" * 64,
             "source_image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "2" * 64,
@@ -232,46 +264,81 @@ class IdentityValidationTests(unittest.TestCase):
             "runner_image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "4" * 64,
             "runner_compressed_bytes": 12345,
         }
+
+    def validate(self, path, root, expected=None):
+        expected = expected or root
+        path.write_text(json.dumps(root))
+        return prototype_ready.validate_root(path, "amd64", "rust", "c" * 40,
+                                             expected["source_index"], expected["source_image"])
+
+    def test_reference_and_layer_title_validation_are_strict(self):
+        repo, digest = pull_oci.parse_reference("ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "a" * 64)
+        self.assertEqual(repo, "nhestrompia/proofci-toolchain")
+        self.assertEqual(digest, "sha256:" + "a" * 64)
+        with self.assertRaises(ValueError):
+            pull_oci.parse_reference("ghcr.io/nhestrompia/proofci-toolchain:latest")
+        with self.assertRaises(ValueError):
+            pull_oci.safe_title("../root.json")
+
+    def test_attested_root_binds_language_arch_source_and_runner_identity(self):
+        root = self.root()
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "root.json"
-            path.write_text(json.dumps(root))
-            validated = prototype_ready.validate_root(path, "amd64", "c" * 40, root["source_index"], root["source_image"])
-            self.assertEqual(validated, root)
+            self.assertEqual(self.validate(path, root), root)
+            for key, value in (
+                ("language", "typescript"),
+                ("source_index", "sha256:" + "9" * 64),
+                ("source_image", root["source_image"][:-1] + "0"),
+                ("runner_image", "ghcr.io/nhestrompia/proofci-toolchain:latest"),
+            ):
+                changed = dict(root, **{key: value})
+                with self.assertRaises(ValueError, msg=key):
+                    self.validate(path, changed, root)
+            changed = dict(root, arch="arm64")
+            path.write_text(json.dumps(changed))
             with self.assertRaises(ValueError):
-                prototype_ready.validate_root(path, "arm64", "c" * 40, root["source_index"], root["source_image"])
-            invalid = dict(root, squashfs_block_size=130000)
-            path.write_text(json.dumps(invalid))
-            with self.assertRaises(ValueError):
-                prototype_ready.validate_root(path, "amd64", "c" * 40, root["source_index"], root["source_image"])
+                prototype_ready.validate_root(path, "amd64", "rust", "c" * 40, root["source_index"], root["source_image"])
 
-
-class ManifestComparisonTests(unittest.TestCase):
-    def test_compare_detects_changed_payload_bytes(self):
+    def test_make_root_records_the_signed_language_binding(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / "tree"
-            root.mkdir()
-            (root / "tool").write_bytes(b"correct")
-            entries, totals = compare_manifest_tree.scan(root)
-            manifest_path = Path(temp) / "manifest.json"
-            manifest_path.write_text(json.dumps({"schema": "proofci-payload-manifest-v1", "entries": entries, "totals": totals}))
-            result = compare_manifest_tree.compare(manifest_path, root)
-            self.assertTrue(result["same"])
-            (root / "tool").write_bytes(b"changed")
-            result = compare_manifest_tree.compare(manifest_path, root)
-            self.assertFalse(result["same"])
-            self.assertEqual(result["differences"], ["tool"])
+            root = Path(temp)
+            payload = root / "proofci-opt.squashfs"
+            payload.write_bytes(b"squashfs")
+            stats = root / "stats.json"
+            stats.write_text(json.dumps({"files": 1, "bytes": 8, "symlinks": 0, "hardlinks": 0}))
+            completed = subprocess.run([
+                sys.executable, str(SCRIPTS / "make_root.py"),
+                "--out", str(root / "root.json"), "--arch", "arm64", "--language", "typescript",
+                "--source-commit", "c" * 40, "--source-index", "sha256:" + "1" * 64,
+                "--source-image", "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "2" * 64,
+                "--squashfs", str(payload), "--runner-image", "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "4" * 64,
+                "--runner-compressed-bytes", "123", "--split-stats", str(stats),
+                "--block-size", "131072", "--compression-level", "19", "--compressor", "zstd",
+            ], capture_output=True)
+            self.assertEqual(completed.returncode, 0, completed.stderr.decode())
+            data = json.loads((root / "root.json").read_text())
+            self.assertEqual(data["schema"], "proofci-squashfs-root-v2")
+            self.assertEqual((data["arch"], data["language"]), ("arm64", "typescript"))
+            self.assertEqual(data["squashfs_sha256"], hashlib.sha256(b"squashfs").hexdigest())
 
 
-class PairedComparisonTests(unittest.TestCase):
-    def test_paired_statistics_include_signed_reduction_and_variance(self):
-        baselines = [{"repetition": 1, "ready_seconds": 100.0}, {"repetition": 2, "ready_seconds": 80.0}]
-        prototypes = [{"repetition": 1, "ready_seconds": 30.0}, {"repetition": 2, "ready_seconds": 40.0}]
-        result = paired_cycle.compare(baselines, prototypes, "ready_seconds")
-        self.assertEqual(result["pairs"][0]["reduction_percent"], 70.0)
-        self.assertEqual(result["pairs"][1]["reduction_percent"], 50.0)
-        self.assertEqual(result["mean_reduction_percent"], 60.0)
-        self.assertEqual(result["mean_difference_seconds"], -55.0)
-        self.assertGreater(result["stdev_reduction_percent"], 0)
+class MountSafetyTests(unittest.TestCase):
+    def test_only_kernel_absence_of_squashfs_is_a_safe_fallback(self):
+        self.assertTrue(prototype_ready.unsupported_squashfs(
+            prototype_ready.MountError("mount: /mnt: unknown filesystem type 'squashfs'")))
+        for text in (
+            "wrong fs type, bad option, bad superblock, missing codepage or helper program",
+            "mount: /mnt: permission denied",
+            "unknown filesystem type 'erofs'",
+        ):
+            self.assertFalse(prototype_ready.unsupported_squashfs(prototype_ready.MountError(text)), text)
+
+    def test_language_smoke_closure_is_exact(self):
+        self.assertIn("/opt/cargo/bin/cargo", prototype_ready.LANGUAGE_SMOKE["rust"])
+        self.assertIn("test ! -e /opt/node", prototype_ready.LANGUAGE_SMOKE["rust"])
+        self.assertIn("/opt/node/bin/node", prototype_ready.LANGUAGE_SMOKE["typescript"])
+        self.assertIn("test ! -e /opt/rustup", prototype_ready.LANGUAGE_SMOKE["typescript"])
+        self.assertIn("touch /opt/.proofci-write-test", prototype_ready.READONLY_SMOKE)
 
 
 class PrototypePipelineTests(unittest.TestCase):
@@ -283,8 +350,9 @@ class PrototypePipelineTests(unittest.TestCase):
         events = []
 
         root = {
-            "schema": "proofci-squashfs-root-v1",
+            "schema": "proofci-squashfs-root-v2",
             "arch": "amd64",
+            "language": "rust",
             "source_commit": "c" * 40,
             "source_index": index_digest,
             "source_image": "ghcr.io/nhestrompia/proofci-toolchain@" + arch_digest,
@@ -298,7 +366,7 @@ class PrototypePipelineTests(unittest.TestCase):
             "payload_files": 1,
         }
 
-        def fake_pull_artifact(reference, outdir, username, password, layer_callback=None):
+        def fake_pull_artifact(reference, outdir, username, password, layer_callback=None, cache_dir=None):
             outdir.mkdir(parents=True, exist_ok=True)
             root_path = outdir / "root.json"
             payload_path = outdir / "proofci-opt.squashfs"
@@ -310,8 +378,8 @@ class PrototypePipelineTests(unittest.TestCase):
             events.append("payload-downloaded")
             return ({"root.json": str(root_path), "proofci-opt.squashfs": str(payload_path)},
                     {"layers": [
-                        {"title": "root.json", "digest": "sha256:" + hashlib.sha256(root_path.read_bytes()).hexdigest(), "bytes": root_path.stat().st_size},
-                        {"title": "proofci-opt.squashfs", "digest": "sha256:" + squashfs_digest, "bytes": len(squashfs)},
+                        {"title": "root.json", "digest": "sha256:" + hashlib.sha256(root_path.read_bytes()).hexdigest(), "bytes": root_path.stat().st_size, "cache": "miss"},
+                        {"title": "proofci-opt.squashfs", "digest": "sha256:" + squashfs_digest, "bytes": len(squashfs), "cache": "miss"},
                     ]})
 
         def fake_verify(reference, *args):
@@ -333,10 +401,12 @@ class PrototypePipelineTests(unittest.TestCase):
             "source_index": index_digest,
             "source_image": "ghcr.io/nhestrompia/proofci-toolchain@" + arch_digest,
             "arch": "amd64",
+            "language": "rust",
+            "cache_dir": None,
             "signer_repo": "nhestrompia/proofci",
             "production_signer_workflow": "nhestrompia/proofci/.github/workflows/ci.yml",
             "experiment_signer_workflow": "nhestrompia/proofci/.github/workflows/squashfs-artifact.yml",
-            "experiment_source_ref": "refs/heads/t3/cold-toolchain-delivery",
+            "experiment_source_ref": "refs/heads/t3/cold-language-squashfs",
             "experiment_source_digest": "b" * 40,
         })()
         with tempfile.TemporaryDirectory() as temp:
@@ -344,6 +414,7 @@ class PrototypePipelineTests(unittest.TestCase):
             fake_popen = mock.Mock(return_value=mock.Mock(pid=4321))
             with mock.patch.object(prototype_ready, "verify_attestation", side_effect=fake_verify), \
                  mock.patch.object(prototype_ready, "pull_artifact", side_effect=fake_pull_artifact), \
+                 mock.patch.object(prototype_ready, "mount_options", return_value={"ro", "nosuid", "nodev"}), \
                  mock.patch.object(prototype_ready.subprocess, "run", side_effect=fake_run), \
                  mock.patch.object(prototype_ready.subprocess, "Popen", fake_popen):
                 report = prototype_ready.measure_ready(args)
@@ -353,7 +424,24 @@ class PrototypePipelineTests(unittest.TestCase):
         self.assertLess(events.index("runner-pull"), events.index("mount"))
         self.assertLess(events.index("mount"), events.index("smoke"))
         self.assertIn("fetch_verify_prepare_seconds", report["timings"])
+        self.assertEqual(report["mount_options"], ["nodev", "nosuid", "ro"])
 
+
+class ManifestComparisonTests(unittest.TestCase):
+    def test_compare_detects_changed_payload_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "tree"
+            root.mkdir()
+            (root / "tool").write_bytes(b"correct")
+            entries, totals = compare_manifest_tree.scan(root)
+            manifest_path = Path(temp) / "manifest.json"
+            manifest_path.write_text(json.dumps({"schema": "proofci-payload-manifest-v1", "entries": entries, "totals": totals}))
+            result = compare_manifest_tree.compare(manifest_path, root)
+            self.assertTrue(result["same"])
+            (root / "tool").write_bytes(b"changed")
+            result = compare_manifest_tree.compare(manifest_path, root)
+            self.assertFalse(result["same"])
+            self.assertEqual(result["differences"], ["tool"])
 
 
 class HotWarmTests(unittest.TestCase):
@@ -392,43 +480,33 @@ class WorkflowShapeTests(unittest.TestCase):
     def setUpClass(cls):
         cls.workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "squashfs-artifact.yml").read_text())
 
-    def test_measurements_are_interleaved_on_both_architectures_and_uploaded_on_failure(self):
-        measure = self.workflow["jobs"]["measure"]
-        self.assertEqual(measure["needs"], "build")
-        self.assertEqual(measure["strategy"]["matrix"]["arch"], ["amd64", "arm64"])
-        self.assertEqual(measure["strategy"]["matrix"]["order"], ["baseline-first", "prototype-first"])
-        command = next(step for step in measure["steps"] if "paired_cycle.py" in step.get("run", ""))["run"]
-        self.assertIn('--order "${{ matrix.order }}"', command)
-        self.assertIn("--repetitions 2", command)
-        upload = measure["steps"][-1]
-        self.assertEqual(upload["if"], "always()")
-        self.assertIn("squashfs-paired-", upload["with"]["name"])
+    def test_build_matrix_is_language_specific_and_bounded(self):
+        build = self.workflow["jobs"]["build"]
+        self.assertEqual(build["strategy"]["matrix"]["arch"], ["amd64", "arm64"])
+        self.assertEqual(build["strategy"]["matrix"]["language"], ["rust", "typescript"])
+        self.assertLessEqual(build["strategy"]["max-parallel"], 2)
+        text = "\n".join(step.get("run", "") for step in build["steps"])
+        self.assertIn('tag="$SOURCE_COMMIT-$LANGUAGE"', text)
+        self.assertIn('--language "${{ matrix.language }}"', text)
+        self.assertIn("squashfs-runner-experiment-${{ github.sha }}-${{ matrix.language }}-${{ matrix.arch }}", text)
+        self.assertIn("squashfs-experiment-${{ github.sha }}-${{ matrix.language }}-${{ matrix.arch }}", text)
 
-    def test_consumer_side_installs_no_hidden_dependencies(self):
-        for job_name in ("measure", "validate-actions"):
-            text = "\n".join(step.get("run", "") for step in self.workflow["jobs"][job_name]["steps"])
-            self.assertNotIn("apt-get install", text)
-            self.assertNotIn("mksquashfs", text)
-            self.assertNotIn("tar2sqfs", text)
+    def test_client_verification_covers_cache_isolation_and_cleanup(self):
+        verify = self.workflow["jobs"]["verify-client"]
+        self.assertEqual(verify["needs"], "build")
+        self.assertEqual(verify["strategy"]["max-parallel"], 1)
+        text = "\n".join(step.get("run", "") for step in verify["steps"])
+        self.assertIn("--cache-dir", text)
+        self.assertIn('("cold", cold, "miss"), ("warm", warm, "hit")', text)
+        self.assertIn('{"ro", "nosuid", "nodev"}.issubset', text)
+        self.assertIn("cleanup_mount.py", text)
+        self.assertIn("a prototype squashfs mount survived cleanup", text)
 
-    def test_controls_cover_rust_and_typescript_positive_and_negative_cases(self):
-        validate = "\n".join(step.get("run", "") for step in self.workflow["jobs"]["validate-actions"]["steps"])
-        self.assertIn("validate_actions.py", validate)
-        script = (SCRIPTS / "validate_actions.py").read_text()
-        for label in ("prototype-rust-pass", "prototype-rust-pass-warm", "prototype-rust-fail", "prototype-ts-pass", "prototype-ts-fail",
-                      "baseline-rust-pass", "baseline-ts-pass"):
-            self.assertIn(label, script)
-        self.assertIn("PROOFCI_OPT_HOST_MOUNT", (ROOT / "action" / "run.py").read_text())
-
-
-    def test_compressor_is_an_explicit_bounded_workflow_input(self):
-        inputs = self.workflow[True]["workflow_dispatch"]["inputs"] if True in self.workflow else self.workflow["on"]["workflow_dispatch"]["inputs"]
-        self.assertEqual(inputs["compressor"]["default"], "zstd")
-        self.assertEqual(inputs["block_size"]["default"], "131072")
-        build = "\n".join(step.get("run", "") for step in self.workflow["jobs"]["build"]["steps"])
-        self.assertIn('if [[ "$COMPRESSOR" != zstd && "$COMPRESSOR" != lz4 ]]', build)
-        self.assertIn('--compressor "$COMPRESSOR"', build)
-        self.assertIn('--compressor "${COMPRESSOR:-zstd}"', build)
+    def test_old_measurement_debris_is_not_part_of_the_focused_workflow(self):
+        self.assertNotIn("measure", self.workflow["jobs"])
+        self.assertNotIn("validate-actions", self.workflow["jobs"])
+        for name in ("baseline_ready.py", "measure_docker_pull.py", "paired_cycle.py", "validate_actions.py", "run_action_case.py"):
+            self.assertFalse((SCRIPTS / name).exists(), name)
 
 
 if __name__ == "__main__":

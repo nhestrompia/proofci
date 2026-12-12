@@ -1,7 +1,7 @@
 name: squashfs cold delivery experiment
 on:
   push:
-    branches: [t3/cold-toolchain-delivery]
+    branches: [t3/cold-language-squashfs]
     paths:
       - .github/workflows/squashfs-artifact.yml
       - experimental/squashfs/**
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       source_commit:
-        description: ProofCI main commit whose signed full production toolchain is repacked
+        description: ProofCI main commit whose signed language toolchains are repacked
         required: true
         default: "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91"
       block_size:
@@ -41,9 +41,11 @@ jobs:
   build:
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         arch: [amd64, arm64]
-    name: build squashfs artifact (${{ matrix.arch }})
+        language: [rust, typescript]
+    name: build ${{ matrix.language }} squashfs artifact (${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 100
     steps:
@@ -62,12 +64,13 @@ jobs:
             sudo apt-get install -y --no-install-recommends squashfs-tools squashfs-tools-ng
           fi
           tar2sqfs --version | head -2
-      - name: Verify and pull the signed production image
+      - name: Verify and pull the signed language image
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_COMMIT: ${{ inputs.source_commit }}
           ARCH: ${{ matrix.arch }}
+          LANGUAGE: ${{ matrix.language }}
         run: |
           set -euo pipefail
           SOURCE_COMMIT="${SOURCE_COMMIT:-33f3ea0bee8f2c195d0d075f095d9c3c79efaf91}"
@@ -75,7 +78,8 @@ jobs:
             echo "::error::source_commit must be a full commit SHA"
             exit 1
           fi
-          index_json=$(docker buildx imagetools inspect "$PRODUCTION_REPO:$SOURCE_COMMIT" --format '{{json .Manifest}}')
+          tag="$SOURCE_COMMIT-$LANGUAGE"
+          index_json=$(docker buildx imagetools inspect "$PRODUCTION_REPO:$tag" --format '{{json .Manifest}}')
           index_digest=$(printf '%s' "$index_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
           gh attestation verify "oci://$PRODUCTION_REPO@$index_digest" --repo nhestrompia/proofci \
             --signer-workflow nhestrompia/proofci/.github/workflows/ci.yml \
@@ -85,7 +89,12 @@ jobs:
           image="$PRODUCTION_REPO@$arch_digest"
           start=$(date +%s)
           docker pull -q "$image" >/dev/null
-          echo "pulled production ${{ matrix.arch }} image in $(( $(date +%s) - start ))s"
+          echo "pulled $LANGUAGE ${{ matrix.arch }} image in $(( $(date +%s) - start ))s"
+          if [ "$LANGUAGE" = rust ]; then
+            docker run --rm --network none --entrypoint /bin/sh "$image" -c 'test -x /opt/cargo/bin/cargo && test -x /opt/charon/bin/charon && test -x /opt/aeneas/aeneas && test ! -e /opt/node'
+          else
+            docker run --rm --network none --entrypoint /bin/sh "$image" -c 'test -x /opt/node/bin/node && test ! -e /opt/rustup && test ! -e /opt/charon'
+          fi
           echo "index_digest=$index_digest" >> "$GITHUB_OUTPUT"
           echo "arch_digest=$arch_digest" >> "$GITHUB_OUTPUT"
           echo "image=$image" >> "$GITHUB_OUTPUT"
@@ -114,7 +123,7 @@ jobs:
           SOURCE: ${{ steps.source.outputs.image }}
         run: |
           set -euo pipefail
-          tag="squashfs-runner-experiment-${{ github.sha }}-${{ matrix.arch }}"
+          tag="squashfs-runner-experiment-${{ github.sha }}-${{ matrix.language }}-${{ matrix.arch }}"
           image="ghcr.io/$ARTIFACT_REPO:$tag"
           python3 experimental/squashfs/import_runner.py --source "$SOURCE" --tar artifact/runner-root.tar --target "$image"
           start=$(date +%s)
@@ -185,6 +194,7 @@ jobs:
           python3 experimental/squashfs/make_root.py \
             --out artifact/root.json \
             --arch "${{ matrix.arch }}" \
+            --language "${{ matrix.language }}" \
             --source-commit "${SOURCE_COMMIT:-33f3ea0bee8f2c195d0d075f095d9c3c79efaf91}" \
             --source-index "$SOURCE_INDEX" \
             --source-image "$SOURCE_IMAGE" \
@@ -205,7 +215,7 @@ jobs:
         run: |
           set -euo pipefail
           compressor_variant="${COMPRESSOR:-zstd}-b${BLOCK_SIZE:-131072}"
-          tag="squashfs-experiment-${{ github.sha }}-${{ matrix.arch }}-${compressor_variant}"
+          tag="squashfs-experiment-${{ github.sha }}-${{ matrix.language }}-${{ matrix.arch }}-${compressor_variant}"
           python3 experimental/squashfs/push_oci.py \
             --repo "$ARTIFACT_REPO" --tag "$tag" --out artifact/artifact.json \
             --file root.json=artifact/root.json \
@@ -230,13 +240,15 @@ jobs:
             echo "source_index=${{ steps.source.outputs.index_digest }}"
             echo "source_image=${{ steps.source.outputs.image }}"
             echo "runner_image=${{ steps.runner.outputs.reference }}"
+            echo "language=${{ matrix.language }}"
+            echo "arch=${{ matrix.arch }}"
             echo "squashfs_bytes=$(python3 -c 'import json; print(json.load(open("artifact/root.json"))["squashfs_bytes"])')"
             echo "squashfs_compressor=$(python3 -c 'import json; print(json.load(open("artifact/root.json"))["squashfs_compressor"])')"
             echo "payload_uncompressed_bytes=$(python3 -c 'import json; print(json.load(open("artifact/root.json"))["payload_uncompressed_bytes"])')"
           } | tee artifact/coordinates.env
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: squashfs-coordinates-${{ github.sha }}-${{ matrix.arch }}
+          name: squashfs-coordinates-${{ github.sha }}-${{ matrix.language }}-${{ matrix.arch }}
           path: |
             artifact/coordinates.env
             artifact/root.json
@@ -244,17 +256,16 @@ jobs:
             artifact/split-stats.json
           if-no-files-found: error
 
-  measure:
+  verify-client:
     needs: build
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
-        arch: [amd64, arm64]
-        order: [baseline-first, prototype-first]
-        replication: [1, 2]
-    name: paired pulls (${{ matrix.arch }} ${{ matrix.order }} r${{ matrix.replication }})
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 55
+        language: [rust, typescript]
+    name: client verification (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -267,9 +278,9 @@ jobs:
       - name: Download artifact coordinates
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: squashfs-coordinates-${{ github.sha }}-${{ matrix.arch }}
+          name: squashfs-coordinates-${{ github.sha }}-${{ matrix.language }}-amd64
           path: ${{ runner.temp }}/coordinates
-      - name: Measure interleaved cold fetch-to-ready
+      - name: Exercise cold-cache and warm-cache client preparation
         env:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -279,102 +290,60 @@ jobs:
           set -a
           . "$RUNNER_TEMP/coordinates/coordinates.env"
           set +a
-          mkdir -p "$RUNNER_TEMP/paired" "$RUNNER_TEMP/paired-work"
-          python3 experimental/squashfs/paired_cycle.py \
-            --artifact "$artifact_reference" \
-            --production-repository "$PRODUCTION_REPO" \
-            --source-commit "$source_commit" \
-            --source-index "$source_index" \
-            --source-image "$source_image" \
-            --arch "${{ matrix.arch }}" \
-            --order "${{ matrix.order }}" \
-            --repetitions 2 \
-            --workroot "$RUNNER_TEMP/paired-work" \
-            --outdir "$RUNNER_TEMP/paired" \
-            --out "$RUNNER_TEMP/paired/paired-report.json" \
-            --experiment-signer-workflow "$EXPERIMENT_SIGNER" \
-            --experiment-source-ref "${{ github.ref }}" \
-            --experiment-source-digest "${{ github.sha }}"
-      - name: Paired measurement report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: squashfs-paired-${{ matrix.arch }}-${{ matrix.order }}-r${{ matrix.replication }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/paired/
-          if-no-files-found: ignore
+          mkdir -p client-verification
+          cache="$RUNNER_TEMP/proofci-squashfs-cache"
+          for round in cold warm; do
+            work="$RUNNER_TEMP/prototype-$round"
+            out="client-verification/$round-ready.json"
+            python3 experimental/squashfs/prototype_ready.py \
+              --artifact "$artifact_reference" \
+              --production-repository "$PRODUCTION_REPO" \
+              --source-commit "$source_commit" \
+              --source-index "$source_index" \
+              --source-image "$source_image" \
+              --arch amd64 \
+              --language "${{ matrix.language }}" \
+              --work "$work" \
+              --cache-dir "$cache" \
+              --out "$out" \
+              --experiment-signer-workflow "$EXPERIMENT_SIGNER" \
+              --experiment-source-ref "${{ github.ref }}" \
+              --experiment-source-digest "${{ github.sha }}"
+            python3 experimental/squashfs/cleanup_mount.py \
+              --state "$work/state.json" \
+              --out "client-verification/$round-cleanup.json"
+          done
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
 
-  validate-actions:
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, arm64]
-    name: action controls and total time (${{ matrix.arch }})
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Allow nested sandboxes on this disposable runner
-        run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Download artifact coordinates
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: squashfs-coordinates-${{ github.sha }}-${{ matrix.arch }}
-          path: ${{ runner.temp }}/coordinates
-      - name: Verify, fetch, mount and smoke-test the prototype
-        env:
-          GHCR_USER: ${{ github.actor }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
+          cold = json.loads(Path("client-verification/cold-ready.json").read_text())
+          warm = json.loads(Path("client-verification/warm-ready.json").read_text())
+          for name, report, expected in (("cold", cold, "miss"), ("warm", warm, "hit")):
+              assert report["mode"] == "squashfs", report["mode"]
+              assert report["readonly_smoke"] is True
+              assert {"ro", "nosuid", "nodev"}.issubset(report["mount_options"]), report["mount_options"]
+              states = [layer.get("cache") for layer in report["artifact_pull"]["layers"]]
+              assert states and all(state == expected for state in states), (name, states)
+          for name in ("cold", "warm"):
+              cleanup = json.loads(Path(f"client-verification/{name}-cleanup.json").read_text())
+              assert cleanup["errors"] == [], cleanup
+          print("cache, mount isolation and cleanup verification passed")
+          PY
+      - name: Verify cleanup removed host state
         run: |
           set -euo pipefail
-          set -a
-          . "$RUNNER_TEMP/coordinates/coordinates.env"
-          set +a
+          test ! -e "$RUNNER_TEMP/prototype-cold/mount"
+          test ! -e "$RUNNER_TEMP/prototype-warm/mount"
+          if mount | grep -F "$RUNNER_TEMP/prototype-"; then
+            echo "::error::a prototype squashfs mount survived cleanup"
+            exit 1
+          fi
           docker system prune -af >/dev/null 2>&1 || true
-          mkdir -p "$RUNNER_TEMP/action-validation"
-          python3 experimental/squashfs/prototype_ready.py \
-            --artifact "$artifact_reference" \
-            --production-repository "$PRODUCTION_REPO" \
-            --source-commit "$source_commit" \
-            --source-index "$source_index" \
-            --source-image "$source_image" \
-            --arch "${{ matrix.arch }}" \
-            --work "$RUNNER_TEMP/prototype-action" \
-            --out "$RUNNER_TEMP/action-validation/prototype-ready.json" \
-            --experiment-signer-workflow "$EXPERIMENT_SIGNER" \
-            --experiment-source-ref "${{ github.ref }}" \
-            --experiment-source-digest "${{ github.sha }}"
-      - name: Run original positive and negative controls and paired total actions
-        env:
-          GHCR_USER: ${{ github.actor }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          set -a
-          . "$RUNNER_TEMP/coordinates/coordinates.env"
-          set +a
-          mkdir -p "$RUNNER_TEMP/action-validation" "$RUNNER_TEMP/action-work"
-          python3 experimental/squashfs/validate_actions.py \
-            --prototype-report "$RUNNER_TEMP/action-validation/prototype-ready.json" \
-            --production-repository "$PRODUCTION_REPO" \
-            --source-commit "$source_commit" \
-            --arch "${{ matrix.arch }}" \
-            --workroot "$RUNNER_TEMP/action-work" \
-            --outdir "$RUNNER_TEMP/action-validation" \
-            --out "$RUNNER_TEMP/action-validation/summary.json"
-      - name: Action validation report
+      - name: Client verification report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: squashfs-action-validation-${{ matrix.arch }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/action-validation/
-          if-no-files-found: ignore
+          name: squashfs-client-verification-${{ matrix.language }}-${{ github.run_id }}
+          path: client-verification/
+          if-no-files-found: error

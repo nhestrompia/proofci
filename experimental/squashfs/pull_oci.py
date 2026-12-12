@@ -157,20 +157,20 @@ def stream_blob_parallel(url, token, expected_digest, destination, expected_size
 
 def stream_blob(url, token, expected_digest, destination):
     command = ["curl", "-fsSL", "-H", f"Authorization: Bearer {token}", url]
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    assert process.stdout is not None
-    digest = hashlib.sha256()
-    written = 0
-    with open(destination, "wb") as handle:
-        while True:
-            block = process.stdout.read(4 << 20)
-            if not block:
-                break
-            digest.update(block)
-            handle.write(block)
-            written += len(block)
-    stderr = process.stderr.read().decode(errors="replace") if process.stderr else ""
-    status = process.wait()
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        assert process.stdout is not None
+        digest = hashlib.sha256()
+        written = 0
+        with open(destination, "wb") as handle:
+            while True:
+                block = process.stdout.read(4 << 20)
+                if not block:
+                    break
+                digest.update(block)
+                handle.write(block)
+                written += len(block)
+        stderr = process.stderr.read().decode(errors="replace") if process.stderr else ""
+        status = process.wait()
     if status != 0:
         destination.unlink(missing_ok=True)
         raise RuntimeError(f"blob download failed: {stderr[:500]}")
@@ -181,14 +181,76 @@ def stream_blob(url, token, expected_digest, destination):
     return actual, written
 
 
+def download_blob(url, token, expected_digest, destination, expected_size):
+    """Download to a temporary sibling and publish only a digest-valid blob."""
+    temporary = destination.with_name(f"{destination.name}.tmp-{os.getpid()}")
+    temporary.unlink(missing_ok=True)
+    try:
+        if expected_size >= 64 * 1024 * 1024:
+            actual, written, download_seconds, hash_seconds, part_count = stream_blob_parallel(
+                url, token, expected_digest, temporary, expected_size, 3)
+            details = {"range_parts": part_count, "download_seconds": download_seconds,
+                       "hash_seconds": hash_seconds, "method": "parallel-ranges"}
+        else:
+            actual, written = stream_blob(url, token, expected_digest, temporary)
+            details = {"method": "single-stream"}
+        if written != expected_size:
+            raise RuntimeError(f"blob size mismatch for {destination.name}: expected {expected_size}, got {written}")
+        os.replace(temporary, destination)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    return actual, written, details
+
+
+def cache_path(cache_dir, digest, title):
+    if cache_dir is None:
+        return None
+    return cache_dir / f"{digest.removeprefix('sha256:')}-{safe_title(title)}"
+
+
+def fetch_blob(url, token, expected_digest, title, outdir, expected_size, cache_dir=None):
+    destination = outdir / title
+    if cache_dir is not None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    cached = cache_path(cache_dir, expected_digest, title)
+    if cached is not None:
+        destination = cached
+    cache_state = "disabled" if cached is None else "miss"
+    actual = valid_cached_blob(destination, expected_digest, expected_size) if cached is not None else None
+    if actual is not None:
+        return actual, expected_size, {"method": "cache-hit", "cache": "hit"}, destination
+    if cached is not None and destination.exists():
+        cache_state = "refresh"
+        destination.unlink()
+    actual, written, details = download_blob(url, token, expected_digest, destination, expected_size)
+    if written != expected_size:
+        destination.unlink(missing_ok=True)
+        raise RuntimeError(f"blob size mismatch for {title}: expected {expected_size}, got {written}")
+    details["cache"] = cache_state
+    return actual, written, details, destination
+
+
+def valid_cached_blob(path, expected_digest, expected_size):
+    try:
+        if not path.is_file() or path.stat().st_size != expected_size:
+            return None
+    except OSError:
+        return None
+    actual = sha256_file(path)
+    return actual if "sha256:" + actual == expected_digest else None
+
+
 def safe_title(title):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", title):
         raise ValueError(f"unsafe artifact layer title {title!r}")
     return title
 
 
-def pull_artifact(reference, outdir, username, password, layer_callback=None):
+def pull_artifact(reference, outdir, username, password, layer_callback=None, cache_dir=None):
     outdir.mkdir(parents=True, exist_ok=True)
+    if cache_dir is not None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
     repo, manifest_digest = parse_reference(reference)
     token = registry_token(repo, username, password)
     manifest_url = f"https://ghcr.io/v2/{repo}/manifests/{manifest_digest}"
@@ -213,19 +275,9 @@ def pull_artifact(reference, outdir, username, password, layer_callback=None):
         if not isinstance(expected_size, int) or expected_size < 0:
             raise RuntimeError(f"invalid layer size for {title}")
         started = time.perf_counter()
-        details = {}
-        if expected_size >= 64 * 1024 * 1024:
-            actual, written, download_seconds, hash_seconds, part_count = stream_blob_parallel(
-                f"https://ghcr.io/v2/{repo}/blobs/{digest}", token, digest, destination, expected_size, 3)
-            details = {"range_parts": part_count, "download_seconds": download_seconds,
-                       "hash_seconds": hash_seconds, "method": "parallel-ranges"}
-        else:
-            actual, written = stream_blob(f"https://ghcr.io/v2/{repo}/blobs/{digest}", token, digest, destination)
-            details = {"method": "single-stream"}
+        actual, written, details, destination = fetch_blob(
+            f"https://ghcr.io/v2/{repo}/blobs/{digest}", token, digest, title, outdir, expected_size, cache_dir)
         seconds = time.perf_counter() - started
-        if expected_size != written:
-            destination.unlink(missing_ok=True)
-            raise RuntimeError(f"blob size mismatch for {title}: expected {expected_size}, got {written}")
         files[title] = str(destination)
         layers.append({"title": title, "digest": digest, "bytes": written, "seconds": round(seconds, 3),
                        "sha256_validated": actual, **details})

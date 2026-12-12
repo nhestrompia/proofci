@@ -423,6 +423,28 @@ class WorkspaceFreshnessTests(unittest.TestCase):
             check_mounts = [commands[1][index + 1] for index, value in enumerate(commands[1]) if value == "-v"]
             self.assertIn(f"{work / 'vendor-base'}:/vendor:ro", check_mounts)
 
+    def test_opt_host_mount_is_read_only_in_fetch_and_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            mount = tmp / "opt-mount"
+            mount.mkdir()
+            work = tmp / ".proofci"
+            base, head, out = tmp / "base", tmp / "head", tmp / "out"
+            commands = []
+
+            def docker(command):
+                commands.append(command)
+                return mock.Mock(returncode=0)
+
+            env = {"IMAGE": "img", "PROOFCI_OPT_HOST_MOUNT": str(mount)}
+            with mock.patch.object(run, "WORK", work),                     mock.patch.dict(os.environ, env, clear=True),                     mock.patch.object(run.subprocess, "run", side_effect=docker):
+                run.run_image(base, head, "base", out)
+
+            self.assertEqual(len(commands), 2)
+            for command in commands:
+                mounts = [command[index + 1] for index, value in enumerate(command) if value == "-v"]
+                self.assertIn(f"{mount}:/opt:ro", mounts)
+
     def test_successful_process_requires_a_passing_report(self):
         for report in (None, {"passed": False, "policy_changes": []}):
             with self.subTest(report=report), tempfile.TemporaryDirectory() as tmp:

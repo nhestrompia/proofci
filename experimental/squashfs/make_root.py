@@ -20,6 +20,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--arch", required=True)
+    parser.add_argument("--language", choices=("rust", "typescript"), required=True)
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--source-index", required=True)
     parser.add_argument("--source-image", required=True)
@@ -33,8 +34,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     stats = json.loads(args.split_stats.read_text())
     root = {
-        "schema": "proofci-squashfs-root-v1",
+        "schema": "proofci-squashfs-root-v2",
         "arch": args.arch,
+        "language": args.language,
         "source_commit": args.source_commit,
         "source_index": args.source_index,
         "source_image": args.source_image,
