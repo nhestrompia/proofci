@@ -1922,14 +1922,22 @@ test("Effect promise operation receiver aliases that are rewritten are refused",
 });
 
 test("Effect promise operation captures accept stable parameters and const aliases", () => {
-  const { result } = effectPromiseProject(`export function f(id: string): Effect.Effect<number> {
+  for (const body of [
+    `export function f(id: string): Effect.Effect<number> {
   let changing = id;
   const key = changing + "-stable";
   changing = "after the copy";
   return Effect.promise(() => getCount(key));
-}`);
-  assert.deepEqual(result.failures, {});
-  assert.deepEqual(result.effects["a.ts::f"], ["getCount"]);
+}`,
+    `type Id = string;
+export function f(id: string): Effect.Effect<number> {
+  return Effect.promise(() => getCount(id as Id));
+}`,
+  ]) {
+    const { result } = effectPromiseProject(body);
+    assert.deepEqual(result.failures, {}, body);
+    assert.deepEqual(result.effects["a.ts::f"], ["getCount"]);
+  }
 });
 
 test("Effect promise operation arguments that can throw before invocation are refused", () => {

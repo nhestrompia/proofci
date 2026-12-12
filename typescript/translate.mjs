@@ -5488,6 +5488,7 @@ export class Scope {
   promiseCaptureSymbols(nodes) {
     const captures = new Map();
     const walk = node => {
+      if (ts.isTypeNode(node)) return;
       if (ts.isIdentifier(node)) {
         const parent = node.parent;
         const propertyName = (ts.isPropertyAccessExpression(parent) && parent.name === node)
