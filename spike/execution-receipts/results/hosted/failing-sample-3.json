@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "case": "failing",
+  "sample": 3,
+  "started_utc": "2026-12-08T01:34:52.462044Z",
+  "runner": {
+    "name": "GitHub Actions 1000006215",
+    "os": "Linux",
+    "arch": "X64",
+    "environment": "github-hosted",
+    "github_sha": "07fb90c90d6d3e3d7a86b95cf94d5d85fe89ab0f",
+    "github_run_id": "47963733216",
+    "github_run_attempt": "1"
+  },
+  "fresh_runner_assumption": "GitHub-hosted standard Linux runner; each matrix job is documented by GitHub as a fresh virtual machine",
+  "queue_seconds": 2.0,
+  "checkout_seconds": 1.0,
+  "queue_and_checkout_measurement": "filled during post-run aggregation from the GitHub Actions jobs API; not included in in-job wall time",
+  "finished_utc": "2026-12-08T01:35:31.570445Z",
+  "wall_seconds_in_job_script": 39.10841826400001,
+  "phases_seconds": {
+    "install_download_trusted_verifier": 39.03350185100001,
+    "verifier_source_copy": 0.001859399000011308,
+    "rust_toolchain_download_install": 9.644673815000004,
+    "typed_verifier_cargo_build": 29.386966158999996,
+    "binding_current_inputs": 0.006105566000002227,
+    "cryptographic_verify": 0.022153,
+    "typed_decode_and_verify_process_wall": 0.024184539000003724,
+    "semantic_validation_wall_including_second_verify": 0.06640383199999178,
+    "publication_result": 0.002976109000002225
+  },
+  "binding_current_inputs": {
+    "actual_base_manifest_sha256": "e4edfe48ec1918970c55d1a72fe5f01e93a52ec07857bd43c3afb4b3d161f312",
+    "actual_clean_manifest_sha256": "e4edfe48ec1918970c55d1a72fe5f01e93a52ec07857bd43c3afb4b3d161f312",
+    "actual_failing_manifest_sha256": "c17d9e5dc0445dd94938a19e543249c0da880d61480f4e0176ca47bf35c134a3",
+    "report_sha256": "284219203da45f1a25f1624cd39449722900a1aaee7ae1a778c2d5549a02220a",
+    "input_json_sha256": "ee48b80aa74965b6600da235a8596168947c6e2171c4a08c449fe8f7a4b452d4",
+    "input_frame_sha256": "9cb901ec5d308e99f4cedbb4b24d895cb35eb33adc66e45821e93b5166299c8b",
+    "checks": {
+      "actual_base_source_matches_trusted_config": true,
+      "actual_candidate_source_matches_trusted_config": true,
+      "clean_fixture_identity_matches_config": true,
+      "failing_fixture_identity_matches_config": true,
+      "report_matches_trusted_config": true,
+      "input_json_matches_trusted_config": true,
+      "input_frame_matches_trusted_config": true
+    }
+  },
+  "verification": {
+    "outcome": "valid-failing-exact-evidence",
+    "evidence_valid": true,
+    "application_passed_within_exact_scope": false,
+    "complete_behavior_verification": false,
+    "gate_success": false,
+    "receipt_sha256": "8af7b3a32072a2d4e17004cdf98a2065ba55eec77779ff9b665cacd7e6820fea",
+    "journal_sha256": "a2a123b299d3228de3123eab89e859b122ad3665d11143f8aa980c66e4c4f22f",
+    "journal_bytes": 2715,
+    "receipt_kind": "composite",
+    "receipt_verdict": "fail-exact-evidence",
+    "evidence_scope": "exact-first-counterexample-inputs-only"
+  },
+  "trusted_verifier": {
+    "rustup_version": "1.28.2",
+    "rustup_sha256": "20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c",
+    "rust_toolchain": "1.97.1",
+    "cargo_lock_sha256": "2324f8b775db12b857d48a76f2fcb0dfcbd24fa9ed22c8aea186e8acfcbc2095",
+    "verifier_binary_sha256": "5a1adf0fc91245fc8265dd3d1bdb371fd397a7437ed3f2cabcadc03cacc370b4",
+    "guest_image_id": "d140cdbe4f0c169eb65c9f6bec02f3356ccfc5d8a2185390fa3222c3c726e044",
+    "risc0_version": "3.1.0"
+  },
+  "artifact_upload_seconds": 2.0,
+  "job_wall_seconds_excluding_queue": 46.0,
+  "job_created_at": "2026-12-08T01:34:47Z",
+  "job_started_at": "2026-12-08T01:34:49Z",
+  "job_completed_at": "2026-12-08T01:35:35Z",
+  "job_url": "https://github.com/nhestrompia/proofci-demo/actions/runs/47963733216/job/147132327147",
+  "queue_measurement": "job started_at minus created_at from the GitHub Actions jobs API",
+  "checkout_measurement": "Checkout benchmark branch step completed_at minus started_at from the GitHub Actions jobs API"
+}

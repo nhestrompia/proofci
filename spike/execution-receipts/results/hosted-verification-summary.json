@@ -1,0 +1,329 @@
+{
+  "schema": 1,
+  "run_id": "47963733216",
+  "run_url": "https://github.com/nhestrompia/proofci-demo/actions/runs/47963733216",
+  "demo_branch": "bench/v032-preinstalled-floor-20261207",
+  "demo_commit": "07fb90c90d6d3e3d7a86b95cf94d5d85fe89ab0f",
+  "runner": "ubuntu-24.04 GitHub-hosted standard Linux x64, one fresh runner per matrix job",
+  "samples_per_case": 3,
+  "queue_note": "queue is reported separately and never added to verification wall; one failing sample queued behind the other fresh jobs",
+  "coverage_mismatch": "these jobs measure verification of two fixed exact-scope receipts only; they do not measure hosted proving, TypeScript translation, Node semantics generally, Lean/kernel/nanoda checking, sandboxing, package installation, image provenance, or a complete ProofCI Action run",
+  "cases": {
+    "clean": {
+      "queue_seconds": {
+        "min": 2.0,
+        "median": 2.0,
+        "max": 3.0,
+        "mean": 2.3333333333333335,
+        "samples": [
+          3.0,
+          2.0,
+          2.0
+        ]
+      },
+      "checkout_seconds": {
+        "min": 1.0,
+        "median": 4.0,
+        "max": 5.0,
+        "mean": 3.3333333333333335,
+        "samples": [
+          5.0,
+          4.0,
+          1.0
+        ]
+      },
+      "job_wall_seconds_excluding_queue": {
+        "min": 39.0,
+        "median": 41.0,
+        "max": 45.0,
+        "mean": 41.666666666666664,
+        "samples": [
+          45.0,
+          39.0,
+          41.0
+        ]
+      },
+      "wall_seconds_in_job_script": {
+        "min": 29.994954858,
+        "median": 31.620325664999996,
+        "max": 35.52206914,
+        "mean": 32.37911655433333,
+        "samples": [
+          31.620325664999996,
+          29.994954858,
+          35.52206914
+        ]
+      },
+      "artifact_upload_seconds": {
+        "min": 1.0,
+        "median": 1.0,
+        "max": 2.0,
+        "mean": 1.3333333333333333,
+        "samples": [
+          2.0,
+          1.0,
+          1.0
+        ]
+      },
+      "phases": {
+        "install_download_trusted_verifier": {
+          "min": 29.93967965099999,
+          "median": 31.562626334000015,
+          "max": 35.455659234,
+          "mean": 32.31932173966667,
+          "samples": [
+            31.562626334000015,
+            29.93967965099999,
+            35.455659234
+          ]
+        },
+        "rust_toolchain_download_install": {
+          "min": 7.557397283,
+          "median": 8.553006678999964,
+          "max": 9.561718376000002,
+          "mean": 8.557374112666656,
+          "samples": [
+            8.553006678999964,
+            7.557397283,
+            9.561718376000002
+          ]
+        },
+        "typed_verifier_cargo_build": {
+          "min": 22.381138480999994,
+          "median": 23.008477724000045,
+          "max": 25.891974823,
+          "mean": 23.76053034266668,
+          "samples": [
+            23.008477724000045,
+            22.381138480999994,
+            25.891974823
+          ]
+        },
+        "binding_current_inputs": {
+          "min": 0.003947750999998334,
+          "median": 0.004012009999996735,
+          "max": 0.005814241999999581,
+          "mean": 0.00459133433333155,
+          "samples": [
+            0.004012009999996735,
+            0.003947750999998334,
+            0.005814241999999581
+          ]
+        },
+        "cryptographic_verify": {
+          "min": 0.015072,
+          "median": 0.01511,
+          "max": 0.016975,
+          "mean": 0.015719,
+          "samples": [
+            0.015072,
+            0.01511,
+            0.016975
+          ]
+        },
+        "typed_decode_and_verify_process_wall": {
+          "min": 0.016694784000009122,
+          "median": 0.016855329999998503,
+          "max": 0.01926100600000069,
+          "mean": 0.01760370666666944,
+          "samples": [
+            0.016855329999998503,
+            0.016694784000009122,
+            0.01926100600000069
+          ]
+        },
+        "semantic_validation_wall_including_second_verify": {
+          "min": 0.049410655000002635,
+          "median": 0.05171736399995552,
+          "max": 0.05833114400000028,
+          "mean": 0.05315305433331948,
+          "samples": [
+            0.05171736399995552,
+            0.049410655000002635,
+            0.05833114400000028
+          ]
+        },
+        "publication_result": {
+          "min": 0.0022431720000000155,
+          "median": 0.0028225180000163164,
+          "max": 0.003013965000036478,
+          "mean": 0.0026932183333509365,
+          "samples": [
+            0.003013965000036478,
+            0.0028225180000163164,
+            0.0022431720000000155
+          ]
+        }
+      },
+      "verification_outcomes": [
+        "valid-clean-exact-prefix-evidence",
+        "valid-clean-exact-prefix-evidence",
+        "valid-clean-exact-prefix-evidence"
+      ],
+      "receipt_verdicts": [
+        "pass-exact-evidence-prefix-not-complete"
+      ],
+      "application_passed_within_exact_scope": [
+        true
+      ]
+    },
+    "failing": {
+      "queue_seconds": {
+        "min": 2.0,
+        "median": 2.0,
+        "max": 43.0,
+        "mean": 15.666666666666666,
+        "samples": [
+          2.0,
+          43.0,
+          2.0
+        ]
+      },
+      "checkout_seconds": {
+        "min": 1.0,
+        "median": 1.0,
+        "max": 1.0,
+        "mean": 1.0,
+        "samples": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "job_wall_seconds_excluding_queue": {
+        "min": 40.0,
+        "median": 46.0,
+        "max": 46.0,
+        "mean": 44.0,
+        "samples": [
+          40.0,
+          46.0,
+          46.0
+        ]
+      },
+      "wall_seconds_in_job_script": {
+        "min": 35.490359256000005,
+        "median": 39.10841826400001,
+        "max": 41.1054151,
+        "mean": 38.56806420666667,
+        "samples": [
+          35.490359256000005,
+          41.1054151,
+          39.10841826400001
+        ]
+      },
+      "artifact_upload_seconds": {
+        "min": 1.0,
+        "median": 1.0,
+        "max": 2.0,
+        "mean": 1.3333333333333333,
+        "samples": [
+          1.0,
+          1.0,
+          2.0
+        ]
+      },
+      "phases": {
+        "install_download_trusted_verifier": {
+          "min": 35.426139418000005,
+          "median": 39.03350185100001,
+          "max": 41.021336247,
+          "mean": 38.49365917200001,
+          "samples": [
+            35.426139418000005,
+            41.021336247,
+            39.03350185100001
+          ]
+        },
+        "rust_toolchain_download_install": {
+          "min": 8.570131577000001,
+          "median": 9.644673815000004,
+          "max": 10.287685048,
+          "mean": 9.500830146666669,
+          "samples": [
+            10.287685048,
+            8.570131577000001,
+            9.644673815000004
+          ]
+        },
+        "typed_verifier_cargo_build": {
+          "min": 25.137144046,
+          "median": 29.386966158999996,
+          "max": 32.44845056,
+          "mean": 28.990853588333334,
+          "samples": [
+            25.137144046,
+            32.44845056,
+            29.386966158999996
+          ]
+        },
+        "binding_current_inputs": {
+          "min": 0.004663174000000936,
+          "median": 0.006105566000002227,
+          "max": 0.008663462000001232,
+          "mean": 0.006477400666668132,
+          "samples": [
+            0.004663174000000936,
+            0.008663462000001232,
+            0.006105566000002227
+          ]
+        },
+        "cryptographic_verify": {
+          "min": 0.017569,
+          "median": 0.022153,
+          "max": 0.022639,
+          "mean": 0.020787,
+          "samples": [
+            0.017569,
+            0.022639,
+            0.022153
+          ]
+        },
+        "typed_decode_and_verify_process_wall": {
+          "min": 0.019314358999999115,
+          "median": 0.024184539000003724,
+          "max": 0.02534704199999993,
+          "mean": 0.02294864666666759,
+          "samples": [
+            0.019314358999999115,
+            0.02534704199999993,
+            0.024184539000003724
+          ]
+        },
+        "semantic_validation_wall_including_second_verify": {
+          "min": 0.05744045899999861,
+          "median": 0.06640383199999178,
+          "max": 0.07281883499999964,
+          "mean": 0.06555437533333001,
+          "samples": [
+            0.05744045899999861,
+            0.07281883499999964,
+            0.06640383199999178
+          ]
+        },
+        "publication_result": {
+          "min": 0.0024459750000005442,
+          "median": 0.002569841999999767,
+          "max": 0.002976109000002225,
+          "mean": 0.0026639753333341787,
+          "samples": [
+            0.0024459750000005442,
+            0.002569841999999767,
+            0.002976109000002225
+          ]
+        }
+      },
+      "verification_outcomes": [
+        "valid-failing-exact-evidence",
+        "valid-failing-exact-evidence",
+        "valid-failing-exact-evidence"
+      ],
+      "receipt_verdicts": [
+        "fail-exact-evidence"
+      ],
+      "application_passed_within_exact_scope": [
+        false
+      ]
+    }
+  }
+}

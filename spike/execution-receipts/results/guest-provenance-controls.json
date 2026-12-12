@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "ok": true,
+  "result": "guest-provenance-controls-pass",
+  "controls": [
+    {
+      "control": "canonical pinned crate extraction",
+      "expected": "locked crates.io archive yields the pinned kernel SHA-256",
+      "passed": true,
+      "kernel_sha256": "7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921",
+      "archive_sha256": "b8b0b598ba7946354b10ca5c56e382de801e6c7fce9fccad0396ec436bc5072b",
+      "archive_origin": "cargo registry cache"
+    },
+    {
+      "control": "tampered crate archive",
+      "expected": "archive checksum mismatch is rejected before extraction",
+      "passed": true,
+      "detail": "risc0-zkos-v1compat crate archive SHA-256 mismatch: expected b8b0b598ba7946354b10ca5c56e382de801e6c7fce9fccad0396ec436bc5072b, got 151dc7b982fa2b79ba1ec732641a833921b7bd90fea58a66df1a1d51f94ee22c"
+    },
+    {
+      "control": "tampered kernel bytes before packaging",
+      "expected": "kernel digest mismatch is rejected before packaging",
+      "passed": true,
+      "detail": "kernel SHA-256 mismatch: expected 7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921, got 74824c33cebf52b43f05a3d812b50efbc9edac21879901e194eeddd1cca8b39b"
+    },
+    {
+      "control": "tampered kernel inside R0BF package",
+      "expected": "guest build verification fails on the packaged kernel digest",
+      "passed": true,
+      "detail": [
+        "packaged kernel digest: kernel SHA-256 mismatch: expected 7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921, got 8ed84dba6d3e7c852f80ee66bcc77f77220bda0556d445050e70edf1efd1da7b",
+        "packaged_kernel_matches_canonical_crate_member: R0BF kernel bytes differ from the pinned crate member",
+        "guest_image_id_matches_checked_in_id: guest image ID mismatch: expected checked-in d140cdbe4f0c169eb65c9f6bec02f3356ccfc5d8a2185390fa3222c3c726e044, got ce341e502863083672eea35e96c809fb6a53bd56e0966cd77166469855effeb5; reproduction failed"
+      ]
+    },
+    {
+      "control": "tampered user ELF inside R0BF package",
+      "expected": "r0vm computes a different guest image ID and verification fails against the checked-in ID",
+      "passed": true,
+      "detail": [
+        "guest_image_id_matches_checked_in_id: guest image ID mismatch: expected checked-in d140cdbe4f0c169eb65c9f6bec02f3356ccfc5d8a2185390fa3222c3c726e044, got c8866a2c63b72ba4e0158599e376c9a25fea05d664f5c991a6762e422c971894; reproduction failed"
+      ],
+      "tampered_guest_image_id": "c8866a2c63b72ba4e0158599e376c9a25fea05d664f5c991a6762e422c971894"
+    }
+  ]
+}
