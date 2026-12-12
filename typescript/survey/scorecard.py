@@ -37,6 +37,10 @@ YES, NO, SKIPPED, TIMEOUT, UNAVAILABLE, UNADOPTED = (
 STATES = (YES, NO, SKIPPED, TIMEOUT, UNAVAILABLE, UNADOPTED)
 STAGES = ("attempted", "translated", "compiled", "bridge_proved", "node_compared", "protected_required")
 NODE_CASE_KINDS = ("agree", "differ", "failed", "skipped")
+NODE_EXCLUSION_CAUSES = {
+    "failed": "input left the safe-integer model",
+    "skipped": "Node outcome was unmodelled",
+}
 MEASUREMENT_SETTING_FIELDS = (
     "seed", "sample_size", "batch_size", "bridge_timeout", "bridge_budget",
     "bridge_jobs", "node_cases", "node_timeout", "host_timeout")
@@ -158,9 +162,13 @@ def node_case_counts(cases):
 
 def node_stage(target, detail, infra=None, harness_error=None):
     if harness_error:
-        return cell(failure_state(harness_error), harness_error)
+        result = cell(failure_state(harness_error), harness_error)
+        result["infrastructure"] = True
+        return result
     if infra:
-        return cell(failure_state(infra), infra)
+        result = cell(failure_state(infra), infra)
+        result["infrastructure"] = True
+        return result
     cases = (detail or {}).get("cases") or {}
     skipped = (detail or {}).get("skipped") or {}
     differing = set((detail or {}).get("differ") or [])
@@ -212,7 +220,76 @@ def stage_counts(rows, stage):
     return {state: counts.get(state, 0) for state in STATES}
 
 
-def score_rows(rows):
+def node_infrastructure_reasons(batches):
+    return {batch.get("node_infra") for batch in batches or []
+            if isinstance(batch.get("node_infra"), str) and batch.get("node_infra")}
+
+
+def node_cell_is_infrastructure(node, batch_reasons):
+    if node.get("infrastructure") is True:
+        return True
+    return (node.get("state") in (TIMEOUT, UNAVAILABLE)
+            and node.get("reason") in batch_reasons)
+
+
+def node_input_accounting(rows, batches=None):
+    """Sum pinned per-input counts without treating exclusions as parity outcomes."""
+    batch_reasons = node_infrastructure_reasons(batches)
+    totals = {kind: 0 for kind in NODE_CASE_KINDS}
+    rows_with_counts = rows_without_counts = rows_with_invalid_counts = 0
+    infrastructure_functions = []
+    per_function = []
+    for row in rows:
+        node = (row.get("stages") or {}).get("node_compared") or {}
+        infrastructure = node_cell_is_infrastructure(node, batch_reasons)
+        if infrastructure:
+            infrastructure_functions.append(row.get("function"))
+        if "cases" not in node:
+            rows_without_counts += 1
+            continue
+        counts = node_case_counts(node.get("cases"))
+        if counts is None:
+            rows_with_invalid_counts += 1
+            continue
+        rows_with_counts += 1
+        for kind in NODE_CASE_KINDS:
+            totals[kind] += counts[kind]
+        generated = sum(counts.values())
+        measured = counts["agree"] + counts["differ"]
+        excluded = counts["failed"] + counts["skipped"]
+        if excluded:
+            item = {"function": row.get("function"), "state": node.get("state"),
+                    "generated": generated, "measured": measured, "excluded": excluded,
+                    "failed": counts["failed"], "skipped": counts["skipped"],
+                    "wholly_excluded": measured == 0}
+            if infrastructure:
+                item["infrastructure"] = True
+            per_function.append(item)
+    total = sum(totals.values())
+    measured = totals["agree"] + totals["differ"]
+    return {
+        "totals": {**totals, "total": total},
+        "measured_coverage": {
+            "measured": measured,
+            "counted_inputs": total,
+            "fraction": measured / total if total else None,
+            "rows_with_counts": rows_with_counts,
+            "rows_without_counts": rows_without_counts,
+            "rows_with_invalid_counts": rows_with_invalid_counts,
+        },
+        "exclusions": {
+            "total": totals["failed"] + totals["skipped"],
+            "by_cause": [
+                {"kind": kind, "cause": NODE_EXCLUSION_CAUSES[kind], "count": totals[kind]}
+                for kind in ("failed", "skipped")
+            ],
+            "per_function": per_function,
+        },
+        "infrastructure": {"rows": len(infrastructure_functions), "functions": infrastructure_functions},
+    }
+
+
+def score_rows(rows, batches=None):
     denominator = len(rows)
     stages = {}
     for stage in STAGES:
@@ -237,6 +314,7 @@ def score_rows(rows):
             item["comparison_parity"] = {
                 "matched": matched, "differed": differed, "denominator": parity_total,
                 "fraction": matched / parity_total if parity_total else None}
+            item["input_accounting"] = node_input_accounting(rows, batches)
         stages[stage] = item
     refusal = Counter()
     for row in rows:
@@ -889,7 +967,7 @@ def markdown_report(document):
               f"Measured ProofCI revision `{meta['proofci_revision']}` with toolchain `{meta['image']}`.",
               "The historical `82/1457` number is **not comparable** and is not used anywhere in this scorecard.",
               "",
-              "Cells are independent, not mutually exclusive funnel states. For example, a function can count as both bridge-proved and Node-compared. `unadopted` and `unavailable` are explicit states rather than zero-looking blanks. For Node comparison, row coverage counts every sampled function whose comparison executed, including one that found a disagreement; input parity separately counts matched versus differed comparable inputs, so a differed input is never counted as agreement.", ""]
+              "Cells are independent, not mutually exclusive funnel states. For example, a function can count as both bridge-proved and Node-compared. `unadopted` and `unavailable` are explicit states rather than zero-looking blanks. For Node comparison, row coverage counts every sampled function whose comparison executed, including one that found a disagreement; measured input coverage counts agree plus differ outcomes against every pinned generated input; input parity separately counts matched versus differed comparable inputs, so a differed input is never counted as agreement and an excluded input is never counted as covered.", ""]
     migration = meta.get("lock_digest_migration")
     if isinstance(migration, dict):
         lines += ["## Lock digest migration", "",
@@ -912,14 +990,27 @@ def markdown_report(document):
             if stage == "node_compared" and "comparison_coverage" in item:
                 coverage = item["comparison_coverage"]
                 parity = item["comparison_parity"]
+                accounting = item.get("input_accounting") or {}
+                input_coverage = accounting.get("measured_coverage") or {}
                 compared = coverage["rows"]
                 label = (f"{compared}/{den} rows compared ({100 * compared / den:.1f}%)"
                          if den else "0/0 rows compared")
+                counted_inputs = input_coverage.get("counted_inputs")
+                measured_inputs = input_coverage.get("measured")
+                if counted_inputs:
+                    label += (f"; {measured_inputs}/{counted_inputs} inputs measured "
+                              f"({100 * measured_inputs / counted_inputs:.1f}%)")
+                elif input_coverage:
+                    label += "; no pinned input counts"
                 if parity["denominator"]:
-                    label += (f"; {parity['matched']}/{parity['denominator']} inputs matched "
+                    label += (f"; {parity['matched']}/{parity['denominator']} comparable inputs matched "
                               f"({100 * parity['matched'] / parity['denominator']:.1f}%)")
                 else:
                     label += "; no comparable inputs"
+                excluded = ((accounting.get("exclusions") or {}).get("total") or 0)
+                if excluded:
+                    unit = "input" if excluded == 1 else "inputs"
+                    label += f"<br>{excluded} {unit} excluded"
                 if parity["differed"]:
                     unit = "input" if parity["differed"] == 1 else "inputs"
                     label += f"<br>{parity['differed']} {unit} differed"
@@ -932,7 +1023,55 @@ def markdown_report(document):
             id=w["id"], kind=w["kind"], den=w["inventory"]["denominator"], sample=s["denominator"],
             cov=100 * w["sample_coverage"], attempted=fmt("attempted"), translated=fmt("translated"),
             compiled=fmt("compiled"), bridge=fmt("bridge_proved"), node=fmt("node_compared"), protected=fmt("protected_required")))
-    lines += ["", "## Dependency installation", "",
+    lines += ["", "## Node input coverage and exclusions", "",
+              "These totals are summed from the pinned per-function `cases` across every row, including a row whose generated inputs were wholly excluded. They are measured counts only; rows without pinned per-function counts are not assigned invented inputs. `failed` means the input left the safe-integer model; `skipped` means the Node outcome was unmodelled. Neither kind is an agreement or a disagreement.", "",
+              "| Workload | Rows with input counts | Inputs counted | Measured coverage | Agree | Differ | Failed/safe-integer model | Skipped/unmodelled | Excluded |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for w in document["workloads"]:
+        node_score = w["score"]["stages"]["node_compared"]
+        accounting = node_score.get("input_accounting") or {}
+        totals = accounting.get("totals") or {kind: 0 for kind in NODE_CASE_KINDS}
+        coverage = accounting.get("measured_coverage") or {}
+        rows_with_counts = coverage.get("rows_with_counts", 0)
+        rows_detail = f"{rows_with_counts}/{node_score['denominator']}"
+        if coverage.get("rows_with_invalid_counts"):
+            rows_detail += f", {coverage['rows_with_invalid_counts']} invalid"
+        counted = totals.get("total", 0)
+        measured = coverage.get("measured", 0)
+        coverage_label = (f"{measured}/{counted} ({100 * measured / counted:.1f}%)" if counted
+                          else "no pinned input counts")
+        excluded = totals.get("failed", 0) + totals.get("skipped", 0)
+        lines.append(f"| {w['id']} | {rows_detail} | {counted} | {coverage_label} | {totals.get('agree', 0)} | "
+                     f"{totals.get('differ', 0)} | {totals.get('failed', 0)} | {totals.get('skipped', 0)} | {excluded} |")
+    lines.append("")
+    for w in document["workloads"]:
+        accounting = w["score"]["stages"]["node_compared"].get("input_accounting") or {}
+        entries = (accounting.get("exclusions") or {}).get("per_function") or []
+        if not entries:
+            continue
+        lines.append(f"### {w['id']} per-function input exclusions")
+        for entry in entries:
+            causes = []
+            if entry.get("failed"):
+                causes.append(f"{entry['failed']} left the safe-integer model")
+            if entry.get("skipped"):
+                unit = "outcome" if entry["skipped"] == 1 else "outcomes"
+                causes.append(f"{entry['skipped']} unmodelled Node {unit}")
+            wholly = " (wholly excluded)" if entry.get("wholly_excluded") else ""
+            infrastructure = "; infrastructure-affected" if entry.get("infrastructure") else ""
+            lines.append(f"- `{entry['function']}`: {entry['excluded']}/{entry['generated']} generated inputs excluded{wholly} — "
+                         f"{'; '.join(causes)}; measured {entry['measured']}/{entry['generated']}{infrastructure}.")
+        lines.append("")
+    infrastructure_lines = []
+    for w in document["workloads"]:
+        accounting = w["score"]["stages"]["node_compared"].get("input_accounting") or {}
+        functions = (accounting.get("infrastructure") or {}).get("functions") or []
+        if functions:
+            infrastructure_lines.append(f"- {w['id']}: " + ", ".join(f"`{function}`" for function in functions))
+    if infrastructure_lines:
+        lines += ["Infrastructure-affected Node rows are reported separately and are not counted as input exclusions:",
+                  *infrastructure_lines, ""]
+    lines += ["## Dependency installation", "",
               "| Workload | State | Detail |", "|---|---|---|"]
     for w in document["workloads"]:
         dep = w["dependencies"]
@@ -1043,6 +1182,8 @@ def validate_reused_row_shape(prefix, row, errors):
         state = cell_value.get("state")
         if state not in STATES:
             errors.append(f"{prefix} row {row.get('function')} {stage} state {state!r} is not pinned")
+        if "infrastructure" in cell_value and not isinstance(cell_value["infrastructure"], bool):
+            errors.append(f"{prefix} row {row.get('function')} {stage} infrastructure flag is not boolean")
     node_value = stages.get("node_compared")
     node = node_value if isinstance(node_value, dict) else {}
     state = node.get("state")
@@ -1115,7 +1256,7 @@ def validate_evidence_matches_lock(lock, document):
 
 def refresh_derived_evidence(document):
     for result in document["workloads"]:
-        result["score"] = score_rows(result["rows"])
+        result["score"] = score_rows(result["rows"], result.get("batches", []))
         result["latency"] = percentile_stage_rows(result["rows"], result.get("batches", []))
     document["latency"] = summarize_latency(document["workloads"])
     document.setdefault("reproduce", {})["commands"] = reproduction_commands()
@@ -1255,7 +1396,7 @@ def _run_scorecard_in_scratch(lock_path, work_dir, out_dir, repo_root, skip_prot
             protection = protect_with_existing_example(repo_root, source_dir, image,
                                                        work_dir / "protection" / workload["id"])
         protection_summary = apply_protection(rows, protection, workload["kind"])
-        score = score_rows(rows)
+        score = score_rows(rows, measurement.get("batches", []))
         result = {"id": workload["id"], "label": workload.get("label"), "kind": workload["kind"],
                   "source": source, "inventory": workload["inventory"], "sample": workload["sample"],
                   "sample_coverage": workload["sample_coverage"], "package_tree_sha256": workload["package_tree_sha256"],

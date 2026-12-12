@@ -54,7 +54,8 @@ class ScorecardAccountingTest(unittest.TestCase):
         report = scorecard.markdown_report(document)
         row_line = next(line for line in report.splitlines() if line.startswith("| diff-workload |"))
         self.assertIn("1/1 rows compared (100.0%)", row_line)
-        self.assertIn("0/1 inputs matched (0.0%)", row_line)
+        self.assertIn("1/1 inputs measured (100.0%)", row_line)
+        self.assertIn("0/1 comparable inputs matched (0.0%)", row_line)
         self.assertIn("1 input differed", row_line)
 
     def test_node_score_aggregates_mixed_matched_and_differed_inputs(self):
@@ -68,6 +69,69 @@ class ScorecardAccountingTest(unittest.TestCase):
         self.assertEqual(node["comparison_coverage"]["rows"], 2)
         self.assertEqual(node["comparison_parity"], {
             "matched": 6, "differed": 1, "denominator": 7, "fraction": 6 / 7})
+
+    def test_node_input_accounting_counts_all_rows_including_wholly_excluded_rows(self):
+        mixed = row("src/a.ts::mixed", node="no")
+        mixed["stages"]["node_compared"]["cases"] = {
+            "agree": 2, "differ": 1, "failed": 3, "skipped": 4}
+        wholly = row("src/a.ts::wholly", node="skipped")
+        wholly["stages"]["node_compared"]["cases"] = {
+            "agree": 0, "differ": 0, "failed": 5, "skipped": 6}
+        node = scorecard.score_rows([mixed, wholly])["stages"]["node_compared"]
+        accounting = node["input_accounting"]
+        self.assertEqual(accounting["totals"], {
+            "agree": 2, "differ": 1, "failed": 8, "skipped": 10, "total": 21})
+        self.assertEqual(accounting["measured_coverage"], {
+            "measured": 3, "counted_inputs": 21, "fraction": 3 / 21,
+            "rows_with_counts": 2, "rows_without_counts": 0, "rows_with_invalid_counts": 0})
+        self.assertEqual(node["comparison_parity"], {
+            "matched": 2, "differed": 1, "denominator": 3, "fraction": 2 / 3})
+        exclusions = accounting["exclusions"]
+        self.assertEqual(exclusions["total"], 18)
+        self.assertEqual(exclusions["by_cause"], [
+            {"kind": "failed", "cause": "input left the safe-integer model", "count": 8},
+            {"kind": "skipped", "cause": "Node outcome was unmodelled", "count": 10}])
+        per_function = {entry["function"]: entry for entry in exclusions["per_function"]}
+        self.assertEqual(per_function["src/a.ts::mixed"]["excluded"], 7)
+        self.assertFalse(per_function["src/a.ts::mixed"]["wholly_excluded"])
+        self.assertEqual(per_function["src/a.ts::wholly"], {
+            "function": "src/a.ts::wholly", "state": "skipped", "generated": 11,
+            "measured": 0, "excluded": 11, "failed": 5, "skipped": 6,
+            "wholly_excluded": True})
+
+    def test_node_input_accounting_zero_counts_stay_zero_and_unknown_fraction(self):
+        zero = row("src/a.ts::zero", node="skipped")
+        zero["stages"]["node_compared"]["cases"] = {
+            "agree": 0, "differ": 0, "failed": 0, "skipped": 0}
+        node = scorecard.score_rows([zero])["stages"]["node_compared"]
+        accounting = node["input_accounting"]
+        self.assertEqual(accounting["totals"], {
+            "agree": 0, "differ": 0, "failed": 0, "skipped": 0, "total": 0})
+        self.assertEqual(accounting["measured_coverage"]["measured"], 0)
+        self.assertIsNone(accounting["measured_coverage"]["fraction"])
+        self.assertEqual(accounting["measured_coverage"]["rows_with_counts"], 1)
+        self.assertEqual(accounting["exclusions"]["total"], 0)
+        self.assertEqual(accounting["exclusions"]["per_function"], [])
+        self.assertIsNone(node["comparison_parity"]["fraction"])
+
+    def test_node_infrastructure_is_separate_from_input_exclusions(self):
+        reason = "the Node process that runs the comparison did not finish in time"
+        detail = {"differ": [], "skipped": {}, "cases": {}}
+        result = scorecard.node_stage("src/a.ts::infra", detail, infra=reason)
+        self.assertEqual(result["state"], "timeout")
+        self.assertTrue(result["infrastructure"])
+        infrastructure = row("src/a.ts::infra", node="timeout")
+        infrastructure["stages"]["node_compared"] = result
+        node = scorecard.score_rows([infrastructure])["stages"]["node_compared"]
+        self.assertEqual(node["input_accounting"]["infrastructure"], {
+            "rows": 1, "functions": ["src/a.ts::infra"]})
+        self.assertEqual(node["input_accounting"]["exclusions"]["total"], 0)
+
+        legacy = row("src/a.ts::legacy", node="unavailable")
+        legacy["stages"]["node_compared"]["reason"] = reason
+        node = scorecard.score_rows([legacy], batches=[{"node_infra": reason}])["stages"]["node_compared"]
+        self.assertEqual(node["input_accounting"]["infrastructure"], {
+            "rows": 1, "functions": ["src/a.ts::legacy"]})
 
     def test_skips_and_timeouts_are_not_successes_or_unavailable(self):
         rows = [row("a.ts::skip", bridge="skipped"),
@@ -496,6 +560,27 @@ class ScorecardEvidenceValidationTest(unittest.TestCase):
                 if workload["kind"] == "upstream":
                     self.assertEqual(row["stages"]["protected_required"]["state"], "unadopted", row["function"])
                 self.assertNotIn("locked install failed", row["stages"]["translated"].get("reason", ""), row["function"])
+        by_id = {workload["id"]: workload for workload in document["workloads"]}
+        remeda_node = by_id["overlay-remeda-purry"]["score"]["stages"]["node_compared"]
+        remeda_accounting = remeda_node["input_accounting"]
+        self.assertEqual(remeda_accounting["totals"], {
+            "agree": 979, "differ": 0, "failed": 221, "skipped": 0, "total": 1200})
+        self.assertEqual(remeda_accounting["measured_coverage"]["measured"], 979)
+        self.assertEqual(remeda_accounting["measured_coverage"]["counted_inputs"], 1200)
+        self.assertEqual(remeda_node["comparison_parity"], {
+            "matched": 979, "differed": 0, "denominator": 979, "fraction": 1.0})
+        self.assertEqual(remeda_accounting["exclusions"]["per_function"], [{
+            "function": "src/divide.ts::divide", "state": "yes", "generated": 400,
+            "measured": 179, "excluded": 221, "failed": 221, "skipped": 0,
+            "wholly_excluded": False}])
+        uniswap_accounting = by_id["upstream-uniswap-liquidity-launcher"]["score"]["stages"]["node_compared"]["input_accounting"]
+        self.assertEqual(uniswap_accounting["infrastructure"], {
+            "rows": 1, "functions": ["src/addresses.ts::selectTokenFactory"]})
+        markdown = evidence_path.with_suffix(".md").read_text()
+        self.assertIn("979/1200 inputs measured (81.6%)", markdown)
+        self.assertIn("979/979 comparable inputs matched (100.0%)", markdown)
+        self.assertIn("`src/divide.ts::divide`: 221/400 generated inputs excluded", markdown)
+        self.assertIn("input left the safe-integer model", markdown)
 
 
 class ScorecardGitMaterializationTest(unittest.TestCase):

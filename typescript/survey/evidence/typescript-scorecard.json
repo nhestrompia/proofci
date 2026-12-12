@@ -1412,6 +1412,45 @@
               "differed": 0,
               "denominator": 0,
               "fraction": null
+            },
+            "input_accounting": {
+              "totals": {
+                "agree": 0,
+                "differ": 0,
+                "failed": 0,
+                "skipped": 0,
+                "total": 0
+              },
+              "measured_coverage": {
+                "measured": 0,
+                "counted_inputs": 0,
+                "fraction": null,
+                "rows_with_counts": 0,
+                "rows_without_counts": 32,
+                "rows_with_invalid_counts": 0
+              },
+              "exclusions": {
+                "total": 0,
+                "by_cause": [
+                  {
+                    "kind": "failed",
+                    "cause": "input left the safe-integer model",
+                    "count": 0
+                  },
+                  {
+                    "kind": "skipped",
+                    "cause": "Node outcome was unmodelled",
+                    "count": 0
+                  }
+                ],
+                "per_function": []
+              },
+              "infrastructure": {
+                "rows": 1,
+                "functions": [
+                  "src/addresses.ts::selectTokenFactory"
+                ]
+              }
             }
           },
           "protected_required": {
@@ -3054,6 +3093,43 @@
               "differed": 0,
               "denominator": 0,
               "fraction": null
+            },
+            "input_accounting": {
+              "totals": {
+                "agree": 0,
+                "differ": 0,
+                "failed": 0,
+                "skipped": 0,
+                "total": 0
+              },
+              "measured_coverage": {
+                "measured": 0,
+                "counted_inputs": 0,
+                "fraction": null,
+                "rows_with_counts": 0,
+                "rows_without_counts": 32,
+                "rows_with_invalid_counts": 0
+              },
+              "exclusions": {
+                "total": 0,
+                "by_cause": [
+                  {
+                    "kind": "failed",
+                    "cause": "input left the safe-integer model",
+                    "count": 0
+                  },
+                  {
+                    "kind": "skipped",
+                    "cause": "Node outcome was unmodelled",
+                    "count": 0
+                  }
+                ],
+                "per_function": []
+              },
+              "infrastructure": {
+                "rows": 0,
+                "functions": []
+              }
             }
           },
           "protected_required": {
@@ -3803,6 +3879,54 @@
               "differed": 0,
               "denominator": 544,
               "fraction": 1.0
+            },
+            "input_accounting": {
+              "totals": {
+                "agree": 544,
+                "differ": 0,
+                "failed": 56,
+                "skipped": 0,
+                "total": 600
+              },
+              "measured_coverage": {
+                "measured": 544,
+                "counted_inputs": 600,
+                "fraction": 0.9066666666666666,
+                "rows_with_counts": 3,
+                "rows_without_counts": 0,
+                "rows_with_invalid_counts": 0
+              },
+              "exclusions": {
+                "total": 56,
+                "by_cause": [
+                  {
+                    "kind": "failed",
+                    "cause": "input left the safe-integer model",
+                    "count": 56
+                  },
+                  {
+                    "kind": "skipped",
+                    "cause": "Node outcome was unmodelled",
+                    "count": 0
+                  }
+                ],
+                "per_function": [
+                  {
+                    "function": "src/phases.ts::getActiveSpendingPhase",
+                    "state": "yes",
+                    "generated": 200,
+                    "measured": 144,
+                    "excluded": 56,
+                    "failed": 56,
+                    "skipped": 0,
+                    "wholly_excluded": false
+                  }
+                ]
+              },
+              "infrastructure": {
+                "rows": 0,
+                "functions": []
+              }
             }
           },
           "protected_required": {
@@ -4450,6 +4574,54 @@
               "differed": 0,
               "denominator": 979,
               "fraction": 1.0
+            },
+            "input_accounting": {
+              "totals": {
+                "agree": 979,
+                "differ": 0,
+                "failed": 221,
+                "skipped": 0,
+                "total": 1200
+              },
+              "measured_coverage": {
+                "measured": 979,
+                "counted_inputs": 1200,
+                "fraction": 0.8158333333333333,
+                "rows_with_counts": 3,
+                "rows_without_counts": 0,
+                "rows_with_invalid_counts": 0
+              },
+              "exclusions": {
+                "total": 221,
+                "by_cause": [
+                  {
+                    "kind": "failed",
+                    "cause": "input left the safe-integer model",
+                    "count": 221
+                  },
+                  {
+                    "kind": "skipped",
+                    "cause": "Node outcome was unmodelled",
+                    "count": 0
+                  }
+                ],
+                "per_function": [
+                  {
+                    "function": "src/divide.ts::divide",
+                    "state": "yes",
+                    "generated": 400,
+                    "measured": 179,
+                    "excluded": 221,
+                    "failed": 221,
+                    "skipped": 0,
+                    "wholly_excluded": false
+                  }
+                ]
+              },
+              "infrastructure": {
+                "rows": 0,
+                "functions": []
+              }
             }
           },
           "protected_required": {
@@ -5043,6 +5215,74 @@
               "differed": 0,
               "denominator": 521,
               "fraction": 1.0
+            },
+            "input_accounting": {
+              "totals": {
+                "agree": 521,
+                "differ": 0,
+                "failed": 79,
+                "skipped": 0,
+                "total": 600
+              },
+              "measured_coverage": {
+                "measured": 521,
+                "counted_inputs": 600,
+                "fraction": 0.8683333333333333,
+                "rows_with_counts": 3,
+                "rows_without_counts": 0,
+                "rows_with_invalid_counts": 0
+              },
+              "exclusions": {
+                "total": 79,
+                "by_cause": [
+                  {
+                    "kind": "failed",
+                    "cause": "input left the safe-integer model",
+                    "count": 79
+                  },
+                  {
+                    "kind": "skipped",
+                    "cause": "Node outcome was unmodelled",
+                    "count": 0
+                  }
+                ],
+                "per_function": [
+                  {
+                    "function": "src/ledger.ts::calculateFee",
+                    "state": "yes",
+                    "generated": 200,
+                    "measured": 140,
+                    "excluded": 60,
+                    "failed": 60,
+                    "skipped": 0,
+                    "wholly_excluded": false
+                  },
+                  {
+                    "function": "src/ledger.ts::sumAmounts",
+                    "state": "yes",
+                    "generated": 200,
+                    "measured": 184,
+                    "excluded": 16,
+                    "failed": 16,
+                    "skipped": 0,
+                    "wholly_excluded": false
+                  },
+                  {
+                    "function": "src/ledger.ts::transfer",
+                    "state": "yes",
+                    "generated": 200,
+                    "measured": 197,
+                    "excluded": 3,
+                    "failed": 3,
+                    "skipped": 0,
+                    "wholly_excluded": false
+                  }
+                ]
+              },
+              "infrastructure": {
+                "rows": 0,
+                "functions": []
+              }
             }
           },
           "protected_required": {

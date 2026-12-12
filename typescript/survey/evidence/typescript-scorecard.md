@@ -3,7 +3,7 @@
 Measured ProofCI revision `33f3ea0bee8f2c195d0d075f095d9c3c79efaf91` with toolchain `ghcr.io/nhestrompia/proofci-toolchain@sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7`.
 The historical `82/1457` number is **not comparable** and is not used anywhere in this scorecard.
 
-Cells are independent, not mutually exclusive funnel states. For example, a function can count as both bridge-proved and Node-compared. `unadopted` and `unavailable` are explicit states rather than zero-looking blanks. For Node comparison, row coverage counts every sampled function whose comparison executed, including one that found a disagreement; input parity separately counts matched versus differed comparable inputs, so a differed input is never counted as agreement.
+Cells are independent, not mutually exclusive funnel states. For example, a function can count as both bridge-proved and Node-compared. `unadopted` and `unavailable` are explicit states rather than zero-looking blanks. For Node comparison, row coverage counts every sampled function whose comparison executed, including one that found a disagreement; measured input coverage counts agree plus differ outcomes against every pinned generated input; input parity separately counts matched versus differed comparable inputs, so a differed input is never counted as agreement and an excluded input is never counted as covered.
 
 ## Lock digest migration
 
@@ -19,11 +19,37 @@ The denominator is a deliberately scoped syntactic inventory: exported non-type 
 
 | Workload | Evidence class | Denominator | Frozen sample | Attempted | Translated | Compiled | Bridge proved | Node compared | Existing required guarantee |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| upstream-uniswap-liquidity-launcher | upstream | 105 | 32/105 (30.5%) | 32/32 (100.0%) | 1/32 (3.1%) | 1/32 (3.1%)<br>skipped 31 | 1/32 (3.1%)<br>skipped 31 | 0/32 rows compared (0.0%); no comparable inputs<br>skipped 31, unavailable 1 | 0/32 (0.0%)<br>unadopted 32 |
-| upstream-remeda | upstream | 163 | 32/163 (19.6%) | 32/32 (100.0%) | 0/32 (0.0%) | 0/32 (0.0%)<br>skipped 32 | 0/32 (0.0%)<br>skipped 32 | 0/32 rows compared (0.0%); no comparable inputs<br>skipped 32 | 0/32 (0.0%)<br>unadopted 32 |
-| overlay-uniswap-sdk | overlay-fixture | 3 | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 2/3 (66.7%) | 3/3 rows compared (100.0%); 544/544 inputs matched (100.0%) | 3/3 (100.0%) |
-| overlay-remeda-purry | overlay-fixture | 3 | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 0/3 (0.0%) | 3/3 rows compared (100.0%); 979/979 inputs matched (100.0%) | 3/3 (100.0%) |
-| synthetic-ledger-control | synthetic | 3 | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 rows compared (100.0%); 521/521 inputs matched (100.0%) | 3/3 (100.0%) |
+| upstream-uniswap-liquidity-launcher | upstream | 105 | 32/105 (30.5%) | 32/32 (100.0%) | 1/32 (3.1%) | 1/32 (3.1%)<br>skipped 31 | 1/32 (3.1%)<br>skipped 31 | 0/32 rows compared (0.0%); no pinned input counts; no comparable inputs<br>skipped 31, unavailable 1 | 0/32 (0.0%)<br>unadopted 32 |
+| upstream-remeda | upstream | 163 | 32/163 (19.6%) | 32/32 (100.0%) | 0/32 (0.0%) | 0/32 (0.0%)<br>skipped 32 | 0/32 (0.0%)<br>skipped 32 | 0/32 rows compared (0.0%); no pinned input counts; no comparable inputs<br>skipped 32 | 0/32 (0.0%)<br>unadopted 32 |
+| overlay-uniswap-sdk | overlay-fixture | 3 | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 2/3 (66.7%) | 3/3 rows compared (100.0%); 544/600 inputs measured (90.7%); 544/544 comparable inputs matched (100.0%)<br>56 inputs excluded | 3/3 (100.0%) |
+| overlay-remeda-purry | overlay-fixture | 3 | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 0/3 (0.0%) | 3/3 rows compared (100.0%); 979/1200 inputs measured (81.6%); 979/979 comparable inputs matched (100.0%)<br>221 inputs excluded | 3/3 (100.0%) |
+| synthetic-ledger-control | synthetic | 3 | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 rows compared (100.0%); 521/600 inputs measured (86.8%); 521/521 comparable inputs matched (100.0%)<br>79 inputs excluded | 3/3 (100.0%) |
+
+## Node input coverage and exclusions
+
+These totals are summed from the pinned per-function `cases` across every row, including a row whose generated inputs were wholly excluded. They are measured counts only; rows without pinned per-function counts are not assigned invented inputs. `failed` means the input left the safe-integer model; `skipped` means the Node outcome was unmodelled. Neither kind is an agreement or a disagreement.
+
+| Workload | Rows with input counts | Inputs counted | Measured coverage | Agree | Differ | Failed/safe-integer model | Skipped/unmodelled | Excluded |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| upstream-uniswap-liquidity-launcher | 0/32 | 0 | no pinned input counts | 0 | 0 | 0 | 0 | 0 |
+| upstream-remeda | 0/32 | 0 | no pinned input counts | 0 | 0 | 0 | 0 | 0 |
+| overlay-uniswap-sdk | 3/3 | 600 | 544/600 (90.7%) | 544 | 0 | 56 | 0 | 56 |
+| overlay-remeda-purry | 3/3 | 1200 | 979/1200 (81.6%) | 979 | 0 | 221 | 0 | 221 |
+| synthetic-ledger-control | 3/3 | 600 | 521/600 (86.8%) | 521 | 0 | 79 | 0 | 79 |
+
+### overlay-uniswap-sdk per-function input exclusions
+- `src/phases.ts::getActiveSpendingPhase`: 56/200 generated inputs excluded — 56 left the safe-integer model; measured 144/200.
+
+### overlay-remeda-purry per-function input exclusions
+- `src/divide.ts::divide`: 221/400 generated inputs excluded — 221 left the safe-integer model; measured 179/400.
+
+### synthetic-ledger-control per-function input exclusions
+- `src/ledger.ts::calculateFee`: 60/200 generated inputs excluded — 60 left the safe-integer model; measured 140/200.
+- `src/ledger.ts::sumAmounts`: 16/200 generated inputs excluded — 16 left the safe-integer model; measured 184/200.
+- `src/ledger.ts::transfer`: 3/200 generated inputs excluded — 3 left the safe-integer model; measured 197/200.
+
+Infrastructure-affected Node rows are reported separately and are not counted as input exclusions:
+- upstream-uniswap-liquidity-launcher: `src/addresses.ts::selectTokenFactory`
 
 ## Dependency installation
 
