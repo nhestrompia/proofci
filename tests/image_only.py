@@ -13,23 +13,32 @@ import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-REQUIRED_TESTS = (
+MODEL_TESTS = (
     "tests.test_models.DifferentialTests.test_models_agree_with_rust",
     "tests.test_js_numbers.Numbers.test_model_agrees_with_node",
     "tests.test_js_numbers.Numbers.test_asserted_undefined_leaves_the_model",
     "tests.test_effect_defects.EffectDefects.test_model_limit_before_a_node_defect_is_not_agreement",
+    "tests.test_effect_promise_semantics.EffectPromiseSemantics.test_pinned_runtime_and_generated_lean_agree_on_scripted_worlds",
+    "tests.test_replay_effect_errors.EffectErrorReplayTests.test_rejection_error_data_and_a_synchronous_throw_replay_exactly",
+)
+
+EXAMPLE_TESTS = (
     "tests.test_examples.ExamplesVerify.test_every_example_passes",
 )
 
-TEST_GROUPS = ("all", "models", "examples")
+REQUIRED_TESTS = MODEL_TESTS + EXAMPLE_TESTS
+
+GROUP_TESTS = {
+    "models": MODEL_TESTS,
+    "examples": EXAMPLE_TESTS,
+}
+TEST_GROUPS = ("all", *GROUP_TESTS)
 
 
 def grouped_tests(group):
-    if group == "models":
-        return tuple(REQUIRED_TESTS[:4])
-    if group == "examples":
-        return tuple(REQUIRED_TESTS[4:])
-    return tuple(REQUIRED_TESTS)
+    if group == "all":
+        return tuple(REQUIRED_TESTS)
+    return tuple(GROUP_TESTS[group])
 
 
 def flatten(suite):

@@ -959,7 +959,7 @@ def _references(text):
 
 
 def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, cases=None, timeout=300, detail=None,
-                 literals=None, witness_ready=None, model_ready=None, priority=True):
+                 literals=None, witness_ready=None, model_ready=None, priority=True, effect_cases=None):
     """Compare the translated functions with Node on generated inputs.
 
     Returns (disagreements, notes, infra): notes are informational, infra is a
@@ -1005,7 +1005,7 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
         "signatures": signatures, "files": extraction.files,
         "imports": extraction.imports, "effects": extraction.effect_list or [],
         "services": extraction.service_list or [], "effectsUsed": extraction.effects or {},
-        "literals": literals or {}}))
+        "literals": literals or {}, "effectCases": effect_cases or {}}))
     program = support_dir() / "differential.mjs"
     # PROOFCI_NODE_HEAP (megabytes) is the only Node flag the comparison may take; anything
     # else NODE_OPTIONS could carry never reaches the sandbox.

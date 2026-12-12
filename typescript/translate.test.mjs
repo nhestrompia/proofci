@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
+import { Effect, Schema } from "effect";
 import { differential } from "./differential.mjs";
 import { translate } from "./translate.mjs";
 
@@ -1808,6 +1809,316 @@ test("a string-literal union value converts to `Js.Str` for `includes` and `Set.
 test("a method on any other union receiver is refused plainly", () => {
   rejects("interface P { a: number }\nexport function f(xs: P[]) { return xs[0].toString(); }",
     /a method call on a `P \| undefined` receiver is only supported/);
+});
+
+
+// -------------------------------------------------------------------------------- Effect promises
+
+function effectPromiseProject(body, target = "f") {
+  const root = join(dir, `p${count++}`);
+  mkdirSync(root);
+  writeFileSync(join(root, "package.json"), `{"type":"module","dependencies":{"effect":"4.1.5"}}\n`);
+  writeFileSync(join(root, "world.ts"), `export async function getCount(id: string): Promise<number> { throw new Error("outside"); }\n`);
+  writeFileSync(join(root, "a.ts"), `import { Effect, Schema } from "effect";\nimport { getCount } from "./world";\nclass LoadError extends Schema.TaggedError<LoadError>()("LoadError", { message: Schema.String }) {}\n${body}\n`);
+  symlinkSync(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(root, "node_modules"), "dir");
+  const effects = [{ id: "getCount", call: "world.ts::getCount", signature: "(id: string): Promise<number>", kind: "read" }];
+  return { root, result: translate({ root, module: "M", targets: [`a.ts::${target}`], requireTypes: true, effects }) };
+}
+
+function effectPromiseMethodProject(body, target = "f") {
+  const root = join(dir, `p${count++}`);
+  mkdirSync(root);
+  writeFileSync(join(root, "package.json"), `{"type":"module","dependencies":{"effect":"4.1.5"}}\n`);
+  writeFileSync(join(root, "world.ts"), `export interface Stats { size: bigint }\nexport interface StatOptions { bigint: true }\nexport interface FileHandle { stat(options: StatOptions): Promise<Stats> }\nexport interface OpenMediaFile { readonly handle: FileHandle }\n`);
+  writeFileSync(join(root, "a.ts"), `import { Effect, Schema } from "effect";\nimport type { FileHandle, OpenMediaFile, Stats } from "./world";\n${body}\n`);
+  symlinkSync(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(root, "node_modules"), "dir");
+  const effects = [{ id: "stat", method: "FileHandle#stat", signature: "(options: StatOptions): Promise<Stats>", kind: "read" }];
+  return { root, result: translate({ root, module: "M", targets: [`a.ts::${target}`], requireTypes: true, effects }) };
+}
+
+test("Effect.tryPromise around a declared operation is one oracle step with a typed rejection", () => {
+  const { result } = effectPromiseProject(`export function f(id: string): Effect.Effect<number, LoadError> {
+    return Effect.gen(function* () {
+      const n = yield* Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: u instanceof Error ? u.message : "bad" }) });
+      return n + 1;
+    });
+  }`);
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /Js\.Eff\.tryCatch \(Proofci\.Effects\.call \.getCount id\)/);
+  assert.match(result.source, /Js\.Eff\.fail \(Proofci\.Effects\.Failure\.LoadError/);
+  assert.match(result.source, /e_u\.message/);
+  assert.deepEqual(result.effects["a.ts::f"], ["getCount"]);
+  assert.equal(result.effectList[0].id, "getCount");
+});
+
+test("Effect.promise maps fulfilment and treats rejection as a defect", () => {
+  const { result } = effectPromiseProject(`export function f(id: string): Effect.Effect<number> {
+    return Effect.promise(() => getCount(id));
+  }`);
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /Js\.Eff\.tryCatch \(Proofci\.Effects\.call \.getCount id\) \(fun _ => Js\.Eff\.die\)\)/);
+});
+
+test("Effect promise arguments accept pure string expressions", () => {
+  for (const expression of ['id + "x"', '`${id}x`', "id.slice(1)"]) {
+    const { result } = effectPromiseProject(`export function f(id: string): Effect.Effect<number> {
+      return Effect.promise(() => getCount(${expression}));
+    }`);
+    assert.deepEqual(result.failures, {}, expression);
+    assert.deepEqual(result.effects["a.ts::f"], ["getCount"]);
+  }
+});
+
+test("Effect promise operation captures that can change before the thunk runs are refused", () => {
+  const bodies = [
+    [`export function f(id: string): Effect.Effect<number> {
+  let key = id;
+  const pending = Effect.promise(() => getCount(key));
+  key = "changed";
+  return pending;
+}`],
+    [`export function f(id: string): Effect.Effect<number, LoadError> {
+  let key = id;
+  const pending = Effect.tryPromise({ try: () => getCount(key), catch: u => new LoadError({ message: "bad" }) });
+  key = "changed";
+  return pending;
+}`],
+  ];
+  for (const [body] of bodies) {
+    const { result } = effectPromiseProject(body);
+    const reason = result.failures["a.ts::f"] ?? result.fatal;
+    assert.ok(reason, `accepted:
+${body}`);
+    assert.match(reason, /captures .*can change before the promise runs/);
+  }
+});
+
+test("the pinned Effect runtime reads a promise capture when the thunk runs", async () => {
+  let key = "initial";
+  const operation = async id => id;
+  const pending = Effect.promise(() => operation(key));
+  key = "changed";
+  assert.equal(await Effect.runPromise(pending), "changed");
+
+  const { result } = effectPromiseProject(`export function f(id: string): Effect.Effect<number> {
+    let key = id;
+    const pending = Effect.promise(() => getCount(key));
+    key = "changed";
+    return pending;
+  }`);
+  assert.match(result.failures["a.ts::f"] ?? result.fatal ?? "", /captures `key`, which can change before the promise runs/);
+});
+
+test("the pinned Effect runtime reads a tryPromise mapper capture when the mapper runs", async () => {
+  class PinnedError extends Schema.TaggedError()("PinnedError", { message: Schema.String }) {}
+  let key = "initial";
+  const pending = Effect.tryPromise({ try: () => Promise.reject(new Error("bad")), catch: () => new PinnedError({ message: key }) });
+  key = "changed";
+  assert.equal((await Effect.runPromise(Effect.flip(pending))).message, "changed");
+
+  const { result } = effectPromiseProject(`export function f(id: string): Effect.Effect<number, LoadError> {
+    let key = id;
+    const pending = Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: key }) });
+    key = "changed";
+    return pending;
+  }`);
+  assert.match(result.failures["a.ts::f"] ?? result.fatal ?? "", /rejection mapper captures `key`, which can change before the mapper runs/);
+});
+
+test("Effect tryPromise rejection mapper captures that can change are refused", () => {
+  const bodies = [
+    [`class KeyError extends Schema.TaggedError<KeyError>()("KeyError", { key: Schema.String }) {}
+export function f(id: string): Effect.Effect<number, KeyError> {
+  let key = id;
+  const pending = Effect.tryPromise({ try: () => getCount(id), catch: u => new KeyError({ key }) });
+  key = "changed";
+  return pending;
+}`, /captures `key`/],
+    [`let key = "global";
+export function f(id: string): Effect.Effect<number, LoadError> {
+  return Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: key }) });
+}`, /captures `key`/],
+    [`export function f(id: string): Effect.Effect<number, LoadError> {
+  const box = { message: id };
+  const pending = Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: box.message }) });
+  box.message = "changed";
+  return pending;
+}`, /captures `box`/],
+  ];
+  for (const [body, pattern] of bodies) {
+    const { result } = effectPromiseProject(body);
+    const reason = result.failures["a.ts::f"] ?? result.fatal;
+    assert.ok(reason, `accepted:\n${body}`);
+    assert.match(reason, /rejection mapper captures .*can change before the mapper runs/);
+    assert.match(reason, pattern);
+  }
+});
+
+test("Effect tryPromise rejection mappers accept stable captures and references", () => {
+  for (const body of [
+    `export function f(id: string): Effect.Effect<number, LoadError> {
+  const key = id;
+  return Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: key }) });
+}`,
+    `const key = "global";
+export function f(id: string): Effect.Effect<number, LoadError> {
+  return Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: key }) });
+}`,
+    `function prefix(id: string): string { return id; }
+export function f(id: string): Effect.Effect<number, LoadError> {
+  return Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: prefix(id) }) });
+}`,
+    `const E = LoadError;
+export function f(id: string): Effect.Effect<number, LoadError> {
+  return Effect.tryPromise({ try: () => getCount(id), catch: u => new E({ message: id }) });
+}`,
+    `export function f(id: string): Effect.Effect<number, LoadError> {
+  const box = { message: id };
+  const message = box.message;
+  const pending = Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message }) });
+  box.message = "changed";
+  return pending;
+}`,
+    `export function f(id: string): Effect.Effect<number, LoadError> {
+  let key = id;
+  const pending = Effect.tryPromise({ try: () => getCount(id), catch: u => { const key = "local"; return new LoadError({ message: key }); } });
+  key = "changed";
+  return pending;
+}`,
+    `export function f(id: string): Effect.Effect<number, LoadError> {
+  let key = id;
+  key = "changed before";
+  if (id.length > 0) {
+    const key = "shadow";
+    return Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: key }) });
+  }
+  throw new Error("empty");
+}`,
+    `export function f(id: string): Effect.Effect<number, LoadError> {
+  let key = id;
+  const pending = Effect.tryPromise({ try: () => getCount(id), catch: key => new LoadError({ message: key instanceof Error ? key.message : "bad" }) });
+  key = "changed";
+  return pending;
+}`,
+  ]) {
+    const { result } = effectPromiseProject(body);
+    assert.deepEqual(result.failures, {}, body);
+    assert.deepEqual(result.effects["a.ts::f"], ["getCount"]);
+  }
+});
+
+test("Effect promise operation receiver aliases that are rewritten are refused", () => {
+  const { result } = effectPromiseMethodProject(`export function f(file: OpenMediaFile, replacement: FileHandle): Effect.Effect<Stats> {
+  let handle = file.handle;
+  const pending = Effect.promise(() => handle.stat({ bigint: true }));
+  handle = replacement;
+  return pending;
+}`);
+  const reason = result.failures["a.ts::f"] ?? result.fatal;
+  assert.ok(reason, "accepted a rewritten receiver alias");
+  assert.match(reason, /captures `handle`, which can change before the promise runs/);
+});
+
+test("Effect promise operation captures accept stable parameters and const aliases", () => {
+  for (const body of [
+    `export function f(id: string): Effect.Effect<number> {
+  let changing = id;
+  const key = changing + "-stable";
+  changing = "after the copy";
+  return Effect.promise(() => getCount(key));
+}`,
+    `type Id = string;
+export function f(id: string): Effect.Effect<number> {
+  return Effect.promise(() => getCount(id as Id));
+}`,
+  ]) {
+    const { result } = effectPromiseProject(body);
+    assert.deepEqual(result.failures, {}, body);
+    assert.deepEqual(result.effects["a.ts::f"], ["getCount"]);
+  }
+});
+
+test("Effect promise operation arguments that can throw before invocation are refused", () => {
+  const bodies = [
+    [`export function key(id: string): string { if (id === "") throw new Error("empty"); return id; }
+export function f(id: string): Effect.Effect<number, LoadError> {
+  return Effect.tryPromise({ try: () => getCount(key(id)), catch: u => new LoadError({ message: "bad" }) });
+}`, /receiver and arguments must be pure values/],
+    [`export function f(id: string): Effect.Effect<number, LoadError> {
+  return Effect.tryPromise({ try: () => getCount(id[0].toUpperCase()), catch: u => new LoadError({ message: "bad" }) });
+}`, /receiver and arguments must be pure values/],
+    [`export function f(id: string): Effect.Effect<number> {
+  return Effect.promise(() => getCount(id.length === 0 ? id : id));
+}`, /receiver and arguments must be pure values/],
+  ];
+  for (const [body, pattern] of bodies) {
+    const { result } = effectPromiseProject(body);
+    const reason = result.failures["a.ts::f"] ?? result.fatal;
+    assert.ok(reason, `accepted:\n${body}`);
+    assert.match(reason, pattern);
+  }
+});
+
+test("the pinned upstream statMediaFile shape uses a declared method as the promise operation", () => {
+  const root = join(dir, `p${count++}`);
+  mkdirSync(root);
+  writeFileSync(join(root, "package.json"), `{"type":"module"}\n`);
+  writeFileSync(join(root, "world.ts"), `export interface Stats { size: bigint }\nexport interface StatOptions { bigint: true }\nexport interface FileHandle { stat(options: StatOptions): Promise<Stats> }\nexport interface OpenMediaFile { readonly handle: FileHandle }\n`);
+  writeFileSync(join(root, "a.ts"), `import { Effect, Schema } from "effect";\nimport type { OpenMediaFile } from "./world";\nclass MediaFileStatError extends Schema.TaggedError<MediaFileStatError>()("MediaFileStatError", { path: Schema.String, cause: Schema.Defect() }) {\n  override get message(): string {\n    return \`Failed to read metadata for media file '\${this.path}'.\`;\n  }\n}\nexport const statMediaFile = Effect.fn("statMediaFile")(function* (filePath: string, file: OpenMediaFile) {\n  return yield* Effect.tryPromise({\n    try: () => file.handle.stat({ bigint: true }),\n    catch: cause => new MediaFileStatError({ path: filePath, cause }),\n  });\n});\n`);
+  symlinkSync(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(root, "node_modules"), "dir");
+  const result = translate({ root, module: "M", targets: ["a.ts::statMediaFile"], requireTypes: true,
+    effects: [{ id: "stat", method: "FileHandle#stat", signature: "(options: StatOptions): Promise<Stats>", kind: "read" }] });
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /cause : Js\.Exn/);
+  assert.match(result.source, /Proofci\.Effects\.call \.stat \(file\.handle, \(\{ bigint := true \}/);
+  assert.match(result.source, /filePath, e_cause/);
+  assert.deepEqual(result.effects["a.ts::statMediaFile"], ["stat"]);
+});
+
+test("a Schema.Defect field cannot smuggle an unmodelled thrown payload", () => {
+  const { result } = effectPromiseProject(`class E extends Schema.TaggedError<E>()("E", { cause: Schema.Defect() }) {}
+export function f(): Effect.Effect<number, E> {
+  return Effect.tryPromise({ try: () => getCount("x"), catch: u => new E({ cause: { name: "Error", message: "replacement" } }) });
+}`);
+  assert.match(result.failures["a.ts::f"] ?? result.fatal ?? "", /Schema\.Defect.*caught `Error`/);
+});
+
+test("unmodelled Effect promise callback shapes, concurrency and interruption are refused", () => {
+  const cases = [
+    [`export function f(id: string): Effect.Effect<number> { return Effect.promise(() => Promise.resolve(id.length)); }`, /only wraps a call listed under `effects`/],
+    [`export function f(id: string): Effect.Effect<number> { return Effect.promise((signal) => getCount(id)); }`, /AbortSignal.*interruption/],
+    [`export function f(id: string): Effect.Effect<number> { return Effect.promise(() => { const n = id.length; return getCount(id); }); }`, /exactly one declared `effects` call/],
+    [`export function f(id: string): Effect.Effect<number[]> { return Effect.promise(() => Promise.all([getCount(id)])); }`, /only wraps a call listed under `effects`/],
+    [`export function f(id: string): Effect.Effect<number, LoadError> { return Effect.tryPromise(() => getCount(id)); }`, /UnknownError/],
+  ];
+  for (const [body, pattern] of cases) {
+    const { result } = effectPromiseProject(body);
+    const reason = result.failures["a.ts::f"] ?? result.fatal;
+    assert.ok(reason, `accepted:\n${body}`);
+    assert.match(reason, pattern);
+  }
+});
+
+test("the pinned Effect runtime comparison covers success, typed failure, history and promise defects", async () => {
+  const root = join(dir, `p${count++}`);
+  mkdirSync(root);
+  writeFileSync(join(root, "package.json"), `{"type":"module","dependencies":{"effect":"4.1.5"}}\n`);
+  writeFileSync(join(root, "world.ts"), `export async function getCount(id: string): Promise<number> { throw new Error("outside"); }\n`);
+  writeFileSync(join(root, "a.ts"), `import { Effect, Schema } from "effect";\nimport { getCount } from "./world";\nclass LoadError extends Schema.TaggedError<LoadError>()("LoadError", { message: Schema.String }) {}\nexport function f(id: string): Effect.Effect<number, LoadError> {\n  return Effect.gen(function* () {\n    const n = yield* Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: u instanceof Error ? u.message : "bad" }) });\n    return n + 1;\n  });\n}\nexport function g(id: string): Effect.Effect<number> { return Effect.promise(() => getCount(id)); }\n`);
+  symlinkSync(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(root, "node_modules"), "dir");
+  const policy = [{ id: "getCount", call: "world.ts::getCount", signature: "(id: string): Promise<number>", kind: "read" }];
+  const result = translate({ root, module: "M", targets: ["a.ts::f", "a.ts::g"], requireTypes: true, effects: policy });
+  assert.deepEqual(result.failures, {});
+  const out = join(root, "diff");
+  mkdirSync(out);
+  const { skipped } = await differential({ root, out, module: "M", signatures: result.signatures, files: result.files,
+    imports: result.imports, effects: result.effectList, effectsUsed: result.effects, cases: 40 });
+  assert.deepEqual(skipped, []);
+  const lean = readFileSync(join(out, "Differential.lean"), "utf8");
+  assert.ok((lean.match(/Js\.agreeAsync/g) ?? []).length > 0, lean);
+  assert.ok((lean.match(/Js\.agreeDefectAsync/g) ?? []).length >= 2, `defect cases missing`);
+  assert.match(lean, /Js\.Settled\.failed \(Proofci\.Effects\.Failure\.LoadError/);
+  assert.match(lean, /match e0 with \| ⟨Proofci\.Effects\.Op\.getCount, a, _⟩/);
 });
 
 // The `ts-effect` example's `ReplayStore` service, its tag class kept private unless `exported`.

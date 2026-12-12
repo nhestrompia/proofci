@@ -354,10 +354,10 @@
       "code": "effect-concurrency"
     },
     {
-      "construct": "Effect.promise / tryPromise",
-      "workaround": "await the call as an `effects` entry in `async` code instead",
+      "construct": "Effect.promise / tryPromise around an undeclared or compound callback",
+      "workaround": "list the promise-returning operation under `effects` and write exactly `() => operation(args)` with pure receiver/arguments; keep operation and rejection-mapper captures stable. Other promise constructors/callback bodies and potentially throwing argument preludes have no model",
       "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Effect.promise(() => Promise.resolve(x)); }",
-      "reason": "is an asynchronous effect — only synchronous effects are supported yet",
+      "reason": "only wraps a call listed under `effects`",
       "code": "effect-async"
     },
     {

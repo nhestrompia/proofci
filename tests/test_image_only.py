@@ -16,6 +16,8 @@ class ImageOnlyRunnerTests(unittest.TestCase):
     def test_regression_and_every_required_suite_are_named(self):
         required = set(image_only.REQUIRED_TESTS)
         self.assertIn("tests.test_effect_defects.EffectDefects.test_model_limit_before_a_node_defect_is_not_agreement", required)
+        self.assertIn("tests.test_effect_promise_semantics.EffectPromiseSemantics.test_pinned_runtime_and_generated_lean_agree_on_scripted_worlds", required)
+        self.assertIn("tests.test_replay_effect_errors.EffectErrorReplayTests.test_rejection_error_data_and_a_synchronous_throw_replay_exactly", required)
         self.assertIn("tests.test_models.DifferentialTests.test_models_agree_with_rust", required)
         self.assertIn("tests.test_js_numbers.Numbers.test_model_agrees_with_node", required)
         self.assertIn("tests.test_js_numbers.Numbers.test_asserted_undefined_leaves_the_model", required)
@@ -33,9 +35,20 @@ class ImageOnlyRunnerTests(unittest.TestCase):
     def test_parallel_groups_partition_the_required_tests(self):
         models = image_only.grouped_tests("models")
         examples = image_only.grouped_tests("examples")
-        self.assertEqual(tuple(image_only.REQUIRED_TESTS), models + examples)
+        self.assertEqual(set(image_only.REQUIRED_TESTS), set(models) | set(examples))
+        self.assertFalse(set(models) & set(examples))
+        self.assertEqual(len(image_only.REQUIRED_TESTS), len(models) + len(examples))
         self.assertTrue(models)
         self.assertTrue(examples)
+
+    def test_new_effect_tests_are_explicit_model_members_not_examples_by_position(self):
+        promise = "tests.test_effect_promise_semantics.EffectPromiseSemantics.test_pinned_runtime_and_generated_lean_agree_on_scripted_worlds"
+        replay = "tests.test_replay_effect_errors.EffectErrorReplayTests.test_rejection_error_data_and_a_synchronous_throw_replay_exactly"
+        for name in (promise, replay):
+            self.assertIn(name, image_only.MODEL_TESTS)
+            self.assertIn(name, image_only.GROUP_TESTS["models"])
+            self.assertNotIn(name, image_only.GROUP_TESTS["examples"])
+        self.assertEqual(image_only.GROUP_TESTS["examples"], image_only.EXAMPLE_TESTS)
 
     def test_every_named_test_loads(self):
         found = {test.id() for test in image_only.flatten(image_only.required_suite())}
@@ -74,7 +87,8 @@ class ImageOnlyRunnerTests(unittest.TestCase):
         self.assertEqual({call[-1] for call in calls}, set(image_only.grouped_tests("models")))
         for call in calls:
             self.assertNotIn("--group", call)
-        self.assertIn("PROOFCI_IMAGE_TESTS_OK ran=4 skipped=0", out.getvalue())
+        expected = len(image_only.grouped_tests("models"))
+        self.assertIn(f"PROOFCI_IMAGE_TESTS_OK ran={expected} skipped=0", out.getvalue())
 
     def test_parallel_group_bounds_nested_compiler_fanout(self):
         executors = []

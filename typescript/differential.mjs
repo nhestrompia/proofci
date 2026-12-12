@@ -183,6 +183,10 @@ export function term(type, value, defs = new Map()) {
     }
     case "boolean":
       return typeof value === "boolean" ? String(value) : undefined;
+    case "error":
+      // The model's exception domain is exactly the two observable fields every built-in
+      // `Error` carries. Extra/error-cause fields and non-`Error` thrown values stay unmodelled.
+      return value instanceof Error ? `({ «name» := ${text(value.name)}, message := ${text(value.message)} } : Js.Exn)` : undefined;
     case "bigint":
       return typeof value === "bigint" ? `(${value} : Int)` : undefined;
     case "decimal": {
@@ -265,6 +269,7 @@ export function term(type, value, defs = new Map()) {
 
 const show = value => JSON.stringify(value, (_, v) => {
   if (typeof v === "bigint") return `${v}n`;
+  if (v instanceof Error) return { name: v.name, message: v.message };
   if (v instanceof Map || v instanceof Set) return [...v];
   return v;
 });
@@ -283,6 +288,7 @@ export const encodeValue = value => {
     return value;
   }
   if (value === null || typeof value !== "object") return value;
+  if (value instanceof Error) return { [PROOFCI_VALUE]: "error", value: [value.name, value.message] };
   if (value._isBigNumber === true) return { [PROOFCI_VALUE]: "decimal", value: value.toString() };
   if (Array.isArray(value)) return value.map(encodeValue);
   if (value instanceof Map) return { [PROOFCI_VALUE]: "map", value: [...value].map(([k, v]) => [encodeValue(k), encodeValue(v)]) };
@@ -321,6 +327,10 @@ export const decodeValue = value => {
   if (tag === "decimal") return value.value;
   if (tag === "map") return new Map(value.value.map(([k, v]) => [decodeValue(k), decodeValue(v)]));
   if (tag === "set") return new Set(value.value.map(decodeValue));
+  if (tag === "error") {
+    if (!Array.isArray(value.value) || value.value.length !== 2 || value.value.some(v => typeof v !== "string")) malformedEncoded();
+    return makeError(value.value[0], value.value[1]);
+  }
   if (tag === "object") return Object.fromEntries(value.value.map(([key, item]) => [key, decodeValue(item)]));
   malformedEncoded();
 };
@@ -330,6 +340,9 @@ export const decodeValue = value => {
 const sameValue = (a, b, depth = 0) => {
   if (Object.is(a, b)) return true;
   if (depth > 40 || a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (a instanceof Error || b instanceof Error) {
+    return a instanceof Error && b instanceof Error && a.name === b.name && a.message === b.message;
+  }
   if (Array.isArray(a) || Array.isArray(b)) {
     return Array.isArray(a) && Array.isArray(b) && a.length === b.length
       && a.every((item, index) => sameValue(item, b[index], depth + 1));
@@ -365,13 +378,13 @@ const sameTrace = (actual, expected) => actual.length === expected.length
   && actual.every((call, index) => sameTraceCall(call, expected[index]));
 const encodeAnswer = answer => {
   if (!answer) return undefined;
-  if ("reject" in answer) return { kind: answer.kind, reject: encodeValue(answer.reject) };
+  if ("reject" in answer) return { kind: answer.kind, reject: encodeValue(answer.reject), ...(answer.sync === true ? { sync: true } : {}) };
   if ("failed" in answer) return { failed: encodeValue(answer.failed) };
   return { value: encodeValue(answer.value) };
 };
 const decodeAnswer = answer => {
   if (!answer) return undefined;
-  if ("reject" in answer) return { kind: answer.kind, reject: decodeValue(answer.reject) };
+  if ("reject" in answer) return { kind: answer.kind, reject: decodeValue(answer.reject), ...(answer.sync === true ? { sync: true } : {}) };
   if ("failed" in answer) return { failed: decodeValue(answer.failed) };
   return { value: decodeValue(answer.value) };
 };
@@ -1122,6 +1135,19 @@ function chance(seed) {
 const MESSAGES = ["boom", "", "database down", "x y"];
 // A rejection is an Error, or sometimes one of the built-in subclasses code tells apart with `instanceof`.
 const ERRORS = ["Error", "Error", "TypeError", "RangeError"];
+// The kind is report-controlled when replaying. Never index the whole
+// global object with it: only the error constructors the generator itself
+// uses are legitimate evidence.
+const ERROR_CONSTRUCTORS = { Error, TypeError, RangeError };
+const makeError = (kind, message) => {
+  const Constructor = Object.hasOwn(ERROR_CONSTRUCTORS, kind) ? ERROR_CONSTRUCTORS[kind] : Error;
+  const error = new Constructor(message);
+  if (!Object.hasOwn(ERROR_CONSTRUCTORS, kind)) error.name = String(kind);
+  return error;
+};
+const rejectionError = answer => answer.reject instanceof Error
+  ? makeError(answer.reject.name, answer.reject.message)
+  : makeError(answer.kind, answer.reject);
 const text = value => `([${Array.from({ length: value.length }, (_, i) => value.charCodeAt(i)).join(", ")}] : Js.Str)`;
 
 // Answers from a database are often empty or missing in the way that matters: an empty string is falsy
@@ -1163,6 +1189,7 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
     if (x instanceof Map) return new Map([...x].map(([k, v]) => [k, proxify(v)]));
     if (x instanceof Set) return new Set([...x].map(proxify));
     if (x === null || typeof x !== "object") return x;
+    if (x instanceof Error) return makeError(x.name, x.message);
     // A real `BigNumber` input (materialized for a `decimal` parameter) keeps
     // its prototype — a plain copy would lose every method the call needs.
     if (x._isBigNumber === true) return x;
@@ -1217,25 +1244,29 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
         if (answer && "value" in answer) answer = { ...answer, value: proxify(answer.value) };
       }
     } else {
-      answer = random() < 0.2
-        ? { reject: MESSAGES[Math.floor(random() * MESSAGES.length)], kind: ERRORS[Math.floor(random() * ERRORS.length)] }
-        : settled && effect.returns.errors?.length && random() < 0.3
+      if (random() < 0.2) {
+        const message = MESSAGES[Math.floor(random() * MESSAGES.length)];
+        const kind = ERRORS[Math.floor(random() * ERRORS.length)];
+        answer = { reject: makeError(kind, message), kind };
+      } else {
+        answer = settled && effect.returns.errors?.length && random() < 0.3
           ? { failed: failureAnswer(effect.returns.errors, value, random) }
           : { value: proxify(emptied(settled ? effect.returns.value : effect.returns, value(settled ? effect.returns.value : effect.returns), random)) };
+      }
       turns = Math.floor(random() * 3);
     }
     trace.push({ id, args: effect.params.map((_, i) => args[i]), answer, turns });
-    // The kind is report-controlled when replaying. Never index the whole
-    // global object with it: only the error constructors the generator itself
-    // uses are legitimate evidence.
-    const error = (kind, message) => new ((ERRORS.includes(kind) ? globalThis[kind] : Error) ?? Error)(message);
+    const rejection = answer.reject !== undefined ? rejectionError(answer) : undefined;
     if (settled) {
-      return answer.reject !== undefined ? effectModule.Effect.die(error(answer.kind, answer.reject))
+      return rejection !== undefined ? effectModule.Effect.die(rejection)
         : answer.failed !== undefined ? effectModule.Effect.fail(answer.failed)
         : effectModule.Effect.succeed(answer.value);
     }
+    // A scripted synchronous throw happens before the operation can return a promise.
+    // The call is still already in the history; `Effect.tryPromise` catches it like a rejection.
+    if (rejection !== undefined && answer.sync === true) throw rejection;
     return new Promise((resolve, reject) => {
-      const settle = () => (answer.reject !== undefined ? reject(error(answer.kind, answer.reject)) : resolve(answer.value));
+      const settle = () => (rejection !== undefined ? reject(rejection) : resolve(answer.value));
       if (turns === 0) queueMicrotask(settle); else setTimeout(settle, turns - 1);
     });
   };
@@ -1350,7 +1381,10 @@ function failureAnswer(errors, value, random) {
 function replay(trace, effects, singleOp) {
   const op = id => `Proofci.Effects.Op.${effects.find(e => e.id === id).lean}`;
   const answer = (effect, a) => {
-    if (a.reject !== undefined) return `Js.Answer.reject ⟨${text(a.kind)}, ${text(a.reject)}⟩`;
+    if (a.reject !== undefined) {
+      const rejection = rejectionError(a);
+      return `Js.Answer.reject ⟨${text(rejection.name)}, ${text(rejection.message)}⟩`;
+    }
     if (effect.settled) {
       if (a.failed !== undefined) {
         const fields = effect.returns.errors.find(e => e.tag === a.failed._tag)?.fields ?? [];
@@ -1405,7 +1439,7 @@ function tagClassOf(mod, tag) {
   return mod?.[`__proofci_${tag}`] ?? mod?.[tag] ?? mod?.default?.[tag];
 }
 
-export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, services = [], effectsUsed = {} }) {
+export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, services = [], effectsUsed = {}, effectCases = {} }) {
   const compiled = join(out, "js");
   // A call on an object (`Class#method`) has no declaration to replace: the object is the stand-in.
   const named = effects.filter(e => e.call.includes("::"));
@@ -1501,9 +1535,12 @@ export async function differential({ root, out, module, signatures, files, impor
         continue;
       }
       let unmodelled = 0;
-      for (let index = 0; index < cases; index += 1) {
-        const inputs = signature.params.map(valueFor(index));
-        const { outcome, trace } = await runAsync(fn, structuredClone(inputs).map(argV), effects, seed * 1000 + index, false, effectNs, targetServices);
+      const scripted = effectCases[target];
+      const total = scripted ? scripted.length : cases;
+      for (let index = 0; index < total; index += 1) {
+        const inputs = scripted ? scripted[index].inputs : signature.params.map(valueFor(index));
+        const script = scripted?.[index].trace;
+        const { outcome, trace } = await runAsync(fn, structuredClone(inputs).map(argV), effects, seed * 1000 + index, false, effectNs, targetServices, script);
         let expected;
         if ("exit" in outcome) {
           expected = expectedExit(effectNs, signature.result, outcome.exit);
@@ -1534,10 +1571,10 @@ export async function differential({ root, out, module, signatures, files, impor
       }
       // A target whose cases all left Node's outcome unmodelled compared nothing — that
       // must not pass silently, so it reports as left-the-model rather than agreeing.
-      if (unmodelled === cases) {
+      if (unmodelled === total) {
         skipped.push(`${target}: every case produced an unmodelled Node outcome (an interrupt or a value the model can't write)`);
       } else if (unmodelled) {
-        skipped.push(`${target}: ${unmodelled} of ${cases} cases produced an unmodelled Node outcome`);
+        skipped.push(`${target}: ${unmodelled} of ${total} cases produced an unmodelled Node outcome`);
       }
       continue;
     }

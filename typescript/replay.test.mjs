@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeValue, encodeValue, equivalence } from "./differential.mjs";
+import { Effect, Cause } from "effect";
+import { decodeValue, encodeValue, equivalence, runAsync } from "./differential.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "proofci-replay-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -43,6 +44,64 @@ test("exact values survive the report encoding", () => {
     } else if (typeof value === "number" && Object.is(value, -0)) assert.equal(Object.is(copy, -0), true);
     else if (typeof value === "number" && Number.isNaN(value)) assert.equal(Number.isNaN(copy), true);
     else assert.equal(copy, value);
+  }
+});
+
+test("encoded Error values keep their observable name and message through cloning", () => {
+  for (const ErrorConstructor of [Error, TypeError, RangeError]) {
+    const encoded = encodeValue(new ErrorConstructor("boom"));
+    assert.deepEqual(encoded, {
+      __proofciValue: "error",
+      value: [ErrorConstructor.name, "boom"],
+    });
+    const copy = decodeValue(encoded);
+    const clone = structuredClone(copy);
+    assert.equal(copy.name, ErrorConstructor.name);
+    assert.equal(copy.message, "boom");
+    assert.equal(clone.name, ErrorConstructor.name);
+    assert.equal(clone.message, "boom");
+    assert.ok(clone instanceof ErrorConstructor);
+  }
+});
+
+test("encoded Error decoding is inert and preserves unusual names", () => {
+  for (const name of ["Process", "constructor", "__proto__", "CustomError", ""]) {
+    const copy = decodeValue({ __proofciValue: "error", value: [name, "boom"] });
+    assert.ok(copy instanceof Error);
+    assert.equal(Object.getPrototypeOf(copy), Error.prototype);
+    assert.equal(copy.name, name);
+    assert.equal(copy.message, "boom");
+  }
+});
+
+test("encoded rejections and synchronous throws keep their exact Error payloads", async () => {
+  const effects = [{ id: "getCount", call: "world.ts::getCount", kind: "read",
+    params: [{ kind: "string" }], returns: { kind: "number" } }];
+  const invoke = id => Effect.tryPromise({
+    try: () => globalThis.__proofciWorld("getCount", [id]),
+    catch: u => ({ _tag: "LoadError", message: u instanceof Error ? u.message : "not an error", cause: u }),
+  });
+  const encoded = { __proofciValue: "error", value: ["TypeError", "boom"] };
+  const custom = { __proofciValue: "error", value: ["CustomError", "boom"] };
+  const answers = [
+    { kind: "TypeError", reject: "boom" },
+    { kind: "TypeError", reject: encoded },
+    { kind: "TypeError", reject: encoded, sync: true },
+    { kind: "CustomError", reject: custom },
+    { kind: "CustomError", reject: custom, sync: true },
+  ];
+  for (const answer of answers) {
+    const script = [{ id: "getCount", args: ["a"], answer, turns: 0 }];
+    const run = await runAsync(invoke, ["a"], effects, 1, false, { Effect, Cause }, [], script);
+    assert.equal(run.outcome.exit._tag, "Failure");
+    const failure = Cause.findErrorOption(run.outcome.exit.cause);
+    assert.equal(failure._tag, "Some");
+    assert.equal(failure.value.message, "boom");
+    assert.ok(failure.value.cause instanceof Error);
+    assert.equal(failure.value.cause.name, answer.kind);
+    assert.equal(failure.value.cause.message, "boom");
+    assert.equal(run.traceMatches, true);
+    assert.equal(run.trace[0].answer.sync, answer.sync);
   }
 });
 
