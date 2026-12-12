@@ -102,6 +102,7 @@ def library_shape(data, crate_path: Path):
         raise DiscoveryError("a custom [lib] name is not supported yet; use the package's crate name")
     crate_types = lib.get("crate-type")
     if crate_types is not None and not (isinstance(crate_types, list)
+                                        and all(isinstance(item, str) for item in crate_types)
                                         and {"lib", "rlib"} & set(crate_types)):
         raise DiscoveryError("the library target must include the `lib` or `rlib` crate type")
     library = _manifest_relative(lib.get("path", "src/lib.rs"), "the library path")

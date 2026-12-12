@@ -324,6 +324,58 @@ class RustInit(unittest.TestCase):
         shutil.copytree(Path(__file__).parent / "fixtures" / "rust-init", root)
         return root
 
+    def test_empty_rust_selection_never_produces_an_empty_manifest(self):
+        repo = self.repo()
+        for value in (" ", " , , "):
+            status, _, error = self.run_init(repo, "--targets", value)
+            self.assertEqual(status, 2)
+            self.assertIn("does not guess targets", error)
+            self.assertFalse((repo / "proofci.yaml").exists())
+
+    def test_invalid_crate_type_returns_a_configuration_error(self):
+        repo = self.repo()
+        with (repo / "Cargo.toml").open("a") as cargo:
+            cargo.write('\n[lib]\ncrate-type = [["lib"]]\n')
+        status, _, error = self.run_init(repo, "--crate", ".", "--targets", "cap_rules::fee_within_cap")
+        self.assertEqual(status, 2)
+        self.assertIn("crate type", error)
+
+    def test_late_collision_preserves_the_other_writer_and_rolls_back(self):
+        for suffix in ("", ".proofci-tmp"):
+            repo = self.repo().resolve()
+            first, second = repo / "proofci.yaml", repo / "Proofs.lean"
+            files = {first: "manifest", second: "proofs"}
+            plan = init_mod._plan_writes(repo, files)
+            collision = repo / (second.name + suffix)
+            collision.write_text("other writer")
+            with self.assertRaises(init_mod.check_mod.ConfigError):
+                init_mod._write_files(repo, files, plan)
+            self.assertEqual(collision.read_text(), "other writer")
+            self.assertFalse(first.exists())
+            self.assertFalse((repo / "proofci.yaml.proofci-tmp").exists())
+            self.assertFalse((repo / (second.name if suffix else second.name + ".proofci-tmp")).exists())
+
+    def test_rollback_leaves_a_concurrent_replacement_intact(self):
+        repo = self.repo().resolve()
+        first, second = repo / "proofci.yaml", repo / "Proofs.lean"
+        files = {first: "manifest", second: "proofs"}
+        plan = init_mod._plan_writes(repo, files)
+        link = Path.hardlink_to
+
+        def publish(path, temp):
+            if path == second:
+                first.unlink()
+                first.write_text("replacement")
+                raise OSError("second publish failed")
+            link(path, temp)
+
+        with mock.patch.object(Path, "hardlink_to", publish):
+            with self.assertRaises(init_mod.check_mod.ConfigError):
+                init_mod._write_files(repo, files, plan)
+        self.assertEqual(first.read_text(), "replacement")
+        self.assertFalse(second.exists())
+        self.assertEqual(list(repo.glob("*.proofci-tmp")), [])
+
     def test_scaffolds_one_explicit_rust_library_target(self):
         repo = self.repo()
         status, out, err = self.run_init(repo, "--targets", "cap_rules::fee_within_cap", "--json")

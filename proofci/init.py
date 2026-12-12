@@ -24,6 +24,7 @@ it would write, and `--preview` reports the same plan without writing anything.
 """
 
 import json
+import os
 import re
 import sys
 import tempfile
@@ -251,30 +252,37 @@ def _plan_writes(checkout, files):
 
 
 def _write_files(checkout, files, planned):
-    """Stage every file as a temp sibling first, then rename them all. A failed
-    write removes the staged files, completed renames and directories it created."""
-    made, staged = [], []
+    """Stage complete files, then publish each without replacing a late arrival."""
+    made, staged = {}, {}
     created = {directory for _, _, missing in planned for directory in missing}
     try:
         for path, temp, _ in planned:
             path.parent.mkdir(parents=True, exist_ok=True)
-            temp.write_text(files[path])
-            staged.append((temp, path))
-        for temp, path in staged:
-            temp.rename(path)
-            made.append(str(path.relative_to(checkout)))
+            with temp.open("x", encoding="utf-8") as stream:
+                staged[temp] = os.fstat(stream.fileno())
+                stream.write(files[path])
+        for path, temp, _ in planned:
+            # A sibling hard link publishes the complete file atomically and
+            # fails if another writer created the destination after preflight.
+            path.hardlink_to(temp)
+            made[path] = staged[temp]
+        for temp in staged:
+            temp.unlink()
     except OSError as error:
-        for temp, _ in staged:
-            temp.unlink(missing_ok=True)
-        for rel in made:
-            (checkout / rel).unlink(missing_ok=True)
+        # A concurrent editor may have replaced an earlier destination.
+        for path, original in (made | staged).items():
+            try:
+                if os.path.samestat(path.lstat(), original):
+                    path.unlink()
+            except FileNotFoundError:
+                pass
         for directory in sorted(created, key=lambda item: len(item.parts), reverse=True):
             try:
                 directory.rmdir()
             except OSError:
                 pass
         raise check_mod.ConfigError(f"could not write {error.filename}: {error.strerror}")
-    return made
+    return [str(path.relative_to(checkout)) for path in made]
 
 
 def _finish(checkout, language, module, plan, files, as_json, preview, extra=None):
@@ -384,7 +392,7 @@ def _run_typescript(checkout, package_rel, targets, limit, as_json, preview, ven
 
 
 def _rust_plan(crate, requested):
-    if requested is None:
+    if not requested:
         raise check_mod.ConfigError(
             "Rust init does not guess targets. Pass them explicitly, for example:\n"
             f"  proofci init --repo . --crate {crate.relative} --targets {crate.crate_name}::function\n"
