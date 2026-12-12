@@ -113,6 +113,194 @@ export function target(x: number): number { return helper(x); }
   assert.ok(!emitted.includes("Boom"), emitted);
 });
 
+test("compile fails closed for a kept declaration import with no runtime implementation", () => {
+  const dir = project({
+    "types.d.ts": "export declare const value: number;\n",
+    "a.ts": `import { value } from "./types";
+export function target(x: number): number { return typeof value === "number" ? x + 1 : x; }
+` });
+  const out = join(dir, "out");
+  const reasons = compile(dir, ["a.ts", "types.d.ts"], { "a.ts": { "./types": join(dir, "types.d.ts") } }, out,
+    [], { "a.ts": ["target"] });
+  assert.match(reasons["a.ts"], /declaration file types\.d\.ts has no runnable implementation/);
+  assert.equal(existsSync(join(out, "types.d.mjs")), false);
+  assert.equal(existsSync(join(out, "a.mjs")), false);
+  assert.equal(existsSync(out) && readdirSync(out).some(f => f.startsWith("__stand_in_")), false);
+});
+
+test("compile runs the adjacent CommonJS implementation a .d.ts describes", async () => {
+  const dir = project({
+    "types.d.ts": "export declare const value: number;\n",
+    "types.js": "exports.value = 1;\n",
+    "a.ts": `import { value } from "./types";
+export function target(x: number): number { return typeof value === "number" ? x + 1 : x; }
+` });
+  const out = join(dir, "out");
+  const reasons = compile(dir, ["a.ts", "types.d.ts"], { "a.ts": { "./types": join(dir, "types.d.ts") } }, out,
+    [], { "a.ts": ["target"] });
+  assert.deepEqual(reasons, {});
+  assert.equal(readFileSync(join(out, "types.js"), "utf8"), "exports.value = 1;\n");
+  assert.match(readFileSync(join(out, "a.mjs"), "utf8"), /from "\.\/types\.js"/);
+  const module = await import(pathToFileURL(join(out, "a.mjs")));
+  assert.equal(module.target(5), 6);
+});
+
+test("compile redirects a direct need on a declaration to its runtime implementation", async () => {
+  const dir = project({
+    "types.d.ts": "export declare const value: number;\n",
+    "types.js": "exports.value = 1;\n",
+  });
+  const out = join(dir, "out");
+  const reasons = compile(dir, ["types.d.ts"], {}, out, [], { "types.d.ts": ["value"] });
+  assert.deepEqual(reasons, {});
+  const module = await import(pathToFileURL(join(out, "types.js.mjs")));
+  assert.equal(module.value, 1);
+});
+
+test("compile reports a direct need on a declaration-only file without compiling it", () => {
+  const dir = project({ "types.d.ts": "export declare const value: number;\n" });
+  const reasons = compile(dir, ["types.d.ts"], {}, join(dir, "out"), [], { "types.d.ts": ["value"] });
+  assert.match(reasons["types.d.ts"], /declaration file types\.d\.ts has no runnable implementation/);
+});
+
+test("compile follows literal project-local requires in a declaration's CommonJS implementation", async () => {
+  const dir = project({
+    "types.d.ts": "export declare const value: number;\n",
+    "types.js": "const { helper } = require('./helper');\nexports.value = helper;\n",
+    "helper.js": "exports.helper = 1;\n",
+    "a.ts": `import { value } from "./types";
+export function target(x: number): number { return value + x; }
+` });
+  const out = join(dir, "out");
+  const reasons = compile(dir, ["a.ts", "types.d.ts"], { "a.ts": { "./types": join(dir, "types.d.ts") } }, out,
+    [], { "a.ts": ["target"] });
+  assert.deepEqual(reasons, {});
+  assert.equal(existsSync(join(out, "helper.js")), true);
+  const module = await import(pathToFileURL(join(out, "a.mjs")));
+  assert.equal(module.target(5), 6);
+});
+
+test("compile refuses a declaration implementation whose require graph cannot be isolated", () => {
+  for (const [what, body, pattern] of [
+    ["dynamic", "const name = './helper'; exports.value = require(name).helper;\n", /dynamic require/],
+    ["package", "exports.value = require('dep').value;\n", /outside the compared project/],
+  ]) {
+    const dir = project({
+      "types.d.ts": "export declare const value: number;\n",
+      "types.js": body,
+      "a.ts": `import { value } from "./types";
+export function target(x: number): number { return value + x; }
+` });
+    const reasons = compile(dir, ["a.ts", "types.d.ts"], { "a.ts": { "./types": join(dir, "types.d.ts") } }, join(dir, "out"),
+      [], { "a.ts": ["target"] });
+    assert.match(reasons["a.ts"], pattern, what);
+    assert.match(reasons["a.ts"], /declaration file types\.d\.ts/, what);
+  }
+});
+
+test("compile refuses an ESM declaration implementation whose dependencies cannot be isolated", () => {
+  for (const [what, body, pattern] of [
+    ["package", "import { helper } from 'dep';\nexport const value = helper;\n", /outside the compared project/],
+    ["dynamic", "export const value = 1;\nexport const load = () => import('./helper.mjs');\n", /dynamic import/],
+  ]) {
+    const dir = project({
+      "types.d.mts": "export declare const value: number;\n",
+      "types.mjs": body,
+      "a.ts": `import { value } from "./types.mjs";
+export function target(x: number): number { return value + x; }
+` });
+    const reasons = compile(dir, ["a.ts", "types.d.mts", "types.mjs"],
+      { "a.ts": { "./types.mjs": join(dir, "types.d.mts") } }, join(dir, "out"), [], { "a.ts": ["target"] });
+    assert.match(reasons["a.ts"], pattern, what);
+    assert.match(reasons["a.ts"], /declaration file types\.d\.mts/, what);
+  }
+});
+
+test("compile refuses an indirect require in a declaration implementation", () => {
+  const dir = project({
+    "types.d.ts": "export declare const value: number;\n",
+    "types.js": "const load = require;\nexports.value = load('./helper').helper;\n",
+    "helper.js": "exports.helper = 1;\n",
+    "a.ts": `import { value } from "./types";
+export function target(x: number): number { return value + x; }
+` });
+  const reasons = compile(dir, ["a.ts", "types.d.ts"], { "a.ts": { "./types": join(dir, "types.d.ts") } }, join(dir, "out"),
+    [], { "a.ts": ["target"] });
+  assert.match(reasons["a.ts"], /uses require indirectly/);
+});
+
+test("compile never overwrites a copied package.json with its CommonJS marker", async () => {
+  const dir = project({
+    "package.json": `{ "type": "commonjs", "value": 1 }\n`,
+    "types.d.ts": "export declare const value: number;\n",
+    "types.js": "const manifest = require('./package.json');\nexports.value = manifest.value;\n",
+    "a.ts": `import { value } from "./types";
+export function target(x: number): number { return value + x; }
+` });
+  const out = join(dir, "out");
+  const reasons = compile(dir, ["a.ts", "types.d.ts"], { "a.ts": { "./types": join(dir, "types.d.ts") } }, out,
+    [], { "a.ts": ["target"] });
+  assert.deepEqual(reasons, {});
+  assert.match(readFileSync(join(out, "package.json"), "utf8"), /"value": 1/);
+  const module = await import(pathToFileURL(join(out, "a.mjs")));
+  assert.equal(module.target(5), 6);
+});
+
+test("compile points copied requires at the files Node resolved", async () => {
+  const dir = project({
+    "types.d.ts": "export declare const value: number;\n",
+    "types.js": "exports.value = require('./dep').value + require('./linkdep').value + require('./link').value + require('./__up/helper.js').value;\n",
+    "dep/index.js": "exports.value = 100;\n",
+    "dep/package.json": `{ "main": "real.js" }\n`,
+    "dep/real.js": "exports.value = 1;\n",
+    "target.js": "exports.value = 2;\n",
+    "__up/helper.js": "exports.value = 3;\n",
+  });
+  symlinkSync(join(dir, "target.js"), join(dir, "link.js"));
+  symlinkSync(join(dir, "dep"), join(dir, "linkdep"), "dir");
+  const out = join(dir, "out");
+  const reasons = compile(dir, ["types.d.ts"], {}, out, [], { "types.d.ts": ["value"] });
+  assert.deepEqual(reasons, {});
+  const copied = readFileSync(join(out, "types.js"), "utf8");
+  assert.ok(copied.includes(`require("./dep/real.js")`), copied);
+  assert.ok(copied.includes(`require("./target.js")`), copied);
+  assert.ok(copied.includes(`require("./__up__up/helper.js")`), copied);
+  const module = await import(pathToFileURL(join(out, "types.js.mjs")));
+  assert.equal(module.value, 7);
+});
+
+test("compile keeps a hidden copied require target relative", async () => {
+  const dir = project({
+    "types.d.ts": "export declare const value: number;\n",
+    "types.js": "exports.value = require('./.dep.js').value;\n",
+    ".dep.js": "exports.value = 4;\n",
+  });
+  const out = join(dir, "out");
+  const reasons = compile(dir, ["types.d.ts"], {}, out, [], { "types.d.ts": ["value"] });
+  assert.deepEqual(reasons, {});
+  const copied = readFileSync(join(out, "types.js"), "utf8");
+  assert.ok(copied.includes(`require("./.dep.js")`), copied);
+  const module = await import(pathToFileURL(join(out, "types.js.mjs")));
+  assert.equal(module.value, 4);
+});
+
+test("compile keeps trusted model libraries real inside an ESM declaration implementation", async () => {
+  const dir = project({
+    "types.d.mts": "export declare const value: number;\n",
+    "types.mjs": "import { Effect } from 'effect';\nexport const value = Effect.runSync(Effect.succeed(1));\n",
+    "a.ts": `import { value } from "./types.mjs";
+export function target(x: number): number { return value + x; }
+` });
+  const modules = join(dirname(fileURLToPath(import.meta.url)), "node_modules");
+  if (existsSync(modules)) symlinkSync(modules, join(dir, "node_modules"), "dir");
+  const out = join(dir, "out");
+  const reasons = compile(dir, ["a.ts", "types.d.mts", "types.mjs"],
+    { "a.ts": { "./types.mjs": join(dir, "types.d.mts") } }, out, [], { "a.ts": ["target"] });
+  assert.deepEqual(reasons, {});
+  const module = await import(pathToFileURL(join(out, "a.mjs")));
+  assert.equal(module.target(5), 6);
+});
+
 test("compile keeps constants read in parameter defaults and outside callback scopes", () => {
   const dir = project({
     "c.ts": `const LIMIT = 5;
@@ -656,6 +844,326 @@ test("equivalence: a test tsconfig's resolution does not apply", async () => {
     signatures: sig([{ kind: "number" }]), files: ["a.ts"], imports, cases: 60 });
   assert.equal(result.equivalence["a.ts::f"].state, "same");
 });
+
+test("equivalence: .d.ts, .d.mts and .d.cts resolution runs the adjacent runtime implementation", async () => {
+  const variants = [
+    ["./types", "types.d.ts", "types.js", value => `exports.value = ${value};\n`],
+    ["./types.mjs", "types.d.mts", "types.mjs", value => `export const value = ${value};\n`],
+    ["./types.cjs", "types.d.cts", "types.cjs", value => `exports.value = ${value};\n`],
+  ];
+  for (const [specifier, declaration, implementation, text] of variants) {
+    const source = `import { value } from "${specifier}";\nexport function f(x: number): number { return value + x; }\n`;
+    const base = project({
+      "a.ts": source,
+      [declaration]: "export declare const value: number;\n",
+      [implementation]: text(2),
+    });
+    const head = project({
+      "a.ts": source,
+      [declaration]: "export declare const value: number;\n",
+      [implementation]: text(1),
+    });
+    const result = await equivalence({ root: head, base, out: join(head, "eq"),
+      signatures: sig([{ kind: "number" }]), files: ["a.ts", declaration, implementation], imports: {}, cases: 20, broad: false });
+    assert.equal(result.equivalence["a.ts::f"].state, "differ", declaration);
+  }
+});
+
+test("equivalence: declaration runtime implementations are followed through transitive and re-exported dependencies", async () => {
+  const declaration = "export declare const value: number;\n";
+  const variants = [
+    ["transitive", {
+      "a.ts": "import { g } from './b';\nexport function f(x: number): number { return g(x); }\n",
+      "b.ts": "import { value } from './types';\nexport function g(x: number): number { return value + x; }\n",
+    }],
+    ["named re-export", {
+      "a.ts": "import { value } from './barrel';\nexport function f(x: number): number { return value + x; }\n",
+      "barrel.ts": "export { value } from './types';\n",
+    }],
+    ["star re-export", {
+      "a.ts": "import { value } from './barrel';\nexport function f(x: number): number { return value + x; }\n",
+      "barrel.ts": "export * from './types';\n",
+    }],
+  ];
+  for (const [what, files] of variants) {
+    const base = project({ ...files, "types.d.ts": declaration, "types.js": "exports.value = 2;\n" });
+    const head = project({ ...files, "types.d.ts": declaration, "types.js": "exports.value = 1;\n" });
+    const result = await equivalence({ root: head, base, out: join(head, "eq"),
+      signatures: sig([{ kind: "number" }]), files: [...Object.keys(files), "types.d.ts", "types.js"], imports: {}, cases: 20, broad: false });
+    assert.equal(result.equivalence["a.ts::f"].state, "differ", what);
+  }
+});
+
+test("equivalence: unavailable declaration runtimes fail closed through direct, transitive and re-exported dependencies", async () => {
+  const declaration = "export declare const value: number;\n";
+  const variants = [
+    ["direct", {
+      "a.ts": plus => `import { value } from "./types";\nexport function f(x: number): number { return typeof value === "number" ? x + ${plus} : x; }\n`,
+    }],
+    ["transitive", {
+      "a.ts": () => `import { g } from "./b";\nexport function f(x: number): number { return g(x); }\n`,
+      "b.ts": plus => `import { value } from "./types";\nexport function g(x: number): number { return typeof value === "number" ? x + ${plus} : x; }\n`,
+    }],
+    ["named re-export", {
+      "a.ts": plus => `import { value } from "./barrel";\nexport function f(x: number): number { return typeof value === "number" ? x + ${plus} : x; }\n`,
+      "barrel.ts": () => `export { value } from "./types";\n`,
+    }],
+    ["star re-export", {
+      "a.ts": plus => `import { value } from "./barrel";\nexport function f(x: number): number { return typeof value === "number" ? x + ${plus} : x; }\n`,
+      "barrel.ts": () => `export * from "./types";\n`,
+    }],
+  ];
+  for (const [what, factories] of variants) {
+    const make = plus => Object.fromEntries(Object.entries(factories).map(([file, text]) => [file, text(plus)]));
+    const base = project({ ...make(2), "types.d.ts": declaration });
+    const head = project({ ...make(1), "types.d.ts": declaration });
+    const files = Object.keys({ ...make(1), "types.d.ts": declaration });
+    const required = await equivalence({ root: head, base, out: join(head, "eq-required"),
+      signatures: sig([{ kind: "number" }]), files, imports: {}, cases: 10, broad: false });
+    assert.equal(required.equivalence["a.ts::f"].state, "uncomparable", what);
+    assert.match(required.equivalence["a.ts::f"].reason, /declaration file types\.d\.ts has no runnable implementation/, what);
+    const advisory = await equivalence({ root: head, base, out: join(head, "eq-broad"),
+      signatures: {}, files, imports: {}, cases: 10, broad: true });
+    assert.equal(advisory.equivalence["a.ts::f"].state, "skipped", what);
+    assert.match(advisory.equivalence["a.ts::f"].reason, /declaration file types\.d\.ts has no runnable implementation/, what);
+    assert.equal(advisory.broad.compared, 0, what);
+    assert.ok(advisory.broad.skipped >= 1, what);
+  }
+});
+
+test("equivalence: a declaration runtime missing on either side is uncomparable", async () => {
+  const declaration = "export declare const value: number;\n";
+  for (const missing of ["head", "base"]) {
+    const source = plus => `import { value } from "./types";\nexport function f(x: number): number { return typeof value === "number" ? x + ${plus} : x; }\n`;
+    const baseFiles = { "a.ts": source(2), "types.d.ts": declaration };
+    const headFiles = { "a.ts": source(1), "types.d.ts": declaration };
+    if (missing !== "base") baseFiles["types.js"] = "exports.value = 1;\n";
+    if (missing !== "head") headFiles["types.js"] = "exports.value = 1;\n";
+    const base = project(baseFiles), head = project(headFiles);
+    const result = await equivalence({ root: head, base, out: join(head, "eq"),
+      signatures: sig([{ kind: "number" }]), files: ["a.ts", "types.d.ts", "types.js"], imports: {}, cases: 10, broad: false });
+    assert.equal(result.equivalence["a.ts::f"].state, "uncomparable", missing);
+    assert.match(result.equivalence["a.ts::f"].reason, /declaration file types\.d\.ts has no runnable implementation/, missing);
+  }
+});
+
+test("equivalence: deleting a declaration implementation skips its advisory callers", async () => {
+  const declaration = "export declare const value: number;\n";
+  const source = "import { value } from \"./types\";\nexport function f(x: number): number { return value + x; }\n";
+  const base = project({
+    "a.ts": source,
+    "types.d.ts": declaration,
+    "types.js": "exports.value = 1;\n",
+  });
+  const head = project({ "a.ts": source, "types.d.ts": declaration });
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: ["a.ts", "types.d.ts"], imports: {}, cases: 10, broad: true });
+  assert.equal(result.equivalence["a.ts::f"].state, "skipped");
+  assert.match(result.equivalence["a.ts::f"].reason, /declaration file types\.d\.ts has no runnable implementation/);
+  assert.equal(result.broad.exports, 1);
+  assert.equal(result.broad.compared, 0);
+  assert.equal(result.broad.skipped, 1);
+});
+
+test("equivalence: broad follows copied require edges through directory and file targets", async () => {
+  const declaration = "export declare const value: number;\n";
+  const source = "import { value } from \"./types\";\nexport function f(x: number): number { return x + value; }\n";
+  const files = ["a.ts", "types.d.ts", "types.js", "dep/real.js", "dep/index.js"];
+  for (const [what, types, changed] of [
+    ["directory", "require(\"./dep/index.js\"); exports.value = require(\"./dep\").value;\n", "dep/real.js"],
+    ["transitive", "exports.value = require(\"./dep/index.js\").value;\n", "dep/index.js"],
+  ]) {
+    const make = value => ({
+      "a.ts": source,
+      "types.d.ts": declaration,
+      "types.js": types,
+      "dep/package.json": `{ "main": "real.js" }`,
+      "dep/real.js": `exports.value = ${changed === "dep/real.js" ? value : 10};\n`,
+      "dep/index.js": `exports.value = ${changed === "dep/index.js" ? value : 10};\n`,
+    });
+    const base = project(make(1)), head = project(make(2));
+    const required = await equivalence({ root: head, base, out: join(head, "eq-required"),
+      signatures: sig([{ kind: "number" }]), files, imports: {}, cases: 10, broad: false });
+    assert.equal(required.equivalence["a.ts::f"].state, "differ", what);
+    const advisory = await equivalence({ root: head, base, out: join(head, "eq-broad"),
+      signatures: {}, files, imports: {}, cases: 10, broadOnly: true });
+    const entry = advisory.equivalence["a.ts::f"];
+    assert.equal(entry?.state, "differ", what);
+    assert.equal(entry?.broad, true, what);
+    assert.equal(advisory.broad.compared, 1, what);
+  }
+});
+
+test("equivalence: broad detects a changed literal require resolution", async () => {
+  const declaration = "export declare const value: number;\n";
+  const source = "import { value } from \"./types\";\nexport function f(x: number): number { return x + value; }\n";
+  const listed = ["a.ts", "types.d.ts", "types.js", "dep/real.js", "dep/index.js"];
+  for (const [what, types, baseMain, headMain, headHasReal] of [
+    ["package-main redirect", "require(\"./dep/index.js\"); exports.value = require(\"./dep\").value;\n", "real.js", "index.js", true],
+    ["deleted main with index fallback", "exports.value = require(\"./dep\").value;\n", "real.js", "real.js", false],
+  ]) {
+    const make = (main, hasReal) => ({
+      "a.ts": source,
+      "types.d.ts": declaration,
+      "types.js": types,
+      "dep/package.json": `{ "main": "${main}" }`,
+      ...(hasReal ? { "dep/real.js": "exports.value = 1;\n" } : {}),
+      "dep/index.js": "exports.value = 10;\n",
+    });
+    const base = project(make(baseMain, true)), head = project(make(headMain, headHasReal));
+    const files = listed.filter(file => existsSync(join(head, file)));
+    const required = await equivalence({ root: head, base, out: join(head, "eq-required"),
+      signatures: sig([{ kind: "number" }]), files, imports: {}, cases: 10, broad: false });
+    assert.equal(required.equivalence["a.ts::f"].state, "differ", what);
+    const advisory = await equivalence({ root: head, base, out: join(head, "eq-broad"),
+      signatures: {}, files, imports: {}, cases: 10, broad: true, broadOnly: true });
+    const entry = advisory.equivalence["a.ts::f"];
+    assert.equal(entry?.state, "differ", what);
+    assert.equal(entry?.broad, true, what);
+    assert.equal(advisory.broad.compared, 1, what);
+  }
+});
+
+test("equivalence: broad detects local JSON data behind a literal require", async () => {
+  const declaration = "export declare const value: number;\n";
+  const source = "import { value } from \"./types\";\nexport function f(x: number): number { return x + value; }\n";
+  const make = value => ({
+    "a.ts": source,
+    "types.d.ts": declaration,
+    "types.js": "exports.value = require(\"./data.json\").value;\n",
+    "data.json": `{ "value": ${value} }\n`,
+    "dep/package.json": `{ "main": "real.js" }`,
+    "dep/real.js": "exports.value = 1;\n",
+    "dep/index.js": "exports.value = 10;\n",
+  });
+  const base = project(make(1)), head = project(make(2));
+  const files = ["a.ts", "types.d.ts", "types.js", "dep/real.js", "dep/index.js"]
+    .filter(file => existsSync(join(head, file)));
+  const required = await equivalence({ root: head, base, out: join(head, "eq-required"),
+    signatures: sig([{ kind: "number" }]), files, imports: {}, cases: 10, broad: false });
+  assert.equal(required.equivalence["a.ts::f"].state, "differ");
+  const advisory = await equivalence({ root: head, base, out: join(head, "eq-broad"),
+    signatures: {}, files, imports: {}, cases: 10, broad: true, broadOnly: true });
+  const entry = advisory.equivalence["a.ts::f"];
+  assert.equal(entry?.state, "differ");
+  assert.equal(entry?.broad, true);
+  assert.equal(advisory.broad.compared, 1);
+});
+
+test("equivalence: deleting a copied require target skips its advisory callers", async () => {
+  const declaration = "export declare const value: number;\n";
+  const source = "import { value } from \"./types\";\nexport function f(x: number): number { return x + value; }\n";
+  const files = {
+    "a.ts": source,
+    "types.d.ts": declaration,
+    "types.js": "exports.value = require(\"./dep/index.js\").value;\n",
+    "dep/index.js": "exports.value = 1;\n",
+  };
+  const base = project(files);
+  const headFiles = { ...files };
+  delete headFiles["dep/index.js"];
+  const head = project(headFiles);
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: Object.keys(files), imports: {}, cases: 10, broadOnly: true });
+  const entry = result.equivalence["a.ts::f"];
+  assert.equal(entry?.state, "skipped");
+  assert.equal(entry?.broad, true);
+  assert.match(entry?.reason ?? "", /cannot be resolved|no runnable implementation/);
+  assert.equal(result.broad.compared, 0);
+});
+
+test("equivalence: unused and type-only declaration imports stay out of the runtime graph", async () => {
+  for (const [what, firstLine] of [
+    ["unused", "import { value } from \"./types\";"],
+    ["type-only", "import type { value } from \"./types\";"],
+  ]) {
+    const text = `${firstLine}\nexport function f(x: number): number { return x + 1; }\n`;
+    const files = { "a.ts": text, "types.d.ts": "export declare const value: number;\n" };
+    const base = project(files), head = project(files);
+    const result = await equivalence({ root: head, base, out: join(head, "eq"),
+      signatures: sig([{ kind: "number" }]), files: Object.keys(files), imports: {}, cases: 10, broad: false });
+    assert.equal(result.equivalence["a.ts::f"].state, "same", what);
+  }
+  const files = {
+    "a.ts": `import "./types";\nexport function f(x: number): number { return x + 1; }\n`,
+    "types.d.ts": "export declare const value: number;\n",
+  };
+  const base = project(files), head = project(files);
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: Object.keys(files), imports: {}, cases: 10, broad: false });
+  assert.equal(result.equivalence["a.ts::f"].state, "uncomparable", "side-effect import");
+  assert.match(result.equivalence["a.ts::f"].reason, /declaration file types\.d\.ts has no runnable implementation/);
+});
+
+test("equivalence: declaration runtime dependencies outside the project are unavailable", async () => {
+  for (const [what, specifier, declaration, implementation, runtime] of [
+    ["CommonJS", "./types", "types.d.ts", "types.js",
+      "const { extra } = require(\"../outside.js\");\nexports.value = extra;\n"],
+    ["ESM", "./types.mjs", "types.d.mts", "types.mjs",
+      "import { extra } from \"../outside.js\";\nexport const value = extra;\n"],
+  ]) {
+    const files = plus => ({
+      "pkg/a.ts": `import { value } from \"${specifier}\";\nexport function f(x: number): number { return typeof value === \"number\" ? x + ${plus} : x; }\n`,
+      [`pkg/${declaration}`]: "export declare const value: number;\n",
+      [`pkg/${implementation}`]: runtime,
+      "outside.js": "exports.extra = 1;\n",
+    });
+    const baseRoot = project(files(2)), headRoot = project(files(1));
+    const base = join(baseRoot, "pkg"), head = join(headRoot, "pkg");
+    const result = await equivalence({ root: head, base, out: join(head, "eq"),
+      signatures: sig([{ kind: "number" }]), files: ["a.ts", declaration, implementation], imports: {}, cases: 10, broad: false });
+    assert.equal(result.equivalence["a.ts::f"].state, "uncomparable", what);
+    assert.match(result.equivalence["a.ts::f"].reason, /outside the compared project/, what);
+  }
+});
+
+test("equivalence: a package declaration implementation is unavailable, never executed", async () => {
+  const make = plus => ({
+    "a.ts": `import { value } from "dep";\nexport function f(x: number): number { return typeof value === "number" ? x + ${plus} : x; }\n`,
+    "node_modules/dep/package.json": `{ "name": "dep", "version": "1.0.0", "main": "index.js", "types": "index.d.ts" }`,
+    "node_modules/dep/index.d.ts": "export declare const value: number;\n",
+    "node_modules/dep/index.js": "throw new Error('package code must not run');\nexports.value = 1;\n",
+  });
+  const base = project(make(2)), head = project(make(1));
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: sig([{ kind: "number" }]), files: ["a.ts"], imports: {}, cases: 10, broad: false });
+  assert.equal(result.equivalence["a.ts::f"].state, "uncomparable");
+  assert.match(result.equivalence["a.ts::f"].reason, /package code, which this comparison must not execute/);
+});
+
+test("equivalence: an unavailable declaration dependency isolates to its own comparison", async () => {
+  const make = plus => ({
+    "a.ts": `import { value } from "./types";\nexport function f(x: number): number { return typeof value === "number" ? x + ${plus} : x; }\n`,
+    "types.d.ts": "export declare const value: number;\n",
+    "z.ts": `export function z(x: number): number { return x + ${plus}; }\n`,
+  });
+  const base = project(make(2)), head = project(make(1));
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {
+      "a.ts::f": { file: "a.ts", name: "f", params: [{ kind: "number" }], exported: true },
+      "z.ts::z": { file: "z.ts", name: "z", params: [{ kind: "number" }], exported: true },
+    },
+    files: ["a.ts", "types.d.ts", "z.ts"], imports: {}, cases: 20, broad: false });
+  assert.equal(result.equivalence["a.ts::f"].state, "uncomparable");
+  assert.equal(result.equivalence["z.ts::z"].state, "differ");
+});
+
+test("equivalence: trusted effect and bignumber.js imports still run their real implementations", async () => {
+  const modules = join(dirname(fileURLToPath(import.meta.url)), "node_modules");
+  for (const [what, firstLine, body] of [
+    ["effect", "import { Effect } from \"effect\";", "Effect.runSync(Effect.succeed(x + 1))"],
+    ["bignumber.js", "import BigNumber from \"bignumber.js\";", "new BigNumber(x).plus(1).toNumber()"],
+  ]) {
+    const base = project({ "a.ts": "export function f(x: number): number { return x + 1; }\n" });
+    const head = project({ "a.ts": `${firstLine}\nexport function f(x: number): number { return ${body}; }\n` });
+    symlinkSync(modules, join(base, "node_modules"), "dir");
+    symlinkSync(modules, join(head, "node_modules"), "dir");
+    const result = await equivalence({ root: head, base, out: join(head, "eq"),
+      signatures: sig([{ kind: "number" }]), files: ["a.ts"], imports: {}, cases: 10, broad: false });
+    assert.equal(result.equivalence["a.ts::f"].state, "same", what);
+  }
+});
+
 
 test("equivalence: a moved check is compared through its caller", async () => {
   // The medusa shape: the base has the check inline in the caller; the pull request
@@ -1645,11 +2153,16 @@ test("equivalence: a changed non-target export is reported by the broad layer", 
 });
 
 test("equivalence: a pull request touching no TypeScript module does no work", async () => {
-  const base = project({ "usage.ts": "export function f(x: number): number { return x; }\n" });
-  const head = project({ "usage.ts": "export function f(x: number): number { return x; }\n" });
+  const unchanged = {
+    "usage.ts": "export function f(x: number): number { return x; }\n",
+    "types.js": "exports.value = require(\"./data.json\").value;\n",
+    "data.json": `{ "value": 1 }\n`,
+  };
+  const base = project(unchanged);
+  const head = project(unchanged);
   writeFileSync(join(head, "README.md"), "docs\n");
   const result = await equivalence({ root: head, base, out: join(head, "eq"),
-    signatures: {}, files: ["usage.ts"], imports: {}, cases: 10 });
+    signatures: {}, files: ["usage.ts", "types.js"], imports: {}, cases: 10 });
   assert.deepEqual(result.equivalence, {});
   assert.equal(result.broad.exports, 0);
 });

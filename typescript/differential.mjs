@@ -8,7 +8,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
-import { dirname, join, posix, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { protectedPaths } from "./paths.mjs";
@@ -418,13 +418,100 @@ const loadModule = async (out, modulePath) => {
 // A file's emitted module path: `../other-pkg/x.ts` (a file a workspace package resolved
 // outside the package root) is normalized to a path inside `out`, or imports and stand-ins
 // would be written and referenced outside it.
-const module_ = file => file.replace(/\.(mts|cts|js|jsx|mjs|cjs)$/, "$&.mjs")
-  .replace(/\.tsx?$/, ".mjs").split("/")
+const safeParts = file => file.split("/")
   .filter(part => part !== "." && part !== "")
   // `..` becomes `__up` and a literal `__up*` doubles its prefix, so two different
   // source paths can never collide and nothing escapes the output directory.
-  .map(part => part === ".." ? "__up" : part.startsWith("__up") ? `__up${part}` : part)
-  .join("/");
+  .map(part => part === ".." ? "__up" : part.startsWith("__up") ? `__up${part}` : part);
+const module_ = file => safeParts(file.replace(/\.(mts|cts|js|jsx|mjs|cjs)$/, "$&.mjs")
+  .replace(/\.tsx?$/, ".mjs")).join("/");
+// A copied CommonJS file keeps its own name and relative layout, so its string
+// `require("./helper")` resolves exactly as it did in the checkout.
+const copiedModule_ = file => safeParts(file).join("/");
+
+const packagePath = path => path.split(/[\\/]/).includes("node_modules");
+
+// A copied runtime dependency is project-local only when its real path stays
+// under the compared root. A symlink or `../` escape is outside code and must
+// not execute here.
+const insideComparedProject = (root, path) => {
+  const rel = relative(root, path);
+  return rel !== "" && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute(rel);
+};
+
+// The runtime file a declaration file describes. TypeScript's type resolution
+// prefers `types.d.ts`; Node's runtime resolution loads `types.js` beside it.
+const declarationImplementationPath = file => {
+  const match = /^(.*)\.d\.(ts|mts|cts)$/.exec(file);
+  if (!match) return undefined;
+  const extension = { ts: ".js", mts: ".mjs", cts: ".cjs" }[match[2]];
+  return `${match[1]}${extension}`;
+};
+
+const declarationImplementation = file => {
+  const candidate = declarationImplementationPath(file);
+  return candidate && existsSync(candidate) ? realpathSync(candidate) : undefined;
+};
+
+const nearestPackageType = file => {
+  for (let dir = dirname(file); ; dir = dirname(dir)) {
+    const manifest = join(dir, "package.json");
+    if (existsSync(manifest)) {
+      try { return JSON.parse(readFileSync(manifest, "utf8")).type; } catch { return undefined; }
+    }
+    if (dirname(dir) === dir) return undefined;
+  }
+};
+
+// `.mjs` is always ESM and `.cjs` always CommonJS. A `.js` runtime counterpart
+// follows the nearest package manifest, exactly as Node does.
+const commonJsFile = file => file.endsWith(".cjs")
+  || file.endsWith(".js") && nearestPackageType(file) !== "module";
+
+const scriptKind = file => file.endsWith(".tsx") ? ts.ScriptKind.TSX
+  : file.endsWith(".jsx") ? ts.ScriptKind.JSX
+  : /\.[cm]?js$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
+
+// Literal `require` calls in one source file, plus the first reason its loading
+// cannot be isolated statically. The caller decides whether that reason is
+// fatal (copied runtime code) or only a limit on dependency discovery.
+function staticRequireCalls(text, file, source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, scriptKind(file))) {
+  const calls = [];
+  let problem = null;
+  const scan = node => {
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword)
+      problem ??= "dynamic import";
+    else if (ts.isIdentifier(node) && node.text === "require"
+        && !(ts.isCallExpression(node.parent) && node.parent.expression === node))
+      problem ??= "indirect require";
+    else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require") {
+      const argument = node.arguments[0];
+      if (!argument || !ts.isStringLiteral(argument)) problem ??= "dynamic require";
+      else calls.push({ spec: argument.text, start: argument.getStart(source), end: argument.end });
+    }
+    ts.forEachChild(node, scan);
+  };
+  scan(source);
+  return { calls, problem };
+}
+
+function resolveLiteralRequire(spec, containing) {
+  try { return { path: realpathSync(createRequire(containing).resolve(spec)) }; }
+  catch (error) { return { error }; }
+}
+
+// The specifier a copied CommonJS file must use to reach the same copied file
+// Node resolved in the checkout, whatever directory entry point or symlink the
+// source spelling used.
+function copiedRequireSpecifier(importer, dependency) {
+  const spec = posix.relative(dirname(copiedModule_(importer)), copiedModule_(dependency));
+  return spec === "." || spec === ".." || spec.startsWith("./") || spec.startsWith("../") ? spec : `./${spec}`;
+}
+
+// The packages whose real implementations are part of the model rather than
+// arbitrary package code. Everything else outside the project must fail closed.
+const trustedRuntimeSpecifier = spec => spec === "effect" || spec.startsWith("effect/")
+  || spec === "bignumber.js" || spec.startsWith("bignumber.js/");
 
 // The names a top-level statement binds, so a run can keep only the ones its targets need.
 function boundNames(statement) {
@@ -723,6 +810,10 @@ function isolate(statements, wanted, provided = new Set()) {
       }
     }
   }
+  // A side-effect import binds nothing, but real module loading still evaluates it.
+  for (const [i, statement] of statements.entries()) {
+    if (ts.isImportDeclaration(statement) && !statement.importClause) keep[i] = true;
+  }
   return { keep, reason: null };
 }
 
@@ -755,6 +846,110 @@ function pruneClause(statement, required, parsed) {
   return null;
 }
 
+// Names a CommonJS module visibly exports, enough for re-export resolution. Node
+// still decides what the real module object contains; this analysis never executes it.
+function commonJsExportNames(text, file) {
+  const names = new Set(["default"]);
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+  const moduleExports = node => ts.isPropertyAccessExpression(node)
+    && ts.isIdentifier(node.expression) && node.expression.text === "module" && node.name.text === "exports";
+  const member = node => {
+    if (ts.isPropertyAccessExpression(node)) {
+      if (ts.isIdentifier(node.expression) && node.expression.text === "exports") return node.name.text;
+      if (moduleExports(node.expression)) return node.name.text;
+    }
+    if (ts.isElementAccessExpression(node) && ts.isStringLiteral(node.argumentExpression)) {
+      if (ts.isIdentifier(node.expression) && node.expression.text === "exports") return node.argumentExpression.text;
+      if (moduleExports(node.expression)) return node.argumentExpression.text;
+    }
+    return undefined;
+  };
+  const objectNames = object => {
+    for (const property of object.properties) {
+      if (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) {
+        if (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) names.add(property.name.text);
+      }
+    }
+  };
+  const visit = node => {
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const exported = member(node.left);
+      if (exported) names.add(exported);
+      if (moduleExports(node.left) && ts.isObjectLiteralExpression(node.right)) objectNames(node.right);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return names;
+}
+
+// Copy the project-local CommonJS dependency closure without running it. A bare
+// or dynamic `require` makes the runtime unavailable to this comparison: following
+// it could execute arbitrary package code, which the comparison must not do.
+function inspectCommonJs(abs, realRoot) {
+  const files = new Map(), visiting = new Set();
+  const visit = path => {
+    const rel = relative(realRoot, path);
+    if (packagePath(path)) return `${path} is package code, which this comparison must not execute`;
+    if (!insideComparedProject(realRoot, path)) return `${path} is outside the compared project`;
+    if (files.has(rel) || visiting.has(rel)) return null;
+    visiting.add(rel);
+    let problem = null, text;
+    try { text = readFileSync(path, "utf8"); }
+    catch (error) { problem = `${path} could not be read: ${error?.message ?? error}`; }
+    if (!problem) {
+      const entry = { abs: path, text, requires: [], exports: path.endsWith(".json") ? new Set(["default"]) : commonJsExportNames(text, path) };
+      files.set(rel, entry);
+      if (!path.endsWith(".json")) {
+        const scanned = staticRequireCalls(text, path);
+        if (scanned.problem) {
+          problem = `${path} ${scanned.problem === "indirect require" ? "uses require indirectly" : `has a ${scanned.problem}`}, so its runtime dependencies cannot be isolated`;
+        } else {
+          for (const call of scanned.calls) {
+            const spec = call.spec;
+            if (!spec.startsWith(".")) {
+              problem = `${path} requires ${JSON.stringify(spec)}, which is outside the compared project`;
+              break;
+            }
+            const resolution = resolveLiteralRequire(spec, path);
+            if (!resolution.path) {
+              problem = `${path} requires ${JSON.stringify(spec)}, which cannot be resolved: ${resolution.error?.message ?? resolution.error}`;
+              break;
+            }
+            const dependency = resolution.path;
+            if (packagePath(dependency)) {
+              problem = `${path} requires ${JSON.stringify(spec)}, which is outside the compared project`;
+              break;
+            }
+            if (!dependency.endsWith(".json") && !commonJsFile(dependency)) {
+              problem = `${path} requires ${JSON.stringify(spec)}, which is not CommonJS`;
+              break;
+            }
+            const dependencyRel = relative(realRoot, dependency);
+            entry.requires.push({ ...call, dependency: dependencyRel });
+            problem = visit(dependency);
+            if (problem) break;
+          }
+        }
+      }
+    }
+    visiting.delete(rel);
+    return problem;
+  };
+  const problem = visit(abs);
+  if (!problem) {
+    // A copied file cannot depend on the checkout's package.json `main`,
+    // directory layout, or symlinks still being present in the output. Point
+    // every static require at the exact copied file Node resolved there.
+    for (const entry of files.values()) {
+      for (const call of [...entry.requires].sort((a, b) => b.start - a.start)) {
+        entry.text = `${entry.text.slice(0, call.start)}${JSON.stringify(copiedRequireSpecifier(relative(realRoot, entry.abs), call.dependency))}${entry.text.slice(call.end)}`;
+      }
+    }
+  }
+  return { files, problem };
+}
+
 // Files reached by a target run for real. Anything else they import is replaced,
 // so the comparison runs only code that was translated, and doesn't depend on
 // packages being installed.
@@ -766,11 +961,150 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
   // An outside call is replaced by a stand-in that asks the test's world, wherever it is declared.
   const byName = new Map(effects.map(e => [e.call.split("::").at(-1), e]));
   const asksWorld = (name, e) => `export function ${name}(...args) { return globalThis.__proofciWorld(${JSON.stringify(e.id)}, args); }\n`;
-  const reached = new Set(files);
+
+  // TypeScript resolution can end at a declaration file while Node would load
+  // the runtime file beside it. Follow that runtime file only inside the
+  // compared project. A package implementation is deliberately not executable
+  // here; neither is a missing one. In both cases a kept use is a hard
+  // comparison limitation, never a stub that can prove agreement.
+  const declarationRuntimes = new Map();  // declaration absolute path -> runtime absolute path
+  const unavailableDeclarations = new Map(); // declaration absolute path -> why not runnable
+  const runtimeFiles = new Set();            // runtime files, relative to realRoot
+  const copied = new Map();                  // CommonJS/JSON relative file -> { abs, text, exports }
+  const canonical = path => existsSync(path) ? realpathSync(path) : path;
+  const inputPath = file => canonical(resolve(join(root, file)));
+  const importPath = (file, path) => canonical(isAbsolute(path) ? path : resolve(dirname(join(root, file)), path));
+  const displayPath = abs => {
+    const rel = relative(realRoot, abs);
+    return rel === ".." || rel.startsWith("../") || isAbsolute(rel) ? abs : rel;
+  };
+  const declarationReason = abs => `the declaration file ${displayPath(abs)} has no runnable implementation inside the compared project`;
+  const runtimeImportSpecs = new Map(); // ESM runtime relative file -> specifier -> absolute resolution
+  const copyInspected = inspected => {
+    for (const [file, entry] of inspected.files) {
+      copied.set(file, entry);
+      runtimeFiles.add(file);
+    }
+  };
+  // Follow the literal project-local static closure of an ESM runtime file. It
+  // is emitted and rewritten like compared project code. A bare import is not
+  // real project code it can run, so except for the trusted model libraries it
+  // makes this implementation unavailable rather than becoming a fabricated stub.
+  const inspectEsm = implementation => {
+    const visited = new Set(), visiting = new Set();
+    const visit = path => {
+      const rel = relative(realRoot, path);
+      if (packagePath(path)) return `${path} is package code, which this comparison must not execute`;
+      if (!insideComparedProject(realRoot, path)) return `${path} is outside the compared project`;
+      if (visited.has(rel) || visiting.has(rel)) return null;
+      visiting.add(rel);
+      let problem = null, text;
+      try { text = readFileSync(path, "utf8"); }
+      catch (error) { problem = `${path} could not be read: ${error?.message ?? error}`; }
+      if (!problem && (commonJsFile(path) || path.endsWith(".json"))) {
+        const inspected = inspectCommonJs(path, realRoot);
+        if (inspected.problem) problem = inspected.problem;
+        else copyInspected(inspected);
+      } else if (!problem) {
+        runtimeFiles.add(rel);
+        const source = ts.createSourceFile(path, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+        const scan = node => {
+          if (problem) return;
+          if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword)
+            problem = `${path} has a dynamic import, so its runtime dependencies cannot be isolated`;
+          ts.forEachChild(node, scan);
+        };
+        scan(source);
+        const specs = new Map();
+        runtimeImportSpecs.set(rel, specs);
+        for (const statement of source.statements) {
+          if (problem) break;
+          const spec = statement.moduleSpecifier?.text;
+          if (!spec) continue;
+          if (!spec.startsWith(".")) {
+            if (trustedRuntimeSpecifier(spec)) continue;
+            problem = `${path} imports ${JSON.stringify(spec)}, which is outside the compared project`;
+            break;
+          }
+          let dependency;
+          try { dependency = realpathSync(createRequire(path).resolve(spec)); }
+          catch (error) {
+            problem = `${path} imports ${JSON.stringify(spec)}, which cannot be resolved: ${error?.message ?? error}`;
+            break;
+          }
+          specs.set(spec, dependency);
+          problem = visit(dependency);
+        }
+      }
+      visiting.delete(rel);
+      visited.add(rel);
+      return problem;
+    };
+    return visit(implementation);
+  };
+  // Null means usable; a string is the precise reason it cannot be isolated.
+  const runtimeProblem = implementation => {
+    if (packagePath(implementation)) return `${displayPath(implementation)} is package code, which this comparison must not execute`;
+    const beforeFiles = new Set(runtimeFiles), beforeCopied = new Map(copied), beforeSpecs = new Map(runtimeImportSpecs);
+    const problem = commonJsFile(implementation)
+      ? (() => {
+          const inspected = inspectCommonJs(implementation, realRoot);
+          if (!inspected.problem) copyInspected(inspected);
+          return inspected.problem;
+        })()
+      : inspectEsm(implementation);
+    if (problem) {
+      runtimeFiles.clear(); beforeFiles.forEach(file => runtimeFiles.add(file));
+      copied.clear(); beforeCopied.forEach((entry, file) => copied.set(file, entry));
+      runtimeImportSpecs.clear(); beforeSpecs.forEach((specs, file) => runtimeImportSpecs.set(file, specs));
+    }
+    return problem;
+  };
+  const inspectDeclaration = abs => {
+    if (declarationRuntimes.has(abs) || unavailableDeclarations.has(abs) || !ts.isDeclarationFileName(abs)) return;
+    const implementation = declarationImplementation(abs);
+    const problem = implementation ? runtimeProblem(implementation) : declarationReason(abs);
+    if (!problem) declarationRuntimes.set(abs, implementation);
+    else unavailableDeclarations.set(abs, implementation ? `${declarationReason(abs)} (${problem})` : problem);
+  };
+  for (const file of new Set([...files, ...Object.keys(needs), ...Object.keys(expose)])) {
+    if (ts.isDeclarationFileName(file) && existsSync(join(root, file))) inspectDeclaration(inputPath(file));
+  }
+  for (const [file, map] of Object.entries(imports)) {
+    for (const resolved of Object.values(map ?? {})) {
+      if (typeof resolved !== "string") continue;
+      const abs = importPath(file, resolved);
+      if (ts.isDeclarationFileName(abs)) inspectDeclaration(abs);
+    }
+  }
+
+  const reasons = {};
+  // A direct need on a declaration is a need on the runtime file it describes.
+  // Without that file the need itself is impossible to satisfy; it must not be
+  // parsed as TypeScript (declaration files are not runnable compilation inputs).
+  const redirectedNeeds = {};
+  for (const [file, names] of Object.entries(needs)) {
+    if (!ts.isDeclarationFileName(file)) {
+      redirectedNeeds[file] = [...names];
+      continue;
+    }
+    const abs = inputPath(file);
+    const implementation = declarationRuntimes.get(abs);
+    if (!implementation) {
+      reasons[file] = unavailableDeclarations.get(abs) ?? declarationReason(abs);
+      continue;
+    }
+    const runtime = relative(realRoot, implementation);
+    redirectedNeeds[runtime] = [...new Set([...(redirectedNeeds[runtime] ?? []), ...names])];
+  }
+
+  const runnableFiles = [...new Set([...files
+    .filter(file => !ts.isDeclarationFileName(file) && existsSync(join(root, file))), ...runtimeFiles])];
+  const reached = new Set(runnableFiles);
   // A package's index can re-export a value from a file the translation reached. Such a name
   // is real, so it comes from that file, and only the rest are stubbed.
   const exported = new Map();
-  for (const file of files) {
+  for (const file of runnableFiles) {
     const source = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"), ts.ScriptTarget.ES2022, true);
     for (const statement of source.statements) {
       if (!ts.getModifiers?.(statement)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
@@ -779,7 +1113,6 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
       } else if (ts.isFunctionDeclaration(statement) && statement.name) exported.set(statement.name.text, file);
     }
   }
-  const reasons = {};
   const transpiled = new Map();
   const parsedOf = file => {
     if (!transpiled.has(file)) {
@@ -808,7 +1141,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
   };
   // Seed each file's set from its own targets, then grow it by what kept statements in other
   // files import from this one: a helper imported by a target elsewhere must not be dropped.
-  const wanted = new Map(Object.entries(needs).map(([f, names]) => [f, new Set(names)]));
+  const wanted = new Map(Object.entries(redirectedNeeds).map(([f, names]) => [f, new Set(names)]));
   for (const [file, names] of Object.entries(expose)) {
     if (!reached.has(file) || !existsSync(join(root, file))) continue;
     const declared = new Set([...parsedOf(file).statements]
@@ -827,7 +1160,8 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
     const pairs = []; // [local/public name, source-module name]
     if (ts.isImportDeclaration(statement)) {
       const clause = statement.importClause;
-      if (!clause) return [];
+      // A side-effect import reads no exported name, but it still loads the module.
+      if (!clause) return { all: true };
       if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) return { all: true };
       if (clause.name) pairs.push([clause.name.text, "default"]);
       clause.namedBindings?.elements.forEach(el => pairs.push([el.name.text, (el.propertyName ?? el.name).text]));
@@ -842,16 +1176,35 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
     }
     return { names: pairs.filter(([local]) => required.has(local)).map(([, remote]) => remote), all: false };
   };
+  // What a file's import/export specifier resolves to. A declaration resolution
+  // is followed to the project-local runtime file it describes when one is
+  // available; otherwise it is remembered as unavailable rather than silently
+  // becoming a stand-in.
+  const resolutionOf = (file, spec) => {
+    const raw = runtimeImportSpecs.get(file)?.get(spec) ?? imports[file]?.[spec];
+    if (!raw) return null;
+    const abs = importPath(file, raw);
+    if (ts.isDeclarationFileName(abs)) {
+      const implementation = declarationRuntimes.get(abs);
+      return {
+        declaration: abs,
+        unavailable: implementation ? null : unavailableDeclarations.get(abs) ?? declarationReason(abs),
+        target: implementation ? relative(realRoot, implementation) : null,
+        resolved: implementation ?? abs,
+      };
+    }
+    return { target: relative(realRoot, abs), resolved: abs };
+  };
   // The reached module a file's import/export specifier resolves to, or null.
   const resolvedModule = (file, spec) => {
-    const resolved = imports[file]?.[spec];
-    const target = resolved && relative(realRoot, resolved);
-    return target && reached.has(target) ? target : null;
+    const resolution = resolutionOf(file, spec);
+    return resolution?.target && reached.has(resolution.target) ? resolution.target : null;
   };
   // `name` is bound by the file's own statements — a declaration or an import —
   // not only passed through a re-export.
   const locallyBound = (file, name) =>
-    [...parsedOf(file).statements].some(s =>
+    copied.has(file) ? copied.get(file).exports.has(name)
+    : [...parsedOf(file).statements].some(s =>
       boundNames(s).has(name) && !(ts.isExportDeclaration(s) && s.moduleSpecifier)
       // A private declaration does not satisfy the public name: `export *` still
       // re-exports the provider's binding of the same name over it.
@@ -893,6 +1246,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
   const publicExports = (file, seen = new Set()) => {
     if (seen.has(file)) return new Set();
     seen.add(file);
+    if (copied.has(file)) return new Set(copied.get(file).exports);
     const out = new Set();
     for (const s of parsedOf(file).statements) {
       if (ts.isExportDeclaration(s)) {
@@ -917,11 +1271,17 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
   };
   // file -> { public name: [provider file, provider name] } for names the file
   // re-exports without declaring; emitted as an explicit re-export per name.
+  const runtimeReasonFiles = new Set();
+  const moduleEdges = new Map(); // importer -> internal modules its kept statements load
+  const addEdge = (importer, dependency) => {
+    if (!moduleEdges.has(importer)) moduleEdges.set(importer, new Set());
+    moduleEdges.get(importer).add(dependency);
+  };
   const reexports = {};
   for (let grew = true; grew;) {
     grew = false;
     for (const [file, want] of wanted) {
-      if (reasons[file]) continue;
+      if (reasons[file] || copied.has(file) || ts.isDeclarationFileName(file)) continue;
       for (const name of want) {
         // A name an import, export or exported declaration binds is already
         // followed through the kept statements. A private declaration binds the
@@ -932,11 +1292,25 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
               || ts.getModifiers?.(s)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)));
         if (bound || Object.hasOwn(reexports[file] ?? {}, name)) continue;
         const hit = chaseReexport(file, name);
-        if (!hit) continue; // nothing provides it — isolate below says so
+        if (!hit) {
+          // `export *` binds no names statically, so a declaration-only target
+          // would otherwise surface as "not declared" — or as a missing module
+          // — rather than the real comparison limitation.
+          const unavailable = [...parsedOf(file).statements].find(s =>
+            ts.isExportDeclaration(s) && !s.exportClause && s.moduleSpecifier
+            && resolutionOf(file, s.moduleSpecifier.text)?.unavailable);
+          if (unavailable) {
+            const spec = unavailable.moduleSpecifier.text;
+            reasons[file] = `the re-export of \`${spec}\` is a runtime dependency, but ${resolutionOf(file, spec).unavailable}`;
+            runtimeReasonFiles.add(file);
+          }
+          continue; // otherwise nothing provides it — isolate below says so
+        }
         (reexports[file] ??= {})[name] = hit;
         if (!wanted.has(hit[0])) wanted.set(hit[0], new Set());
         if (!wanted.get(hit[0]).has(hit[1])) { wanted.get(hit[0]).add(hit[1]); grew = true; }
       }
+      if (reasons[file]) continue;
       const parsed = parsedOf(file);
       const { keep, reason } = isolate([...parsed.statements], [...want], new Set(Object.keys(reexports[file] ?? {})));
       if (reason) { reasons[file] = reason; continue; }
@@ -956,7 +1330,37 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
       }
     }
   }
-  for (const file of files) {
+  const outputModule = file => copied.has(file) ? copiedModule_(file) : module_(file);
+  for (const file of runnableFiles) {
+    if (copied.has(file)) {
+      const copiedPath = join(out, copiedModule_(file));
+      mkdirSync(dirname(copiedPath), { recursive: true });
+      writeFileSync(copiedPath, copied.get(file).text);
+      // A copied `.js` must stay CommonJS even when its source scope depended
+      // on a package.json the output layout does not reproduce. A copied
+      // package.json is real data (and may itself carry that type), never a
+      // file this marker may overwrite.
+      if (file.endsWith(".js")) {
+        const manifest = posix.join(dirname(copiedModule_(file)), "package.json");
+        if (!copied.has(manifest))
+          writeFileSync(join(out, manifest), `{ "type": "commonjs" }\n`);
+      }
+      if (wanted.has(file)) {
+        // A direct target in a CommonJS runtime needs an ESM entry point. The
+        // facade reads the copied module object; it does not fabricate any export.
+        const local = "__proofci_cjs_module";
+        let rel = posix.relative(dirname(module_(file)), copiedModule_(file));
+        if (!rel.startsWith(".")) rel = `./${rel}`;
+        const reserved = new Set(["await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield"]);
+        const names = [...wanted.get(file)].filter(name => /^[A-Za-z_$][\w$]*$/.test(name) && !reserved.has(name));
+        const facade = `import ${local} from ${JSON.stringify(rel)};\nexport default ${local};\n`
+          + names.map(name => `export const ${name} = ${local}[${JSON.stringify(name)}];\n`).join("");
+        const facadePath = join(out, module_(file));
+        mkdirSync(dirname(facadePath), { recursive: true });
+        writeFileSync(facadePath, facade);
+      }
+      continue;
+    }
     let parsed = parsedOf(file);
     let js = transpiled.get(file);
     // Emit only what this file's targets reach: a construct they don't need (a class the
@@ -967,8 +1371,27 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
     // import of a barrel whose chain yields no public names must not emit the
     // barrel — and with it every provider it star-re-exports — unpruned.
     if (wanted.has(file)) {
+      if (runtimeReasonFiles.has(file)) continue;
       const { keep, reason } = isolate([...parsed.statements], wantedNames, new Set(Object.keys(reexports[file] ?? {})));
       if (reason) { reasons[file] = reason; continue; }
+      let unavailable = null;
+      for (const [i, statement] of parsed.statements.entries()) {
+        if (!keep[i] || !statement.moduleSpecifier) continue;
+        const spec = statement.moduleSpecifier.text;
+        const resolution = resolutionOf(file, spec);
+        const trusted = trustedRuntimeSpecifier(spec);
+        if (resolution?.unavailable && !trusted) {
+          unavailable = `the import of \`${spec}\` is a runtime dependency, but ${resolution.unavailable}`;
+          break;
+        }
+        const dependency = resolvedModule(file, spec);
+        if (dependency) addEdge(file, dependency);
+      }
+      if (unavailable) {
+        reasons[file] = unavailable;
+        runtimeReasonFiles.add(file);
+        continue;
+      }
       const kept = new Set();
       parsed.statements.forEach((s, i) => { if (keep[i]) boundNames(s).forEach(n => kept.add(n)); });
       const needed = new Set(wantedNames);
@@ -1030,16 +1453,16 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
     const statements = parsed.statements.filter(s => s.moduleSpecifier).reverse();
     for (const statement of statements) {
       const specifier = statement.moduleSpecifier;
-      const resolved = imports[file]?.[specifier.text];
-      const target = resolved && relative(realRoot, resolved);
+      const resolution = resolutionOf(file, specifier.text);
+      const resolved = resolution?.resolved;
+      const target = resolution?.target;
       let replacement;
       // The `effect` package is part of the model: its producers and combinators are the
       // semantics under test, so its imports stay real rather than becoming stand-ins.
-      const effectSpec = specifier.text === "effect" || specifier.text.startsWith("effect/")
-        // `bignumber.js` too: it is the decimal oracle the model was written against.
-        || specifier.text === "bignumber.js" || specifier.text.startsWith("bignumber.js/");
+      // `bignumber.js` too: it is the decimal oracle the model was written against.
+      const effectSpec = trustedRuntimeSpecifier(specifier.text);
       if (target && reached.has(target)) {
-        replacement = posix.relative(dirname(module_(file)), module_(target));
+        replacement = posix.relative(dirname(module_(file)), outputModule(target));
       } else if (effectSpec) {
         try {
           replacement = pathToFileURL(createRequire(join(realRoot, "package.json")).resolve(specifier.text)).href;
@@ -1065,7 +1488,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
             /(from\s+["']|import\s*\(\s*["'])(\.{1,2}\/[^"']+?)(["'])/g,
             (m, a, spec, q) => a + (spec.endsWith(".mjs") || /\.[cm]?[jt]sx?$/.test(spec) ? spec : `${spec}.mjs`) + q));
         }
-        replacement = posix.relative(dirname(module_(file)), module_(target));
+        replacement = posix.relative(dirname(module_(file)), outputModule(target));
       }
       if (!replacement) {
         const body = STAND_IN + importedNames(statement).map(n => byName.has(n)
@@ -1097,12 +1520,26 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
     // Names the file only re-exports: one explicit re-export per name, pointed
     // at the provider, so the rest of the chain never loads.
     for (const [name, [provider, providerName]] of Object.entries(reexports[file] ?? {})) {
-      let rel = posix.relative(dirname(module_(file)), module_(provider));
+      let rel = posix.relative(dirname(module_(file)), outputModule(provider));
       if (!rel.startsWith(".")) rel = `./${rel}`;
       const clause = providerName === name ? `{ ${name} }` : `{ ${providerName} as ${name} }`;
       rewritten += `\nexport ${clause} from ${JSON.stringify(rel)};`;
     }
     writeFileSync(path, rewritten);
+  }
+  // A module that loads a failed declaration-dependent module is itself not
+  // comparable. Propagate only along kept import edges; unrelated files that
+  // import the same failing module for a dropped sibling stay isolated.
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [importer, dependencies] of moduleEdges) {
+      if (runtimeReasonFiles.has(importer) || reasons[importer]) continue;
+      const dependency = [...dependencies].find(dep => runtimeReasonFiles.has(dep));
+      if (!dependency) continue;
+      runtimeReasonFiles.add(importer);
+      reasons[importer] = `${importer} depends on ${dependency}, where ${reasons[dependency]}`;
+      grew = true;
+    }
   }
   return reasons;
 }
@@ -1622,8 +2059,10 @@ const resolveIn = options => (spec, containing) => {
   const { resolvedModule } = ts.resolveModuleName(spec, containing, options, ts.sys);
   if (!resolvedModule) return undefined;
   const abs = realpathSync(resolvedModule.resolvedFileName);
-  // Package code and declaration files stay stand-ins, exactly as on the candidate side.
-  return abs.includes("/node_modules/") || abs.endsWith(".d.ts") ? undefined : abs;
+  // Package implementations stay stand-ins. Declaration files remain visible
+  // even in a package: compile must say their runtime is unavailable by policy
+  // rather than mistake the declaration itself for a runnable stand-in.
+  return abs.includes("/node_modules/") && !ts.isDeclarationFileName(abs) ? undefined : abs;
 };
 
 // Directories that hold no package code (committed mutants), as real paths.
@@ -1638,7 +2077,7 @@ function sourceFiles(dir) {
       const path = join(d, e.name);
       if (e.isDirectory() && skippedDirs.size && skippedDirs.has(realpathSync(path))) continue;
       if (e.isDirectory()) walk(path);
-      else if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(e.name) && !e.name.endsWith(".d.ts")) out.push(path);
+      else if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(e.name) && !ts.isDeclarationFileName(e.name)) out.push(path);
     }
   };
   walk(dir);
@@ -1938,13 +2377,19 @@ function walkModules(root, entries, resolve, imports = {}) {
       const abs = resolve(spec, join(root, file));
       if (!abs) continue;
       specifiers[spec] = abs;
-      queue.push(relative(realRoot, abs));
+      // A declaration is resolution evidence, not a runnable module: compile
+      // follows the implementation beside it (or records why it cannot). Never
+      // parse it as part of the ordinary module walk.
+      if (!ts.isDeclarationFileName(abs)) queue.push(relative(realRoot, abs));
     }
   }
   return { files, imports };
 }
 
-// Every .mjs a compile emitted, relative path -> text.
+// Every runnable module a compile emitted or copied, relative path -> text.
+// Copied CommonJS/JSON runtime files are part of the behaviour proof too:
+// identical `.mjs` wrappers around different copied implementations are not
+// identical behaviour.
 function emitted(dir) {
   const all = {};
   if (!existsSync(dir)) return all;
@@ -1952,7 +2397,7 @@ function emitted(dir) {
     for (const entry of readdirSync(join(dir, sub), { withFileTypes: true })) {
       const path = join(sub, entry.name);
       if (entry.isDirectory()) walk(path);
-      else if (entry.name.endsWith(".mjs")) all[path] = readFileSync(join(dir, path), "utf8");
+      else if (/\.(mjs|cjs|js|json)$/.test(entry.name)) all[path] = readFileSync(join(dir, path), "utf8");
     }
   };
   walk(".");
@@ -2011,6 +2456,15 @@ function changedModules(base, root, packageChanged) {
     const other = realBase && join(realBase, rel);
     if (!other || !existsSync(other) || readFileSync(other, "utf8") !== readFileSync(abs, "utf8")) changed.add(rel);
   }
+  // A deletion is a change too. Runtime files especially matter here: deleting
+  // `types.js` leaves `types.d.ts` and every TypeScript source byte unchanged,
+  // but the importer can no longer run.
+  if (realBase) {
+    for (const abs of sourceFiles(base)) {
+      const rel = relative(realBase, abs);
+      if (!TEST_FILE.test(rel) && !existsSync(join(realRoot, rel))) changed.add(rel);
+    }
+  }
   if (packageChanged) {
     const bare = s => (ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) && s.moduleSpecifier
       && ts.isStringLiteral(s.moduleSpecifier) && !s.moduleSpecifier.text.startsWith(".");
@@ -2026,24 +2480,75 @@ function changedModules(base, root, packageChanged) {
 
 // The changed modules plus every module that reaches one through the pull
 // request's own import graph: an unchanged file's exports can behave
-// differently only because a module it imports changed.
-function affectedModules(root, changed, files, resolve) {
+// differently only because a module it imports changed. A literal relative
+// `require` can also change meaning while every source byte stays unchanged —
+// a nested package `main` redirect, a deleted entry point with a valid fallback,
+// or local JSON data it loads. Those cases seed the importer itself.
+function affectedModules(root, base, changed, files, resolve) {
   const realRoot = realpathSync(root);
+  const realBase = existsSync(base) ? realpathSync(base) : null;
   const affected = new Set(changed);
   const queue = [...changed];
   const importers = new Map();
   const known = new Set(files);
+  const affect = file => {
+    if (affected.has(file)) return;
+    affected.add(file);
+    queue.push(file);
+  };
+  const addEdge = (dependency, importer) => {
+    if (!known.has(dependency) && !changed.has(dependency)) return;
+    (importers.get(dependency) ?? importers.set(dependency, []).get(dependency)).push(importer);
+  };
+  // TypeScript may resolve `./types` to `types.d.ts`, but the runtime edge is
+  // to the `types.js` Node loads beside it. When that file was deleted, the
+  // edge still has to reach the changed set or the deletion is invisible.
+  const runtimeEdge = abs => {
+    if (!ts.isDeclarationFileName(abs)) return relative(realRoot, abs);
+    const implementation = declarationImplementation(abs);
+    if (implementation) {
+      const runtime = relative(realRoot, implementation);
+      if (known.has(runtime)) return runtime;
+    } else {
+      const missing = declarationImplementationPath(abs);
+      if (missing) {
+        const runtime = relative(realRoot, missing);
+        if (changed.has(runtime)) return runtime;
+      }
+    }
+    return relative(realRoot, abs);
+  };
+  const resolutionKey = (path, sideRoot) => relative(sideRoot, path);
+  const localJson = (path, sideRoot) => path.endsWith(".json")
+    && insideComparedProject(sideRoot, path) && !packagePath(path);
   for (const file of files) {
-    const source = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"), ts.ScriptTarget.ES2022, true,
-      file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-    for (const s of source.statements) {
-      const spec = s.moduleSpecifier?.text;
-      if (!spec) continue;
-      const abs = resolve(spec, join(root, file));
-      if (!abs) continue;
-      const rel = relative(realRoot, abs);
-      if (!known.has(rel)) continue;
-      (importers.get(rel) ?? importers.set(rel, []).get(rel)).push(file);
+    const text = readFileSync(join(root, file), "utf8");
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, scriptKind(file));
+    const moduleSpecs = source.statements.flatMap(s => s.moduleSpecifier?.text ? [{ spec: s.moduleSpecifier.text, require: false }] : []);
+    const specs = [...moduleSpecs, ...staticRequireCalls(text, file, source).calls.map(call => ({ spec: call.spec, require: true }))];
+    for (const { spec, require: nodeRequire } of specs) {
+      if (nodeRequire && !spec.startsWith(".")) continue;
+      const containing = join(root, file);
+      const resolution = nodeRequire ? resolveLiteralRequire(spec, containing) : null;
+      const abs = nodeRequire ? resolution.path : resolve(spec, containing);
+      if (nodeRequire && realBase && existsSync(join(realBase, file))) {
+        const baseResolution = resolveLiteralRequire(spec, join(realBase, file));
+        const changedResolution = !!abs !== !!baseResolution.path
+          || !!(abs && baseResolution.path)
+            && resolutionKey(abs, realRoot) !== resolutionKey(baseResolution.path, realBase);
+        if (changedResolution) affect(file);
+        else if (abs && baseResolution.path && localJson(abs, realRoot) && localJson(baseResolution.path, realBase)
+            && !readFileSync(baseResolution.path).equals(readFileSync(abs))) affect(file);
+      }
+      if (abs) { addEdge(runtimeEdge(abs), file); continue; }
+      if (!nodeRequire) continue;
+      // A deleted target cannot be resolved. Without reimplementing module
+      // resolution, connect the literal path conservatively: `x` can mean
+      // `x.js` or an entry point below `x/`; `x.js` means only that file.
+      const raw = relative(realRoot, join(dirname(containing), spec));
+      for (const target of new Set([...known, ...changed])) {
+        if (target === raw || target.startsWith(`${raw}.`) || target.startsWith(`${raw}/`)) addEdge(target, file);
+      }
     }
   }
   while (queue.length) {
@@ -2367,14 +2872,17 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     baseRepository && realpathSync(baseRepository));
   if (broad) {
     const changed = changedModules(base, root, packageChanged);
-    if (changed.size) {
-      const realRoot = realpathSync(root);
-      const moduleFiles = sourceFiles(root).map(f => relative(realRoot, f))
-        .filter(f => !TEST_FILE.test(f));
-      const affected = affectedModules(root, changed, moduleFiles, headResolve);
+    const realRoot = realpathSync(root);
+    const moduleFiles = sourceFiles(root).map(f => relative(realRoot, f))
+      .filter(f => !TEST_FILE.test(f));
+    const affected = affectedModules(root, base, changed, moduleFiles, headResolve);
+    if (affected.size) {
       let capped = 0;
       for (const file of [...affected].sort()) {
-        const headText = readFileSync(join(root, file), "utf8");
+        // A deleted module can start the propagation; only its surviving
+        // importers have exports this sweep can inspect.
+        let headText;
+        try { headText = readFileSync(join(root, file), "utf8"); } catch { continue; }
         let source;
         try {
           source = ts.createSourceFile(file, headText,
@@ -2523,7 +3031,16 @@ export async function equivalence({ root, out, base, repository, baseRepository,
   const sameEmit = (a, b) => Object.keys(a).length === Object.keys(b).length
     && Object.entries(a).every(([f, t]) => b[f] === t);
   const emittedAny = Object.keys(headEmitted).length + Object.keys(broadHeadEmitted).length > 0;
-  if (!replay && emittedAny && !packageChanged && !basePackagesMissing
+  // Byte-identical output is proof only for comparisons whose own module graph
+  // compiled. A failed dependency can make both sides omit the same module; that
+  // absence is identical text, not evidence of identical behaviour.
+  const blockedByCompileReason = Object.entries(compare).some(([key, signature]) => {
+    const entry = results[key];
+    const headReasonMap = entry?.broad ? broadHeadReasons : headReasons;
+    const baseReasonMap = entry?.broad ? broadBaseReasons : baseReasons;
+    return headReasonMap[signature.file] || baseReasonMap[signature.baseFile ?? signature.file];
+  });
+  if (!replay && emittedAny && !packageChanged && !basePackagesMissing && !blockedByCompileReason
     && sameEmit(headEmitted, baseEmitted) && sameEmit(broadHeadEmitted, broadBaseEmitted)) {
     // Identical emitted modules prove the refactor kept behaviour: every broad
     // export still standing counted as compared.
