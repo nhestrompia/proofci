@@ -468,6 +468,47 @@ const nearestPackageType = file => {
 const commonJsFile = file => file.endsWith(".cjs")
   || file.endsWith(".js") && nearestPackageType(file) !== "module";
 
+const scriptKind = file => file.endsWith(".tsx") ? ts.ScriptKind.TSX
+  : file.endsWith(".jsx") ? ts.ScriptKind.JSX
+  : /\.[cm]?js$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
+
+// Literal `require` calls in one source file, plus the first reason its loading
+// cannot be isolated statically. The caller decides whether that reason is
+// fatal (copied runtime code) or only a limit on dependency discovery.
+function staticRequireCalls(text, file) {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, scriptKind(file));
+  const calls = [];
+  let problem = null;
+  const scan = node => {
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword)
+      problem ??= "dynamic import";
+    else if (ts.isIdentifier(node) && node.text === "require"
+        && !(ts.isCallExpression(node.parent) && node.parent.expression === node))
+      problem ??= "indirect require";
+    else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require") {
+      const argument = node.arguments[0];
+      if (!argument || !ts.isStringLiteral(argument)) problem ??= "dynamic require";
+      else calls.push({ spec: argument.text, start: argument.getStart(source), end: argument.end });
+    }
+    ts.forEachChild(node, scan);
+  };
+  scan(source);
+  return { calls, problem };
+}
+
+function resolveLiteralRequire(spec, containing) {
+  try { return { path: realpathSync(createRequire(containing).resolve(spec)) }; }
+  catch (error) { return { error }; }
+}
+
+// The specifier a copied CommonJS file must use to reach the same copied file
+// Node resolved in the checkout, whatever directory entry point or symlink the
+// source spelling used.
+function copiedRequireSpecifier(importer, dependency) {
+  const spec = posix.relative(dirname(copiedModule_(importer)), copiedModule_(dependency));
+  return spec.startsWith(".") ? spec : `./${spec}`;
+}
+
 // The packages whose real implementations are part of the model rather than
 // arbitrary package code. Everything else outside the project must fail closed.
 const trustedRuntimeSpecifier = spec => spec === "effect" || spec.startsWith("effect/")
@@ -858,58 +899,55 @@ function inspectCommonJs(abs, realRoot) {
     try { text = readFileSync(path, "utf8"); }
     catch (error) { problem = `${path} could not be read: ${error?.message ?? error}`; }
     if (!problem) {
-      const entry = { abs: path, text, exports: path.endsWith(".json") ? new Set(["default"]) : commonJsExportNames(text, path) };
+      const entry = { abs: path, text, requires: [], exports: path.endsWith(".json") ? new Set(["default"]) : commonJsExportNames(text, path) };
       files.set(rel, entry);
       if (!path.endsWith(".json")) {
-        const source = ts.createSourceFile(path, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
-        const scan = node => {
-          if (problem) return;
-          if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-            problem = `${path} has a dynamic import, so its runtime dependencies cannot be isolated`;
-            return;
-          }
-          if (ts.isIdentifier(node) && node.text === "require"
-              && !(ts.isCallExpression(node.parent) && node.parent.expression === node)) {
-            problem = `${path} uses require indirectly, so its runtime dependencies cannot be isolated`;
-            return;
-          }
-          if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require") {
-            const argument = node.arguments[0];
-            if (!argument || !ts.isStringLiteral(argument)) {
-              problem = `${path} has a dynamic require, so its runtime dependencies cannot be isolated`;
-              return;
-            }
-            const spec = argument.text;
+        const scanned = staticRequireCalls(text, path);
+        if (scanned.problem) {
+          problem = `${path} ${scanned.problem === "indirect require" ? "uses require indirectly" : `has a ${scanned.problem}`}, so its runtime dependencies cannot be isolated`;
+        } else {
+          for (const call of scanned.calls) {
+            const spec = call.spec;
             if (!spec.startsWith(".")) {
               problem = `${path} requires ${JSON.stringify(spec)}, which is outside the compared project`;
-              return;
+              break;
             }
-            let dependency;
-            try { dependency = realpathSync(createRequire(path).resolve(spec)); }
-            catch (error) {
-              problem = `${path} requires ${JSON.stringify(spec)}, which cannot be resolved: ${error?.message ?? error}`;
-              return;
+            const resolution = resolveLiteralRequire(spec, path);
+            if (!resolution.path) {
+              problem = `${path} requires ${JSON.stringify(spec)}, which cannot be resolved: ${resolution.error?.message ?? resolution.error}`;
+              break;
             }
+            const dependency = resolution.path;
             if (packagePath(dependency)) {
               problem = `${path} requires ${JSON.stringify(spec)}, which is outside the compared project`;
-              return;
+              break;
             }
             if (!dependency.endsWith(".json") && !commonJsFile(dependency)) {
               problem = `${path} requires ${JSON.stringify(spec)}, which is not CommonJS`;
-              return;
+              break;
             }
+            const dependencyRel = relative(realRoot, dependency);
+            entry.requires.push({ ...call, dependency: dependencyRel });
             problem = visit(dependency);
-            return;
+            if (problem) break;
           }
-          ts.forEachChild(node, scan);
-        };
-        scan(source);
+        }
       }
     }
     visiting.delete(rel);
     return problem;
   };
   const problem = visit(abs);
+  if (!problem) {
+    // A copied file cannot depend on the checkout's package.json `main`,
+    // directory layout, or symlinks still being present in the output. Point
+    // every static require at the exact copied file Node resolved there.
+    for (const entry of files.values()) {
+      for (const call of [...entry.requires].sort((a, b) => b.start - a.start)) {
+        entry.text = `${entry.text.slice(0, call.start)}${JSON.stringify(copiedRequireSpecifier(relative(realRoot, entry.abs), call.dependency))}${entry.text.slice(call.end)}`;
+      }
+    }
+  }
   return { files, problem };
 }
 
@@ -2450,36 +2488,46 @@ function affectedModules(root, changed, files, resolve) {
   const queue = [...changed];
   const importers = new Map();
   const known = new Set(files);
-  for (const file of files) {
-    const source = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"), ts.ScriptTarget.ES2022, true,
-      file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-    for (const s of source.statements) {
-      const spec = s.moduleSpecifier?.text;
-      if (!spec) continue;
-      const abs = resolve(spec, join(root, file));
-      if (!abs) continue;
-      let rel = relative(realRoot, abs);
-      // TypeScript may resolve `./types` to `types.d.ts`, but the runtime edge
-      // is to the `types.js` Node loads beside it. Attribute changes there to
-      // this importer, or broad checking would miss the behaviour change.
-      if (ts.isDeclarationFileName(abs)) {
-        const implementation = declarationImplementation(abs);
-        if (implementation) {
-          const runtime = relative(realRoot, implementation);
-          if (known.has(runtime)) rel = runtime;
-        } else {
-          // The runtime counterpart can be the deleted file itself. It is not
-          // in `known` (there is nothing to read on the pull request), but the
-          // edge still has to reach the changed set or the deletion is invisible.
-          const missing = declarationImplementationPath(abs);
-          if (missing) {
-            const runtime = relative(realRoot, missing);
-            if (changed.has(runtime)) rel = runtime;
-          }
-        }
+  const addEdge = (dependency, importer) => {
+    if (!known.has(dependency) && !changed.has(dependency)) return;
+    (importers.get(dependency) ?? importers.set(dependency, []).get(dependency)).push(importer);
+  };
+  // TypeScript may resolve `./types` to `types.d.ts`, but the runtime edge is
+  // to the `types.js` Node loads beside it. When that file was deleted, the
+  // edge still has to reach the changed set or the deletion is invisible.
+  const runtimeEdge = abs => {
+    if (!ts.isDeclarationFileName(abs)) return relative(realRoot, abs);
+    const implementation = declarationImplementation(abs);
+    if (implementation) {
+      const runtime = relative(realRoot, implementation);
+      if (known.has(runtime)) return runtime;
+    } else {
+      const missing = declarationImplementationPath(abs);
+      if (missing) {
+        const runtime = relative(realRoot, missing);
+        if (changed.has(runtime)) return runtime;
       }
-      if (!known.has(rel) && !changed.has(rel)) continue;
-      (importers.get(rel) ?? importers.set(rel, []).get(rel)).push(file);
+    }
+    return relative(realRoot, abs);
+  };
+  for (const file of files) {
+    const text = readFileSync(join(root, file), "utf8");
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, scriptKind(file));
+    const moduleSpecs = source.statements.flatMap(s => s.moduleSpecifier?.text ? [{ spec: s.moduleSpecifier.text, require: false }] : []);
+    const specs = [...moduleSpecs, ...staticRequireCalls(text, file).calls.map(call => ({ spec: call.spec, require: true }))];
+    for (const { spec, require: nodeRequire } of specs) {
+      if (nodeRequire && !spec.startsWith(".")) continue;
+      const containing = join(root, file);
+      const abs = nodeRequire ? resolveLiteralRequire(spec, containing).path : resolve(spec, containing);
+      if (abs) { addEdge(runtimeEdge(abs), file); continue; }
+      if (!nodeRequire) continue;
+      // A deleted target cannot be resolved. Without reimplementing module
+      // resolution, connect the literal path conservatively: `x` can mean
+      // `x.js` or an entry point below `x/`; `x.js` means only that file.
+      const raw = relative(realRoot, join(dirname(containing), spec));
+      for (const target of new Set([...known, ...changed])) {
+        if (target === raw || target.startsWith(`${raw}.`) || target.startsWith(`${raw}/`)) addEdge(target, file);
+      }
     }
   }
   while (queue.length) {

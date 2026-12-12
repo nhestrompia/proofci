@@ -246,6 +246,29 @@ export function target(x: number): number { return value + x; }
   assert.equal(module.target(5), 6);
 });
 
+test("compile points copied requires at the files Node resolved", async () => {
+  const dir = project({
+    "types.d.ts": "export declare const value: number;\n",
+    "types.js": "exports.value = require('./dep').value + require('./linkdep').value + require('./link').value + require('./__up/helper.js').value;\n",
+    "dep/index.js": "exports.value = 100;\n",
+    "dep/package.json": `{ "main": "real.js" }\n`,
+    "dep/real.js": "exports.value = 1;\n",
+    "target.js": "exports.value = 2;\n",
+    "__up/helper.js": "exports.value = 3;\n",
+  });
+  symlinkSync(join(dir, "target.js"), join(dir, "link.js"));
+  symlinkSync(join(dir, "dep"), join(dir, "linkdep"), "dir");
+  const out = join(dir, "out");
+  const reasons = compile(dir, ["types.d.ts"], {}, out, [], { "types.d.ts": ["value"] });
+  assert.deepEqual(reasons, {});
+  const copied = readFileSync(join(out, "types.js"), "utf8");
+  assert.ok(copied.includes(`require("./dep/real.js")`), copied);
+  assert.ok(copied.includes(`require("./target.js")`), copied);
+  assert.ok(copied.includes(`require("./__up__up/helper.js")`), copied);
+  const module = await import(pathToFileURL(join(out, "types.js.mjs")));
+  assert.equal(module.value, 7);
+});
+
 test("compile keeps trusted model libraries real inside an ESM declaration implementation", async () => {
   const dir = project({
     "types.d.mts": "export declare const value: number;\n",
@@ -925,6 +948,57 @@ test("equivalence: deleting a declaration implementation skips its advisory call
   assert.equal(result.broad.exports, 1);
   assert.equal(result.broad.compared, 0);
   assert.equal(result.broad.skipped, 1);
+});
+
+test("equivalence: broad follows copied require edges through directory and file targets", async () => {
+  const declaration = "export declare const value: number;\n";
+  const source = "import { value } from \"./types\";\nexport function f(x: number): number { return x + value; }\n";
+  const files = ["a.ts", "types.d.ts", "types.js", "dep/real.js", "dep/index.js"];
+  for (const [what, types, changed] of [
+    ["directory", "require(\"./dep/index.js\"); exports.value = require(\"./dep\").value;\n", "dep/real.js"],
+    ["transitive", "exports.value = require(\"./dep/index.js\").value;\n", "dep/index.js"],
+  ]) {
+    const make = value => ({
+      "a.ts": source,
+      "types.d.ts": declaration,
+      "types.js": types,
+      "dep/package.json": `{ "main": "real.js" }`,
+      "dep/real.js": `exports.value = ${changed === "dep/real.js" ? value : 10};\n`,
+      "dep/index.js": `exports.value = ${changed === "dep/index.js" ? value : 10};\n`,
+    });
+    const base = project(make(1)), head = project(make(2));
+    const required = await equivalence({ root: head, base, out: join(head, "eq-required"),
+      signatures: sig([{ kind: "number" }]), files, imports: {}, cases: 10, broad: false });
+    assert.equal(required.equivalence["a.ts::f"].state, "differ", what);
+    const advisory = await equivalence({ root: head, base, out: join(head, "eq-broad"),
+      signatures: {}, files, imports: {}, cases: 10, broadOnly: true });
+    const entry = advisory.equivalence["a.ts::f"];
+    assert.equal(entry?.state, "differ", what);
+    assert.equal(entry?.broad, true, what);
+    assert.equal(advisory.broad.compared, 1, what);
+  }
+});
+
+test("equivalence: deleting a copied require target skips its advisory callers", async () => {
+  const declaration = "export declare const value: number;\n";
+  const source = "import { value } from \"./types\";\nexport function f(x: number): number { return x + value; }\n";
+  const files = {
+    "a.ts": source,
+    "types.d.ts": declaration,
+    "types.js": "exports.value = require(\"./dep/index.js\").value;\n",
+    "dep/index.js": "exports.value = 1;\n",
+  };
+  const base = project(files);
+  const headFiles = { ...files };
+  delete headFiles["dep/index.js"];
+  const head = project(headFiles);
+  const result = await equivalence({ root: head, base, out: join(head, "eq"),
+    signatures: {}, files: Object.keys(files), imports: {}, cases: 10, broadOnly: true });
+  const entry = result.equivalence["a.ts::f"];
+  assert.equal(entry?.state, "skipped");
+  assert.equal(entry?.broad, true);
+  assert.match(entry?.reason ?? "", /cannot be resolved|no runnable implementation/);
+  assert.equal(result.broad.compared, 0);
 });
 
 test("equivalence: unused and type-only declaration imports stay out of the runtime graph", async () => {
