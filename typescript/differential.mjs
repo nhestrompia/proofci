@@ -766,11 +766,12 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
   // An outside call is replaced by a stand-in that asks the test's world, wherever it is declared.
   const byName = new Map(effects.map(e => [e.call.split("::").at(-1), e]));
   const asksWorld = (name, e) => `export function ${name}(...args) { return globalThis.__proofciWorld(${JSON.stringify(e.id)}, args); }\n`;
-  const reached = new Set(files);
+  const runnableFiles = files.filter(file => !ts.isDeclarationFileName(file));
+  const reached = new Set(runnableFiles);
   // A package's index can re-export a value from a file the translation reached. Such a name
   // is real, so it comes from that file, and only the rest are stubbed.
   const exported = new Map();
-  for (const file of files) {
+  for (const file of runnableFiles) {
     const source = ts.createSourceFile(file, readFileSync(join(root, file), "utf8"), ts.ScriptTarget.ES2022, true);
     for (const statement of source.statements) {
       if (!ts.getModifiers?.(statement)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
@@ -956,7 +957,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
       }
     }
   }
-  for (const file of files) {
+  for (const file of runnableFiles) {
     let parsed = parsedOf(file);
     let js = transpiled.get(file);
     // Emit only what this file's targets reach: a construct they don't need (a class the

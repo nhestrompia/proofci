@@ -113,6 +113,20 @@ export function target(x: number): number { return helper(x); }
   assert.ok(!emitted.includes("Boom"), emitted);
 });
 
+test("compile treats declaration files as stand-ins, not runnable sources", () => {
+  const dir = project({
+    "types.d.ts": "export declare const value: number;\n",
+    "a.ts": `import { value } from "./types";
+export function target(x: number): number { return typeof value === "number" ? x + 1 : x; }
+` });
+  const out = join(dir, "out");
+  const reasons = compile(dir, ["a.ts", "types.d.ts"], { "a.ts": { "./types": join(dir, "types.d.ts") } }, out,
+    [], { "a.ts": ["target"] });
+  assert.deepEqual(reasons, {});
+  assert.equal(existsSync(join(out, "types.d.mjs")), false);
+  assert.match(readFileSync(join(out, "a.mjs"), "utf8"), /__stand_in_\d+\.mjs/);
+});
+
 test("compile keeps constants read in parameter defaults and outside callback scopes", () => {
   const dir = project({
     "c.ts": `const LIMIT = 5;
