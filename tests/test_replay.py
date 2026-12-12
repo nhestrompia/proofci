@@ -221,9 +221,26 @@ class ReportAndCliTests(unittest.TestCase):
         self.assertIn("--fetch", command)
         self.assertEqual(data["replay_context"]["base"], "a" * 40)
         without = self.report()
+        without["reproductions"][0]["command"] = "proofci local --image evil"
+        without["replay_context"] = {"base": "1" * 40, "head": "2" * 40, "image": "evil"}
         with mock.patch.dict(cli.os.environ, {}, clear=True):
             cli.attach_replay_commands(without)
         self.assertNotIn("command", without["reproductions"][0])
+        self.assertNotIn("replay_context", without)
+
+    def test_cli_never_preserves_a_report_supplied_command_after_validation_fails(self):
+        data = self.report()
+        data["reproductions"][0]["payload"] = "pcr1.invalid"
+        data["reproductions"][0]["command"] = "proofci local --image evil"
+        env = {"PROOFCI_REPLAY_BASE": "a" * 40, "PROOFCI_REPLAY_HEAD": "b" * 40,
+               "PROOFCI_REPLAY_IMAGE": "image@sha256:" + "c" * 64}
+        with mock.patch.dict(cli.os.environ, env, clear=False):
+            data = cli.attach_replay_commands(data)
+        self.assertNotIn("command", data["reproductions"][0])
+        self.assertIn("command_error", data["reproductions"][0])
+        action = next(action for action in data["next_actions"] if action["code"] == "behavior-differs")
+        self.assertEqual(action["replay"]["state"], "unavailable")
+        self.assertNotIn("command", action["replay"])
 
     def test_comment_shows_reviewer_summary_and_one_copyable_command(self):
         data = self.report()
