@@ -12,8 +12,7 @@ from unittest import mock
 
 from proofci import replay, sandbox, typescript
 
-ROOT = Path(__file__).resolve().parents[1]
-DEPENDENCIES = ROOT / "typescript" / "node_modules"
+DEPENDENCIES = typescript.support_dir() / "node_modules"
 TARGET = "src/effects.ts::f"
 
 SIGNATURE = {
