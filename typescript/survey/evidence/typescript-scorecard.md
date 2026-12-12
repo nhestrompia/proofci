@@ -27,9 +27,9 @@ The denominator is a deliberately scoped syntactic inventory: exported non-type 
 
 ## Node input coverage and exclusions
 
-These totals are summed from the pinned per-function `cases` across every row, including a row whose generated inputs were wholly excluded. They are measured counts only; rows without pinned per-function counts are not assigned invented inputs. `failed` means the input left the safe-integer model; `skipped` means the Node outcome was unmodelled. Neither kind is an agreement or a disagreement.
+These totals are summed from the pinned per-function `cases` across every row, including a row whose generated inputs were wholly excluded. Rows without recorded counts contribute no inputs. `failed` means the model could not evaluate the case. The counts do not distinguish safe-integer limits from other causes, such as an unrepresentable input or division by zero. `skipped` means the Node outcome was unmodelled. Neither kind is an agreement or a disagreement.
 
-| Workload | Rows with input counts | Inputs counted | Measured coverage | Agree | Differ | Failed/safe-integer model | Skipped/unmodelled | Excluded |
+| Workload | Rows with input counts | Inputs counted | Measured coverage | Agree | Differ | Failed/model limit | Skipped/unmodelled | Excluded |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | upstream-uniswap-liquidity-launcher | 0/32 | 0 | no pinned input counts | 0 | 0 | 0 | 0 | 0 |
 | upstream-remeda | 0/32 | 0 | no pinned input counts | 0 | 0 | 0 | 0 | 0 |
@@ -38,15 +38,15 @@ These totals are summed from the pinned per-function `cases` across every row, i
 | synthetic-ledger-control | 3/3 | 600 | 521/600 (86.8%) | 521 | 0 | 79 | 0 | 79 |
 
 ### overlay-uniswap-sdk per-function input exclusions
-- `src/phases.ts::getActiveSpendingPhase`: 56/200 generated inputs excluded — 56 left the safe-integer model; measured 144/200.
+- `src/phases.ts::getActiveSpendingPhase`: 56/200 generated inputs excluded — 56 outside the model; measured 144/200.
 
 ### overlay-remeda-purry per-function input exclusions
-- `src/divide.ts::divide`: 221/400 generated inputs excluded — 221 left the safe-integer model; measured 179/400.
+- `src/divide.ts::divide`: 221/400 generated inputs excluded — 221 outside the model; measured 179/400.
 
 ### synthetic-ledger-control per-function input exclusions
-- `src/ledger.ts::calculateFee`: 60/200 generated inputs excluded — 60 left the safe-integer model; measured 140/200.
-- `src/ledger.ts::sumAmounts`: 16/200 generated inputs excluded — 16 left the safe-integer model; measured 184/200.
-- `src/ledger.ts::transfer`: 3/200 generated inputs excluded — 3 left the safe-integer model; measured 197/200.
+- `src/ledger.ts::calculateFee`: 60/200 generated inputs excluded — 60 outside the model; measured 140/200.
+- `src/ledger.ts::sumAmounts`: 16/200 generated inputs excluded — 16 outside the model; measured 184/200.
+- `src/ledger.ts::transfer`: 3/200 generated inputs excluded — 3 outside the model; measured 197/200.
 
 Infrastructure-affected Node rows are reported separately and are not counted as input exclusions:
 - upstream-uniswap-liquidity-launcher: `src/addresses.ts::selectTokenFactory`

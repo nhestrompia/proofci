@@ -89,7 +89,7 @@ class ScorecardAccountingTest(unittest.TestCase):
         exclusions = accounting["exclusions"]
         self.assertEqual(exclusions["total"], 18)
         self.assertEqual(exclusions["by_cause"], [
-            {"kind": "failed", "cause": "input left the safe-integer model", "count": 8},
+            {"kind": "failed", "cause": "model could not evaluate the case", "count": 8},
             {"kind": "skipped", "cause": "Node outcome was unmodelled", "count": 10}])
         per_function = {entry["function"]: entry for entry in exclusions["per_function"]}
         self.assertEqual(per_function["src/a.ts::mixed"]["excluded"], 7)
@@ -580,7 +580,7 @@ class ScorecardEvidenceValidationTest(unittest.TestCase):
         self.assertIn("979/1200 inputs measured (81.6%)", markdown)
         self.assertIn("979/979 comparable inputs matched (100.0%)", markdown)
         self.assertIn("`src/divide.ts::divide`: 221/400 generated inputs excluded", markdown)
-        self.assertIn("input left the safe-integer model", markdown)
+        self.assertIn("model could not evaluate the case", markdown)
 
 
 class ScorecardGitMaterializationTest(unittest.TestCase):

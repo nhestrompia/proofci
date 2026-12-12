@@ -1434,7 +1434,7 @@
                 "by_cause": [
                   {
                     "kind": "failed",
-                    "cause": "input left the safe-integer model",
+                    "cause": "model could not evaluate the case",
                     "count": 0
                   },
                   {
@@ -3115,7 +3115,7 @@
                 "by_cause": [
                   {
                     "kind": "failed",
-                    "cause": "input left the safe-integer model",
+                    "cause": "model could not evaluate the case",
                     "count": 0
                   },
                   {
@@ -3901,7 +3901,7 @@
                 "by_cause": [
                   {
                     "kind": "failed",
-                    "cause": "input left the safe-integer model",
+                    "cause": "model could not evaluate the case",
                     "count": 56
                   },
                   {
@@ -4596,7 +4596,7 @@
                 "by_cause": [
                   {
                     "kind": "failed",
-                    "cause": "input left the safe-integer model",
+                    "cause": "model could not evaluate the case",
                     "count": 221
                   },
                   {
@@ -5237,7 +5237,7 @@
                 "by_cause": [
                   {
                     "kind": "failed",
-                    "cause": "input left the safe-integer model",
+                    "cause": "model could not evaluate the case",
                     "count": 79
                   },
                   {

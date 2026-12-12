@@ -38,7 +38,7 @@ STATES = (YES, NO, SKIPPED, TIMEOUT, UNAVAILABLE, UNADOPTED)
 STAGES = ("attempted", "translated", "compiled", "bridge_proved", "node_compared", "protected_required")
 NODE_CASE_KINDS = ("agree", "differ", "failed", "skipped")
 NODE_EXCLUSION_CAUSES = {
-    "failed": "input left the safe-integer model",
+    "failed": "model could not evaluate the case",
     "skipped": "Node outcome was unmodelled",
 }
 MEASUREMENT_SETTING_FIELDS = (
@@ -1024,8 +1024,8 @@ def markdown_report(document):
             cov=100 * w["sample_coverage"], attempted=fmt("attempted"), translated=fmt("translated"),
             compiled=fmt("compiled"), bridge=fmt("bridge_proved"), node=fmt("node_compared"), protected=fmt("protected_required")))
     lines += ["", "## Node input coverage and exclusions", "",
-              "These totals are summed from the pinned per-function `cases` across every row, including a row whose generated inputs were wholly excluded. They are measured counts only; rows without pinned per-function counts are not assigned invented inputs. `failed` means the input left the safe-integer model; `skipped` means the Node outcome was unmodelled. Neither kind is an agreement or a disagreement.", "",
-              "| Workload | Rows with input counts | Inputs counted | Measured coverage | Agree | Differ | Failed/safe-integer model | Skipped/unmodelled | Excluded |",
+              "These totals are summed from the pinned per-function `cases` across every row, including a row whose generated inputs were wholly excluded. Rows without recorded counts contribute no inputs. `failed` means the model could not evaluate the case. The counts do not distinguish safe-integer limits from other causes, such as an unrepresentable input or division by zero. `skipped` means the Node outcome was unmodelled. Neither kind is an agreement or a disagreement.", "",
+              "| Workload | Rows with input counts | Inputs counted | Measured coverage | Agree | Differ | Failed/model limit | Skipped/unmodelled | Excluded |",
               "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for w in document["workloads"]:
         node_score = w["score"]["stages"]["node_compared"]
@@ -1053,7 +1053,7 @@ def markdown_report(document):
         for entry in entries:
             causes = []
             if entry.get("failed"):
-                causes.append(f"{entry['failed']} left the safe-integer model")
+                causes.append(f"{entry['failed']} outside the model")
             if entry.get("skipped"):
                 unit = "outcome" if entry["skipped"] == 1 else "outcomes"
                 causes.append(f"{entry['skipped']} unmodelled Node {unit}")
