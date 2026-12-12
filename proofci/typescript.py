@@ -517,7 +517,11 @@ def probe(checkout: Path, package_rel: str, work: Path, assumes=(), effects=(), 
 def _node_failure(result):
     """Why the Node comparison never ran, with the process's last output: an
     infrastructure failure (crash, OOM, timeout), never a disagreement."""
-    tail = " ".join(result.output.strip().split())[-400:]
+    lines = [line.strip() for line in result.output.strip().splitlines() if line.strip()]
+    error_line = next((line for line in lines if re.match(r"(?:[A-Z][A-Za-z]*)?Error\b|ENOENT\b|EACCES\b", line)), "")
+    tail = " ".join(lines)[-400:]
+    if error_line and error_line not in tail:
+        tail = (error_line + " ... " + tail)[:1000]
     if getattr(result, "queued", False) or getattr(result, "deadline_exceeded", False):
         head = "the Node process that runs the comparison was not started"
         return head + (f": {tail}" if tail else ": no CPU lane was available before its deadline")

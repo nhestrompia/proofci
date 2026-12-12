@@ -317,6 +317,12 @@ class NodeFailureTests(unittest.TestCase):
         self.assertIn("exited with status 1", why)
         self.assertIn("not in this environment", why)
 
+    def test_long_stack_preserves_the_error_reason(self):
+        output = "TypeError: dependency input is not a function\n" + "\n".join(
+            f"    at frame{i} (file:///opt/proofci/typescript/differential.mjs:{960 + i}:1)" for i in range(30))
+        why = typescript._node_failure(self.result(1, output))
+        self.assertIn("dependency input is not a function", why)
+
     def test_timed_out(self):
         why = typescript._node_failure(self.result(124, "", timed_out=True))
         self.assertIn("did not finish", why)
