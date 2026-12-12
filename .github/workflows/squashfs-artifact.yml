@@ -5,7 +5,9 @@ on:
     paths:
       - .github/workflows/squashfs-artifact.yml
       - experimental/squashfs/**
+      - action.yml
       - action/run.py
+      - tests/test_action.py
       - tests/test_squashfs_experiment.py
   workflow_dispatch:
     inputs:
