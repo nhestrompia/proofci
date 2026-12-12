@@ -82,10 +82,13 @@ test("encoded rejections and synchronous throws keep their exact Error payloads"
     catch: u => ({ _tag: "LoadError", message: u instanceof Error ? u.message : "not an error", cause: u }),
   });
   const encoded = { __proofciValue: "error", value: ["TypeError", "boom"] };
+  const custom = { __proofciValue: "error", value: ["CustomError", "boom"] };
   const answers = [
     { kind: "TypeError", reject: "boom" },
     { kind: "TypeError", reject: encoded },
     { kind: "TypeError", reject: encoded, sync: true },
+    { kind: "CustomError", reject: custom },
+    { kind: "CustomError", reject: custom, sync: true },
   ];
   for (const answer of answers) {
     const script = [{ id: "getCount", args: ["a"], answer, turns: 0 }];
@@ -95,7 +98,7 @@ test("encoded rejections and synchronous throws keep their exact Error payloads"
     assert.equal(failure._tag, "Some");
     assert.equal(failure.value.message, "boom");
     assert.ok(failure.value.cause instanceof Error);
-    assert.equal(failure.value.cause.name, "TypeError");
+    assert.equal(failure.value.cause.name, answer.kind);
     assert.equal(failure.value.cause.message, "boom");
     assert.equal(run.traceMatches, true);
     assert.equal(run.trace[0].answer.sync, answer.sync);
