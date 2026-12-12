@@ -57,9 +57,10 @@ proofci init --repo . --json
 `init` runs the same analysis as `scan`, picks the top `--limit` (default 3)
 candidates — translated functions that other code calls, pure
 decision/arithmetic helpers first, dead code never — and writes four files.
-`--targets src/pricing.ts::fee` targets exactly those functions. It refuses to
-overwrite anything, and it refuses a Rust package or a repo with no
-`package.json`. Real output from `tests/fixtures/ts-init`:
+`--targets src/pricing.ts::fee` targets exactly those functions, and
+`--preview` reports the same plan without writing. It refuses to overwrite
+anything; the TypeScript flow still requires a `package.json`. Real output from
+`tests/fixtures/ts-init`:
 
 ```json
 {

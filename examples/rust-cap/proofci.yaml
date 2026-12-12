@@ -1,0 +1,10 @@
+version: 1
+crate: .
+lean: proofci
+
+targets:
+  - id: fee-within-cap
+    function: cap_rules::fee_within_cap
+    guarantees:
+      - id: spec
+        theorem: fee_within_cap_spec

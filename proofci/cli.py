@@ -128,14 +128,17 @@ def main(argv=None):
                    help="repository-relative directory holding proofci.yaml (the form pinned replay commands use)")
     l.add_argument("--replay", default=None,
                    help="replay one report payload instead of running the check; requires pinned revisions")
-    i = sub.add_parser("init", help="TypeScript: scaffold proofci.yaml, Contract.lean, Proofs.lean and the CI workflow")
+    i = sub.add_parser("init", help="scaffold proofci.yaml, Contract.lean, Proofs.lean and the CI workflow")
     i.add_argument("--repo", type=Path, default=Path("."), help="checkout to scaffold (proofci.yaml optional; its package is used)")
-    i.add_argument("--package", type=str, default=".", help="package directory when there is no proofci.yaml")
+    i.add_argument("--package", type=str, default=None, help="TypeScript package directory when there is no proofci.yaml")
+    i.add_argument("--crate", type=str, default=None, help="Rust library crate directory (selects Rust explicitly)")
     i.add_argument("--targets", type=str,
-                   help="comma-separated file::fn targets (default: the top-ranked translated, called functions)")
-    i.add_argument("--limit", type=int, default=3, help="how many ranked candidates to target without --targets")
+                   help="comma-separated targets (TypeScript file::fn; Rust crate::function, required for Rust)")
+    i.add_argument("--limit", type=int, default=3, help="TypeScript: how many ranked candidates to target without --targets")
     i.add_argument("--vendor", type=Path, help="packages installed by `proofci fetch`")
     i.add_argument("--work-dir", type=Path)
+    i.add_argument("--preview", action="store_true",
+                   help="validate and print the planned scaffold without writing anything")
     i.add_argument("--json", action="store_true",
                    help="print the JSON document to stdout; the human summary stays on stderr")
     g = sub.add_parser("gaps", help="aggregate proofci/gaps.jsonl logs from one or more repos into a ranked table")
@@ -213,7 +216,8 @@ def main(argv=None):
         from . import init
         try:
             return init.run(args.repo, args.package, targets=args.targets, limit=args.limit,
-                            as_json=args.json, vendor=args.vendor, work_dir=args.work_dir)
+                            as_json=args.json, vendor=args.vendor, work_dir=args.work_dir,
+                            crate=args.crate, preview=args.preview)
         except (check_mod.ConfigError, manifest.ManifestError, sandbox.SandboxUnavailable,
                 check_mod.extract.Unsupported, FileNotFoundError, ValueError) as error:
             print(f"proofci: {error}", file=sys.stderr)
