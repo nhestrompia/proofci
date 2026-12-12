@@ -1200,6 +1200,88 @@ def _states_entries(states, block):
     return entries, counts
 
 
+def _comparison_totals(entries, required_counts, required_failure, required_ran,
+                       broad_counts, broad_coverage, broad_failure, broad_enabled, broad_ran,
+                       required_states=None, broad_states=None):
+    """Exact comparison counts kept by phase.
+
+    `compared` counts completed comparisons whether the outcomes matched or
+    differed; `differ` is a subset of it. Required signatures and broad export
+    names are disjoint lanes in differential.mjs, so the totals normally add
+    without double counting a function. If a recovered checkpoint ever violates
+    that reservation, the aggregate still counts the overlapping function once;
+    the per-lane counts keep the evidence of what each phase reported. A partial
+    phase reports what its checkpoint completed rather than pretending the
+    unchecked remainder was clean.
+    """
+    def count(value):
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+    def not_compared(broad):
+        return sum(1 for entry in entries if bool(entry.get("broad")) == broad and not entry.get("compared"))
+
+    def lane_states(states, broad):
+        return {key: state for key, state in (states or {}).items()
+                if isinstance(state, dict) and bool(state.get("broad")) == broad}
+
+    def compared_state(state):
+        return state.get("state") in ("same", "differ")
+
+    required_compared = count(required_counts.get("compared"))
+    required_differ = count(required_counts.get("differ"))
+    broad_differ = count(broad_counts.get("broad_differ"))
+    broad_compared = count(broad_coverage.get("compared", broad_counts.get("broad_compared")))
+    broad_exports = count(broad_coverage.get("exports"))
+    broad_skipped = count(broad_coverage.get("skipped"))
+    required_status = "not-run" if not required_ran else "partial" if required_failure else "complete"
+    if not broad_enabled:
+        broad_status = "disabled"
+    elif not broad_ran:
+        broad_status = "not-run"
+    else:
+        broad_status = "partial" if broad_failure else "complete"
+
+    overlap = both_differ = 0
+    if required_states is not None and broad_states is not None:
+        required_lane = lane_states(required_states, False)
+        broad_lane = lane_states(broad_states, True)
+        for key, required_state in required_lane.items():
+            broad_state = broad_lane.get(key)
+            if not broad_state or not compared_state(required_state) or not compared_state(broad_state):
+                continue
+            overlap += 1
+            if required_state.get("state") == "differ" and broad_state.get("state") == "differ":
+                both_differ += 1
+
+    total_compared = max(0, required_compared + broad_compared - overlap)
+    total_differ = min(total_compared, max(0, required_differ + broad_differ - both_differ))
+    return {
+        "version": 1,
+        "required": {
+            "status": required_status,
+            "compared": required_compared,
+            "same": max(0, required_compared - required_differ),
+            "differ": required_differ,
+            "not_compared": not_compared(False),
+            "records": required_compared + not_compared(False),
+        },
+        "broad": {
+            "status": broad_status,
+            "exports": broad_exports,
+            "compared": broad_compared,
+            "same": max(0, broad_compared - broad_differ),
+            "differ": broad_differ,
+            "skipped": broad_skipped,
+            "not_compared": not_compared(True),
+        },
+        "total": {
+            "compared": total_compared,
+            "same": max(0, total_compared - total_differ),
+            "differ": total_differ,
+        },
+    }
+
+
 def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, work: Path, extraction,
                 functions, cases=None, literals=None, block=False, vendor_dir=None, broad=True,
                 base_prepared=None, skip=(), replay=None, deadline=None):
@@ -1269,6 +1351,11 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     else:
         changed = True
     if not changed:
+        zero = {"compared": 0, "differ": 0, "broad_compared": 0, "broad_differ": 0}
+        result = {"equivalence": {}, "broad": {"exports": 0, "compared": 0, "skipped": 0},
+                  "comparison": _comparison_totals(entries, zero, None, False,
+                                                   zero, {}, None, broad, False)}
+        (out / "result.json").write_text(json.dumps(result))
         return entries, _skipped_notes(entries)
     if cases is None:
         cases = max(25, min(200, MAX_CASES // max(len(signatures), 1)))
@@ -1346,13 +1433,18 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     if not split:
         result, failure, _ = run_phase(out, {"broad": broad}, NODE_COMPARISON_TIMEOUT)
         result = dict(result, timings=dict(result.get("timings") or {}, process=round(_, 1)))
-        (out / "result.json").write_text(json.dumps(result))
-        states, found, counts, coverage, compared_count, differ_count = absorb(result)
+        states, found, counts, coverage, _, _ = absorb(result)
         entries += found
         entries += missing_required(states, failure)
-        notes = [f"behaviour compared with the base: {compared_count} functions, {differ_count} differ"]
+        comparison = _comparison_totals(entries, counts, failure, bool(signatures),
+                                        counts, coverage, failure, broad, True,
+                                        required_states=states, broad_states=states)
+        result["comparison"] = comparison
+        (out / "result.json").write_text(json.dumps(result))
+        total = comparison["total"]
+        notes = [f"behaviour compared with the base: {total['compared']} functions, {total['differ']} differ"]
         if coverage.get("exports"):
-            broad_differ = sum(1 for e in found if e.get("broad") and e.get("compared"))
+            broad_differ = counts["broad_differ"]
             notes.append(f"compared {coverage.get('compared', counts['broad_compared'])} of {coverage['exports']} exports "
                          f"of the modules the pull request affected, {broad_differ} differ")
         return entries, notes + _skipped_notes(entries)
@@ -1361,10 +1453,11 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     merged_states = {}
     phase_seconds = {}
     notes = []
-    compared_count = differ_count = 0
     coverage = {"exports": 0, "compared": 0, "skipped": 0}
-    broad_counts = {"broad_compared": 0, "broad_differ": 0}
-    required_failure = None
+    required_states, broad_states = {}, {}
+    required_counts = {"compared": 0, "differ": 0, "broad_compared": 0, "broad_differ": 0}
+    broad_counts = {"compared": 0, "differ": 0, "broad_compared": 0, "broad_differ": 0}
+    required_failure = broad_failure = None
 
     # The phases are independent: they write separate checkpoint directories
     # and only read the staged checkouts. Running them together does not enlarge
@@ -1380,19 +1473,17 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
 
         if required_future is not None:
             required_result, required_failure, phase_seconds["required"] = required_future.result()
-            states, found, counts, _, required_compared, required_differ = absorb(required_result)
+            states, found, required_counts, _, _, _ = absorb(required_result)
+            required_states = states
             merged_states.update(states)
             entries += found
             entries += missing_required(states, required_failure)
-            compared_count += required_compared
-            differ_count += required_differ
 
         broad_result, broad_failure, phase_seconds["broad"] = broad_future.result()
-        states, found, broad_counts, coverage, sweep_compared, sweep_differ = absorb(broad_result)
+        states, found, broad_counts, coverage, _, _ = absorb(broad_result)
+        broad_states = states
         merged_states.update(states)
         entries += found
-        compared_count += sweep_compared
-        differ_count += sweep_differ
 
     if broad_failure:
         reason = f"the export sweep did not finish: {broad_failure}"
@@ -1401,11 +1492,15 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
             entries.append({"function": "export discovery", "compared": False,
                             "infrastructure": True, "reason": reason})
 
-    notes.insert(0, f"behaviour compared with the base: {compared_count} functions, {differ_count} differ")
+    comparison = _comparison_totals(entries, required_counts, required_failure, required_future is not None,
+                                    broad_counts, coverage, broad_failure, broad, True,
+                                    required_states=required_states, broad_states=broad_states)
+    total = comparison["total"]
+    notes.insert(0, f"behaviour compared with the base: {total['compared']} functions, {total['differ']} differ")
     if coverage.get("exports"):
         notes.append(f"compared {coverage.get('compared', broad_counts['broad_compared'])} of {coverage['exports']} exports "
                      f"of the modules the pull request affected, {broad_counts['broad_differ']} differ")
-    merged = {"equivalence": merged_states, "broad": coverage,
+    merged = {"equivalence": merged_states, "broad": coverage, "comparison": comparison,
               "phases": {"required": round(phase_seconds.get("required", 0), 1),
                          "broad": round(phase_seconds.get("broad", 0), 1)}}
     (out / "result.json").write_text(json.dumps(merged))

@@ -26,6 +26,32 @@ claims, and how far each function's translation is trusted.
 - **blocked** (verdict): a guarantee failed, a contract is stale, a downgrade
   wasn't accepted, or a required bridge didn't check.
 
+## Reading the machine-readable next actions
+
+`report.json` also carries additive `next_actions` for agents: at most 8 bounded,
+evidence-backed actions, with `next_actions_truncated` counting the rest. Read
+them as diagnostics, not as a second verdict — `passed` remains authoritative.
+A `proof-failed` action points at the guarantee, theorem, obligation and
+observed proof cause. Its Lean location is the causal proof failure when one is
+attributed, not merely the theorem where the failure surfaced. A
+`behavior-differs` action points at exact base-vs-PR evidence and, when CI
+supplied trusted pins, one validated replay command. A `behavior-uncompared`
+action means comparison evidence is missing; it is not evidence that behavior
+changed. Overlapping checkpoint rows produce at most one action for the same
+function and result; `behavior[]` retains the per-lane rows. `unsupported` means
+the code is outside the translator's supported model. `model-disagreement`
+means ProofCI's own model is incomplete. `infrastructure-error` means tooling
+failed before judgment. Never treat a model disagreement or an infrastructure
+error as candidate misconduct, and
+never weaken the contract to make an unsupported construct pass.
+
+`behavior_summary` is the exact comparison ledger behind the human summary:
+required and broad phases report their own completion status and counts, while
+`total` deduplicates any overlapping recovered checkpoint entry. If overlapping
+lanes disagree about the outcome, the total conservatively counts the function
+as differing. Prefer these counts over counting the exceptional `behavior[]`
+rows yourself — clean same results are intentionally not listed there.
+
 ## What to tell the human
 
 - "Verified" is verified *of the Lean view*. The "Does the Lean view match
