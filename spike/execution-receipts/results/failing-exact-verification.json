@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "receipt": "spike/execution-receipts/results/failing-exact-receipt.bin",
+  "receipt": "results/failing-exact-receipt.bin",
   "receipt_sha256": "8af7b3a32072a2d4e17004cdf98a2065ba55eec77779ff9b665cacd7e6820fea",
   "case": "failing",
   "cryptographic_verify": {
     "ok": true,
-    "wall_seconds": 0.013450041064061224,
-    "stdout": "{\"receipt_kind\":\"composite\",\"decode_seconds\":0.000049,\"verify_seconds\":0.010879,\"journal_bytes\":2715}",
+    "wall_seconds": 0.014747875044122338,
+    "stdout": "{\"receipt_kind\":\"composite\",\"decode_seconds\":0.000054,\"verify_seconds\":0.011461,\"journal_bytes\":2715}",
     "stderr": "",
     "exit": 0,
     "receipt_kind": "composite",
-    "decode_seconds": 4.9e-05,
-    "verify_seconds": 0.010879,
+    "decode_seconds": 5.4e-05,
+    "verify_seconds": 0.011461,
     "journal_bytes": 2715
   },
   "complete_behavior_verification": false,

@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "ok": true,
+  "checked_at": "2026-12-12T12:44:54.476115Z",
+  "result": "guest-build-provenance-match",
+  "errors": [],
+  "checks": {
+    "checked_in_guest_ids_agree": true,
+    "canonical_kernel_provenance": true,
+    "packaged_user_matches_build_output": true,
+    "packaged_kernel_digest": true,
+    "packaged_kernel_matches_canonical_crate_member": true,
+    "r0vm_image_id_computed": true,
+    "guest_image_id_matches_checked_in_id": true
+  },
+  "kernel": {
+    "schema": 1,
+    "crate": "risc0-zkos-v1compat",
+    "version": "2.2.3",
+    "crate_source": "registry+https://github.com/rust-lang/crates.io-index",
+    "archive_url": "https://static.crates.io/crates/risc0-zkos-v1compat/risc0-zkos-v1compat-2.2.3.crate",
+    "archive_sha256": "b8b0b598ba7946354b10ca5c56e382de801e6c7fce9fccad0396ec436bc5072b",
+    "kernel_member": "risc0-zkos-v1compat-2.2.3/elfs/v1compat.elf",
+    "kernel_sha256": "7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921",
+    "kernel_size_bytes": 32392,
+    "kernel_format": "ELF32 little-endian RISC-V executable",
+    "use": "Extracted deterministically in memory while packaging the experimental guest; the kernel ELF itself is not checked in.",
+    "archive_origin": "cargo registry cache",
+    "lockfile": "guest/Cargo.lock"
+  },
+  "user_elf": {
+    "path": "guest/target/riscv32im-risc0-zkvm-elf/release/proofci-execution-receipt-guest",
+    "sha256": "1b6d84c15a8efb3720b0c7ddf855b863d7e9d2b8862ce4e66927ab861896fd6b",
+    "size_bytes": 362488
+  },
+  "package": {
+    "path": "guest/target/riscv32im-risc0-zkvm-elf/release/proofci-execution-receipt-guest.bin",
+    "sha256": "f7589581d03ce9bc540222cd676ff3848513703c5b8bd8ea5afd7a6ef4a716ad",
+    "size_bytes": 394912
+  },
+  "guest_image_id": {
+    "verifier_config": "d140cdbe4f0c169eb65c9f6bec02f3356ccfc5d8a2185390fa3222c3c726e044",
+    "results_image_id_txt": "d140cdbe4f0c169eb65c9f6bec02f3356ccfc5d8a2185390fa3222c3c726e044",
+    "r0vm_actual": "d140cdbe4f0c169eb65c9f6bec02f3356ccfc5d8a2185390fa3222c3c726e044",
+    "matches_checked_in": true
+  }
+}

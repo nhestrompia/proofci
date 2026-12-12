@@ -29,7 +29,7 @@ collapsed:
   clean and **94.61 s** failing on an Apple M5/32 GiB machine, before attempting
   TypeScript translation, general Node semantics, Lean/kernel/nanoda checking,
   sandboxing, package/image verification, or corpus generation in-guest;
-- cryptographic verification of a fixed receipt is fast locally (**0.010–0.011
+- cryptographic verification of a fixed receipt is fast locally (**0.011–0.012
   s** typed `Receipt::verify_with_context`) and on cold hosted runners
   (**0.015–0.023 s**), but cold installation/build of the trusted verifier
   dominates ordinary hosted verification wall time.
@@ -61,6 +61,37 @@ first evidence exactly:
 The completed receipts execute only those two first inputs. The executed corpus
 payloads are pinned in `verifier-config.json` by SHA-256 and exact bigint values:
 pricing `990n`; tick spacing `26166669n`.
+
+## Guest toolchain and kernel provenance
+
+The measured guest uses RISC Zero `risc0-zkvm` 3.1.0, `cargo-risczero` 3.1.0,
+`r0vm` 3.1.0, and the rustup `risc0` toolchain (`rustc 1.97.0-dev (c980f4866
+2026-06-30)`). `guest/Cargo.lock` pins the exact crate graph. The build uses
+`cargo +risc0 build --release --locked --target riscv32im-risc0-zkvm-elf`.
+
+The RISC Zero kernel ELF is not checked in. It comes from the locked
+`risc0-zkos-v1compat` 2.2.3 crates.io archive:
+
+- crate archive SHA-256: `b8b0b598ba7946354b10ca5c56e382de801e6c7fce9fccad0396ec436bc5072b`
+- archive member: `risc0-zkos-v1compat-2.2.3/elfs/v1compat.elf`
+- kernel SHA-256: `7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921`
+- kernel size: 32,392 bytes
+
+`tools/package_guest.py` reads the locked crate archive from the Cargo registry
+cache. It does not download a separate copy. The packager validates the archive,
+extracts the kernel member in memory, validates the kernel digest, size, and
+32-bit RISC-V ELF header, and writes the R0BF package.
+`tools/verify_guest_build.py` then checks the packaged user and kernel bytes,
+recomputes the guest image ID with `r0vm`, and requires that ID to match both
+`verifier-config.json` and `results/image-id.txt`. A missing tool, missing
+crate, bad digest, malformed package, or image-ID mismatch exits nonzero. A
+mismatch is a failed reproduction. Do not edit trusted image IDs or digests to
+force a match.
+
+`evidence/risc0-zkos-v1compat.provenance.json` records the same crate and kernel
+provenance. `results/guest-rebuild-provenance.json` records the successful
+rebuild checks, and `results/guest-provenance-controls.json` records the tamper
+controls.
 
 ## Guest and verifier correctness boundary
 
@@ -131,8 +162,8 @@ Receipts were generated sequentially after the guest change.
 
 | experiment | wall | CPU user | peak memory | receipt | typed cryptographic verify |
 |---|---:|---:|---:|---:|---:|
-| exact clean evidence replay | 45.46 s | 326.15 s | 4.66 GiB peak footprint | 273,628 bytes | 0.010005 s |
-| exact failing evidence replay | 94.61 s | 686.27 s | 9.23 GiB peak footprint | 286,916 bytes | 0.010879 s |
+| exact clean evidence replay | 45.46 s | 326.15 s | 4.66 GiB peak footprint | 273,628 bytes | 0.012233 s |
+| exact failing evidence replay | 94.61 s | 686.27 s | 9.23 GiB peak footprint | 286,916 bytes | 0.011461 s |
 
 Exact `time -l` output is in `results/*-exact-prove.time`; typed verifier output
 and semantic checks are in `results/*-exact-verification.json`. The failing
@@ -189,6 +220,14 @@ for both cases:
 6. stale `proofci.yaml` edits are rejected;
 7. stale original report edits are rejected.
 
+The harness credits a result only when the typed verifier reports the expected
+cryptographic rejection, or when cryptographic verification succeeds and the
+relevant semantic check fails. It classifies a missing verifier, malformed
+output, or other infrastructure failure as `infrastructure-or-malformed-output`
+and never credits that result as a detected stale edit. With
+`PROOFCI_RECEIPT_VERIFIER=/missing/receipt-verifier`, all seven clean controls
+fail closed and the harness exits nonzero.
+
 The dev-mode fixtures are negative-test inputs only. They are not evidence of a
 valid proof.
 
@@ -207,7 +246,7 @@ python3 tools/run_negative_tests.py "$PWD" failing
 python3 tools/run_negative_tests.py "$PWD" clean
 ```
 
-To rebuild the exact inputs and verifier configuration:
+To check input generation, rebuild the inputs and configuration:
 
 ```sh
 python3 tools/make_input.py "$PWD" clean
@@ -215,14 +254,35 @@ python3 tools/make_input.py "$PWD" failing
 python3 tools/write_verifier_config.py "$PWD"
 ```
 
-To rebuild and reprove the guest (large local CPU/memory cost; requires rustup
-toolchain `risc0` and cargo-risczero/r0vm 3.1.0):
+These commands must leave `verifier-config.json` and the input files unchanged.
+If they do not, stop. The checked-in receipts no longer match the current
+evidence inputs.
+
+To reproduce the guest exactly, first fetch the locked dependencies with network
+access:
 
 ```sh
-tools/build_guest.sh
+cd guest && cargo +risc0 fetch --locked && cd ..
+```
+
+Then run the clean offline rebuild. The build writes the R0BF package and fails
+closed unless the canonical crate, kernel, package bytes, and checked-in guest
+image ID all match:
+
+```sh
+CARGO_NET_OFFLINE=true tools/build_guest.sh
+python3 tools/test_guest_provenance.py "$PWD"
+```
+
+Do not edit `results/image-id.txt`, `verifier-config.json`, or the kernel
+provenance manifest to force a match. If the rebuild ID differs, reproduction
+failed and the checked-in receipts do not belong to that guest.
+
+Reproving the receipts has a large local CPU and memory cost. It requires the
+same rustup `risc0` toolchain and cargo-risczero/r0vm 3.1.0:
+
+```sh
 export PATH="$HOME/.cargo/bin:$PATH"
-r0vm --elf guest/target/riscv32im-risc0-zkvm-elf/release/proofci-execution-receipt-guest.bin --id
-# update results/image-id.txt and verifier-config.json if the image ID changes
 ELF="$PWD/guest/target/riscv32im-risc0-zkvm-elf/release/proofci-execution-receipt-guest.bin"
 RAYON_NUM_THREADS=8 r0vm --elf "$ELF" \
   --receipt results/failing-exact-receipt.bin --receipt-kind composite \
