@@ -5,11 +5,11 @@
 // Usage: node differential.mjs <config.json>
 //   config: { root, out, module, signatures, files, imports, cases }
 
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { protectedPaths } from "./paths.mjs";
 import { effectIntegrity } from "./effect.mjs";
@@ -500,12 +500,43 @@ function resolveLiteralRequire(spec, containing) {
   catch (error) { return { error }; }
 }
 
+function resolveLiteralEsm(spec, containing) {
+  const failure = message => ({ error: new Error(message) });
+  let url;
+  try {
+    url = /^file:/i.test(spec) ? new URL(spec) : new URL(spec, pathToFileURL(containing));
+  } catch (error) {
+    return { error };
+  }
+  if (url.protocol !== "file:") return failure(`${spec} is not a local file specifier`);
+  if (url.username || url.password || (url.hostname && url.hostname !== "localhost"))
+    return failure(`${spec} uses a file URL host, which is not supported here`);
+  if (url.search || url.hash)
+    return failure(`${spec} uses a query string or fragment, whose module identity cannot be preserved`);
+  if (/%2f|%5c/i.test(url.pathname)) return failure(`${spec} contains an encoded slash or backslash`);
+  let candidate;
+  try { candidate = fileURLToPath(url); }
+  catch (error) { return { error }; }
+  let path;
+  try { path = realpathSync(candidate); }
+  catch (error) { return { error }; }
+  if (!statSync(path).isFile()) return failure(`${spec} does not resolve to a regular file`);
+  if (!/\.(?:js|mjs|cjs)$/.test(path)) return failure(`${spec} resolves to a file type this comparison cannot isolate`);
+  return { path };
+}
+
+const localEsmSpecifier = spec => spec === "." || spec === ".." || spec.startsWith("./") || spec.startsWith("../") || spec.startsWith("/") || /^file:/i.test(spec);
+
 // The specifier a copied CommonJS file must use to reach the same copied file
 // Node resolved in the checkout, whatever directory entry point or symlink the
 // source spelling used.
 function copiedRequireSpecifier(importer, dependency) {
   const spec = posix.relative(dirname(copiedModule_(importer)), copiedModule_(dependency));
   return spec === "." || spec === ".." || spec.startsWith("./") || spec.startsWith("../") ? spec : `./${spec}`;
+}
+
+function emittedEsmSpecifier(spec) {
+  return spec.split("/").map(part => encodeURIComponent(part)).join("/");
 }
 
 // The packages whose real implementations are part of the model rather than
@@ -1021,17 +1052,22 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
           if (problem) break;
           const spec = statement.moduleSpecifier?.text;
           if (!spec) continue;
-          if (!spec.startsWith(".")) {
+          const attributes = statement.attributes ?? statement.assertClause;
+          if (attributes?.elements?.length) {
+            problem = `${path} imports ${JSON.stringify(spec)} with import attributes, which this comparison cannot isolate`;
+            break;
+          }
+          if (!localEsmSpecifier(spec)) {
             if (trustedRuntimeSpecifier(spec)) continue;
             problem = `${path} imports ${JSON.stringify(spec)}, which is outside the compared project`;
             break;
           }
-          let dependency;
-          try { dependency = realpathSync(createRequire(path).resolve(spec)); }
-          catch (error) {
-            problem = `${path} imports ${JSON.stringify(spec)}, which cannot be resolved: ${error?.message ?? error}`;
+          const resolution = resolveLiteralEsm(spec, path);
+          if (!resolution.path) {
+            problem = `${path} imports ${JSON.stringify(spec)}, which cannot be resolved: ${resolution.error?.message ?? resolution.error}`;
             break;
           }
+          const dependency = resolution.path;
           specs.set(spec, dependency);
           problem = visit(dependency);
         }
@@ -1351,6 +1387,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
         const local = "__proofci_cjs_module";
         let rel = posix.relative(dirname(module_(file)), copiedModule_(file));
         if (!rel.startsWith(".")) rel = `./${rel}`;
+        rel = emittedEsmSpecifier(rel);
         const reserved = new Set(["await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield"]);
         const names = [...wanted.get(file)].filter(name => /^[A-Za-z_$][\w$]*$/.test(name) && !reserved.has(name));
         const facade = `import ${local} from ${JSON.stringify(rel)};\nexport default ${local};\n`
@@ -1494,7 +1531,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
         const body = STAND_IN + importedNames(statement).map(n => byName.has(n)
           ? asksWorld(n, byName.get(n))
           : exported.has(n)
-          ? `export { ${n} } from ${JSON.stringify(`./${module_(exported.get(n))}`)};\n`
+          ? `export { ${n} } from ${JSON.stringify(`./${emittedEsmSpecifier(module_(exported.get(n)))}`)};\n`
           : `export { stub as ${n} };\n`).join("");
         // A stand-in's number is arbitrary, but emission order depends on the
         // module walk. Name it from the exact importer/specifier/body instead:
@@ -1509,6 +1546,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
         replacement = posix.relative(dirname(module_(file)), stub);
       }
       if (!replacement.startsWith(".") && !replacement.startsWith("file:")) replacement = `./${replacement}`;
+      if (!replacement.startsWith("file:")) replacement = emittedEsmSpecifier(replacement);
       const quoted = JSON.stringify(replacement);
       const pruned = pruneClause(statement, required, parsed);
       if (pruned !== null) {
@@ -1522,6 +1560,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
     for (const [name, [provider, providerName]] of Object.entries(reexports[file] ?? {})) {
       let rel = posix.relative(dirname(module_(file)), outputModule(provider));
       if (!rel.startsWith(".")) rel = `./${rel}`;
+      rel = emittedEsmSpecifier(rel);
       const clause = providerName === name ? `{ ${name} }` : `{ ${providerName} as ${name} }`;
       rewritten += `\nexport ${clause} from ${JSON.stringify(rel)};`;
     }

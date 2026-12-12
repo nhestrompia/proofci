@@ -44,6 +44,28 @@ const project = files => {
   return dir;
 };
 
+const importError = async path => {
+  try {
+    await import(pathToFileURL(path).href);
+    return null;
+  } catch (error) {
+    return error;
+  }
+};
+
+const esmDeclarationProject = (runtime, files = {}) => project({
+  "package.json": `{ "type": "module" }\n`,
+  "a.ts": `import { value } from "./types.mjs";
+export function target(x: number): number { return value + x; }
+`,
+  "types.d.mts": "export declare const value: number;\n",
+  "types.mjs": runtime,
+  ...files,
+});
+
+const compileEsmDeclaration = dir => compile(dir, ["a.ts", "types.d.mts", "types.mjs"],
+  { "a.ts": { "./types.mjs": join(dir, "types.d.mts") } }, join(dir, "out"), [], { "a.ts": ["target"] });
+
 test("compile emits only the statements the targets reach", () => {
   const dir = project({ "a.ts": `class Boom { constructor() { throw new Error("unrelated") } }
 const boom = new Boom();
@@ -214,6 +236,100 @@ export function target(x: number): number { return value + x; }
     assert.match(reasons["a.ts"], pattern, what);
     assert.match(reasons["a.ts"], /declaration file types\.d\.mts/, what);
   }
+});
+
+test("compile matches Node when ESM runtime resolution fails", async () => {
+  for (const [what, runtime, files] of [
+    ["extensionless", "import { helper } from './helper';\nexport const value = helper;\n", { "helper.js": "export const helper = 1;\n" }],
+    ["missing", "import { helper } from './missing.js';\nexport const value = helper;\n", {}],
+    ["directory index", "import { helper } from './dir';\nexport const value = helper;\n", { "dir/index.js": "export const helper = 1;\n" }],
+    ["directory package main", "import { helper } from './dir';\nexport const value = helper;\n", {
+      "dir/package.json": `{ "main": "real.js" }\n`, "dir/real.js": "export const helper = 1;\n" }],
+    ["transitive", "import { helper } from './mid.mjs';\nexport const value = helper;\n", {
+      "mid.mjs": "import { helper } from './helper';\nexport { helper };\n", "helper.js": "export const helper = 1;\n" }],
+    ["named re-export", "export { helper as value } from './helper';\n", { "helper.js": "export const helper = 1;\n" }],
+    ["star re-export", "export * from './mid.mjs';\n", {
+      "mid.mjs": "export { helper as value } from './helper';\n", "helper.js": "export const helper = 1;\n" }],
+  ]) {
+    const dir = esmDeclarationProject(runtime, files);
+    const actual = await importError(join(dir, "types.mjs"));
+    assert.ok(actual, `${what}: actual Node unexpectedly loaded the runtime`);
+    const reasons = compileEsmDeclaration(dir);
+    assert.match(reasons["a.ts"] ?? "", /cannot be resolved|does not resolve|outside the compared project/, what);
+  }
+});
+
+test("compile matches Node for explicit valid local ESM runtime files", async () => {
+  for (const [what, runtime, files] of [
+    ["explicit extension", "import { helper } from './helper.js';\nexport const value = helper;\n", { "helper.js": "export const helper = 1;\n" }],
+    ["percent-encoded space", "import { helper } from './sp%20ace.js';\nexport const value = helper;\n", { "sp ace.js": "export const helper = 1;\n" }],
+    ["percent character filename", "import { helper } from './sp%25ace.js';\nexport const value = helper;\n", { "sp%ace.js": "export const helper = 1;\n" }],
+    ["hash filename", "import { helper } from './sp%23ace.js';\nexport const value = helper;\n", { "sp#ace.js": "export const helper = 1;\n" }],
+    ["question-mark filename", "import { helper } from './sp%3Face.js';\nexport const value = helper;\n", { "sp?ace.js": "export const helper = 1;\n" }],
+    ["empty import attributes", "import { helper } from './helper.js' with {};\nexport const value = helper;\n", { "helper.js": "export const helper = 1;\n" }],
+    ["transitive", "import { helper } from './mid.mjs';\nexport const value = helper;\n", {
+      "mid.mjs": "import { helper } from './helper.js';\nexport { helper };\n", "helper.js": "export const helper = 1;\n" }],
+    ["named re-export", "export { helper as value } from './helper.js';\n", { "helper.js": "export const helper = 1;\n" }],
+    ["star re-export", "export * from './mid.mjs';\n", {
+      "mid.mjs": "export { helper as value } from './helper.js';\n", "helper.js": "export const helper = 1;\n" }],
+    ["CommonJS", "import { helper } from './helper.cjs';\nexport const value = helper;\n", { "helper.cjs": "exports.helper = 1;\n" }],
+  ]) {
+    const dir = esmDeclarationProject(runtime, files);
+    assert.equal(await importError(join(dir, "types.mjs")), null, what);
+    const reasons = compileEsmDeclaration(dir);
+    assert.deepEqual(reasons, {}, what);
+    const module = await import(pathToFileURL(join(dir, "out/a.mjs")));
+    assert.equal(module.target(5), 6, what);
+  }
+});
+
+test("compile follows file URL and absolute ESM dependencies only inside the project", async () => {
+  for (const kind of ["file URL", "absolute path"]) {
+    const dir = esmDeclarationProject("", { "helper.js": "export const helper = 1;\n" });
+    const target = join(dir, "helper.js");
+    const spec = kind === "file URL" ? pathToFileURL(target).href : target;
+    writeFileSync(join(dir, "types.mjs"), `import { helper } from ${JSON.stringify(spec)};\nexport const value = helper;\n`);
+    assert.equal(await importError(join(dir, "types.mjs")), null, kind);
+    assert.deepEqual(compileEsmDeclaration(dir), {}, kind);
+    const module = await import(pathToFileURL(join(dir, "out/a.mjs")));
+    assert.equal(module.target(5), 6, kind);
+  }
+
+  const outside = project({
+    "pkg/package.json": `{ "type": "module" }\n`,
+    "pkg/a.ts": `import { value } from "./types.mjs";
+export function target(x: number): number { return value + x; }
+`,
+    "pkg/types.d.mts": "export declare const value: number;\n",
+    "pkg/types.mjs": "",
+    "outside.js": "export const helper = 1;\n",
+  });
+  const root = join(outside, "pkg");
+  const spec = pathToFileURL(join(outside, "outside.js")).href;
+  writeFileSync(join(root, "types.mjs"), `import { helper } from ${JSON.stringify(spec)};\nexport const value = helper;\n`);
+  assert.equal(await importError(join(root, "types.mjs")), null);
+  const reasons = compile(root, ["a.ts", "types.d.mts", "types.mjs"],
+    { "a.ts": { "./types.mjs": join(root, "types.d.mts") } }, join(root, "out"), [], { "a.ts": ["target"] });
+  assert.match(reasons["a.ts"] ?? "", /outside the compared project/);
+});
+
+test("compile conservatively refuses ESM runtime specifiers it cannot reproduce", async () => {
+  for (const [what, spec, files] of [
+    ["query", "./helper.js?proofci=1", { "helper.js": "export const helper = 1;\n" }],
+    ["fragment", "./helper.js#proofci", { "helper.js": "export const helper = 1;\n" }],
+    ["data URL", "data:text/javascript,export const helper = 1", {}],
+    ["builtin", "node:fs", {}],
+    ["package path", "./node_modules/dep/index.js", { "node_modules/dep/index.js": "export const helper = 1;\n" }],
+  ]) {
+    const dir = esmDeclarationProject(`import { helper } from ${JSON.stringify(spec)};\nexport const value = helper;\n`, files);
+    if (what !== "builtin" && what !== "package path") assert.equal(await importError(join(dir, "types.mjs")), null, what);
+    const reasons = compileEsmDeclaration(dir);
+    assert.match(reasons["a.ts"] ?? "", /cannot be resolved|not a local file|outside the compared project|cannot isolate|package code/, what);
+  }
+
+  const attributed = esmDeclarationProject("import { helper } from './helper.js' with { type: 'json' };\nexport const value = helper;\n",
+    { "helper.js": "export const helper = 1;\n" });
+  assert.match(compileEsmDeclaration(attributed)["a.ts"] ?? "", /import attributes/);
 });
 
 test("compile refuses an indirect require in a declaration implementation", () => {
@@ -929,6 +1045,37 @@ test("equivalence: unavailable declaration runtimes fail closed through direct, 
     assert.equal(advisory.broad.compared, 0, what);
     assert.ok(advisory.broad.skipped >= 1, what);
   }
+});
+
+test("equivalence: Node-invalid ESM runtime resolution is uncomparable required and skipped broad", async () => {
+  const make = marker => ({
+    "package.json": `{ "type": "module" }\n`,
+    "a.ts": `import { value } from "./types.mjs";
+export function f(x: number): number { return value + x; }
+`,
+    "types.d.mts": "export declare const value: number;\n",
+    "types.mjs": `// ${marker}
+import { helper } from "./helper";
+export const value = helper;
+`,
+    "helper.js": "export const helper = 1;\n",
+  });
+  const base = project(make("base")), head = project(make("head"));
+  assert.ok(await importError(join(head, "types.mjs")), "actual Node unexpectedly resolved the extensionless import");
+  const files = ["a.ts", "types.d.mts", "types.mjs", "helper.js"];
+  const required = await equivalence({ root: head, base, out: join(head, "eq-required"),
+    signatures: sig([{ kind: "number" }]), files, imports: {}, cases: 10, broad: false });
+  const requiredEntry = required.equivalence["a.ts::f"];
+  assert.equal(requiredEntry.state, "uncomparable");
+  assert.match(requiredEntry.reason, /cannot be resolved|does not resolve/);
+  const advisory = await equivalence({ root: head, base, out: join(head, "eq-broad"),
+    signatures: {}, files, imports: {}, cases: 10, broadOnly: true });
+  const entry = advisory.equivalence["a.ts::f"];
+  assert.equal(entry?.state, "skipped");
+  assert.equal(entry?.broad, true);
+  assert.match(entry?.reason ?? "", /cannot be resolved|does not resolve|no runnable implementation/);
+  assert.equal(advisory.broad.compared, 0);
+  assert.equal(advisory.broad.skipped, 1);
 });
 
 test("equivalence: a declaration runtime missing on either side is uncomparable", async () => {

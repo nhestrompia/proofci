@@ -170,6 +170,13 @@ JSON file in the repository. The sweep still does not scan dotfiles or
 dot-directories as source modules, follow dynamic, indirect, or bare-package
 `require` use, or detect resolution-metadata changes that leave the same
 resolved file (for example conditional exports or module-type changes).
+ES-module runtime files use Node's own URL resolution instead: a relative
+specifier names the exact file written (with percent-encoding honoured), and
+ProofCI never invents CommonJS extension, directory-index, or package-`main`
+lookup there. File URLs and absolute paths count only when their real file
+stays inside the compared project; query strings, fragments, non-file
+specifiers, non-empty import attributes, dynamic imports, unsupported file
+types, and package code fail closed rather than becoming fabricated evidence.
 Package code is never executed for this discovery. To make those differences
 block too, set in `proofci.yaml`:
 
