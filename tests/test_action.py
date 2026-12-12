@@ -423,6 +423,14 @@ class WorkspaceFreshnessTests(unittest.TestCase):
             check_mounts = [commands[1][index + 1] for index, value in enumerate(commands[1]) if value == "-v"]
             self.assertIn(f"{work / 'vendor-base'}:/vendor:ro", check_mounts)
 
+    def test_opt_host_mount_is_an_explicit_action_input_passed_to_both_checks(self):
+        import yaml
+        action = yaml.safe_load(Path(__file__).parents[1].joinpath("action.yml").read_text())
+        self.assertEqual(action["inputs"]["opt-host-mount"]["default"], "")
+        steps = {step.get("id"): step for step in action["runs"]["steps"] if step.get("id")}
+        for step_id in ("check-base", "check-head"):
+            self.assertEqual(steps[step_id]["env"]["PROOFCI_OPT_HOST_MOUNT"], "${{ inputs.opt-host-mount }}")
+
     def test_opt_host_mount_is_read_only_in_fetch_and_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

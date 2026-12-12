@@ -46,6 +46,11 @@ inputs:
       runs the toolchain without Docker's AppArmor profile and with /proc unmasked, so by default
       it refuses any runner but an ephemeral GitHub-hosted one (see SECURITY.md).
     default: "false"
+  opt-host-mount:
+    description: >-
+      Experimental absolute host directory mounted read-only at /opt in the fetch and check
+      containers. Use only with a verifier that has already authenticated the directory contents.
+    default: ""
 
 outputs:
   passed:
@@ -218,6 +223,7 @@ runs:
         IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         IMAGE_PROVENANCE: ${{ steps.image.outputs.provenance }}
         PROOFCI_PATH: ${{ inputs.path }}
+        PROOFCI_OPT_HOST_MOUNT: ${{ inputs.opt-host-mount }}
         PROOFCI_BRIDGE_TIMEOUT: ${{ inputs.bridge-timeout }}
         PROOFCI_BRIDGE_BUDGET: ${{ inputs.bridge-budget }}
         BASE_SHA: ${{ steps.refs.outputs.base }}
@@ -249,6 +255,7 @@ runs:
         IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         IMAGE_PROVENANCE: ${{ steps.image.outputs.provenance }}
         PROOFCI_PATH: ${{ inputs.path }}
+        PROOFCI_OPT_HOST_MOUNT: ${{ inputs.opt-host-mount }}
         PROOFCI_BRIDGE_TIMEOUT: ${{ inputs.bridge-timeout }}
         PROOFCI_BRIDGE_BUDGET: ${{ inputs.bridge-budget }}
         BASE_SHA: ${{ steps.refs.outputs.base }}
