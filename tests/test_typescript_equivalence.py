@@ -98,6 +98,28 @@ class DifferentialReplayValidationTests(unittest.TestCase):
                     cases=1, detail=detail, priority=False)
             return result, detail
 
+    def test_truncated_node_output_cannot_earn_credit_from_a_valid_tail(self):
+        node = sandbox.Result(0, '{"skipped":[]}', output_complete=False)
+        replay = sandbox.Result(0, "PROOFCI_DIFF agree 0\nPROOFCI_DIFF agree 1\n")
+        (differences, _, infra), detail = self.run_comparison(replay, node_result=node)
+        self.assertIn("bounded capture", infra)
+        self.assertEqual(differences, [])
+        self.assertEqual(detail["cases"], {})
+
+    def test_empty_index_requires_an_explicit_skip_reason(self):
+        for skipped in ([], [f"{TARGET}: "], ["other: not exported"]):
+            node = sandbox.Result(0, json.dumps({"skipped": skipped}))
+            (differences, _, infra), detail = self.run_comparison(
+                sandbox.Result(0, ""), labels=[], node_result=node)
+            self.assertIn("no comparison cases", infra)
+            self.assertEqual(differences, [])
+            self.assertEqual(detail["cases"], {})
+
+        node = sandbox.Result(0, json.dumps({"skipped": [f"{TARGET}: not exported"]}))
+        (_, _, infra), detail = self.run_comparison(sandbox.Result(0, ""), labels=[], node_result=node)
+        self.assertIsNone(infra)
+        self.assertEqual(detail["skipped"][TARGET], "not exported")
+
     def test_malformed_node_summary_is_infrastructure_not_an_exception(self):
         for output in ("", "not json", json.dumps({"skipped": "all"})):
             with self.subTest(output=output):

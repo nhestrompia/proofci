@@ -1087,6 +1087,8 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
         witness_ready.set()
     if node.status != 0 or node.timed_out:
         return [], skipped, _node_failure(node)
+    if not node.output_complete:
+        return [], skipped, "the Node comparison output exceeded the bounded capture"
     left_out, summary_error = _node_summary(node.output)
     if summary_error:
         return [], skipped, summary_error
@@ -1143,6 +1145,10 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
         per_function[function][kind] += 1
         if kind == "differ":
             disagreement_indexes.append(index)
+    # The marker set can be complete for an index that silently omitted a target.
+    for target, results in per_function.items():
+        if not any(results.values()) and not detail["skipped"].get(target, "").strip():
+            return [], notes, f"no comparison cases or skip reason for {_preview(target)}"
     disagreements = [labels[index] for index in disagreement_indexes]
     detail["differ"] = sorted({label.split(" ", 1)[0] for label in disagreements})
     detail["cases"].update(per_function)
