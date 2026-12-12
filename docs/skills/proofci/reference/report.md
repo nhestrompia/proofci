@@ -29,7 +29,7 @@ claims, and how far each function's translation is trusted.
 ## Reading the machine-readable next actions
 
 `report.json` also carries additive `next_actions` for agents: at most 8 bounded,
-evidence-backed actions, with `next_actions_truncated` counting the rest. Read
+evidence-backed actions, blocking items first, with `next_actions_truncated` counting the rest. Read
 them as diagnostics, not as a second verdict — `passed` remains authoritative.
 A `proof-failed` action points at the guarantee, theorem, obligation and
 observed proof cause. Its Lean location is the causal proof failure when one is

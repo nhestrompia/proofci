@@ -250,7 +250,8 @@ def _infrastructure_actions(report):
         subject = b.get("function") or "behavior comparison"
         if subject not in group["subjects"]:
             group["subjects"].append(subject)
-        group["blocking"] = group["blocking"] or bool(b.get("blocking", True))
+        # Report.passed always blocks on behavior infrastructure failures.
+        group["blocking"] = True
     actions = []
     for (source, reason), group in sorted(grouped.items(), key=lambda item: (item[0][0], item[0][1])):
         subjects = group["subjects"]
@@ -299,6 +300,8 @@ def for_report(report):
         if g.get("status") == "unsupported" and not g.get("infrastructure") and not model_refusal:
             actions.append(_unsupported_action(g))
 
+    # Preserve diagnostic order within each group before applying either display limit.
+    actions.sort(key=lambda action: not action["blocking"])
     return actions[:MAX_ACTIONS], max(0, len(actions) - MAX_ACTIONS)
 
 

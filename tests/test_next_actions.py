@@ -90,6 +90,28 @@ class NextActionTests(unittest.TestCase):
                               disagreements=["src/a.ts::f(1): Lean returned 0, Node returned 1"]).to_json()
         self.assertEqual([action["code"] for action in report["next_actions"]], ["model-disagreement"])
 
+    def test_required_failure_precedes_optional_failures_before_truncation(self):
+        outcomes = [check.Outcome("fees", f"rule{i}", "src/a.ts::f", f"proof{i}",
+                                  i == 8, check.UNPROVEN, reason="unsolved goals")
+                    for i in range(9)]
+        report = check.Report(outcomes=outcomes).to_json()
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["next_actions_truncated"], 1)
+        self.assertEqual([a["guarantee"] for a in report["next_actions"]],
+                         ["fees/rule8"] + [f"fees/rule{i}" for i in range(7)])
+        section = summary.markdown(report).split("### Next actions", 1)[1]
+        self.assertLess(section.index("fees/rule8"), section.index("fees/rule0"))
+
+    def test_behavior_infrastructure_failure_blocks_even_with_advisory_policy(self):
+        ok = check.Outcome("fees", "cap", "src/a.ts::f", "cap", True, check.VERIFIED)
+        report = check.Report(outcomes=[ok], behavior=[{
+            "function": "src/a.ts::f", "infrastructure": True, "blocking": False,
+            "reason": "comparison crashed", "compared": False, "accepted": False,
+        }]).to_json()
+        self.assertFalse(report["passed"])
+        action, = report["next_actions"]
+        self.assertTrue(action["blocking"])
+
     def test_an_optional_proof_failure_is_actionable_but_not_blocking(self):
         outcome = check.Outcome("t", "advisory", "src/a.ts::f", "g", False, check.UNPROVEN,
                                 reason="the proof does not check")
