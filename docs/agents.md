@@ -48,7 +48,9 @@ combinators, typed failures, sequential `all`/`forEach`, declared services, and
 `Effect.promise`/`Effect.tryPromise` only when the thunk is exactly one declared
 promise-returning `effects` call whose receiver and arguments are pure values
 (a helper call or other potentially throwing prelude there is refused rather
-than evaluated before the thunk). Promise rejection is modelled only for
+than evaluated before the thunk). Deferred captures of the thunk and of a
+`tryPromise` rejection mapper must stay unchanged; stable constructor and
+helper references remain accepted. Promise rejection is modelled only for
 `Error` objects, by `name` and `message`; other thrown payloads are outside
 the model. Streams, `Fiber`, `Ref`, `Schedule`, arbitrary
 promise callbacks, interruption and `run*` inside translated code are refused

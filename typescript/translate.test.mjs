@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { differential } from "./differential.mjs";
 import { translate } from "./translate.mjs";
 
@@ -1830,7 +1830,7 @@ function effectPromiseMethodProject(body, target = "f") {
   mkdirSync(root);
   writeFileSync(join(root, "package.json"), `{"type":"module","dependencies":{"effect":"4.1.5"}}\n`);
   writeFileSync(join(root, "world.ts"), `export interface Stats { size: bigint }\nexport interface StatOptions { bigint: true }\nexport interface FileHandle { stat(options: StatOptions): Promise<Stats> }\nexport interface OpenMediaFile { readonly handle: FileHandle }\n`);
-  writeFileSync(join(root, "a.ts"), `import { Effect } from "effect";\nimport type { FileHandle, OpenMediaFile, Stats } from "./world";\n${body}\n`);
+  writeFileSync(join(root, "a.ts"), `import { Effect, Schema } from "effect";\nimport type { FileHandle, OpenMediaFile, Stats } from "./world";\n${body}\n`);
   symlinkSync(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(root, "node_modules"), "dir");
   const effects = [{ id: "stat", method: "FileHandle#stat", signature: "(options: StatOptions): Promise<Stats>", kind: "read" }];
   return { root, result: translate({ root, module: "M", targets: [`a.ts::${target}`], requireTypes: true, effects }) };
@@ -1907,6 +1907,104 @@ test("the pinned Effect runtime reads a promise capture when the thunk runs", as
     return pending;
   }`);
   assert.match(result.failures["a.ts::f"] ?? result.fatal ?? "", /captures `key`, which can change before the promise runs/);
+});
+
+test("the pinned Effect runtime reads a tryPromise mapper capture when the mapper runs", async () => {
+  class PinnedError extends Schema.TaggedError()("PinnedError", { message: Schema.String }) {}
+  let key = "initial";
+  const pending = Effect.tryPromise({ try: () => Promise.reject(new Error("bad")), catch: () => new PinnedError({ message: key }) });
+  key = "changed";
+  assert.equal((await Effect.runPromise(Effect.flip(pending))).message, "changed");
+
+  const { result } = effectPromiseProject(`export function f(id: string): Effect.Effect<number, LoadError> {
+    let key = id;
+    const pending = Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: key }) });
+    key = "changed";
+    return pending;
+  }`);
+  assert.match(result.failures["a.ts::f"] ?? result.fatal ?? "", /rejection mapper captures `key`, which can change before the mapper runs/);
+});
+
+test("Effect tryPromise rejection mapper captures that can change are refused", () => {
+  const bodies = [
+    [`class KeyError extends Schema.TaggedError<KeyError>()("KeyError", { key: Schema.String }) {}
+export function f(id: string): Effect.Effect<number, KeyError> {
+  let key = id;
+  const pending = Effect.tryPromise({ try: () => getCount(id), catch: u => new KeyError({ key }) });
+  key = "changed";
+  return pending;
+}`, /captures `key`/],
+    [`let key = "global";
+export function f(id: string): Effect.Effect<number, LoadError> {
+  return Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: key }) });
+}`, /captures `key`/],
+    [`export function f(id: string): Effect.Effect<number, LoadError> {
+  const box = { message: id };
+  const pending = Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: box.message }) });
+  box.message = "changed";
+  return pending;
+}`, /captures `box`/],
+  ];
+  for (const [body, pattern] of bodies) {
+    const { result } = effectPromiseProject(body);
+    const reason = result.failures["a.ts::f"] ?? result.fatal;
+    assert.ok(reason, `accepted:\n${body}`);
+    assert.match(reason, /rejection mapper captures .*can change before the mapper runs/);
+    assert.match(reason, pattern);
+  }
+});
+
+test("Effect tryPromise rejection mappers accept stable captures and references", () => {
+  for (const body of [
+    `export function f(id: string): Effect.Effect<number, LoadError> {
+  const key = id;
+  return Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: key }) });
+}`,
+    `const key = "global";
+export function f(id: string): Effect.Effect<number, LoadError> {
+  return Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: key }) });
+}`,
+    `function prefix(id: string): string { return id; }
+export function f(id: string): Effect.Effect<number, LoadError> {
+  return Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: prefix(id) }) });
+}`,
+    `const E = LoadError;
+export function f(id: string): Effect.Effect<number, LoadError> {
+  return Effect.tryPromise({ try: () => getCount(id), catch: u => new E({ message: id }) });
+}`,
+    `export function f(id: string): Effect.Effect<number, LoadError> {
+  const box = { message: id };
+  const message = box.message;
+  const pending = Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message }) });
+  box.message = "changed";
+  return pending;
+}`,
+    `export function f(id: string): Effect.Effect<number, LoadError> {
+  let key = id;
+  const pending = Effect.tryPromise({ try: () => getCount(id), catch: u => { const key = "local"; return new LoadError({ message: key }); } });
+  key = "changed";
+  return pending;
+}`,
+    `export function f(id: string): Effect.Effect<number, LoadError> {
+  let key = id;
+  key = "changed before";
+  if (id.length > 0) {
+    const key = "shadow";
+    return Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: key }) });
+  }
+  throw new Error("empty");
+}`,
+    `export function f(id: string): Effect.Effect<number, LoadError> {
+  let key = id;
+  const pending = Effect.tryPromise({ try: () => getCount(id), catch: key => new LoadError({ message: key instanceof Error ? key.message : "bad" }) });
+  key = "changed";
+  return pending;
+}`,
+  ]) {
+    const { result } = effectPromiseProject(body);
+    assert.deepEqual(result.failures, {}, body);
+    assert.deepEqual(result.effects["a.ts::f"], ["getCount"]);
+  }
 });
 
 test("Effect promise operation receiver aliases that are rewritten are refused", () => {

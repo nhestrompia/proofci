@@ -355,7 +355,7 @@
     },
     {
       "construct": "Effect.promise / tryPromise around an undeclared or compound callback",
-      "workaround": "list the promise-returning operation under `effects` and write exactly `() => operation(args)` with pure receiver/arguments; other promise constructors/callback bodies and potentially throwing argument preludes have no model",
+      "workaround": "list the promise-returning operation under `effects` and write exactly `() => operation(args)` with pure receiver/arguments; keep operation and rejection-mapper captures stable. Other promise constructors/callback bodies and potentially throwing argument preludes have no model",
       "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> { return Effect.promise(() => Promise.resolve(x)); }",
       "reason": "only wraps a call listed under `effects`",
       "code": "effect-async"

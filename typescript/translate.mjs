@@ -5161,6 +5161,14 @@ export class Scope {
     }
     if (!tryFn || !catchFn) throw this.t.fail(node, "`Effect.tryPromise` needs both `try` and `catch`");
     const operation = this.promiseOperation(tryFn, node, env, lines, "tryPromise");
+    // The rejection mapper is deferred too. Its parameter and declarations are
+    // execution-local, but an outer binding it closes over must not change after
+    // the effect value is constructed.
+    const unstable = this.unstablePromiseCapture([catchFn], env, catchFn);
+    if (unstable) {
+      const why = unstable.written ? "a write in this file can change it" : "it is not a stable local or primitive module constant";
+      throw this.t.fail(node, `\`Effect.tryPromise\`'s rejection mapper captures \`${unstable.symbol.name}\`, which can change before the mapper runs — ${why}; capture only parameters, constants and pure values that stay unchanged while the effect exists`);
+    }
     return `(Js.Eff.tryCatch ${operation} ${this.tryHandler(catchFn, env, node)})`;
   }
 
@@ -5465,28 +5473,78 @@ export class Scope {
     return outside && this.t.effects.has(outside) ? { key: outside, entry: this.t.effects.get(outside) } : undefined;
   }
 
-  writesIn(file) {
+  // Rebinding and in-place writes in one file, with simple lexical aliases shared
+  // both ways. A rebinding is not an alias write (`alias = next` does not change
+  // the object an earlier alias still points at); a write through `alias.field` is.
+  writeAnalysisIn(file) {
     let found = this.t.writesByFile.get(file);
     if (found) return found;
-    found = new Set();
+    const written = new Set();
+    const mutated = new Set();
+    const edges = new Map();
+    const link = (a, b) => {
+      if (!a || !b || a === b) return;
+      if (!edges.has(a)) edges.set(a, new Set());
+      if (!edges.has(b)) edges.set(b, new Set());
+      edges.get(a).add(b);
+      edges.get(b).add(a);
+    };
+    const referenceRoot = node => {
+      for (;;) {
+        node = unwrap(node);
+        if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isNonNullExpression(node)
+          || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node)) {
+          node = node.expression;
+          continue;
+        }
+        return node;
+      }
+    };
+    const rootSymbol = node => {
+      const root = referenceRoot(node);
+      return ts.isIdentifier(root) ? this.symbol(root) : undefined;
+    };
+    const sharesReference = node => {
+      const type = this.checker.getTypeAtLocation(node);
+      return this.t.mayBeObject(type) || Boolean(type.flags & ts.TypeFlags.AnyOrUnknown);
+    };
     const walk = node => {
       const write = writeTarget(node);
       if (write) {
-        const root = rootOf(write);
-        if (ts.isIdentifier(root)) {
-          const symbol = this.symbol(root);
-          if (symbol) found.add(symbol);
+        const symbol = rootSymbol(write);
+        if (symbol) {
+          if (ts.isCallExpression(node) || referenceRoot(write) !== unwrap(write)) mutated.add(symbol);
+          else written.add(symbol);
         }
+      }
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && sharesReference(node.initializer)) {
+        link(this.symbol(node.name), rootSymbol(node.initializer));
+      }
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(unwrap(node.left)) && sharesReference(node.right)) {
+        link(this.symbol(unwrap(node.left)), rootSymbol(node.right));
       }
       ts.forEachChild(node, walk);
     };
     walk(file);
+    const reached = new Set(mutated);
+    const queue = [...mutated];
+    for (let at = 0; at < queue.length; at += 1) {
+      for (const next of edges.get(queue[at]) ?? []) {
+        if (!reached.has(next)) {
+          reached.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    found = { written, mutated: reached };
     this.t.writesByFile.set(file, found);
     return found;
   }
 
-  promiseCaptureSymbols(nodes) {
+  promiseCaptureSymbols(nodes, boundary = undefined) {
     const captures = new Map();
+    const inside = declaration => boundary && declaration.getSourceFile() === boundary.getSourceFile()
+      && declaration.pos >= boundary.pos && declaration.end <= boundary.end;
     const walk = node => {
       if (ts.isTypeNode(node)) return;
       if (ts.isIdentifier(node)) {
@@ -5495,7 +5553,8 @@ export class Scope {
           || (ts.isPropertyAssignment(parent) && parent.name === node);
         if (!propertyName) {
           const symbol = this.symbol(node);
-          if (symbol && !captures.has(symbol)) captures.set(symbol, node);
+          const declaration = symbol && (symbol.valueDeclaration ?? symbol.declarations?.[0]);
+          if (symbol && !captures.has(symbol) && !(declaration && inside(declaration))) captures.set(symbol, node);
         }
       }
       ts.forEachChild(node, walk);
@@ -5515,14 +5574,31 @@ export class Scope {
     return !(type.flags & ts.TypeFlags.Object) && !(type.flags & ts.TypeFlags.AnyOrUnknown);
   }
 
-  unstablePromiseCapture(receiver, args, env) {
-    const captures = this.promiseCaptureSymbols([receiver, ...args]);
+  // A function or constructor reference is stable when its binding is. Such a
+  // reference is how supported mappers name `TaggedError` constructors and pure
+  // helpers; the object identity of the function itself is not data the model copies.
+  stableReference(symbol, use) {
+    const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
+    if (!declaration) return false;
+    if (ts.isFunctionDeclaration(declaration) || ts.isClassDeclaration(declaration)) return true;
+    const type = this.checker.getTypeOfSymbolAtLocation(symbol, use);
+    if (!type.getCallSignatures().length && !type.getConstructSignatures().length) return false;
+    if (declaration.getSourceFile().isDeclarationFile) return true;
+    if (!ts.isVariableDeclaration(declaration)) return false;
+    const list = declaration.parent;
+    return Boolean(list && ts.isVariableDeclarationList(list) && (list.flags & ts.NodeFlags.Const));
+  }
+
+  unstablePromiseCapture(nodes, env, boundary = undefined) {
+    const captures = this.promiseCaptureSymbols(nodes, boundary);
     for (const [symbol, use] of captures) {
       const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
       if (!declaration) continue;
+      const writes = this.writeAnalysisIn(declaration.getSourceFile());
+      if (writes.written.has(symbol) || writes.mutated.has(symbol)) return { symbol, use, written: true };
+      if (this.stableReference(symbol, use)) continue;
       const local = env.has(symbol);
       if (!local && !this.stableModuleConstant(symbol)) return { symbol, use };
-      if (this.writesIn(declaration.getSourceFile()).has(symbol)) return { symbol, use, written: true };
     }
     return undefined;
   }
@@ -5568,7 +5644,7 @@ export class Scope {
       throw this.t.fail(node, `\`Effect.${promiseMember}\`'s operation receiver and arguments must be pure values — this expression needs a separate evaluation step that could change failure handling if moved outside the thunk`);
     }
     if (promiseMember) {
-      const unstable = this.unstablePromiseCapture(receiver, node.arguments, env);
+      const unstable = this.unstablePromiseCapture([receiver, ...node.arguments], env);
       if (unstable) {
         const why = unstable.written ? "a write in this file can change it" : "it is not a stable local or primitive module constant";
         throw this.t.fail(node, `\`Effect.${promiseMember}\`'s operation captures \`${unstable.symbol.name}\`, which can change before the promise runs — ${why}; capture only parameters, constants and pure values that stay unchanged while the effect exists`);

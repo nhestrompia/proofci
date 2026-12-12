@@ -97,9 +97,13 @@ Design around them when a guarantee must reach `verified`.
   outside the thunk could change when they run and how `tryPromise` catches errors.
   Captured variables have the same laziness constraint: the thunk reads them when
   the promise runs, while the model passes values when the effect is constructed.
-  A capture is accepted only while it is stable — an unrewritten parameter or local,
-  a stable primitive module constant, or a pure value derived from one. Rewriting a
-  captured variable, receiver alias or object root anywhere in the file is refused.
+  A `tryPromise` rejection mapper is deferred the same way. A capture is accepted
+  only while it is stable — an unrewritten parameter or local, a stable primitive
+  module constant, an unwritten function/constructor reference, or a pure value
+  derived from one. Names declared inside the mapper are not captures, and
+  shadowed names resolve lexically. Rewriting a captured variable, receiver alias
+  or object root anywhere in the file is refused, as is changing the object
+  through a lexical alias.
 
   Services (`R ≠ never`): a `yield* Tag` or `yield* Effect.service(Tag)` gives an
   opaque handle; `Tag.method(args)` calls are outside calls — each is an
@@ -146,7 +150,7 @@ named class/interface; `other` means the reason text carries the detail.
 | `effect-run` | `Effect.runSync`/`runPromise` inside translated code | Return the `Effect`; run it at the edge. |
 | `effect-stream` | `Stream`/`Channel`/`acquireRelease`/`Scope` | Run the stream to a value at the edge and pass the value in. |
 | `effect-concurrency`, `effect-state` | `retry`/`Schedule`/clock/`Fiber`, `Ref`/`FiberRef`/`Deferred` | Sequential `all`/`forEach` only; thread values through `map`/`flatMap`. |
-| `effect-async` | `Effect.promise`/`tryPromise` around undeclared calls, compound callbacks, abort-signal thunks, concurrency, computed operation receiver/arguments, or `tryPromise` without `catch` | List the operation under `effects` and use exactly `() => operation(args)` with pure arguments; use `tryPromise({ try, catch })` with a supported `TaggedError` mapping. Other promise constructors and interruption stay out of scope. |
+| `effect-async` | `Effect.promise`/`tryPromise` around undeclared calls, compound callbacks, abort-signal thunks, concurrency, computed operation receiver/arguments, unstable deferred captures, or `tryPromise` without `catch` | List the operation under `effects` and use exactly `() => operation(args)` with pure arguments; use `tryPromise({ try, catch })` with a supported `TaggedError` mapping whose outer captures stay unchanged. Other promise constructors and interruption stay out of scope. |
 | `effect-cause` | `Cause` inspection (`catchAllCause`, `sandbox`) | Handle typed failures with `catchTag`/`orElseSucceed`; defects stay defects. |
 | `effect-observability` | `Logger`/`Tracer` customisation (`Effect.withLogger`, `Logger.make`, `tracer`, `track*`) | Keep the default logger — `log*`/`withSpan`/`annotate*` are no-ops. |
 | `effect-version` | a project resolving `effect` outside 4.1.x, or an `effect` package that isn't the official 4.1.5 release | Pin `effect@4.1.5` in package.json — the model is written against that release, and the installed package is the comparison's oracle. |
