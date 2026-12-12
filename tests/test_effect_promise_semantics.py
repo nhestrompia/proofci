@@ -84,7 +84,7 @@ EFFECTS = [
 
 
 def encoded_error(kind, message):
-    return {"kind": kind, "reject": message}
+    return {"kind": kind, "reject": {"__proofciValue": "error", "value": [kind, message]}}
 
 
 def effect_cases():
@@ -96,7 +96,7 @@ def effect_cases():
                         "answer": {"value": {"size": {"__proofciValue": "bigint", "value": "42"}}}, "turns": 0}]},
             {"inputs": ["/tmp/a", {"handle": handle}],
              "trace": [{"id": "stat", "args": [handle, {"bigint": True}],
-                        "answer": encoded_error("Error", "stat failed"), "turns": 0}]},
+                        "answer": {"kind": "Error", "reject": "stat failed"}, "turns": 0}]},
         ],
         "src/effects.ts::once": [
             {"inputs": ["a"], "trace": [{"id": "getCount", "args": ["a"], "answer": {"value": 3}, "turns": 0}]},

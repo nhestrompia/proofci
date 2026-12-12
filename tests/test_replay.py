@@ -123,6 +123,76 @@ class PayloadTests(unittest.TestCase):
         raw = json.dumps(value, separators=(",", ":")).encode()
         return replay.PREFIX + base64.b85encode(zlib.compress(raw, 9)).decode("ascii")
 
+    def effect_payload(self, answer):
+        data = payload()
+        data["signature"]["async"] = True
+        data["baseTrace"] = [{"id": "read", "args": [], "answer": answer, "turns": 0}]
+        data["effects"] = [{"id": "read", "call": "src/world.ts::read", "kind": "read",
+                            "params": [], "returns": {"kind": "number"}}]
+        data["effectsUsed"] = {"src/a.ts::f": ["read"]}
+        return data
+
+    def test_validation_preserves_encoded_error_data_and_synchronous_throw_marks(self):
+        error = {"__proofciValue": "error", "value": ["TypeError", "carried"]}
+        carried = payload()
+        carried["input"] = [error]
+        replay.validate(carried)
+        self.assertEqual(replay.decode(replay.encode(carried))["input"], [error])
+
+        failed = self.effect_payload({"failed": {"_tag": "LoadError", "cause": error}})
+        replay.validate(failed)
+        self.assertEqual(replay.decode(replay.encode(failed)), failed)
+
+        rejection = {"kind": "TypeError", "reject": error, "sync": True}
+        thrown = self.effect_payload(rejection)
+        replay.validate(thrown)
+        self.assertEqual(replay.decode(replay.encode(thrown)), thrown)
+
+        legacy = self.effect_payload({"kind": "TypeError", "reject": "boom"})
+        replay.validate(legacy)
+
+        for custom_name in ("Process", "CustomError", ""):
+            custom_error = {"__proofciValue": "error", "value": [custom_name, "carried"]}
+            custom = self.effect_payload({"kind": custom_name, "reject": custom_error})
+            replay.validate(custom)
+            self.assertEqual(replay.decode(replay.encode(custom)), custom)
+
+    def test_validation_rejects_malformed_error_values_and_sync_marks(self):
+        malformed_values = [
+            {"__proofciValue": "error"},
+            {"__proofciValue": "error", "value": []},
+            {"__proofciValue": "error", "value": ["TypeError"]},
+            {"__proofciValue": "error", "value": ["TypeError", "boom", "extra"]},
+            {"__proofciValue": "error", "value": [1, "boom"]},
+            {"__proofciValue": "error", "value": ["TypeError", 1]},
+            {"__proofciValue": "error", "value": ["TypeError", "boom"], "extra": 1},
+        ]
+        for encoded in malformed_values:
+            with self.subTest(encoded=encoded), self.assertRaises(replay.ReplayError):
+                replay.validate(payload() | {"input": [encoded]})
+        oversized = {"__proofciValue": "error", "value": ["TypeError", "x" * 20001]}
+        with self.assertRaisesRegex(replay.ReplayError, "oversized string"):
+            replay.validate(payload() | {"input": [oversized]})
+        oversized_name = {"__proofciValue": "error", "value": ["x" * 301, "boom"]}
+        with self.assertRaisesRegex(replay.ReplayError, "oversized encoded error name"):
+            replay.validate(payload() | {"input": [oversized_name]})
+
+        error = {"__proofciValue": "error", "value": ["TypeError", "boom"]}
+        malformed_answers = [
+            {"kind": "Error", "reject": error},
+            {"kind": "TypeError", "reject": {"__proofciValue": "error", "value": ["TypeError"]}},
+            {"kind": "TypeError", "reject": {"tag": "TypeError", "message": "boom"}},
+            {"kind": "TypeError", "reject": {"__proofciValue": "object",
+                                             "value": [["name", "TypeError"], ["message", "boom"]]}},
+            {"kind": "TypeError", "reject": 0},
+            {"kind": "TypeError", "reject": "boom", "sync": False},
+            {"kind": "TypeError", "reject": "boom", "sync": "true"},
+            {"value": 0, "sync": True},
+        ]
+        for answer in malformed_answers:
+            with self.subTest(answer=answer), self.assertRaises(replay.ReplayError):
+                replay.validate(self.effect_payload(answer))
+
     def test_validation_preserves_representable_doubles_and_reserved_object_keys(self):
         good = payload()
         good["input"] = [2**60]
@@ -143,7 +213,7 @@ class PayloadTests(unittest.TestCase):
         with self.assertRaises(replay.ReplayError):
             replay.encode(payload() | {"input": [2**53 + 1]})
 
-    def test_validation_requires_indexed_fields_safe_paths_and_known_error_kinds(self):
+    def test_validation_requires_indexed_fields_safe_paths_and_bounded_error_names(self):
         missing = payload()
         del missing["imports"]
         with self.assertRaises(replay.ReplayError):
@@ -172,8 +242,7 @@ class PayloadTests(unittest.TestCase):
             replay.validate(payload() | {"files": ["../outside.ts"]})
         with self.assertRaises(replay.ReplayError):
             replay.validate(payload() | {"imports": {"src/a.ts": {"x": "/tmp/outside.ts"}}})
-        bad_trace = payload() | {"baseTrace": [{"id": "read", "args": [],
-                                 "answer": {"reject": "boom", "kind": "Process"}, "turns": 0}]}
+        bad_trace = self.effect_payload({"reject": "boom", "kind": "x" * 301})
         with self.assertRaises(replay.ReplayError):
             replay.validate(bad_trace)
         service_payload = payload() | {

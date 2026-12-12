@@ -90,10 +90,16 @@ Design around them when a guarantee must reach `verified`.
   are refused inside translated code, so the default logger and tracer always
   apply; `Logger`/`Tracer` customisation is refused (`effect-observability`).
   Promise rejection is modelled as a JavaScript `Error` (`name` + `message`); a
-  non-`Error` rejection is outside the model. A helper call, index read, arithmetic
-  step or other computation in the promise operation's receiver/arguments is refused:
-  it can throw before the promise exists, and silently hoisting it outside the thunk
-  would change both timing and `tryPromise`'s typed-failure channel.
+  non-`Error` rejection is outside the model. The receiver and arguments must translate
+  to pure expressions. For a string `id`, `id + "x"` and `id.slice(1)` qualify.
+  The translator refuses expressions that need a separate evaluation step,
+  such as a throwing helper call or a checked index read. Moving those steps
+  outside the thunk could change when they run and how `tryPromise` catches errors.
+  Captured variables have the same laziness constraint: the thunk reads them when
+  the promise runs, while the model passes values when the effect is constructed.
+  A capture is accepted only while it is stable — an unrewritten parameter or local,
+  a stable primitive module constant, or a pure value derived from one. Rewriting a
+  captured variable, receiver alias or object root anywhere in the file is refused.
 
   Services (`R ≠ never`): a `yield* Tag` or `yield* Effect.service(Tag)` gives an
   opaque handle; `Tag.method(args)` calls are outside calls — each is an

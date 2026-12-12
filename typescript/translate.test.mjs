@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
+import { Effect } from "effect";
 import { differential } from "./differential.mjs";
 import { translate } from "./translate.mjs";
 
@@ -1824,6 +1825,17 @@ function effectPromiseProject(body, target = "f") {
   return { root, result: translate({ root, module: "M", targets: [`a.ts::${target}`], requireTypes: true, effects }) };
 }
 
+function effectPromiseMethodProject(body, target = "f") {
+  const root = join(dir, `p${count++}`);
+  mkdirSync(root);
+  writeFileSync(join(root, "package.json"), `{"type":"module","dependencies":{"effect":"4.1.5"}}\n`);
+  writeFileSync(join(root, "world.ts"), `export interface Stats { size: bigint }\nexport interface StatOptions { bigint: true }\nexport interface FileHandle { stat(options: StatOptions): Promise<Stats> }\nexport interface OpenMediaFile { readonly handle: FileHandle }\n`);
+  writeFileSync(join(root, "a.ts"), `import { Effect } from "effect";\nimport type { FileHandle, OpenMediaFile, Stats } from "./world";\n${body}\n`);
+  symlinkSync(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(root, "node_modules"), "dir");
+  const effects = [{ id: "stat", method: "FileHandle#stat", signature: "(options: StatOptions): Promise<Stats>", kind: "read" }];
+  return { root, result: translate({ root, module: "M", targets: [`a.ts::${target}`], requireTypes: true, effects }) };
+}
+
 test("Effect.tryPromise around a declared operation is one oracle step with a typed rejection", () => {
   const { result } = effectPromiseProject(`export function f(id: string): Effect.Effect<number, LoadError> {
     return Effect.gen(function* () {
@@ -1845,6 +1857,79 @@ test("Effect.promise maps fulfilment and treats rejection as a defect", () => {
   }`);
   assert.deepEqual(result.failures, {});
   assert.match(result.source, /Js\.Eff\.tryCatch \(Proofci\.Effects\.call \.getCount id\) \(fun _ => Js\.Eff\.die\)\)/);
+});
+
+test("Effect promise arguments accept pure string expressions", () => {
+  for (const expression of ['id + "x"', '`${id}x`', "id.slice(1)"]) {
+    const { result } = effectPromiseProject(`export function f(id: string): Effect.Effect<number> {
+      return Effect.promise(() => getCount(${expression}));
+    }`);
+    assert.deepEqual(result.failures, {}, expression);
+    assert.deepEqual(result.effects["a.ts::f"], ["getCount"]);
+  }
+});
+
+test("Effect promise operation captures that can change before the thunk runs are refused", () => {
+  const bodies = [
+    [`export function f(id: string): Effect.Effect<number> {
+  let key = id;
+  const pending = Effect.promise(() => getCount(key));
+  key = "changed";
+  return pending;
+}`],
+    [`export function f(id: string): Effect.Effect<number, LoadError> {
+  let key = id;
+  const pending = Effect.tryPromise({ try: () => getCount(key), catch: u => new LoadError({ message: "bad" }) });
+  key = "changed";
+  return pending;
+}`],
+  ];
+  for (const [body] of bodies) {
+    const { result } = effectPromiseProject(body);
+    const reason = result.failures["a.ts::f"] ?? result.fatal;
+    assert.ok(reason, `accepted:
+${body}`);
+    assert.match(reason, /captures .*can change before the promise runs/);
+  }
+});
+
+test("the pinned Effect runtime reads a promise capture when the thunk runs", async () => {
+  let key = "initial";
+  const operation = async id => id;
+  const pending = Effect.promise(() => operation(key));
+  key = "changed";
+  assert.equal(await Effect.runPromise(pending), "changed");
+
+  const { result } = effectPromiseProject(`export function f(id: string): Effect.Effect<number> {
+    let key = id;
+    const pending = Effect.promise(() => getCount(key));
+    key = "changed";
+    return pending;
+  }`);
+  assert.match(result.failures["a.ts::f"] ?? result.fatal ?? "", /captures `key`, which can change before the promise runs/);
+});
+
+test("Effect promise operation receiver aliases that are rewritten are refused", () => {
+  const { result } = effectPromiseMethodProject(`export function f(file: OpenMediaFile, replacement: FileHandle): Effect.Effect<Stats> {
+  let handle = file.handle;
+  const pending = Effect.promise(() => handle.stat({ bigint: true }));
+  handle = replacement;
+  return pending;
+}`);
+  const reason = result.failures["a.ts::f"] ?? result.fatal;
+  assert.ok(reason, "accepted a rewritten receiver alias");
+  assert.match(reason, /captures `handle`, which can change before the promise runs/);
+});
+
+test("Effect promise operation captures accept stable parameters and const aliases", () => {
+  const { result } = effectPromiseProject(`export function f(id: string): Effect.Effect<number> {
+  let changing = id;
+  const key = changing + "-stable";
+  changing = "after the copy";
+  return Effect.promise(() => getCount(key));
+}`);
+  assert.deepEqual(result.failures, {});
+  assert.deepEqual(result.effects["a.ts::f"], ["getCount"]);
 });
 
 test("Effect promise operation arguments that can throw before invocation are refused", () => {

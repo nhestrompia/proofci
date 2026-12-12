@@ -219,6 +219,7 @@ export class Translator {
     this.taggedErrors = new Map(); // `TaggedError` class declaration -> { lean, tag, ctor, fields }
     this.failures = new Map();     // `_tag` -> the `TaggedError` entry
     this.hazardsOf = null;
+    this.writesByFile = new Map();
     this.purryInfo = new Map();    // implementation declaration -> its modelled `purry` dispatch
     this.overloadNames = new Map(); // a declared overload signature -> the Lean name a call to it uses
   }
@@ -5464,6 +5465,67 @@ export class Scope {
     return outside && this.t.effects.has(outside) ? { key: outside, entry: this.t.effects.get(outside) } : undefined;
   }
 
+  writesIn(file) {
+    let found = this.t.writesByFile.get(file);
+    if (found) return found;
+    found = new Set();
+    const walk = node => {
+      const write = writeTarget(node);
+      if (write) {
+        const root = rootOf(write);
+        if (ts.isIdentifier(root)) {
+          const symbol = this.symbol(root);
+          if (symbol) found.add(symbol);
+        }
+      }
+      ts.forEachChild(node, walk);
+    };
+    walk(file);
+    this.t.writesByFile.set(file, found);
+    return found;
+  }
+
+  promiseCaptureSymbols(nodes) {
+    const captures = new Map();
+    const walk = node => {
+      if (ts.isIdentifier(node)) {
+        const parent = node.parent;
+        const propertyName = (ts.isPropertyAccessExpression(parent) && parent.name === node)
+          || (ts.isPropertyAssignment(parent) && parent.name === node);
+        if (!propertyName) {
+          const symbol = this.symbol(node);
+          if (symbol && !captures.has(symbol)) captures.set(symbol, node);
+        }
+      }
+      ts.forEachChild(node, walk);
+    };
+    nodes.filter(Boolean).forEach(walk);
+    return captures;
+  }
+
+  stableModuleConstant(symbol) {
+    const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
+    if (!declaration || !ts.isVariableDeclaration(declaration)) return false;
+    const list = declaration.parent;
+    const statement = list?.parent;
+    if (!list || !ts.isVariableDeclarationList(list) || !(list.flags & ts.NodeFlags.Const)
+        || !statement || !ts.isVariableStatement(statement) || !ts.isSourceFile(statement.parent)) return false;
+    const type = this.checker.getTypeAtLocation(declaration.name);
+    return !(type.flags & ts.TypeFlags.Object) && !(type.flags & ts.TypeFlags.AnyOrUnknown);
+  }
+
+  unstablePromiseCapture(receiver, args, env) {
+    const captures = this.promiseCaptureSymbols([receiver, ...args]);
+    for (const [symbol, use] of captures) {
+      const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
+      if (!declaration) continue;
+      const local = env.has(symbol);
+      if (!local && !this.stableModuleConstant(symbol)) return { symbol, use };
+      if (this.writesIn(declaration.getSourceFile()).has(symbol)) return { symbol, use, written: true };
+    }
+    return undefined;
+  }
+
   // `await f(args)` for a listed outside call: one step of the oracle, recorded in the history.
   // Inside `Effect.promise`/`tryPromise` (`promiseMember`), JavaScript evaluates the receiver
   // and arguments only when the thunk runs. The model cannot route a synchronous throw there
@@ -5502,7 +5564,14 @@ export class Scope {
       return "none";
     });
     if (promiseMember && argLines.length) {
-      throw this.t.fail(node, `\`Effect.${promiseMember}\`'s operation receiver and arguments must be pure values — a helper call, index/length read, arithmetic step or other computation there can throw before the promise exists and its payload is outside the model`);
+      throw this.t.fail(node, `\`Effect.${promiseMember}\`'s operation receiver and arguments must be pure values — this expression needs a separate evaluation step that could change failure handling if moved outside the thunk`);
+    }
+    if (promiseMember) {
+      const unstable = this.unstablePromiseCapture(receiver, node.arguments, env);
+      if (unstable) {
+        const why = unstable.written ? "a write in this file can change it" : "it is not a stable local or primitive module constant";
+        throw this.t.fail(node, `\`Effect.${promiseMember}\`'s operation captures \`${unstable.symbol.name}\`, which can change before the promise runs — ${why}; capture only parameters, constants and pure values that stay unchanged while the effect exists`);
+      }
     }
     this.t.noteEffects([entry.id]);
     args.unshift(...self);
