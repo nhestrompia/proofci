@@ -475,8 +475,7 @@ const scriptKind = file => file.endsWith(".tsx") ? ts.ScriptKind.TSX
 // Literal `require` calls in one source file, plus the first reason its loading
 // cannot be isolated statically. The caller decides whether that reason is
 // fatal (copied runtime code) or only a limit on dependency discovery.
-function staticRequireCalls(text, file) {
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, scriptKind(file));
+function staticRequireCalls(text, file, source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, scriptKind(file))) {
   const calls = [];
   let problem = null;
   const scan = node => {
@@ -506,7 +505,7 @@ function resolveLiteralRequire(spec, containing) {
 // source spelling used.
 function copiedRequireSpecifier(importer, dependency) {
   const spec = posix.relative(dirname(copiedModule_(importer)), copiedModule_(dependency));
-  return spec.startsWith(".") ? spec : `./${spec}`;
+  return spec === "." || spec === ".." || spec.startsWith("./") || spec.startsWith("../") ? spec : `./${spec}`;
 }
 
 // The packages whose real implementations are part of the model rather than
@@ -2481,13 +2480,22 @@ function changedModules(base, root, packageChanged) {
 
 // The changed modules plus every module that reaches one through the pull
 // request's own import graph: an unchanged file's exports can behave
-// differently only because a module it imports changed.
-function affectedModules(root, changed, files, resolve) {
+// differently only because a module it imports changed. A literal relative
+// `require` can also change meaning while every source byte stays unchanged —
+// a nested package `main` redirect, a deleted entry point with a valid fallback,
+// or local JSON data it loads. Those cases seed the importer itself.
+function affectedModules(root, base, changed, files, resolve) {
   const realRoot = realpathSync(root);
+  const realBase = existsSync(base) ? realpathSync(base) : null;
   const affected = new Set(changed);
   const queue = [...changed];
   const importers = new Map();
   const known = new Set(files);
+  const affect = file => {
+    if (affected.has(file)) return;
+    affected.add(file);
+    queue.push(file);
+  };
   const addEdge = (dependency, importer) => {
     if (!known.has(dependency) && !changed.has(dependency)) return;
     (importers.get(dependency) ?? importers.set(dependency, []).get(dependency)).push(importer);
@@ -2510,15 +2518,28 @@ function affectedModules(root, changed, files, resolve) {
     }
     return relative(realRoot, abs);
   };
+  const resolutionKey = (path, sideRoot) => relative(sideRoot, path);
+  const localJson = (path, sideRoot) => path.endsWith(".json")
+    && insideComparedProject(sideRoot, path) && !packagePath(path);
   for (const file of files) {
     const text = readFileSync(join(root, file), "utf8");
     const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, scriptKind(file));
     const moduleSpecs = source.statements.flatMap(s => s.moduleSpecifier?.text ? [{ spec: s.moduleSpecifier.text, require: false }] : []);
-    const specs = [...moduleSpecs, ...staticRequireCalls(text, file).calls.map(call => ({ spec: call.spec, require: true }))];
+    const specs = [...moduleSpecs, ...staticRequireCalls(text, file, source).calls.map(call => ({ spec: call.spec, require: true }))];
     for (const { spec, require: nodeRequire } of specs) {
       if (nodeRequire && !spec.startsWith(".")) continue;
       const containing = join(root, file);
-      const abs = nodeRequire ? resolveLiteralRequire(spec, containing).path : resolve(spec, containing);
+      const resolution = nodeRequire ? resolveLiteralRequire(spec, containing) : null;
+      const abs = nodeRequire ? resolution.path : resolve(spec, containing);
+      if (nodeRequire && realBase && existsSync(join(realBase, file))) {
+        const baseResolution = resolveLiteralRequire(spec, join(realBase, file));
+        const changedResolution = !!abs !== !!baseResolution.path
+          || !!(abs && baseResolution.path)
+            && resolutionKey(abs, realRoot) !== resolutionKey(baseResolution.path, realBase);
+        if (changedResolution) affect(file);
+        else if (abs && baseResolution.path && localJson(abs, realRoot) && localJson(baseResolution.path, realBase)
+            && !readFileSync(baseResolution.path).equals(readFileSync(abs))) affect(file);
+      }
       if (abs) { addEdge(runtimeEdge(abs), file); continue; }
       if (!nodeRequire) continue;
       // A deleted target cannot be resolved. Without reimplementing module
@@ -2851,11 +2872,11 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     baseRepository && realpathSync(baseRepository));
   if (broad) {
     const changed = changedModules(base, root, packageChanged);
-    if (changed.size) {
-      const realRoot = realpathSync(root);
-      const moduleFiles = sourceFiles(root).map(f => relative(realRoot, f))
-        .filter(f => !TEST_FILE.test(f));
-      const affected = affectedModules(root, changed, moduleFiles, headResolve);
+    const realRoot = realpathSync(root);
+    const moduleFiles = sourceFiles(root).map(f => relative(realRoot, f))
+      .filter(f => !TEST_FILE.test(f));
+    const affected = affectedModules(root, base, changed, moduleFiles, headResolve);
+    if (affected.size) {
       let capped = 0;
       for (const file of [...affected].sort()) {
         // A deleted module can start the propagation; only its surviving

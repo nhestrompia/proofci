@@ -269,6 +269,21 @@ test("compile points copied requires at the files Node resolved", async () => {
   assert.equal(module.value, 7);
 });
 
+test("compile keeps a hidden copied require target relative", async () => {
+  const dir = project({
+    "types.d.ts": "export declare const value: number;\n",
+    "types.js": "exports.value = require('./.dep.js').value;\n",
+    ".dep.js": "exports.value = 4;\n",
+  });
+  const out = join(dir, "out");
+  const reasons = compile(dir, ["types.d.ts"], {}, out, [], { "types.d.ts": ["value"] });
+  assert.deepEqual(reasons, {});
+  const copied = readFileSync(join(out, "types.js"), "utf8");
+  assert.ok(copied.includes(`require("./.dep.js")`), copied);
+  const module = await import(pathToFileURL(join(out, "types.js.mjs")));
+  assert.equal(module.value, 4);
+});
+
 test("compile keeps trusted model libraries real inside an ESM declaration implementation", async () => {
   const dir = project({
     "types.d.mts": "export declare const value: number;\n",
@@ -977,6 +992,62 @@ test("equivalence: broad follows copied require edges through directory and file
     assert.equal(entry?.broad, true, what);
     assert.equal(advisory.broad.compared, 1, what);
   }
+});
+
+test("equivalence: broad detects a changed literal require resolution", async () => {
+  const declaration = "export declare const value: number;\n";
+  const source = "import { value } from \"./types\";\nexport function f(x: number): number { return x + value; }\n";
+  const listed = ["a.ts", "types.d.ts", "types.js", "dep/real.js", "dep/index.js"];
+  for (const [what, types, baseMain, headMain, headHasReal] of [
+    ["package-main redirect", "require(\"./dep/index.js\"); exports.value = require(\"./dep\").value;\n", "real.js", "index.js", true],
+    ["deleted main with index fallback", "exports.value = require(\"./dep\").value;\n", "real.js", "real.js", false],
+  ]) {
+    const make = (main, hasReal) => ({
+      "a.ts": source,
+      "types.d.ts": declaration,
+      "types.js": types,
+      "dep/package.json": `{ "main": "${main}" }`,
+      ...(hasReal ? { "dep/real.js": "exports.value = 1;\n" } : {}),
+      "dep/index.js": "exports.value = 10;\n",
+    });
+    const base = project(make(baseMain, true)), head = project(make(headMain, headHasReal));
+    const files = listed.filter(file => existsSync(join(head, file)));
+    const required = await equivalence({ root: head, base, out: join(head, "eq-required"),
+      signatures: sig([{ kind: "number" }]), files, imports: {}, cases: 10, broad: false });
+    assert.equal(required.equivalence["a.ts::f"].state, "differ", what);
+    const advisory = await equivalence({ root: head, base, out: join(head, "eq-broad"),
+      signatures: {}, files, imports: {}, cases: 10, broad: true, broadOnly: true });
+    const entry = advisory.equivalence["a.ts::f"];
+    assert.equal(entry?.state, "differ", what);
+    assert.equal(entry?.broad, true, what);
+    assert.equal(advisory.broad.compared, 1, what);
+  }
+});
+
+test("equivalence: broad detects local JSON data behind a literal require", async () => {
+  const declaration = "export declare const value: number;\n";
+  const source = "import { value } from \"./types\";\nexport function f(x: number): number { return x + value; }\n";
+  const make = value => ({
+    "a.ts": source,
+    "types.d.ts": declaration,
+    "types.js": "exports.value = require(\"./data.json\").value;\n",
+    "data.json": `{ "value": ${value} }\n`,
+    "dep/package.json": `{ "main": "real.js" }`,
+    "dep/real.js": "exports.value = 1;\n",
+    "dep/index.js": "exports.value = 10;\n",
+  });
+  const base = project(make(1)), head = project(make(2));
+  const files = ["a.ts", "types.d.ts", "types.js", "dep/real.js", "dep/index.js"]
+    .filter(file => existsSync(join(head, file)));
+  const required = await equivalence({ root: head, base, out: join(head, "eq-required"),
+    signatures: sig([{ kind: "number" }]), files, imports: {}, cases: 10, broad: false });
+  assert.equal(required.equivalence["a.ts::f"].state, "differ");
+  const advisory = await equivalence({ root: head, base, out: join(head, "eq-broad"),
+    signatures: {}, files, imports: {}, cases: 10, broad: true, broadOnly: true });
+  const entry = advisory.equivalence["a.ts::f"];
+  assert.equal(entry?.state, "differ");
+  assert.equal(entry?.broad, true);
+  assert.equal(advisory.broad.compared, 1);
 });
 
 test("equivalence: deleting a copied require target skips its advisory callers", async () => {
@@ -2082,11 +2153,16 @@ test("equivalence: a changed non-target export is reported by the broad layer", 
 });
 
 test("equivalence: a pull request touching no TypeScript module does no work", async () => {
-  const base = project({ "usage.ts": "export function f(x: number): number { return x; }\n" });
-  const head = project({ "usage.ts": "export function f(x: number): number { return x; }\n" });
+  const unchanged = {
+    "usage.ts": "export function f(x: number): number { return x; }\n",
+    "types.js": "exports.value = require(\"./data.json\").value;\n",
+    "data.json": `{ "value": 1 }\n`,
+  };
+  const base = project(unchanged);
+  const head = project(unchanged);
   writeFileSync(join(head, "README.md"), "docs\n");
   const result = await equivalence({ root: head, base, out: join(head, "eq"),
-    signatures: {}, files: ["usage.ts"], imports: {}, cases: 10 });
+    signatures: {}, files: ["usage.ts", "types.js"], imports: {}, cases: 10 });
   assert.deepEqual(result.equivalence, {});
   assert.equal(result.broad.exports, 0);
 });
