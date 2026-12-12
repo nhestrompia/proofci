@@ -70,6 +70,133 @@ class DifferentialAdmissionTests(unittest.TestCase):
             self.assertFalse(calls[0].get("priority"))
 
 
+class DifferentialReplayValidationTests(unittest.TestCase):
+    def run_comparison(self, replay, labels=None, cases_text=None, node_result=None):
+        labels = [f"{TARGET} [{i}]" for i in range(2)] if labels is None else labels
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout = root / "checkout"
+            checkout.mkdir()
+            work = root / "work"
+            work.mkdir()
+            extraction = SimpleNamespace(
+                checkout=checkout, assumed={}, module="Generated", signatures={TARGET: signature()},
+                files=[], imports={}, effect_list=[], service_list=[], effects={}, binds=[])
+
+            def fake_run(argv, **kwargs):
+                if argv[0] == "node":
+                    out = Path(json.loads(Path(argv[-1]).read_text())["out"])
+                    (out / "Differential.lean").write_text("-- generated comparison fixture\n")
+                    (out / "cases.json").write_text(cases_text if cases_text is not None else json.dumps(labels))
+                    return node_result if node_result is not None else sandbox.Result(0, json.dumps({"skipped": []}))
+                return replay
+
+            detail = {}
+            with mock.patch.object(sandbox, "run", side_effect=fake_run):
+                result = typescript.differential(
+                    checkout, ".", work, SimpleNamespace(root=root), extraction,
+                    cases=1, detail=detail, priority=False)
+            return result, detail
+
+    def test_malformed_node_summary_is_infrastructure_not_an_exception(self):
+        for output in ("", "not json", json.dumps({"skipped": "all"})):
+            with self.subTest(output=output):
+                replay = sandbox.Result(0, "PROOFCI_DIFF agree 0\nPROOFCI_DIFF agree 1\n")
+                (disagreements, notes, infra), detail = self.run_comparison(
+                    replay, node_result=sandbox.Result(0, output))
+
+                self.assertEqual(disagreements, [])
+                self.assertIn("result summary", infra)
+                self.assertEqual(detail["cases"], {})
+                self.assertEqual(detail["differ"], [])
+
+    def test_valid_outcomes_keep_ordering_out_of_model_cases_and_skips(self):
+        labels = [f"{TARGET} [{i}]" for i in range(4)]
+        replay = sandbox.Result(0, "\n".join([
+            "PROOFCI_DIFF differ 2",
+            "PROOFCI_DIFF agree 0",
+            "PROOFCI_DIFF failed 1",
+            "PROOFCI_DIFF skipped 3",
+        ]) + "\n")
+
+        (disagreements, notes, infra), detail = self.run_comparison(replay, labels)
+
+        self.assertIsNone(infra)
+        self.assertEqual(disagreements, [labels[2]])
+        self.assertEqual(detail["differ"], [TARGET])
+        self.assertEqual(detail["cases"][TARGET], {"agree": 1, "differ": 1, "failed": 1, "skipped": 1})
+        self.assertIn("1 results agree, 1 inputs left the safe-integer model, 1 unmodelled Node outcomes", notes[-1])
+
+    def test_malformed_replay_output_is_bounded_infrastructure_never_partial_credit(self):
+        bad_outputs = [
+            ("observed truncated outcome", "PROOFCI_DIFF a\nPROOFCI_DIFF agree 1\n", "malformed comparison result line"),
+            ("extra field", "PROOFCI_DIFF agree 0 extra\nPROOFCI_DIFF agree 1\n", "malformed comparison result line"),
+            ("non-canonical id", "PROOFCI_DIFF agree 00\nPROOFCI_DIFF agree 1\n", "malformed comparison result line"),
+            ("out of range", "PROOFCI_DIFF agree 2\nPROOFCI_DIFF agree 1\n", "outside the expected range"),
+            ("duplicate cannot replace missing", "PROOFCI_DIFF agree 0\nPROOFCI_DIFF differ 0\n", "more than once"),
+            ("incomplete", "PROOFCI_DIFF differ 0\n", "missing comparison results"),
+        ]
+        for name, output, fragment in bad_outputs:
+            with self.subTest(name):
+                (disagreements, notes, infra), detail = self.run_comparison(sandbox.Result(0, output))
+
+                self.assertEqual(disagreements, [])
+                self.assertIsNotNone(infra)
+                self.assertIn(fragment, infra)
+                self.assertLessEqual(len(infra), 1100)
+                self.assertEqual(detail["cases"], {})
+                self.assertEqual(detail["differ"], [])
+
+    def test_nonzero_replay_status_is_infrastructure_even_with_complete_markers(self):
+        output = "PROOFCI_DIFF agree 0\nPROOFCI_DIFF agree 1\nerror: replay failed\n"
+        (disagreements, notes, infra), detail = self.run_comparison(sandbox.Result(1, output))
+
+        self.assertEqual(disagreements, [])
+        self.assertIn("exited with status 1", infra)
+        self.assertIn("error: replay failed", infra)
+        self.assertEqual(detail["cases"], {})
+        self.assertEqual(detail["differ"], [])
+
+    def test_timed_out_replay_stays_infrastructure(self):
+        (disagreements, notes, infra), detail = self.run_comparison(sandbox.Result(124, "", timed_out=True))
+
+        self.assertEqual(disagreements, [])
+        self.assertIn("did not finish", infra)
+        self.assertEqual(detail["cases"], {})
+        self.assertEqual(detail["differ"], [])
+
+    def test_truncated_replay_capture_is_infrastructure(self):
+        output = "PROOFCI_DIFF agree 0\nPROOFCI_DIFF agree 1\n"
+        replay = sandbox.Result(0, output, output_complete=False)
+        (disagreements, notes, infra), detail = self.run_comparison(replay)
+
+        self.assertEqual(disagreements, [])
+        self.assertIn("more output than the bounded capture", infra)
+        self.assertEqual(detail["cases"], {})
+        self.assertEqual(detail["differ"], [])
+
+    def test_a_case_outside_the_compared_functions_is_infrastructure(self):
+        output = "PROOFCI_DIFF agree 0\nPROOFCI_DIFF agree 1\n"
+        labels = ["src/other.ts::notCompared [0]", f"{TARGET} [1]"]
+        (disagreements, notes, infra), detail = self.run_comparison(sandbox.Result(0, output), labels)
+
+        self.assertEqual(disagreements, [])
+        self.assertIn("does not name a compared function", infra)
+        self.assertEqual(detail["cases"], {})
+        self.assertEqual(detail["differ"], [])
+
+    def test_malformed_case_index_is_infrastructure_not_an_exception(self):
+        for cases_text in ("not json", json.dumps({"0": TARGET + " [0]"}), json.dumps([TARGET + " [0]", 7])):
+            with self.subTest(cases_text=cases_text):
+                (disagreements, notes, infra), detail = self.run_comparison(
+                    sandbox.Result(0, ""), cases_text=cases_text)
+
+                self.assertEqual(disagreements, [])
+                self.assertIn("case index", infra)
+                self.assertEqual(detail["cases"], {})
+                self.assertEqual(detail["differ"], [])
+
+
 class SplitEquivalenceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

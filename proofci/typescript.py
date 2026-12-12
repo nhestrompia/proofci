@@ -47,6 +47,60 @@ def _lean_errors(output):
     return " ".join(line for line in output.splitlines() if not line.startswith(MARKER))[:800]
 
 
+_MARKER_WORD = MARKER.rstrip()
+_MARKER_ATTEMPT = re.compile(re.escape(_MARKER_WORD) + r"(?:\s|$)")
+_RESULT_LINE = re.compile(re.escape(MARKER) + r"(agree|differ|failed|skipped) (0|[1-9][0-9]*)")
+
+
+def _preview(text, limit=120):
+    return repr(text[:limit]) + ("..." if len(text) > limit else "")
+
+
+def _replay_infra(reason, output):
+    errors = _lean_errors(output)
+    return reason + (f": {errors}" if errors else "")
+
+
+def _case_labels(path):
+    try:
+        labels = json.loads(path.read_text())
+    except (OSError, ValueError, RecursionError) as error:
+        return None, f"the comparison case index could not be read: {str(error)[:200]}"
+    if not isinstance(labels, list) or any(not isinstance(label, str) for label in labels):
+        return None, "the comparison case index is malformed"
+    return labels, None
+
+
+def _replay_events(output, expected):
+    """Parse replay markers as (case index, outcome), or return one bounded validation error."""
+    events = []
+    seen = set()
+    widest = str(expected - 1) if expected else "0"
+    for line in output.splitlines():
+        if not _MARKER_ATTEMPT.match(line):
+            continue
+        match = _RESULT_LINE.fullmatch(line)
+        if match is None:
+            return None, f"malformed comparison result line {_preview(line)}"
+        kind, index_text = match.groups()
+        if expected == 0:
+            return None, f"comparison result line names a case when none were expected: {_preview(line)}"
+        if len(index_text) > len(widest) or int(index_text) >= expected:
+            return None, (f"comparison result case id is outside the expected range 0..{expected - 1}: "
+                          f"{_preview(line)}")
+        index = int(index_text)
+        if index in seen:
+            return None, f"comparison result case {index} was reported more than once"
+        seen.add(index)
+        events.append((index, kind))
+    missing = [index for index in range(expected) if index not in seen]
+    if missing:
+        shown = ", ".join(str(index) for index in missing[:5])
+        more = f" and {len(missing) - 5} more" if len(missing) > 5 else ""
+        return None, f"missing comparison results for {len(missing)} of {expected} cases (first missing: {shown}{more})"
+    return events, None
+
+
 def module_name(root: Path):
     """The Lean module, from the package name: `@acme/bank-core` -> `BankCore`."""
     name = root.resolve().name
@@ -512,6 +566,21 @@ def probe(checkout: Path, package_rel: str, work: Path, assumes=(), effects=(), 
         if entry.get("reason"):
             entry["reason"], entry["hint"] = split_hint(entry["reason"])
     return outcome
+
+
+def _node_summary(output):
+    lines = output.splitlines()
+    if not lines:
+        return None, "the Node process that runs the comparison produced no result summary"
+    try:
+        result = json.loads(lines[-1])
+    except (ValueError, RecursionError) as error:
+        return None, ("the Node process that runs the comparison produced a malformed result summary: "
+                      f"{str(error)[:200]}")
+    skipped = result.get("skipped") if isinstance(result, dict) else None
+    if not isinstance(skipped, list) or any(not isinstance(item, str) for item in skipped):
+        return None, "the Node process that runs the comparison produced a malformed result summary"
+    return skipped, None
 
 
 def _node_failure(result):
@@ -1017,9 +1086,10 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
     if witness_ready is not None:
         witness_ready.set()
     if node.status != 0 or node.timed_out:
-        detail["differ"] = sorted(signatures)
         return [], skipped, _node_failure(node)
-    left_out = json.loads(node.output.splitlines()[-1])["skipped"]
+    left_out, summary_error = _node_summary(node.output)
+    if summary_error:
+        return [], skipped, summary_error
     for item in left_out:
         function, _, why = item.partition(": ")
         detail["skipped"][function] = why
@@ -1042,33 +1112,39 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
         replay = sandbox.run(["lake", "env", "lean", str(out / "Differential.lean")], readable=[ws.root, out],
                              writable=[ws.root / ".lake"], cwd=ws.root, timeout=timeout)
     if replay.timed_out:
-        detail["differ"] = sorted(signatures)
         return [], notes, f"replaying the comparison did not finish in {timeout} seconds"
+    if replay.status != 0:
+        return [], notes, _replay_infra(f"replaying the comparison exited with status {replay.status}", replay.output)
+    if not getattr(replay, "output_complete", True):
+        return [], notes, _replay_infra("replaying the comparison produced more output than the bounded capture",
+                                        replay.output)
     counts = {"agree": 0, "differ": 0, "failed": 0, "skipped": 0}
-    labels = json.loads((out / "cases.json").read_text())
+    labels, labels_error = _case_labels(out / "cases.json")
+    if labels_error:
+        return [], notes, labels_error
+    expected = len(labels)
+    events, events_error = _replay_events(replay.output, expected)
+    if events_error:
+        # Every case must report exactly once. One that doesn't compile compares nothing.
+        return [], notes, _replay_infra(f"the comparison replay is invalid: {events_error}", replay.output)
     # A label is "<function> <inputs>"; the longest function name that prefixes it wins.
     by_length = sorted(signatures, key=len, reverse=True)
     def owner(index):
-        label = labels[int(index)] if index.isdigit() and int(index) < len(labels) else ""
+        label = labels[index]
         return next((t for t in by_length if label.startswith(t + " ")), None)
     per_function = {t: dict.fromkeys(counts, 0) for t in signatures}
-    disagreements = []
-    for line in replay.output.splitlines():
-        if line.startswith(MARKER):
-            kind, _, label = line[len(MARKER):].partition(" ")
-            counts[kind] += 1
-            if owner(label) in per_function:
-                per_function[owner(label)][kind] += 1
-            if kind == "differ":
-                disagreements.append(label)
-    expected = len(labels)
-    disagreements = [labels[int(index)] for index in disagreements]
+    disagreement_indexes = []
+    for index, kind in events:
+        function = owner(index)
+        if function not in per_function:
+            return [], notes, _replay_infra(
+                f"the comparison replay is invalid: case {index} does not name a compared function", replay.output)
+        counts[kind] += 1
+        per_function[function][kind] += 1
+        if kind == "differ":
+            disagreement_indexes.append(index)
+    disagreements = [labels[index] for index in disagreement_indexes]
     detail["differ"] = sorted({label.split(" ", 1)[0] for label in disagreements})
-    if sum(counts.values()) != expected:
-        # Every case must report. One that doesn't compile compares nothing.
-        detail["differ"] = sorted(signatures)
-        return [], notes, (f"only {sum(counts.values())} of {expected} comparisons ran: "
-                           + _lean_errors(replay.output))
     detail["cases"].update(per_function)
     notes.append(f"compared with Node: {counts['agree']} results agree, "
                  f"{counts['failed']} inputs left the safe-integer model"
