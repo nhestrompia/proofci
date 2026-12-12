@@ -240,6 +240,7 @@ export function target(x: number): number { return value + x; }
 
 test("compile matches Node when ESM runtime resolution fails", async () => {
   for (const [what, runtime, files] of [
+    ["file with trailing slash", "import { helper } from './helper.js/';\nexport const value = helper;\n", { "helper.js": "export const helper = 1;\n" }],
     ["extensionless", "import { helper } from './helper';\nexport const value = helper;\n", { "helper.js": "export const helper = 1;\n" }],
     ["missing", "import { helper } from './missing.js';\nexport const value = helper;\n", {}],
     ["directory index", "import { helper } from './dir';\nexport const value = helper;\n", { "dir/index.js": "export const helper = 1;\n" }],
@@ -261,6 +262,7 @@ test("compile matches Node when ESM runtime resolution fails", async () => {
 
 test("compile matches Node for explicit valid local ESM runtime files", async () => {
   for (const [what, runtime, files] of [
+    ["hidden file", "import { helper } from './.helper.js';\nexport const value = helper;\n", { ".helper.js": "export const helper = 1;\n" }],
     ["explicit extension", "import { helper } from './helper.js';\nexport const value = helper;\n", { "helper.js": "export const helper = 1;\n" }],
     ["percent-encoded space", "import { helper } from './sp%20ace.js';\nexport const value = helper;\n", { "sp ace.js": "export const helper = 1;\n" }],
     ["percent character filename", "import { helper } from './sp%25ace.js';\nexport const value = helper;\n", { "sp%ace.js": "export const helper = 1;\n" }],

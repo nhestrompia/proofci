@@ -513,6 +513,8 @@ function resolveLiteralEsm(spec, containing) {
     return failure(`${spec} uses a file URL host, which is not supported here`);
   if (url.search || url.hash)
     return failure(`${spec} uses a query string or fragment, whose module identity cannot be preserved`);
+  // realpathSync can erase a trailing slash that Node treats as a directory import.
+  if (url.pathname.endsWith("/")) return failure(`${spec} is a directory import`);
   if (/%2f|%5c/i.test(url.pathname)) return failure(`${spec} contains an encoded slash or backslash`);
   let candidate;
   try { candidate = fileURLToPath(url); }
@@ -536,7 +538,8 @@ function copiedRequireSpecifier(importer, dependency) {
 }
 
 function emittedEsmSpecifier(spec) {
-  return spec.split("/").map(part => encodeURIComponent(part)).join("/");
+  const encoded = spec.split("/").map(part => encodeURIComponent(part)).join("/");
+  return encoded.startsWith("./") || encoded.startsWith("../") ? encoded : `./${encoded}`;
 }
 
 // The packages whose real implementations are part of the model rather than
@@ -1385,9 +1388,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
         // A direct target in a CommonJS runtime needs an ESM entry point. The
         // facade reads the copied module object; it does not fabricate any export.
         const local = "__proofci_cjs_module";
-        let rel = posix.relative(dirname(module_(file)), copiedModule_(file));
-        if (!rel.startsWith(".")) rel = `./${rel}`;
-        rel = emittedEsmSpecifier(rel);
+        const rel = emittedEsmSpecifier(posix.relative(dirname(module_(file)), copiedModule_(file)));
         const reserved = new Set(["await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield"]);
         const names = [...wanted.get(file)].filter(name => /^[A-Za-z_$][\w$]*$/.test(name) && !reserved.has(name));
         const facade = `import ${local} from ${JSON.stringify(rel)};\nexport default ${local};\n`
@@ -1499,7 +1500,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
       // `bignumber.js` too: it is the decimal oracle the model was written against.
       const effectSpec = trustedRuntimeSpecifier(specifier.text);
       if (target && reached.has(target)) {
-        replacement = posix.relative(dirname(module_(file)), outputModule(target));
+        replacement = emittedEsmSpecifier(posix.relative(dirname(module_(file)), outputModule(target)));
       } else if (effectSpec) {
         try {
           replacement = pathToFileURL(createRequire(join(realRoot, "package.json")).resolve(specifier.text)).href;
@@ -1525,13 +1526,13 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
             /(from\s+["']|import\s*\(\s*["'])(\.{1,2}\/[^"']+?)(["'])/g,
             (m, a, spec, q) => a + (spec.endsWith(".mjs") || /\.[cm]?[jt]sx?$/.test(spec) ? spec : `${spec}.mjs`) + q));
         }
-        replacement = posix.relative(dirname(module_(file)), outputModule(target));
+        replacement = emittedEsmSpecifier(posix.relative(dirname(module_(file)), outputModule(target)));
       }
       if (!replacement) {
         const body = STAND_IN + importedNames(statement).map(n => byName.has(n)
           ? asksWorld(n, byName.get(n))
           : exported.has(n)
-          ? `export { ${n} } from ${JSON.stringify(`./${emittedEsmSpecifier(module_(exported.get(n)))}`)};\n`
+          ? `export { ${n} } from ${JSON.stringify(emittedEsmSpecifier(module_(exported.get(n))))};\n`
           : `export { stub as ${n} };\n`).join("");
         // A stand-in's number is arbitrary, but emission order depends on the
         // module walk. Name it from the exact importer/specifier/body instead:
@@ -1543,10 +1544,8 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
         const number = BigInt(`0x${createHash("sha256").update(key).digest("hex")}`).toString(10);
         const stub = `__stand_in_${number}.mjs`;
         writeFileSync(join(out, stub), body);
-        replacement = posix.relative(dirname(module_(file)), stub);
+        replacement = emittedEsmSpecifier(posix.relative(dirname(module_(file)), stub));
       }
-      if (!replacement.startsWith(".") && !replacement.startsWith("file:")) replacement = `./${replacement}`;
-      if (!replacement.startsWith("file:")) replacement = emittedEsmSpecifier(replacement);
       const quoted = JSON.stringify(replacement);
       const pruned = pruneClause(statement, required, parsed);
       if (pruned !== null) {
@@ -1558,9 +1557,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
     // Names the file only re-exports: one explicit re-export per name, pointed
     // at the provider, so the rest of the chain never loads.
     for (const [name, [provider, providerName]] of Object.entries(reexports[file] ?? {})) {
-      let rel = posix.relative(dirname(module_(file)), outputModule(provider));
-      if (!rel.startsWith(".")) rel = `./${rel}`;
-      rel = emittedEsmSpecifier(rel);
+      const rel = emittedEsmSpecifier(posix.relative(dirname(module_(file)), outputModule(provider)));
       const clause = providerName === name ? `{ ${name} }` : `{ ${providerName} as ${name} }`;
       rewritten += `\nexport ${clause} from ${JSON.stringify(rel)};`;
     }
