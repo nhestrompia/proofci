@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { translate } from "./dyn.mjs";
+import { bits, show } from "./render.mjs";
 
 const require = createRequire(new URL("../../typescript/package.json", import.meta.url));
 const ts = require("typescript");
@@ -89,7 +90,6 @@ class Gen {
 
 // --- JavaScript values to Lean terms, and both sides printed the same way
 
-function bits(x) { const b = new DataView(new ArrayBuffer(8)); b.setFloat64(0, x); return b.getBigUint64(0); }
 function encode(vals) {
   const heap = [], seen = new Map();
   const enc = (x) => {
@@ -114,19 +114,7 @@ function encode(vals) {
   const vs = vals.map(enc);
   return { vs, heap: `[${heap.join(", ")}]` };
 }
-export function show(x, d = 50) {
-  if (d === 0) return "?";
-  if (x === undefined) return "undefined";
-  if (x === null) return "null";
-  if (typeof x === "boolean") return String(x);
-  if (typeof x === "function") return "fn";
-  if (typeof x === "number") return Number.isNaN(x) ? "NaN" : `#${bits(x)}`;
-  if (typeof x === "bigint") return `${x}n`;
-  if (typeof x === "string") return `s[${[...Array(x.length).keys()].map((i) => x.charCodeAt(i)).join(",")}]`;
-  if (Array.isArray(x)) return `[${x.map((y) => show(y, d - 1)).join(",")}]`;
-  return `{${Object.keys(x).sort().map((k) => `${k}:${show(x[k], d - 1)}`).join(",")}}`;
-}
-
+export { show };
 function nodeSide(d) {
   const src = [...[...d.consts].map(([k, v]) => `const ${k} = ${v};`), ...d.js.values()].join("\n");
   const js = ts.transpileModule(src.replace(/^export /gm, ""), { compilerOptions: { target: ts.ScriptTarget.ES2022, useDefineForClassFields: true } }).outputText;
