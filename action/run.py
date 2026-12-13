@@ -43,6 +43,47 @@ def subdir(root, rel):
     return path
 
 
+TYPESCRIPT_LOCKFILES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock"}
+MAX_LOCKFILE_SCAN_ENTRIES = 100_000
+
+
+def checkout_has_lockfile(root):
+    """Whether any TypeScript lockfile name exists below the mounted checkout.
+
+    A bounded over-approximation is deliberate: unusual trees, scan errors, or
+    very large checkouts keep the ordinary in-image fetch rather than risking a
+    semantic change. Lockfiles inside symlinked directories are not followed,
+    matching the checkout tree and avoiding host-side symlink loops.
+    """
+    entries = 0
+    try:
+        for directory, dirnames, filenames in os.walk(root, followlinks=False):
+            entries += len(dirnames) + len(filenames)
+            if entries > MAX_LOCKFILE_SCAN_ENTRIES:
+                return True
+            if any(name in TYPESCRIPT_LOCKFILES for name in filenames):
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def typescript_fetch_is_noop(base, head):
+    """Whether the network fetch is provably empty before starting the image.
+
+    The host language scanner only selects TypeScript for an explicit ordinary
+    manifest scalar. Requiring it for both checkouts is conservative when a
+    policy change mixes languages; either side can make the in-image install do
+    real work. With no lockfile anywhere, `typescript.install` is defined as a
+    no-op, so the network container cannot affect the later check.
+    """
+    if os.environ.get("PROOFCI_LANGUAGE_BASE") != "typescript":
+        return False
+    if os.environ.get("PROOFCI_LANGUAGE_HEAD") != "typescript":
+        return False
+    return not checkout_has_lockfile(base) and not checkout_has_lockfile(head)
+
+
 SECCOMP = Path(__file__).resolve().parent / "seccomp.json"
 SANDBOX_OPTS = [
     # No capabilities, no privilege escalation, read-only filesystem except /tmp.
@@ -109,6 +150,9 @@ def fetch(base, head, policy, vendor):
         shutil.rmtree(vendor)
     vendor.mkdir(parents=True)
     os.chmod(vendor, 0o777)
+    if typescript_fetch_is_noop(base, head):
+        print("ProofCI: TypeScript manifests have no lockfile; skipping the empty dependency download step.")
+        return
     command = [
         "docker", "run", "--rm", "--user", host_user(), *SANDBOX_OPTS, "--memory", "4g", "--pids-limit", "1024",
         "-v", f"{base}:/base:ro", "-v", f"{head}:/head:ro", "-v", f"{vendor}:/vendor",

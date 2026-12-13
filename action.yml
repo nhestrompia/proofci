@@ -331,6 +331,8 @@ runs:
         PROOFCI_PATH: ${{ inputs.path }}
         PROOFCI_OPT_HOST_MOUNT: ${{ inputs.opt-host-mount }}
         PROOFCI_ACTION_VERIFIER_OVERLAY: ${{ inputs.overlay-action-verifier }}
+        PROOFCI_LANGUAGE_BASE: ${{ steps.language.outputs.base }}
+        PROOFCI_LANGUAGE_HEAD: ${{ steps.language.outputs.head }}
         PROOFCI_BRIDGE_TIMEOUT: ${{ inputs.bridge-timeout }}
         PROOFCI_BRIDGE_BUDGET: ${{ inputs.bridge-budget }}
         BASE_SHA: ${{ steps.refs.outputs.base }}
@@ -364,6 +366,8 @@ runs:
         PROOFCI_PATH: ${{ inputs.path }}
         PROOFCI_OPT_HOST_MOUNT: ${{ inputs.opt-host-mount }}
         PROOFCI_ACTION_VERIFIER_OVERLAY: ${{ inputs.overlay-action-verifier }}
+        PROOFCI_LANGUAGE_BASE: ${{ steps.language.outputs.base }}
+        PROOFCI_LANGUAGE_HEAD: ${{ steps.language.outputs.head }}
         PROOFCI_BRIDGE_TIMEOUT: ${{ inputs.bridge-timeout }}
         PROOFCI_BRIDGE_BUDGET: ${{ inputs.bridge-budget }}
         BASE_SHA: ${{ steps.refs.outputs.base }}

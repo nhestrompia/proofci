@@ -4,6 +4,7 @@ import io
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -455,6 +456,47 @@ class ApprovalTests(unittest.TestCase):
 
 
 class FetchTests(unittest.TestCase):
+    def test_lockfile_free_typescript_skips_the_network_container(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, head, vendor = root / "base", root / "head", root / "vendor"
+            base.mkdir()
+            head.mkdir()
+            env = {"IMAGE": "img", "PROOFCI_LANGUAGE_BASE": "typescript", "PROOFCI_LANGUAGE_HEAD": "typescript"}
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(run.subprocess, "run") as docker:
+                run.fetch(base, head, "base", vendor)
+            docker.assert_not_called()
+            self.assertTrue(vendor.is_dir())
+
+    def test_a_typescript_lockfile_keeps_the_network_container(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, head, vendor = root / "base", root / "head", root / "vendor"
+            base.mkdir()
+            head.mkdir()
+            (head / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+            env = {"IMAGE": "img", "PROOFCI_LANGUAGE_BASE": "typescript", "PROOFCI_LANGUAGE_HEAD": "typescript"}
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(run.subprocess, "run", return_value=mock.Mock(returncode=0)) as docker:
+                run.fetch(base, head, "base", vendor)
+            self.assertEqual(docker.call_count, 1)
+
+    def test_unknown_or_mixed_language_keeps_the_network_container(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, head, vendor = root / "base", root / "head", root / "vendor"
+            base.mkdir()
+            head.mkdir()
+            for base_language, head_language in (("unknown", "typescript"), ("rust", "typescript")):
+                env = {"IMAGE": "img", "PROOFCI_LANGUAGE_BASE": base_language,
+                       "PROOFCI_LANGUAGE_HEAD": head_language}
+                with mock.patch.dict(os.environ, env, clear=True), \
+                        mock.patch.object(run.subprocess, "run", return_value=mock.Mock(returncode=0)) as docker:
+                    run.fetch(base, head, "base", vendor)
+                self.assertEqual(docker.call_count, 1, (base_language, head_language))
+                shutil.rmtree(vendor)
+
     def test_download_failure_stops_the_action(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp, \
@@ -842,6 +884,8 @@ class CommentTests(unittest.TestCase):
         self.assertNotIn("PR_NUMBER:", check)
         self.assertNotIn("PR_AUTHOR:", check)
         self.assertIn("PROOFCI_POLICY: base", check)
+        self.assertIn("PROOFCI_LANGUAGE_BASE: ${{ steps.language.outputs.base }}", check)
+        self.assertIn("PROOFCI_LANGUAGE_HEAD: ${{ steps.language.outputs.head }}", check)
 
     def test_comment_failure_cannot_change_verdict(self):
         action = Path(__file__).parents[1].joinpath("action.yml").read_text()
