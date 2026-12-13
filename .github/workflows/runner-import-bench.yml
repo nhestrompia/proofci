@@ -1,6 +1,10 @@
 name: Runner image import microbenchmark
 
 on:
+  push:
+    branches: [t3/cold-language-squashfs]
+    paths:
+      - .github/workflows/runner-import-bench.yml
   workflow_dispatch:
     inputs:
       samples:
