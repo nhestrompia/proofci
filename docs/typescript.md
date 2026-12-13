@@ -181,8 +181,24 @@ difference on a target — or on a pre-existing caller of a new target —
 blocks; a difference on any other export is reported as `tested on N generated
 inputs, not proved` and warns without blocking, and an export whose inputs
 can't be generated or whose return can't be compared is listed as `not
-compared` with the reason. To make those differences block too, set in
-`proofci.yaml`:
+compared` with the reason. The affected-module sweep also compares literal
+relative `require` resolution on the base and pull-request sides, so a nested
+package `main` redirect or a deleted entry point that falls back to `index.js`
+can affect an unchanged importer. Project-local JSON data reached through
+those literal requires is byte-compared as well; ProofCI does not scan every
+JSON file in the repository. The sweep still does not scan dotfiles or
+dot-directories as source modules, follow dynamic, indirect, or bare-package
+`require` use, or detect resolution-metadata changes that leave the same
+resolved file (for example conditional exports or module-type changes).
+ES-module runtime files use Node's own URL resolution instead: a relative
+specifier names the exact file written (with percent-encoding honoured), and
+ProofCI never invents CommonJS extension, directory-index, or package-`main`
+lookup there. File URLs and absolute paths count only when their real file
+stays inside the compared project; query strings, fragments, non-file
+specifiers, non-empty import attributes, dynamic imports, unsupported file
+types, and package code fail closed rather than becoming fabricated evidence.
+Package code is never executed for this discovery. To make those differences
+block too, set in `proofci.yaml`:
 
 ```yaml
 behavior: block

@@ -1730,6 +1730,26 @@ test("library models: at, lastIndexOf, repeat, flat, flatMap and findIndex", () 
   rejects("export function f(a: number[][][]): number[] { return a.flat(2); }", /without a depth/);
 });
 
+test("a failed target's declaration-file dependency does not stop the Node comparison", async () => {
+  const repo = join(dir, "mixed-declaration-batch");
+  mkdirSync(join(repo, "node_modules/pkg"), { recursive: true });
+  writeFileSync(join(repo, "node_modules/pkg/package.json"), '{"name":"pkg","types":"index.d.ts"}');
+  writeFileSync(join(repo, "node_modules/pkg/index.d.ts"), "export declare const value: number;\n");
+  writeFileSync(join(repo, "good.ts"), "export function good(x: number): number { return x + 1; }\n");
+  writeFileSync(join(repo, "bad.ts"), `import { value } from "pkg";
+export function bad(x: number): number { return x + value; }
+`);
+  const result = translate({ root: repo, module: "M", targets: ["good.ts::good", "bad.ts::bad"] });
+  assert.deepEqual(Object.keys(result.signatures), ["good.ts::good"]);
+  assert.match(result.failures["bad.ts::bad"], /outside the translated package/);
+  assert.ok(result.files.includes("node_modules/pkg/index.d.ts"));
+  const out = join(dir, "mixed-declaration-batch-out");
+  mkdirSync(out);
+  const { skipped } = await differential({ root: repo, out, module: "M", signatures: result.signatures,
+    files: result.files, imports: result.imports, cases: 3 });
+  assert.deepEqual(skipped, []);
+});
+
 test("the Node comparison runs only what the target reaches", async () => {
   const repo = join(dir, "isolate");
   mkdirSync(repo, { recursive: true });
