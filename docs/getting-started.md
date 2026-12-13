@@ -24,6 +24,16 @@ use async, I/O, FFI or `unsafe`. The function itself must stay within what
 Aeneas translates: integers, structs, enums, `Option`/`Result`, `?`, loops,
 `Vec`, references, closures.
 
+For one supported library crate, `proofci init --repo . --targets
+crate::function` can scaffold the manifest, placeholder contract, proof file
+and workflow safely; `--preview` shows the plan first. Outside a single-crate
+repository root, pass `--crate <subdir>`. Init checks the crate shape and target
+path form, not Rust source or translation. The scaffold never counts as a proof:
+replace its `False` placeholder before the adoption means anything. A complete
+small example, including a boundary defect the proof rejects, is in
+[Rust adoption with init](rust-init.md). The rest of this guide shows the same
+files by hand.
+
 ## 2. Declare it in `proofci.yaml`
 
 At the repository root:

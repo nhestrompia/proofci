@@ -8,10 +8,11 @@ in a repository, paste the block below into that repository's `AGENTS.md`:
 ```md
 ## ProofCI
 
-- `proofci init --repo . [--targets file::fn,...] [--limit N] --json` scaffolds the adoption:
-  `proofci.yaml`, `proofci/Contract.lean` (one placeholder guarantee per target, which fails
-  until a real statement replaces it), `proofci/Proofs.lean` and the CI workflow. It never
-  overwrites files. TypeScript only.
+- `proofci init --repo . [--package <dir> | --crate <dir>] [--targets ...] [--preview] --json`
+  scaffolds the adoption: `proofci.yaml`, `proofci/Contract.lean` (one placeholder guarantee
+  per target, which fails until a real statement replaces it), `proofci/Proofs.lean` and the
+  CI workflow. It never overwrites files. TypeScript targets are `file::fn` (or ranked by
+  default); Rust targets are explicit `crate::function` paths in one library crate.
 - `proofci scan --repo . --json` lists which exported functions translate; each refusal
   carries a `hint` — the smallest rewrite the translator accepts.
 - `proofci dev --repo . --json` iterates on proofs: Lean errors with file/line.
@@ -56,7 +57,7 @@ needs Python ≥ 3.11 and PyYAML); without installing, run
 `PYTHONPATH=/path/to/proofci python3 -P -m proofci` from the checkout instead.
 
 ```sh
-proofci init --repo <dir> [--package <subdir>] [--targets f.ts::fn,...] [--limit N] [--vendor <dir>] [--work-dir <dir>] [--json]
+proofci init --repo <dir> [--package <subdir> | --crate <subdir>] [--targets f.ts::fn,...|crate::fn,...] [--limit N] [--preview] [--vendor <dir>] [--work-dir <dir>] [--json]
 proofci scan --repo <dir> [--package <subdir>] [--vendor <dir>] [--work-dir <dir>] [--json]
 proofci local --repo <dir> [--path <subdir>] [--base <ref>] [--policy base|head] [--image <tag>] [--scan [--package <subdir>]] [--json] [--fetch]
 proofci local --repo <dir> --replay <payload> --base <sha> --head <sha> [--path <subdir>] [--image <tag>] [--fetch]
@@ -69,24 +70,36 @@ repository — one JSON object per refusal/workaround/stuck proof, see the skill
 into a table ranked by time lost, so the constructs to design around (or fix
 next) are visible across repositories.
 
-## `proofci init` — onboarding a TypeScript repository
+## `proofci init` — onboarding a repository
 
-`init` runs the same analysis as `scan` (it is `scan`, not a copy of it) and
-scaffolds the adoption in one step. With `--targets file::fn,...` it targets
-exactly those functions — each must be exported and translate, or the run
-fails with the scan's refusal and its `hint`. Without `--targets` it picks the
-top `--limit` (default 3) candidates: translated functions that other code in
-the repository calls, ranked so pure decision/arithmetic helpers (annotated
-`boolean`/`number`/`bigint` returns) come first; dead code is never a default
-target.
+For TypeScript, `init` runs the same analysis as `scan` (it is `scan`, not a
+copy of it) and scaffolds the adoption in one step. With `--targets
+file::fn,...` it targets exactly those functions — each must be exported and
+translate, or the run fails with the scan's refusal and its `hint`. Without
+`--targets` it picks the top `--limit` (default 3) candidates: translated
+functions that other code in the repository calls, ranked so pure
+decision/arithmetic helpers (annotated `boolean`/`number`/`bigint` returns)
+come first; dead code is never a default target.
 
-It writes four files and refuses to run when any of them already exists (exit
-2, nothing written):
+For Rust, `init` is deliberately explicit: pass `--crate <subdir>` outside a
+single-crate repository root and always pass `--targets crate::function,...`.
+It validates one library crate with the extractor's staging rules and checks
+the form of the target paths. It does not parse Rust source or run Charon or
+Aeneas during init; the JSON discovery object therefore reports
+`target_resolution: "path-form-only"` and `translation: "not-run"`. It refuses
+multiple candidate crates, binary-only or procedural-macro crates, custom
+`[lib]` names, symlinked or escaping crate paths, duplicate targets, and target
+paths in another crate. Target existence and translation are checked afterwards
+by `proofci dev`. See [rust-init.md](rust-init.md) for the reviewed fee-cap path.
 
-- `proofci.yaml` — the manifest: `language: typescript`, the package,
-  `require_bridge: true` (with a comment: a guarantee verifies only when its
-  function's view is proved to match JavaScript; the manifest default stays
-  `false`), and one `spec` guarantee per target named `<fn>_spec`.
+Both flows write four files and refuse to run when any of them already exists
+(exit 2, nothing written):
+
+- `proofci.yaml` — the manifest. TypeScript adds `language: typescript`, the
+  package and `require_bridge: true` (with a comment: a guarantee verifies
+  only when its function's view is proved to match JavaScript; the manifest
+  default stays `false`). Rust names the crate directory. Each target gets one
+  `spec` guarantee named `<fn>_spec`.
 - `proofci/Contract.lean` — imports the translated module, then one placeholder
   per target: a `/-- TODO ... -/` doc comment and `theorem <name> : False :=
   by sorry`. `False` mentions no function and cannot be proved, so the check
@@ -96,11 +109,9 @@ It writes four files and refuses to run when any of them already exists (exit
 - `.github/workflows/proofci.yml` — the `pull_request_target` workflow from
   [getting started](getting-started.md#6-add-the-workflow-and-make-it-required).
 
-`init` is TypeScript-only: a Cargo package (or a Rust `proofci.yaml`) is
-refused with a pointer to the Rust walkthrough. A repository with no
-`package.json` is refused too.
-
-`--json` prints the document to stdout (`module`, `targets`, `files`, `next`);
+`--preview` performs the same validation and prints the planned files without
+creating or modifying anything. `--json` prints the document to stdout
+(`language`, `module`, `targets`, `files`, Rust discovery diagnostics, `next`);
 the human summary goes to stderr. Errors exit 2.
 
 ## `proofci scan` — the fast pass
