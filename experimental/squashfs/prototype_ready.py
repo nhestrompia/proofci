@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -135,6 +136,18 @@ def stop_runner_pull(process):
         process.wait()
 
 
+def fdatasync_file(path, errors):
+    """Flush a freshly written backing file without blocking network verification."""
+    try:
+        with open(path, "rb", buffering=0) as handle:
+            if hasattr(os, "fdatasync"):
+                os.fdatasync(handle.fileno())
+            else:
+                os.fsync(handle.fileno())
+    except OSError as error:
+        errors.append(error)
+
+
 def measure_ready(args):
     total_start = time.perf_counter()
     timings = {}
@@ -219,6 +232,13 @@ def measure_ready(args):
         files, artifact_pull = pull_artifact(args.artifact, artifact_dir, username, password,
                                              layer_callback=layer_ready, cache_dir=args.cache_dir)
         timings["artifact_fetch_validate_seconds"] = round(time.perf_counter() - started, 3)
+        sync_errors = []
+        sync_thread = None
+        downloaded_squashfs = files.get("proofci-opt.squashfs")
+        if downloaded_squashfs:
+            sync_thread = threading.Thread(target=fdatasync_file,
+                                           args=(Path(downloaded_squashfs), sync_errors), daemon=True)
+            sync_thread.start()
         if runner_future is None:
             raise ValueError("the artifact did not contain a root.json layer")
         root, index_digest, source_image = runner_future.result()
@@ -236,6 +256,12 @@ def measure_ready(args):
     mode = "squashfs"
     fallback = None
     options = set()
+    started = time.perf_counter()
+    if sync_thread is not None:
+        sync_thread.join()
+    timings["payload_sync_wait_seconds"] = round(time.perf_counter() - started, 3)
+    if sync_errors:
+        raise MountError(f"could not flush the squashfs backing file: {sync_errors[0]}")
     started = time.perf_counter()
     if kernel_preheat is not None:
         preheat_wait_started = time.perf_counter()
