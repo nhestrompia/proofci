@@ -218,6 +218,8 @@ runs:
         IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         IMAGE_PROVENANCE: ${{ steps.image.outputs.provenance }}
         PROOFCI_PATH: ${{ inputs.path }}
+        PROOFCI_LANGUAGE_BASE: ${{ steps.language.outputs.base }}
+        PROOFCI_LANGUAGE_HEAD: ${{ steps.language.outputs.head }}
         PROOFCI_BRIDGE_TIMEOUT: ${{ inputs.bridge-timeout }}
         PROOFCI_BRIDGE_BUDGET: ${{ inputs.bridge-budget }}
         BASE_SHA: ${{ steps.refs.outputs.base }}
@@ -249,6 +251,8 @@ runs:
         IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         IMAGE_PROVENANCE: ${{ steps.image.outputs.provenance }}
         PROOFCI_PATH: ${{ inputs.path }}
+        PROOFCI_LANGUAGE_BASE: ${{ steps.language.outputs.base }}
+        PROOFCI_LANGUAGE_HEAD: ${{ steps.language.outputs.head }}
         PROOFCI_BRIDGE_TIMEOUT: ${{ inputs.bridge-timeout }}
         PROOFCI_BRIDGE_BUDGET: ${{ inputs.bridge-budget }}
         BASE_SHA: ${{ steps.refs.outputs.base }}
