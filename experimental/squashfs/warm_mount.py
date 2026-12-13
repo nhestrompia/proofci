@@ -81,6 +81,11 @@ def collect(root):
 
 
 def warm(root, report_path, workers):
+    if hasattr(os, "nice"):
+        try:
+            os.nice(10)
+        except OSError:
+            pass
     root = root.resolve()
     started = time.perf_counter()
     files = collect(root)
