@@ -773,8 +773,10 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
         if extraction is None:
             return report
         pending = [o for o in report.outcomes if o.status == ERROR and not o.infrastructure]
-        pipeline_pool = None
-        critical_pool = None
+        pipeline_pool = ThreadPoolExecutor(max_workers=max(1, PIPELINE_WORKERS))
+        pool_registry.append(pipeline_pool)
+        critical_pool = ThreadPoolExecutor(max_workers=max(1, PARALLEL_JUDGES))
+        pool_registry.append(critical_pool)
         behavior_future = None
         bridge_future = None
         differential_future = None
@@ -783,10 +785,8 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
         speculative_first_theorems = None
 
         def shutdown_pipeline():
-            if pipeline_pool is not None:
-                pipeline_pool.shutdown(wait=True)
-            if critical_pool is not None:
-                critical_pool.shutdown(wait=True)
+            pipeline_pool.shutdown(wait=True)
+            critical_pool.shutdown(wait=True)
 
         challenge_export_future = Future()
         challenge_export_theorems = ()
@@ -799,12 +799,10 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             except Exception:
                 return None
 
-        def make_judges(workspace, lazy_challenge=False):
+        def make_judges(workspace):
             proof_runs = itertools.count(1)
 
             def judge(theorems, proofs_from=None, prebuilt_input_digest=None):
-                challenge = (lambda: current_challenge_export(theorems)) \
-                    if lazy_challenge or challenge_export_future is not None else None
                 reuse_cache = prebuilt_input_digest is not None and proofs_from is not None
                 if reuse_cache:
                     # `proofs_from` is the one proof-built tree whose exact
@@ -817,7 +815,8 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 else:
                     solution_ws = lean.clone(workspace, work / f"judge-{next(proof_runs)}", proofs_from=proofs_from)
                 return lean.comparator(
-                    solution_ws, theorems, challenge_export=challenge, controller_ws=workspace,
+                    solution_ws, theorems, controller_ws=workspace,
+                    challenge_export=lambda: current_challenge_export(theorems),
                     prebuilt_input_digest=prebuilt_input_digest if reuse_cache else None,
                     read_only_solution_cache=reuse_cache)
 
@@ -832,10 +831,6 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             return judge, judge_each
 
         if active.language == "typescript":
-            pipeline_pool = ThreadPoolExecutor(max_workers=max(1, PIPELINE_WORKERS))
-            pool_registry.append(pipeline_pool)
-            critical_pool = ThreadPoolExecutor(max_workers=max(1, PARALLEL_JUDGES))
-            pool_registry.append(critical_pool)
             literals = _literals(report.outcomes)
             live_functions = [f for f in functions if f not in failures]
             behavior_future = pipeline_pool.submit(
@@ -881,10 +876,6 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             finally:
                 translation_ready.set()
         else:
-            pipeline_pool = ThreadPoolExecutor(max_workers=max(1, PIPELINE_WORKERS))
-            pool_registry.append(pipeline_pool)
-            critical_pool = ThreadPoolExecutor(max_workers=max(1, PARALLEL_JUDGES))
-            pool_registry.append(critical_pool)
             prebuild_started = time.monotonic()
             problem = lean.build_translation(model_ws)
         contract_prebuild_seconds = round(time.monotonic() - prebuild_started, 1)
@@ -901,7 +892,7 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
         # writing `.lake` here; proof compilation and the contract build can
         # then occupy independent lanes instead of forming a serial chain.
         proof_base = lean.clone(model_ws, work / "lean-proof-base")
-        judge, judge_each = make_judges(proof_base, lazy_challenge=True)
+        judge, judge_each = make_judges(proof_base)
         model_names = {f"{extraction.crate_name}.{name}": path for path, name in (extraction.modelled or [])}
         lean_names = extraction.names or {}
         contract_checks = [(o.theorem, lean_names.get(o.function, lean_function(o.function))) for o in pending]
@@ -962,7 +953,7 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
         contract_future = pipeline_pool.submit(_timed_call, build_contract_then_export)
         if (ws.root / "Proofs.lean").is_file() and contract_checks:
             speculative_first_theorems = [theorem for theorem, _ in contract_checks]
-            speculative_first_future = (critical_pool or pipeline_pool).submit(
+            speculative_first_future = critical_pool.submit(
                 _timed_call, judge, speculative_first_theorems)
         if active.language == "typescript":
             vacuity_future = pipeline_pool.submit(_timed_call, vacuity_after_dependencies)
@@ -1170,7 +1161,7 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
 
         first_proof_future = None
         first_proof_theorems = [o.theorem for o in candidates]
-        if pipeline_pool is not None and candidates:
+        if candidates:
             if speculative_first_future is not None:
                 first_proof_future = speculative_first_future
                 first_proof_theorems = speculative_first_theorems
