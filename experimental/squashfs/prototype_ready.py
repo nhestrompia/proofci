@@ -217,10 +217,11 @@ def measure_ready(args):
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         warm_hot_files = {"pid": warm_process.pid, "report": str(warm_report), "mount": str(mount_dir),
                           "workers": getattr(args, "warm_workers", 2)}
-    if opt_mount is not None:
-        smoke(image, args.language, opt_mount)
-    else:
-        smoke(image, args.language)
+    if not getattr(args, "skip_smoke", False):
+        if opt_mount is not None:
+            smoke(image, args.language, opt_mount)
+        else:
+            smoke(image, args.language)
     timings["smoke_seconds"] = round(time.perf_counter() - started, 3)
 
     ready_seconds = time.perf_counter() - total_start
@@ -270,6 +271,7 @@ def main(argv=None):
     parser.add_argument("--experiment-source-ref", required=True)
     parser.add_argument("--experiment-source-digest", required=True)
     parser.add_argument("--warm-workers", type=int, default=2)
+    parser.add_argument("--skip-smoke", action="store_true")
     args = parser.parse_args(argv)
     if args.warm_workers < 0:
         parser.error("--warm-workers must be zero or greater")
