@@ -521,6 +521,7 @@ class WorkspaceFreshnessTests(unittest.TestCase):
         self.assertEqual(steps["image"]["env"]["VERIFIED_SOURCE_RECEIPT"], "${{ inputs.verified-source-receipt }}")
         self.assertEqual(steps["image"]["env"]["VERIFIED_SOURCE_IMAGE"], "${{ inputs.verified-source-image }}")
         self.assertIn('"$receipt_index" = "$1"', steps["image"]["run"])
+        self.assertIn('if [ -n "$receipt_index" ]; then', steps["image"]["run"])
         for step_id in ("check-base", "check-head"):
             self.assertEqual(steps[step_id]["env"]["PROOFCI_ACTION_VERIFIER_OVERLAY"], "${{ inputs.overlay-action-verifier }}")
 

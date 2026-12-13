@@ -268,7 +268,10 @@ runs:
           }
 
           digest=""
-          if [ "$variant" != full ]; then
+          if [ -n "$receipt_index" ]; then
+            digest="$receipt_index"
+            echo "Using the experimental preparation's verified provenance receipt for $repo@$digest."
+          elif [ "$variant" != full ]; then
             tag="$commit-$variant"
             if candidate=$(digest_for "$tag") && verifies "$candidate"; then
               digest="$candidate"
