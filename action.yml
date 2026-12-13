@@ -138,6 +138,7 @@ runs:
         fi
         echo "base=$base_reused" >> "$GITHUB_OUTPUT"
         echo "head=$head_reused" >> "$GITHUB_OUTPUT"
+        echo "Local checkout reuse: current=$current base=$base_reused head=$head_reused tracked_clean=$tracked_clean sparse=$sparse"
     - name: Check out the protected base
       if: steps.local-checkouts.outputs.base != 'true'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
