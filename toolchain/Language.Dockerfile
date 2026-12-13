@@ -47,6 +47,7 @@ ENTRYPOINT ["python3", "-m", "proofci"]
 
 FROM common AS typescript
 COPY --from=source /opt/node /opt/node
+COPY --from=source /opt/proofci/tools/node_modules /opt/proofci/tools/node_modules
 COPY --from=source /opt/proofci/typescript /opt/proofci/typescript
 COPY --from=source /opt/proofci/spike /opt/proofci/spike
 USER 1000:1000

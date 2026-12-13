@@ -8,10 +8,11 @@ in a repository, paste the block below into that repository's `AGENTS.md`:
 ```md
 ## ProofCI
 
-- `proofci init --repo . [--targets file::fn,...] [--limit N] --json` scaffolds the adoption:
-  `proofci.yaml`, `proofci/Contract.lean` (one placeholder guarantee per target, which fails
-  until a real statement replaces it), `proofci/Proofs.lean` and the CI workflow. It never
-  overwrites files. TypeScript only.
+- `proofci init --repo . [--package <dir> | --crate <dir>] [--targets ...] [--preview] --json`
+  scaffolds the adoption: `proofci.yaml`, `proofci/Contract.lean` (one placeholder guarantee
+  per target, which fails until a real statement replaces it), `proofci/Proofs.lean` and the
+  CI workflow. It never overwrites files. TypeScript targets are `file::fn` (or ranked by
+  default); Rust targets are explicit `crate::function` paths in one library crate.
 - `proofci scan --repo . --json` lists which exported functions translate; each refusal
   carries a `hint` — the smallest rewrite the translator accepts.
 - `proofci dev --repo . --json` iterates on proofs: Lean errors with file/line.
@@ -66,7 +67,7 @@ needs Python ≥ 3.11 and PyYAML); without installing, run
 `PYTHONPATH=/path/to/proofci python3 -P -m proofci` from the checkout instead.
 
 ```sh
-proofci init --repo <dir> [--package <subdir>] [--targets f.ts::fn,...] [--limit N] [--vendor <dir>] [--work-dir <dir>] [--json]
+proofci init --repo <dir> [--package <subdir> | --crate <subdir>] [--targets f.ts::fn,...|crate::fn,...] [--limit N] [--preview] [--vendor <dir>] [--work-dir <dir>] [--json]
 proofci scan --repo <dir> [--package <subdir>] [--vendor <dir>] [--work-dir <dir>] [--json]
 proofci local --repo <dir> [--path <subdir>] [--base <ref>] [--policy base|head] [--image <tag>] [--scan [--package <subdir>]] [--json] [--fetch]
 proofci local --repo <dir> --replay <payload> --base <sha> --head <sha> [--path <subdir>] [--image <tag>] [--fetch]
@@ -79,24 +80,36 @@ repository — one JSON object per refusal/workaround/stuck proof, see the skill
 into a table ranked by time lost, so the constructs to design around (or fix
 next) are visible across repositories.
 
-## `proofci init` — onboarding a TypeScript repository
+## `proofci init` — onboarding a repository
 
-`init` runs the same analysis as `scan` (it is `scan`, not a copy of it) and
-scaffolds the adoption in one step. With `--targets file::fn,...` it targets
-exactly those functions — each must be exported and translate, or the run
-fails with the scan's refusal and its `hint`. Without `--targets` it picks the
-top `--limit` (default 3) candidates: translated functions that other code in
-the repository calls, ranked so pure decision/arithmetic helpers (annotated
-`boolean`/`number`/`bigint` returns) come first; dead code is never a default
-target.
+For TypeScript, `init` runs the same analysis as `scan` (it is `scan`, not a
+copy of it) and scaffolds the adoption in one step. With `--targets
+file::fn,...` it targets exactly those functions — each must be exported and
+translate, or the run fails with the scan's refusal and its `hint`. Without
+`--targets` it picks the top `--limit` (default 3) candidates: translated
+functions that other code in the repository calls, ranked so pure
+decision/arithmetic helpers (annotated `boolean`/`number`/`bigint` returns)
+come first; dead code is never a default target.
 
-It writes four files and refuses to run when any of them already exists (exit
-2, nothing written):
+For Rust, `init` is deliberately explicit: pass `--crate <subdir>` outside a
+single-crate repository root and always pass `--targets crate::function,...`.
+It validates one library crate with the extractor's staging rules and checks
+the form of the target paths. It does not parse Rust source or run Charon or
+Aeneas during init; the JSON discovery object therefore reports
+`target_resolution: "path-form-only"` and `translation: "not-run"`. It refuses
+multiple candidate crates, binary-only or procedural-macro crates, custom
+`[lib]` names, symlinked or escaping crate paths, duplicate targets, and target
+paths in another crate. Target existence and translation are checked afterwards
+by `proofci dev`. See [rust-init.md](rust-init.md) for the reviewed fee-cap path.
 
-- `proofci.yaml` — the manifest: `language: typescript`, the package,
-  `require_bridge: true` (with a comment: a guarantee verifies only when its
-  function's view is proved to match JavaScript; the manifest default stays
-  `false`), and one `spec` guarantee per target named `<fn>_spec`.
+Both flows write four files and refuse to run when any of them already exists
+(exit 2, nothing written):
+
+- `proofci.yaml` — the manifest. TypeScript adds `language: typescript`, the
+  package and `require_bridge: true` (with a comment: a guarantee verifies
+  only when its function's view is proved to match JavaScript; the manifest
+  default stays `false`). Rust names the crate directory. Each target gets one
+  `spec` guarantee named `<fn>_spec`.
 - `proofci/Contract.lean` — imports the translated module, then one placeholder
   per target: a `/-- TODO ... -/` doc comment and `theorem <name> : False :=
   by sorry`. `False` mentions no function and cannot be proved, so the check
@@ -106,11 +119,9 @@ It writes four files and refuses to run when any of them already exists (exit
 - `.github/workflows/proofci.yml` — the `pull_request_target` workflow from
   [getting started](getting-started.md#6-add-the-workflow-and-make-it-required).
 
-`init` is TypeScript-only: a Cargo package (or a Rust `proofci.yaml`) is
-refused with a pointer to the Rust walkthrough. A repository with no
-`package.json` is refused too.
-
-`--json` prints the document to stdout (`module`, `targets`, `files`, `next`);
+`--preview` performs the same validation and prints the planned files without
+creating or modifying anything. `--json` prints the document to stdout
+(`language`, `module`, `targets`, `files`, Rust discovery diagnostics, `next`);
 the human summary goes to stderr. Errors exit 2.
 
 ## `proofci scan` — the fast pass
@@ -215,6 +226,7 @@ The object `check` and `local` print (`base` is added by `local` only):
 | `downgrades[]` | Functions proved on the base branch but not proved now; an entry the policy's `accept_downgrades` didn't accept blocks the run |
 | `stale_accepts[]` | `accept_downgrades` entries that name no downgrade here |
 | `behavior[]` | TypeScript only: base-vs-PR results `{function, compared, count, differences, reason, for, accepted, broad, blocking, tested, skipped}` — `for` names the new target a compared caller now calls; `broad` marks an export of an affected module that is not a target (its `tested` inputs were generated, not proved), which blocks only when it is a target or `blocking` is true (`behavior: block`) |
+| `behavior_summary` | TypeScript only: exact base-comparison totals from the comparison artifact. `required` and `broad` report each phase's `status` (`complete`, `partial`, `not-run`, `disabled`) and counts (`compared`, `same`, `differ`, `not_compared`; required also `records`, broad also `exports` and `skipped`). `total` is the distinct aggregate: if a recovered checkpoint ever overlaps the normally disjoint required and broad lanes, that function counts once there while the per-phase counts retain the evidence. If overlapping lanes disagree about the outcome, the aggregate conservatively counts the function as differing |
 | `stale_changes[]` | `accept_changes` entries carried over from the base — reported, never honoured |
 | `reproductions[]` | TypeScript only: exact replay evidence for behaviour differences. Entries carry `function`, `input`, `baseOutcome`, `headOutcome`, and either `payload` plus (in pinned CI runs) one copyable `command`, or `error` saying why no command was embedded. The payload is compressed inert data: input, effect traces, signature and import metadata; it is validated and decoded inside the sandbox, never executed |
 | `replay_context` | When a pinned runner produced the report: the exact `base`/`head` revisions, repository path, policy and toolchain `image` copied as report metadata. It is not itself trust evidence: PR rendering rebuilds the command only when the runner supplies those fields through its trusted environment |
@@ -227,6 +239,8 @@ The object `check` and `local` print (`base` is added by `local` only):
 | `functions[]` | Per translated function: `function`, `status` (`proved`, `tested`, `failed`), `reason`, `hint`, `warnings` (e.g. nothing in the repository imports the function, or the target is not exported), `node_cases` (Node comparisons that ran and agreed; `0` means none ran), `node` (cases by kind: `agree`, `differ`, `failed`, `skipped`), `not_compared` (why no comparison ran, when `node_cases` is 0 — a `tested` function with it set is reported as *not compared with Node*, never as tested), `assumptions` (assumed outside calls, declared effects and services the view relies on) |
 | `disagreements[]` | Inputs where Node and the Lean view differ, as `"<function> [<input>, …]"` strings. When the Node comparison itself fails (crash, OOM, timeout), the functions report `the comparison with Node did not run — a ProofCI infrastructure failure` with the output tail, still failing closed |
 | `bridge_summary` | Counts per bridge status |
+| `next_actions[]` | Bounded additive diagnostics for agents, at most 8 entries. Each action has a stable `code` (`proof-failed`, `behavior-differs`, `behavior-uncompared`, `unsupported`, `model-disagreement`, `infrastructure-error`), `category`, `blocking`, `message`, `action`, the subject identifiers that apply, and bounded `evidence` copied from the report. Proof actions carry the obligation and observed `proof_cause`; their `file`/`line`/`column` point at the causal proof failure when one is attributed. Behaviour actions reference a reproduction by index and carry a replay command only when the trusted runner context already validated one; overlapping checkpoint rows produce at most one action per function and result, while `behavior[]` retains the rows. `behavior-uncompared` is missing evidence, not evidence of a behavior difference. These actions never change the verdict, and a model disagreement or infrastructure failure must not be treated as candidate misconduct |
+| `next_actions_truncated` | How many additional derived actions were omitted by the 8-action bound |
 | `notes`, `timings_seconds` | Report notes and per-phase seconds |
 
 Structured errors (`errors` on guarantees and contract failures):

@@ -156,7 +156,27 @@ request affected, changed itself or through a transitive import — in Node on
 the same generated inputs. The broad layer needs no proofs written: inputs are
 generated from the TypeScript parameter types, so an export the translator
 refuses is covered too, and it is what catches a refactor that silently
-changed behaviour (a `limit = 0` where `0` used to mean "no limit"). A
+changed behaviour (a `limit = 0` where `0` used to mean "no limit"). Inputs
+are read from the export's public callable signature, not an implementation
+signature that may be wider; overloaded call signatures stay unsupported
+rather than guessing values outside every public overload. TypeScript's
+`this` pseudo-parameter is never an ordinary input: a `this: void` receiver
+is ignored and a nonvoid receiver is unsupported. Scalar annotations, finite
+unions, resolved type aliases and bounded plain object types generate inputs
+inside the declared runtime domain. Intersections are supported only when
+every constituent, including nested ones, is itself a supported plain object;
+a class, array, mapped type or other unsupported constituent is never reduced
+to the merged property bag. Records have bounded
+field counts and type nesting depth; recursive fields are accepted only when the
+recursive type has a finite inhabitant, and generated values have runtime depth
+and total-node bounds so generation cannot diverge. Mapped types, class
+instances, index signatures, function-valued objects, type parameters and
+unresolved or `any` types stay unsupported rather than being widened; the report
+names the parameter or record field that blocked generation. Broad-only random
+inputs keep ordinary numeric and string diversity, with only scalar magnitudes
+bounded so an advisory export cannot turn one type-correct but pathological input
+into the whole comparison budget. Required target comparisons keep the full
+generated input domain. A
 difference on a target — or on a pre-existing caller of a new target —
 blocks; a difference on any other export is reported as `tested on N generated
 inputs, not proved` and warns without blocking, and an export whose inputs
@@ -206,9 +226,15 @@ translator wrote from it, and files with those names in a pull request are never
 is proved about the very text of the view that your proofs are written against.
 
 **What is trusted.** The lowering from TypeScript to Core and the semantics of Core are trusted.
-They are tested against Node, not against the official conformance suite (test262). The package
-install is the only step with network access, and nothing restricts it at the network level: it
-relies on the package manager's settings and the lockfile's hashes.
+They are tested against Node and against a small pinned Test262 operand-value probe of the
+operations Core models (`typescript/test262/`): binary64 boundaries, strict equality, nullish result
+selection, truthiness and explicit numeric coercion. Unsupported rows must keep their pinned Core
+outcome; a thrown TypeError is an exact observed outcome there, not a blanket safe refusal. The
+wrappers receive evaluated primitive operands and do not re-run upstream reference resolution,
+assignments, object coercions or externally visible side effects. That probe is not a run of the
+full conformance suite. The package install is the only step with network access, and nothing
+restricts it at the network level: it relies on the package manager's settings and the lockfile's
+hashes.
 
 **What is trusted for `async` code.** The Lean library `ProofciAsync.lean` (the oracle, the
 history, `Eff`), the hazard rule (`typescript/hazard.mjs`), which the translator and the

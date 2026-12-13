@@ -22,14 +22,18 @@ MODEL_TESTS = (
     "tests.test_replay_effect_errors.EffectErrorReplayTests.test_rejection_error_data_and_a_synchronous_throw_replay_exactly",
 )
 
+CONFORMANCE_TESTS = (
+    "tests.test_test262_conformance.Test262Conformance.test_pinned_rows_against_real_lowering_and_core",
+)
+
 EXAMPLE_TESTS = (
     "tests.test_examples.ExamplesVerify.test_every_example_passes",
 )
 
-REQUIRED_TESTS = MODEL_TESTS + EXAMPLE_TESTS
+REQUIRED_TESTS = MODEL_TESTS + CONFORMANCE_TESTS + EXAMPLE_TESTS
 
 GROUP_TESTS = {
-    "models": MODEL_TESTS,
+    "models": MODEL_TESTS + CONFORMANCE_TESTS,
     "examples": EXAMPLE_TESTS,
 }
 TEST_GROUPS = ("all", *GROUP_TESTS)

@@ -65,6 +65,24 @@ class Repo(unittest.TestCase):
         write(self.repo / ".git" / "HEAD", "ref")
 
 
+class ToolchainImageClosureTests(unittest.TestCase):
+    def test_the_toolchain_image_carries_the_pinned_pnpm_and_yarn_closure(self):
+        root = Path(__file__).resolve().parents[1]
+        dockerfile = (root / "toolchain" / "Dockerfile").read_text()
+        copy = "COPY --from=node /opt/proofci/tools/node_modules /opt/proofci/tools/node_modules"
+        self.assertIn("cd /opt/proofci/tools && /opt/node/bin/node /opt/node/lib/node_modules/npm/bin/npm-cli.js ci", dockerfile)
+        self.assertIn(copy, dockerfile)
+        self.assertLess(dockerfile.index("FROM base AS toolchain"), dockerfile.index(copy))
+
+        lock = json.loads((root / "toolchain" / "package-managers" / "package-lock.json").read_text())
+        self.assertIn("node_modules/pnpm", lock["packages"])
+        self.assertIn("node_modules/yarn", lock["packages"])
+        with mock.patch.dict(os.environ, {}, clear=True):
+            tools = typescript._tools()
+        self.assertTrue(str(tools["pnpm"]).endswith("/opt/proofci/tools/node_modules/pnpm/bin/pnpm.cjs"))
+        self.assertTrue(str(tools["yarn"]).endswith("/opt/proofci/tools/node_modules/yarn/bin/yarn.js"))
+
+
 class LockfileTests(Repo):
     def test_nearest_lockfile_wins_and_climbs_to_the_workspace_root(self):
         write(self.repo / "pnpm-lock.yaml", "lockfileVersion: 9")
