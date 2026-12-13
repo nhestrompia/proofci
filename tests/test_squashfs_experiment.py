@@ -846,16 +846,36 @@ class HotWarmTests(unittest.TestCase):
         self.assertTrue(warm_mount.hot_file(Path("x.ir.sig")))
         self.assertFalse(warm_mount.hot_file(Path("x.ilean")))
 
-    def test_collect_streams_shared_runtime_before_language_specific_artifacts(self):
+    def test_collect_streams_runtime_before_language_specific_artifacts(self):
         warm_mount = load("warm_mount")
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            for directory, name in (("aeneas", "late.olean"), ("lean", "middle.olean"),
-                                    ("proofci", "first.olean"), ("rustup", "last.olean")):
-                (root / directory).mkdir()
-                (root / directory / name).write_bytes(b"x")
+            files = {
+                "aeneas/late.olean": 0o644,
+                "lean/middle.olean": 0o644,
+                "lean/lib/lean/libleanshared.so": 0o644,
+                "proofci/first.olean": 0o644,
+                "proofci/proofci/check.py": 0o644,
+                "rustup/toolchains/nightly/bin/rustc": 0o755,
+                "rustup/toolchains/nightly/lib/libstd.rlib": 0o644,
+                "rustup/toolchains/nightly/lib/libcore.rmeta": 0o644,
+                "node/bin/node": 0o755,
+            }
+            for name, mode in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"x")
+                path.chmod(mode)
             self.assertEqual([path.relative_to(root).as_posix() for path in warm_mount.collect(root)], [
-                "proofci/first.olean", "lean/middle.olean", "aeneas/late.olean", "rustup/last.olean",
+                "proofci/proofci/check.py",
+                "node/bin/node",
+                "rustup/toolchains/nightly/bin/rustc",
+                "rustup/toolchains/nightly/lib/libcore.rmeta",
+                "rustup/toolchains/nightly/lib/libstd.rlib",
+                "lean/lib/lean/libleanshared.so",
+                "proofci/first.olean",
+                "lean/middle.olean",
+                "aeneas/late.olean",
             ])
 
     def test_hot_warm_reads_every_matching_byte_and_reports_completion(self):
