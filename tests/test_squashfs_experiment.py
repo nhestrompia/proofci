@@ -829,6 +829,18 @@ class HotWarmTests(unittest.TestCase):
         self.assertTrue(warm_mount.hot_file(Path("x.ir.sig")))
         self.assertFalse(warm_mount.hot_file(Path("x.ilean")))
 
+    def test_collect_streams_shared_runtime_before_language_specific_artifacts(self):
+        warm_mount = load("warm_mount")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for directory, name in (("aeneas", "late.olean"), ("lean", "middle.olean"),
+                                    ("proofci", "first.olean"), ("rustup", "last.olean")):
+                (root / directory).mkdir()
+                (root / directory / name).write_bytes(b"x")
+            self.assertEqual([path.relative_to(root).as_posix() for path in warm_mount.collect(root)], [
+                "proofci/first.olean", "lean/middle.olean", "aeneas/late.olean", "rustup/last.olean",
+            ])
+
     def test_hot_warm_reads_every_matching_byte_and_reports_completion(self):
         warm_mount = load("warm_mount")
         with tempfile.TemporaryDirectory() as temp:
