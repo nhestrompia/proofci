@@ -550,6 +550,7 @@ class WorkspaceFreshnessTests(unittest.TestCase):
         action = yaml.safe_load(Path(__file__).parents[1].joinpath("action.yml").read_text())
         self.assertEqual(action["inputs"]["opt-host-mount"]["default"], "")
         self.assertEqual(action["inputs"]["runner-image"]["default"], "")
+        self.assertEqual(action["inputs"]["runner-host-mount"]["default"], "")
         self.assertEqual(action["inputs"]["verified-source-commit"]["default"], "")
         self.assertEqual(action["inputs"]["overlay-action-verifier"]["default"], "false")
         self.assertEqual(action["inputs"]["verified-source-receipt"]["default"], "")
@@ -557,7 +558,9 @@ class WorkspaceFreshnessTests(unittest.TestCase):
         steps = {step.get("id"): step for step in action["runs"]["steps"] if step.get("id")}
         for step_id in ("check-base", "check-head"):
             self.assertEqual(steps[step_id]["env"]["PROOFCI_OPT_HOST_MOUNT"], "${{ inputs.opt-host-mount }}")
+            self.assertEqual(steps[step_id]["env"]["PROOFCI_RUNNER_HOST_MOUNT"], "${{ inputs.runner-host-mount }}")
         self.assertEqual(steps["image"]["env"]["RUNNER_IMAGE"], "${{ inputs.runner-image }}")
+        self.assertEqual(steps["image"]["env"]["RUNNER_HOST_MOUNT"], "${{ inputs.runner-host-mount }}")
         self.assertEqual(steps["image"]["env"]["VERIFIED_SOURCE_COMMIT"], "${{ inputs.verified-source-commit }}")
         self.assertEqual(steps["image"]["env"]["OPT_HOST_MOUNT"], "${{ inputs.opt-host-mount }}")
         self.assertEqual(steps["image"]["env"]["VERIFIED_SOURCE_RECEIPT"], "${{ inputs.verified-source-receipt }}")
@@ -588,6 +591,34 @@ class WorkspaceFreshnessTests(unittest.TestCase):
             for command in commands:
                 mounts = [command[index + 1] for index, value in enumerate(command) if value == "-v"]
                 self.assertIn(f"{mount}:/opt:ro", mounts)
+
+    def test_runner_host_mount_is_read_only_in_fetch_and_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            mount = tmp / "runner-mount"
+            for name in ("usr", "etc", "var", "opt", "proc", "tmp"):
+                (mount / name).mkdir(parents=True)
+            work = tmp / ".proofci"
+            base, head, out = tmp / "base", tmp / "head", tmp / "out"
+            commands = []
+
+            def docker(command):
+                commands.append(command)
+                return mock.Mock(returncode=0)
+
+            env = {"IMAGE": "img", "PROOFCI_RUNNER_HOST_MOUNT": str(mount)}
+            with mock.patch.object(run, "WORK", work),                     mock.patch.dict(os.environ, env, clear=True),                     mock.patch.object(run.subprocess, "run", side_effect=docker):
+                run.run_image(base, head, "base", out)
+
+            self.assertEqual(len(commands), 2)
+            for command in commands:
+                mounts = [command[index + 1] for index, value in enumerate(command) if value == "-v"]
+                self.assertIn(f"{mount / 'usr'}:/usr:ro", mounts)
+                self.assertIn(f"{mount / 'etc'}:/etc:ro", mounts)
+                self.assertIn(f"{mount / 'var'}:/var:ro", mounts)
+                self.assertNotIn(f"{mount / 'opt'}:/opt:ro", mounts)
+                self.assertNotIn(f"{mount / 'proc'}:/proc:ro", mounts)
+                self.assertNotIn(f"{mount / 'tmp'}:/tmp:ro", mounts)
 
     def test_action_verifier_overlay_is_read_only_and_requires_the_opt_mount(self):
         with tempfile.TemporaryDirectory() as tmp:
