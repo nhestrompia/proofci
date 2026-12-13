@@ -387,7 +387,6 @@ def measure_ready(args):
     (work / "state.json").write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
 
     warm_hot_files = None
-    started = time.perf_counter()
     if opt_mount is not None and getattr(args, "warm_workers", 2) > 0:
         warm_report = work / "warm-hot-files.json"
         warm_process = subprocess.Popen([
@@ -413,12 +412,14 @@ def measure_ready(args):
         timings["runner_image_pull_wait_seconds"] = round(time.perf_counter() - runner_wait_started, 3)
         timings["runner_image_pull_seconds"] = round(time.perf_counter() - runner_pull_started, 3)
 
+    timings["smoke_seconds"] = 0.0
     if not getattr(args, "skip_smoke", False):
+        smoke_started = time.perf_counter()
         if opt_mount is not None:
             smoke(image, args.language, opt_mount)
         else:
             smoke(image, args.language)
-    timings["smoke_seconds"] = round(time.perf_counter() - started, 3)
+        timings["smoke_seconds"] = round(time.perf_counter() - smoke_started, 3)
 
     ready_seconds = time.perf_counter() - total_start
     state["warm_hot_files"] = warm_hot_files
