@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -21,6 +22,114 @@ from proofci.summary import comment_marker  # noqa: E402
 from proofci import summary  # noqa: E402
 
 HEAD = "a" * 40
+ACTION_COMMIT = "c" * 40
+CANDIDATE_DIGEST = "sha256:" + "a" * 64
+FULL_DIGEST = "sha256:" + "b" * 64
+TOOLCHAIN_REPO = "ghcr.io/acme/proofci-toolchain"
+CANDIDATE_REF = f"{TOOLCHAIN_REPO}@{CANDIDATE_DIGEST}"
+FULL_REF = f"{TOOLCHAIN_REPO}@{FULL_DIGEST}"
+OVERRIDE_REF = "ghcr.io/acme/proofci-toolchain@sha256:" + "c" * 64
+
+FAKE_DOCKER = r'''#!/usr/bin/env python3
+import json
+import os
+import sys
+import time
+
+config = json.loads(open(os.environ["FIXTURE_CONFIG"]).read())
+state_path = os.environ["FIXTURE_STATE"]
+
+
+def event(name, **fields):
+    record = {"event": name, **fields}
+    with open(os.environ["FIXTURE_EVENTS"], "a") as handle:
+        handle.write(json.dumps(record) + "\n")
+
+
+def load_state():
+    try:
+        with open(state_path) as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return {"pulled": list(config.get("cached", []))}
+
+
+def save_state(state):
+    with open(state_path, "w") as handle:
+        json.dump(state, handle)
+
+
+args = sys.argv[1:]
+if args[:3] == ["buildx", "imagetools", "inspect"]:
+    ref = args[3]
+    tag = ref.rsplit(":", 1)[1]
+    event("manifest-inspect", ref=ref)
+    digest = config.get("digests", {}).get(tag)
+    if digest is None:
+        sys.exit(2)
+    print(json.dumps({"digest": digest}))
+elif args[:2] == ["image", "inspect"]:
+    ref = args[2]
+    event("image-inspect", ref=ref)
+    sys.exit(0 if ref in load_state()["pulled"] else 1)
+elif args[:2] == ["image", "rm"]:
+    ref = args[2]
+    event("image-rm", ref=ref)
+    state = load_state()
+    state["pulled"] = [pulled for pulled in state["pulled"] if pulled != ref]
+    save_state(state)
+elif args[:2] == ["pull", "-q"]:
+    ref = args[2]
+    event("pull", ref=ref)
+    if config.get("pull_delay"):
+        time.sleep(float(config["pull_delay"]))
+    if ref in config.get("fail_pulls", []):
+        print("simulated pull failure", file=sys.stderr)
+        sys.exit(7)
+    state = load_state()
+    if ref not in state["pulled"]:
+        state["pulled"].append(ref)
+    save_state(state)
+    print(ref)
+else:
+    print("unsupported docker arguments: " + repr(args), file=sys.stderr)
+    sys.exit(2)
+'''
+
+FAKE_GH = r'''#!/usr/bin/env python3
+import json
+import os
+import sys
+import time
+
+config = json.loads(open(os.environ["FIXTURE_CONFIG"]).read())
+
+
+def event(name, **fields):
+    record = {"event": name, **fields}
+    with open(os.environ["FIXTURE_EVENTS"], "a") as handle:
+        handle.write(json.dumps(record) + "\n")
+
+
+args = sys.argv[1:]
+expected_suffix = [
+    "--repo", os.environ["ACTION_REPOSITORY"],
+    "--signer-workflow", os.environ["ACTION_REPOSITORY"] + "/.github/workflows/ci.yml",
+    "--source-ref", "refs/heads/main",
+    "--source-digest", os.environ["ACTION_REF"],
+]
+if args[:2] != ["attestation", "verify"] or len(args) < 3 or args[3:] != expected_suffix:
+    print("unsupported gh arguments: " + repr(args), file=sys.stderr)
+    sys.exit(2)
+ref = args[2]
+digest = ref.rsplit("@", 1)[1]
+event("verify-start", ref=ref, digest=digest)
+if config.get("verify_delay"):
+    time.sleep(float(config["verify_delay"]))
+verified = bool(config.get("verify", {}).get(digest, False))
+event("verify-end", ref=ref, digest=digest, verified=verified)
+sys.exit(0 if verified else 1)
+'''
 
 
 def review(login, state="APPROVED", commit=HEAD, association="COLLABORATOR"):
@@ -294,6 +403,153 @@ class LanguageSelectionTests(unittest.TestCase):
         self.assertIn('echo "variant=$variant" >> "$GITHUB_OUTPUT"', image["run"])
 
 
+    def test_signed_pull_follows_verified_provenance(self):
+        self.require_yaml()
+        import yaml
+        action = yaml.safe_load(Path(__file__).parents[1].joinpath("action.yml").read_text())
+        step = next(step for step in action["runs"]["steps"] if step.get("id") == "image")
+        script = step["run"]
+        self.assertNotIn('start_pull', script)
+        self.assertNotIn('cancel_pull', script)
+        self.assertNotIn('finish_pull', script)
+        self.assertNotIn('docker image rm', script)
+        self.assertLess(script.index('verifies "$candidate"'), script.index('docker pull -q "$ref"'))
+        self.assertNotIn('docker run', script)
+
+
+class ImageShellTests(unittest.TestCase):
+    def image_script(self):
+        import yaml
+        action = yaml.safe_load(Path(__file__).parents[1].joinpath("action.yml").read_text())
+        return next(step for step in action["runs"]["steps"] if step.get("id") == "image")["run"]
+
+    def run_image_step(self, config, overrides=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            for name, source in (("docker", FAKE_DOCKER), ("gh", FAKE_GH)):
+                executable = bin_dir / name
+                executable.write_text(source)
+                executable.chmod(0o755)
+            config_path = root / "config.json"
+            events_path = root / "events.jsonl"
+            state_path = root / "state.json"
+            output_path = root / "github-output"
+            script_path = root / "image.sh"
+            config_path.write_text(json.dumps(config))
+            events_path.touch()
+            state_path.write_text(json.dumps({"pulled": list(config.get("cached", []))}))
+            script_path.write_text(self.image_script())
+            env = {
+                "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+                "FIXTURE_CONFIG": str(config_path),
+                "FIXTURE_EVENTS": str(events_path),
+                "FIXTURE_STATE": str(state_path),
+                "IMAGE": "",
+                "ACTION_REF": ACTION_COMMIT,
+                "ACTION_REPOSITORY": "Acme/ProofCI",
+                "IMAGE_VARIANT": "full",
+                "GH_TOKEN": "token",
+                "GITHUB_OUTPUT": str(output_path),
+            }
+            env.update(overrides or {})
+            result = subprocess.run(
+                ["bash", str(script_path)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, timeout=10)
+            events = [json.loads(line) for line in events_path.read_text().splitlines()]
+            output = output_path.read_text() if output_path.exists() else ""
+            return result, events, output
+
+    def config(self, digests=None, verify=None, **extra):
+        return {
+            "digests": digests if digests is not None else {ACTION_COMMIT: FULL_DIGEST},
+            "verify": verify if verify is not None else {FULL_DIGEST: True},
+            **extra,
+        }
+
+    def test_signed_success_verifies_before_pulling(self):
+        result, events, output = self.run_image_step(self.config())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        kinds = [event["event"] for event in events]
+        self.assertLess(kinds.index("verify-end"), kinds.index("pull"))
+        self.assertNotIn("image-rm", kinds)
+        self.assertEqual([event["ref"] for event in events if event["event"] == "pull"], [FULL_REF])
+        self.assertRegex(result.stdout, r"proofci-action verify_seconds=\d+ outcome=success")
+        self.assertRegex(result.stdout, r"proofci-action pull_seconds=\d+ outcome=success")
+        self.assertIn(f"image={FULL_REF}\n", output)
+        self.assertIn("provenance=verified\n", output)
+        self.assertIn("variant=full\n", output)
+
+    def test_candidate_fallback_pulls_only_the_verified_full_image(self):
+        config = self.config(
+            digests={f"{ACTION_COMMIT}-rust": CANDIDATE_DIGEST, ACTION_COMMIT: FULL_DIGEST},
+            verify={CANDIDATE_DIGEST: False, FULL_DIGEST: True},
+        )
+        result, events, output = self.run_image_step(config, {"IMAGE_VARIANT": "rust"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        pulled = [event["ref"] for event in events if event["event"] == "pull"]
+        inspected = [event["ref"] for event in events if event["event"] == "image-inspect"]
+        self.assertEqual(pulled, [FULL_REF])
+        self.assertEqual(inspected, [FULL_REF])
+        self.assertNotIn(CANDIDATE_REF, pulled)
+        self.assertNotIn("image-rm", [event["event"] for event in events])
+        self.assertIn("outcome=failure", result.stdout)
+        self.assertIn("outcome=success", result.stdout)
+        self.assertIn("using the full image", result.stdout)
+        self.assertIn("variant=full\n", output)
+
+    def test_failed_full_verification_never_inspects_or_pulls_the_image(self):
+        result, events, output = self.run_image_step(self.config(verify={FULL_DIGEST: False}))
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        kinds = [event["event"] for event in events]
+        self.assertNotIn("image-inspect", kinds)
+        self.assertNotIn("pull", kinds)
+        self.assertRegex(result.stdout, r"proofci-action verify_seconds=\d+ outcome=failure")
+        self.assertIn("has no valid provenance", result.stdout)
+        self.assertEqual(output, "")
+
+    def test_pull_failure_reports_its_elapsed_phase_timing(self):
+        result, events, _ = self.run_image_step(self.config(fail_pulls=[FULL_REF]))
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("pull", [event["event"] for event in events])
+        self.assertRegex(result.stdout, r"proofci-action pull_seconds=\d+ outcome=failure")
+        self.assertIn("::error::The toolchain image could not be pulled.", result.stdout)
+
+    def test_override_image_is_pulled_without_provenance_verification(self):
+        result, events, output = self.run_image_step(self.config(), {"IMAGE": OVERRIDE_REF})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        kinds = [event["event"] for event in events]
+        self.assertNotIn("manifest-inspect", kinds)
+        self.assertNotIn("verify-start", kinds)
+        self.assertEqual([event["ref"] for event in events if event["event"] == "pull"], [OVERRIDE_REF])
+        self.assertIn("provenance is not checked", result.stdout)
+        self.assertIn("provenance=override\n", output)
+        self.assertIn("variant=override\n", output)
+
+    def test_invalid_override_image_is_rejected_before_any_docker_use(self):
+        result, events, output = self.run_image_step(self.config(), {"IMAGE": "not a safe reference"})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(events, [])
+        self.assertIn("not a safe image reference", result.stdout)
+        self.assertEqual(output, "")
+
+    def test_cached_verified_image_is_not_pulled_again(self):
+        result, events, output = self.run_image_step(self.config(cached=[FULL_REF]))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        kinds = [event["event"] for event in events]
+        self.assertIn("image-inspect", kinds)
+        self.assertNotIn("pull", kinds)
+        self.assertRegex(result.stdout, r"proofci-action pull_seconds=\d+ outcome=cached")
+        self.assertIn(f"image={FULL_REF}\n", output)
+
+    def test_pull_cannot_overlap_a_slow_provenance_verification(self):
+        result, events, _ = self.run_image_step(self.config(verify_delay=0.25))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        kinds = [event["event"] for event in events]
+        self.assertLess(kinds.index("verify-end"), kinds.index("pull"))
+
+
 class BridgeLimitTests(unittest.TestCase):
     def test_limits_reach_the_container_only_when_set(self):
         with mock.patch.dict(os.environ, {"PROOFCI_BRIDGE_TIMEOUT": "30", "PROOFCI_BRIDGE_BUDGET": ""}):
@@ -379,14 +635,85 @@ class ApprovalTests(unittest.TestCase):
 
 
 class FetchTests(unittest.TestCase):
+    def test_lockfile_free_typescript_skips_the_network_container(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, head, vendor = root / "base", root / "head", root / "vendor"
+            base.mkdir()
+            head.mkdir()
+            env = {"IMAGE": "img", "PROOFCI_LANGUAGE_BASE": "typescript", "PROOFCI_LANGUAGE_HEAD": "typescript"}
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(run.subprocess, "run") as docker:
+                run.fetch(base, head, "base", vendor)
+            docker.assert_not_called()
+            self.assertTrue(vendor.is_dir())
+
+    def test_every_installer_lockfile_prevents_skipping_on_either_side(self):
+        from proofci.typescript import LOCKFILES
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base, head = Path(tmp) / "base", Path(tmp) / "head"
+            base.mkdir()
+            head.mkdir()
+            env = {"PROOFCI_LANGUAGE_BASE": "typescript", "PROOFCI_LANGUAGE_HEAD": "typescript"}
+            with mock.patch.dict(os.environ, env, clear=True):
+                for checkout in (base, head):
+                    package = checkout / "package"
+                    package.mkdir()
+                    for name, _ in LOCKFILES:
+                        with self.subTest(checkout=checkout.name, lockfile=name):
+                            lock = package / name
+                            lock.touch()
+                            self.assertFalse(run.typescript_fetch_is_noop(base, head))
+                            lock.unlink()
+
+    def test_incomplete_lockfile_scan_keeps_the_network_container(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "nested").mkdir()
+            with mock.patch.object(run.os, "scandir", side_effect=PermissionError):
+                self.assertTrue(run.checkout_has_lockfile(root))
+            with mock.patch.object(run, "MAX_LOCKFILE_SCAN_ENTRIES", 0):
+                self.assertTrue(run.checkout_has_lockfile(root))
+
+    def test_a_typescript_lockfile_keeps_the_network_container(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, head, vendor = root / "base", root / "head", root / "vendor"
+            base.mkdir()
+            head.mkdir()
+            (head / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+            env = {"IMAGE": "img", "PROOFCI_LANGUAGE_BASE": "typescript", "PROOFCI_LANGUAGE_HEAD": "typescript"}
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(run.subprocess, "run", return_value=mock.Mock(returncode=0)) as docker:
+                run.fetch(base, head, "base", vendor)
+            self.assertEqual(docker.call_count, 1)
+
+    def test_unknown_or_mixed_language_keeps_the_network_container(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, head, vendor = root / "base", root / "head", root / "vendor"
+            base.mkdir()
+            head.mkdir()
+            for base_language, head_language in (("unknown", "typescript"), ("rust", "typescript")):
+                env = {"IMAGE": "img", "PROOFCI_LANGUAGE_BASE": base_language,
+                       "PROOFCI_LANGUAGE_HEAD": head_language}
+                with mock.patch.dict(os.environ, env, clear=True), \
+                        mock.patch.object(run.subprocess, "run", return_value=mock.Mock(returncode=0)) as docker:
+                    run.fetch(base, head, "base", vendor)
+                self.assertEqual(docker.call_count, 1, (base_language, head_language))
+                shutil.rmtree(vendor)
+
     def test_download_failure_stops_the_action(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.dict(os.environ, {"IMAGE": "img", "GITHUB_STEP_SUMMARY": f"{tmp}/summary.md"}), \
-                mock.patch.object(run.subprocess, "run", return_value=mock.Mock(returncode=3)):
+                mock.patch.object(run.subprocess, "run", return_value=mock.Mock(returncode=3)), \
+                mock.patch("builtins.print") as printed:
             with self.assertRaises(SystemExit) as stopped:
                 run.fetch(Path(tmp), Path(tmp), "base", Path(tmp) / "vendor")
             self.assertEqual(stopped.exception.code, 2)
+            self.assertIn("proofci-runner fetch_seconds=", str(printed.call_args_list))
             self.assertIn("could not be downloaded", Path(f"{tmp}/summary.md").read_text())
 
 
@@ -422,6 +749,21 @@ class WorkspaceFreshnessTests(unittest.TestCase):
                 self.assertIn(f"{head}:/head:ro", mounts)
             check_mounts = [commands[1][index + 1] for index, value in enumerate(commands[1]) if value == "-v"]
             self.assertIn(f"{work / 'vendor-base'}:/vendor:ro", check_mounts)
+
+    def test_check_failure_still_reports_its_elapsed_phase_timing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            work = tmp / ".proofci"
+            base, head, out = tmp / "base", tmp / "head", tmp / "out"
+            results = [mock.Mock(returncode=0), mock.Mock(returncode=1)]
+            with mock.patch.object(run, "WORK", work), \
+                    mock.patch.dict(os.environ, {"IMAGE": "img"}, clear=True), \
+                    mock.patch.object(run.subprocess, "run", side_effect=results), \
+                    mock.patch("builtins.print") as printed:
+                status, report = run.run_image(base, head, "base", out)
+            self.assertEqual((status, report), (1, None))
+            self.assertIn("proofci-runner fetch_seconds=", str(printed.call_args_list))
+            self.assertIn("proofci-runner check_seconds=", str(printed.call_args_list))
 
     def test_successful_process_requires_a_passing_report(self):
         for report in (None, {"passed": False, "policy_changes": []}):
@@ -691,6 +1033,8 @@ class CommentTests(unittest.TestCase):
         self.assertNotIn("PR_NUMBER:", check)
         self.assertNotIn("PR_AUTHOR:", check)
         self.assertIn("PROOFCI_POLICY: base", check)
+        self.assertIn("PROOFCI_LANGUAGE_BASE: ${{ steps.language.outputs.base }}", check)
+        self.assertIn("PROOFCI_LANGUAGE_HEAD: ${{ steps.language.outputs.head }}", check)
 
     def test_comment_failure_cannot_change_verdict(self):
         action = Path(__file__).parents[1].joinpath("action.yml").read_text()

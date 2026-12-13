@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from proofci import check, cli, replay, summary  # noqa: E402
+from proofci import check, cli, replay, sandbox, summary  # noqa: E402
 from proofci import local as local_mod  # noqa: E402
 
 
@@ -98,6 +98,49 @@ class PayloadTests(unittest.TestCase):
             self.assertEqual(seen["replay"]["input"], [0])
             self.assertEqual(seen["replay"]["expected"], {"base": "returned 0", "head": "returned 1"})
             self.assertFalse(seen["broad"])
+
+    def test_public_replay_runs_an_encoded_record_bigint_and_undefined_input(self):
+        tools = Path(__file__).resolve().parent.parent / "typescript" / "node_modules" / "typescript"
+        if not tools.exists():
+            self.skipTest("the TypeScript support dependencies are not installed")
+        body = "export function f(input: { amount: bigint; note?: string | null | undefined }): bigint {\n" \
+            + "  return input.amount + (input.note === undefined ? %s : 1n);\n}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, head, work = root / "base", root / "head", root / "work"
+            for side, text in ((base, body % "0n"), (head, body % "2n")):
+                (side / "src").mkdir(parents=True)
+                (side / "src/a.ts").write_text(text)
+            data = payload() | {
+                "input": [{"__proofciValue": "object", "value": [
+                    ["amount", {"__proofciValue": "bigint", "value": "1"}],
+                    ["note", {"__proofciValue": "undefined"}],
+                ]}],
+                "baseOutcome": "returned 1n",
+                "headOutcome": "returned 3n",
+                "signature": {"file": "src/a.ts", "name": "f", "exported": True, "async": False, "params": [{
+                    "kind": "record", "lean": "Input1", "fields": [
+                        {"name": "amount", "type": {"kind": "bigint"}},
+                        {"name": "note", "omittable": True,
+                         "type": {"kind": "optional", "nothing": "null", "both": True, "inner": {"kind": "string"}}},
+                    ]}]},
+                "files": ["src/a.ts"],
+                "imports": {},
+            }
+            token = replay.encode(data)
+            decoded = replay.decode(token)
+
+            def local_node(argv, **kwargs):
+                done = subprocess.run([str(item) for item in argv], cwd=kwargs["cwd"],
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                      timeout=kwargs.get("timeout", 600))
+                return sandbox.Result(done.returncode, done.stdout)
+
+            with mock.patch("proofci.sandbox.run", side_effect=local_node):
+                result = replay.run(base, head, None, work, decoded)
+            self.assertEqual(result["status"], "reproduced")
+            self.assertTrue(result["outcomeMatchesRecord"])
+            self.assertTrue(result["traceMatchesRecord"])
 
     def test_missing_trace_verdict_never_counts_as_exact_replay(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -221,9 +264,26 @@ class ReportAndCliTests(unittest.TestCase):
         self.assertIn("--fetch", command)
         self.assertEqual(data["replay_context"]["base"], "a" * 40)
         without = self.report()
+        without["reproductions"][0]["command"] = "proofci local --image evil"
+        without["replay_context"] = {"base": "1" * 40, "head": "2" * 40, "image": "evil"}
         with mock.patch.dict(cli.os.environ, {}, clear=True):
             cli.attach_replay_commands(without)
         self.assertNotIn("command", without["reproductions"][0])
+        self.assertNotIn("replay_context", without)
+
+    def test_cli_never_preserves_a_report_supplied_command_after_validation_fails(self):
+        data = self.report()
+        data["reproductions"][0]["payload"] = "pcr1.invalid"
+        data["reproductions"][0]["command"] = "proofci local --image evil"
+        env = {"PROOFCI_REPLAY_BASE": "a" * 40, "PROOFCI_REPLAY_HEAD": "b" * 40,
+               "PROOFCI_REPLAY_IMAGE": "image@sha256:" + "c" * 64}
+        with mock.patch.dict(cli.os.environ, env, clear=False):
+            data = cli.attach_replay_commands(data)
+        self.assertNotIn("command", data["reproductions"][0])
+        self.assertIn("command_error", data["reproductions"][0])
+        action = next(action for action in data["next_actions"] if action["code"] == "behavior-differs")
+        self.assertEqual(action["replay"]["state"], "unavailable")
+        self.assertNotIn("command", action["replay"])
 
     def test_comment_shows_reviewer_summary_and_one_copyable_command(self):
         data = self.report()

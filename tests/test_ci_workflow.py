@@ -2,6 +2,7 @@
 
 import importlib.util
 import io
+import json
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -90,6 +91,17 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertEqual(env["IMAGE_EXAMPLE_TESTS"], "${{ needs.image-example-tests.result }}")
         self.assertEqual(env["ACTION_TESTS"], "${{ needs.action-tests.result }}")
         self.assertEqual(env["TOOLCHAIN"], "${{ needs.toolchain.result }}")
+
+    def test_unit_installs_typescript_dependencies_before_python_discovery(self):
+        steps = self.workflow["jobs"]["unit"]["steps"]
+        commands = [step.get("run", "") for step in steps]
+        npm_install = next(index for index, command in enumerate(commands) if "npm ci --ignore-scripts" in command)
+        python_tests = next(index for index, command in enumerate(commands) if "python3 -m unittest discover -s tests -v" in command)
+        node_tests = next(index for index, command in enumerate(commands) if command.strip() == "node --test")
+        self.assertLess(npm_install, python_tests)
+        self.assertLess(python_tests, node_tests)
+        self.assertEqual(steps[npm_install].get("working-directory"), "typescript")
+        self.assertEqual(steps[node_tests].get("working-directory"), "typescript")
 
     def test_cold_aggregate_trigger_excludes_tag_pushes_only(self):
         condition = self.workflow["jobs"]["toolchain"]["if"]
@@ -322,6 +334,18 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertEqual(release["strategy"]["matrix"]["variant"], ["full", "rust", "typescript"])
         self.assertEqual(release["permissions"]["id-token"], "write")
         self.assertEqual(release["permissions"]["attestations"], "write")
+
+    def test_typescript_closure_copies_the_pinned_pnpm_and_yarn_closure(self):
+        dockerfile = Path(__file__).parents[1].joinpath("toolchain/Language.Dockerfile").read_text()
+        stage = dockerfile.split("FROM common AS typescript", 1)[1].split("\nFROM ", 1)[0]
+        self.assertIn(
+            "COPY --from=source /opt/proofci/tools/node_modules /opt/proofci/tools/node_modules", stage)
+        lock = json.loads(Path(__file__).parents[1].joinpath(
+            "toolchain/package-managers/package-lock.json").read_text())
+        expected = {"pnpm": "bin/pnpm.cjs", "yarn": "bin/yarn.js"}
+        for manager, binary in expected.items():
+            package = lock["packages"][f"node_modules/{manager}"]
+            self.assertIn(binary, package["bin"].values())
 
     def test_action_repeat_regression_reuses_released_capacity(self):
         job = self.workflow["jobs"]["action-tests"]

@@ -47,6 +47,60 @@ def _lean_errors(output):
     return " ".join(line for line in output.splitlines() if not line.startswith(MARKER))[:800]
 
 
+_MARKER_WORD = MARKER.rstrip()
+_MARKER_ATTEMPT = re.compile(re.escape(_MARKER_WORD) + r"(?:\s|$)")
+_RESULT_LINE = re.compile(re.escape(MARKER) + r"(agree|differ|failed|skipped) (0|[1-9][0-9]*)")
+
+
+def _preview(text, limit=120):
+    return repr(text[:limit]) + ("..." if len(text) > limit else "")
+
+
+def _replay_infra(reason, output):
+    errors = _lean_errors(output)
+    return reason + (f": {errors}" if errors else "")
+
+
+def _case_labels(path):
+    try:
+        labels = json.loads(path.read_text())
+    except (OSError, ValueError, RecursionError) as error:
+        return None, f"the comparison case index could not be read: {str(error)[:200]}"
+    if not isinstance(labels, list) or any(not isinstance(label, str) for label in labels):
+        return None, "the comparison case index is malformed"
+    return labels, None
+
+
+def _replay_events(output, expected):
+    """Parse replay markers as (case index, outcome), or return one bounded validation error."""
+    events = []
+    seen = set()
+    widest = str(expected - 1) if expected else "0"
+    for line in output.splitlines():
+        if not _MARKER_ATTEMPT.match(line):
+            continue
+        match = _RESULT_LINE.fullmatch(line)
+        if match is None:
+            return None, f"malformed comparison result line {_preview(line)}"
+        kind, index_text = match.groups()
+        if expected == 0:
+            return None, f"comparison result line names a case when none were expected: {_preview(line)}"
+        if len(index_text) > len(widest) or int(index_text) >= expected:
+            return None, (f"comparison result case id is outside the expected range 0..{expected - 1}: "
+                          f"{_preview(line)}")
+        index = int(index_text)
+        if index in seen:
+            return None, f"comparison result case {index} was reported more than once"
+        seen.add(index)
+        events.append((index, kind))
+    missing = [index for index in range(expected) if index not in seen]
+    if missing:
+        shown = ", ".join(str(index) for index in missing[:5])
+        more = f" and {len(missing) - 5} more" if len(missing) > 5 else ""
+        return None, f"missing comparison results for {len(missing)} of {expected} cases (first missing: {shown}{more})"
+    return events, None
+
+
 def module_name(root: Path):
     """The Lean module, from the package name: `@acme/bank-core` -> `BankCore`."""
     name = root.resolve().name
@@ -514,10 +568,29 @@ def probe(checkout: Path, package_rel: str, work: Path, assumes=(), effects=(), 
     return outcome
 
 
+def _node_summary(output):
+    lines = output.splitlines()
+    if not lines:
+        return None, "the Node process that runs the comparison produced no result summary"
+    try:
+        result = json.loads(lines[-1])
+    except (ValueError, RecursionError) as error:
+        return None, ("the Node process that runs the comparison produced a malformed result summary: "
+                      f"{str(error)[:200]}")
+    skipped = result.get("skipped") if isinstance(result, dict) else None
+    if not isinstance(skipped, list) or any(not isinstance(item, str) for item in skipped):
+        return None, "the Node process that runs the comparison produced a malformed result summary"
+    return skipped, None
+
+
 def _node_failure(result):
     """Why the Node comparison never ran, with the process's last output: an
     infrastructure failure (crash, OOM, timeout), never a disagreement."""
-    tail = " ".join(result.output.strip().split())[-400:]
+    lines = [line.strip() for line in result.output.strip().splitlines() if line.strip()]
+    error_line = next((line for line in lines if re.match(r"(?:[A-Z][A-Za-z]*)?Error\b|ENOENT\b|EACCES\b", line)), "")
+    tail = " ".join(lines)[-400:]
+    if error_line and error_line not in tail:
+        tail = (error_line + " ... " + tail)[:1000]
     if getattr(result, "queued", False) or getattr(result, "deadline_exceeded", False):
         head = "the Node process that runs the comparison was not started"
         return head + (f": {tail}" if tail else ": no CPU lane was available before its deadline")
@@ -1017,9 +1090,12 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
     if witness_ready is not None:
         witness_ready.set()
     if node.status != 0 or node.timed_out:
-        detail["differ"] = sorted(signatures)
         return [], skipped, _node_failure(node)
-    left_out = json.loads(node.output.splitlines()[-1])["skipped"]
+    if not node.output_complete:
+        return [], skipped, "the Node comparison output exceeded the bounded capture"
+    left_out, summary_error = _node_summary(node.output)
+    if summary_error:
+        return [], skipped, summary_error
     for item in left_out:
         function, _, why = item.partition(": ")
         detail["skipped"][function] = why
@@ -1042,33 +1118,43 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
         replay = sandbox.run(["lake", "env", "lean", str(out / "Differential.lean")], readable=[ws.root, out],
                              writable=[ws.root / ".lake"], cwd=ws.root, timeout=timeout)
     if replay.timed_out:
-        detail["differ"] = sorted(signatures)
         return [], notes, f"replaying the comparison did not finish in {timeout} seconds"
+    if replay.status != 0:
+        return [], notes, _replay_infra(f"replaying the comparison exited with status {replay.status}", replay.output)
+    if not getattr(replay, "output_complete", True):
+        return [], notes, _replay_infra("replaying the comparison produced more output than the bounded capture",
+                                        replay.output)
     counts = {"agree": 0, "differ": 0, "failed": 0, "skipped": 0}
-    labels = json.loads((out / "cases.json").read_text())
+    labels, labels_error = _case_labels(out / "cases.json")
+    if labels_error:
+        return [], notes, labels_error
+    expected = len(labels)
+    events, events_error = _replay_events(replay.output, expected)
+    if events_error:
+        # Every case must report exactly once. One that doesn't compile compares nothing.
+        return [], notes, _replay_infra(f"the comparison replay is invalid: {events_error}", replay.output)
     # A label is "<function> <inputs>"; the longest function name that prefixes it wins.
     by_length = sorted(signatures, key=len, reverse=True)
     def owner(index):
-        label = labels[int(index)] if index.isdigit() and int(index) < len(labels) else ""
+        label = labels[index]
         return next((t for t in by_length if label.startswith(t + " ")), None)
     per_function = {t: dict.fromkeys(counts, 0) for t in signatures}
-    disagreements = []
-    for line in replay.output.splitlines():
-        if line.startswith(MARKER):
-            kind, _, label = line[len(MARKER):].partition(" ")
-            counts[kind] += 1
-            if owner(label) in per_function:
-                per_function[owner(label)][kind] += 1
-            if kind == "differ":
-                disagreements.append(label)
-    expected = len(labels)
-    disagreements = [labels[int(index)] for index in disagreements]
+    disagreement_indexes = []
+    for index, kind in events:
+        function = owner(index)
+        if function not in per_function:
+            return [], notes, _replay_infra(
+                f"the comparison replay is invalid: case {index} does not name a compared function", replay.output)
+        counts[kind] += 1
+        per_function[function][kind] += 1
+        if kind == "differ":
+            disagreement_indexes.append(index)
+    # The marker set can be complete for an index that silently omitted a target.
+    for target, results in per_function.items():
+        if not any(results.values()) and not detail["skipped"].get(target, "").strip():
+            return [], notes, f"no comparison cases or skip reason for {_preview(target)}"
+    disagreements = [labels[index] for index in disagreement_indexes]
     detail["differ"] = sorted({label.split(" ", 1)[0] for label in disagreements})
-    if sum(counts.values()) != expected:
-        # Every case must report. One that doesn't compile compares nothing.
-        detail["differ"] = sorted(signatures)
-        return [], notes, (f"only {sum(counts.values())} of {expected} comparisons ran: "
-                           + _lean_errors(replay.output))
     detail["cases"].update(per_function)
     notes.append(f"compared with Node: {counts['agree']} results agree, "
                  f"{counts['failed']} inputs left the safe-integer model"
@@ -1200,6 +1286,88 @@ def _states_entries(states, block):
     return entries, counts
 
 
+def _comparison_totals(entries, required_counts, required_failure, required_ran,
+                       broad_counts, broad_coverage, broad_failure, broad_enabled, broad_ran,
+                       required_states=None, broad_states=None):
+    """Exact comparison counts kept by phase.
+
+    `compared` counts completed comparisons whether the outcomes matched or
+    differed; `differ` is a subset of it. Required signatures and broad export
+    names are disjoint lanes in differential.mjs, so the totals normally add
+    without double counting a function. If a recovered checkpoint ever violates
+    that reservation, the aggregate still counts the overlapping function once;
+    the per-lane counts keep the evidence of what each phase reported. A partial
+    phase reports what its checkpoint completed rather than pretending the
+    unchecked remainder was clean.
+    """
+    def count(value):
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+    def not_compared(broad):
+        return sum(1 for entry in entries if bool(entry.get("broad")) == broad and not entry.get("compared"))
+
+    def lane_states(states, broad):
+        return {key: state for key, state in (states or {}).items()
+                if isinstance(state, dict) and bool(state.get("broad")) == broad}
+
+    def compared_state(state):
+        return state.get("state") in ("same", "differ")
+
+    required_compared = count(required_counts.get("compared"))
+    required_differ = count(required_counts.get("differ"))
+    broad_differ = count(broad_counts.get("broad_differ"))
+    broad_compared = count(broad_coverage.get("compared", broad_counts.get("broad_compared")))
+    broad_exports = count(broad_coverage.get("exports"))
+    broad_skipped = count(broad_coverage.get("skipped"))
+    required_status = "not-run" if not required_ran else "partial" if required_failure else "complete"
+    if not broad_enabled:
+        broad_status = "disabled"
+    elif not broad_ran:
+        broad_status = "not-run"
+    else:
+        broad_status = "partial" if broad_failure else "complete"
+
+    overlap = both_differ = 0
+    if required_states is not None and broad_states is not None:
+        required_lane = lane_states(required_states, False)
+        broad_lane = lane_states(broad_states, True)
+        for key, required_state in required_lane.items():
+            broad_state = broad_lane.get(key)
+            if not broad_state or not compared_state(required_state) or not compared_state(broad_state):
+                continue
+            overlap += 1
+            if required_state.get("state") == "differ" and broad_state.get("state") == "differ":
+                both_differ += 1
+
+    total_compared = max(0, required_compared + broad_compared - overlap)
+    total_differ = min(total_compared, max(0, required_differ + broad_differ - both_differ))
+    return {
+        "version": 1,
+        "required": {
+            "status": required_status,
+            "compared": required_compared,
+            "same": max(0, required_compared - required_differ),
+            "differ": required_differ,
+            "not_compared": not_compared(False),
+            "records": required_compared + not_compared(False),
+        },
+        "broad": {
+            "status": broad_status,
+            "exports": broad_exports,
+            "compared": broad_compared,
+            "same": max(0, broad_compared - broad_differ),
+            "differ": broad_differ,
+            "skipped": broad_skipped,
+            "not_compared": not_compared(True),
+        },
+        "total": {
+            "compared": total_compared,
+            "same": max(0, total_compared - total_differ),
+            "differ": total_differ,
+        },
+    }
+
+
 def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, work: Path, extraction,
                 functions, cases=None, literals=None, block=False, vendor_dir=None, broad=True,
                 base_prepared=None, skip=(), replay=None, deadline=None):
@@ -1269,6 +1437,11 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     else:
         changed = True
     if not changed:
+        zero = {"compared": 0, "differ": 0, "broad_compared": 0, "broad_differ": 0}
+        result = {"equivalence": {}, "broad": {"exports": 0, "compared": 0, "skipped": 0},
+                  "comparison": _comparison_totals(entries, zero, None, False,
+                                                   zero, {}, None, broad, False)}
+        (out / "result.json").write_text(json.dumps(result))
         return entries, _skipped_notes(entries)
     if cases is None:
         cases = max(25, min(200, MAX_CASES // max(len(signatures), 1)))
@@ -1346,13 +1519,18 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     if not split:
         result, failure, _ = run_phase(out, {"broad": broad}, NODE_COMPARISON_TIMEOUT)
         result = dict(result, timings=dict(result.get("timings") or {}, process=round(_, 1)))
-        (out / "result.json").write_text(json.dumps(result))
-        states, found, counts, coverage, compared_count, differ_count = absorb(result)
+        states, found, counts, coverage, _, _ = absorb(result)
         entries += found
         entries += missing_required(states, failure)
-        notes = [f"behaviour compared with the base: {compared_count} functions, {differ_count} differ"]
+        comparison = _comparison_totals(entries, counts, failure, bool(signatures),
+                                        counts, coverage, failure, broad, True,
+                                        required_states=states, broad_states=states)
+        result["comparison"] = comparison
+        (out / "result.json").write_text(json.dumps(result))
+        total = comparison["total"]
+        notes = [f"behaviour compared with the base: {total['compared']} functions, {total['differ']} differ"]
         if coverage.get("exports"):
-            broad_differ = sum(1 for e in found if e.get("broad") and e.get("compared"))
+            broad_differ = counts["broad_differ"]
             notes.append(f"compared {coverage.get('compared', counts['broad_compared'])} of {coverage['exports']} exports "
                          f"of the modules the pull request affected, {broad_differ} differ")
         return entries, notes + _skipped_notes(entries)
@@ -1361,10 +1539,11 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
     merged_states = {}
     phase_seconds = {}
     notes = []
-    compared_count = differ_count = 0
     coverage = {"exports": 0, "compared": 0, "skipped": 0}
-    broad_counts = {"broad_compared": 0, "broad_differ": 0}
-    required_failure = None
+    required_states, broad_states = {}, {}
+    required_counts = {"compared": 0, "differ": 0, "broad_compared": 0, "broad_differ": 0}
+    broad_counts = {"compared": 0, "differ": 0, "broad_compared": 0, "broad_differ": 0}
+    required_failure = broad_failure = None
 
     # The phases are independent: they write separate checkpoint directories
     # and only read the staged checkouts. Running them together does not enlarge
@@ -1380,19 +1559,17 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
 
         if required_future is not None:
             required_result, required_failure, phase_seconds["required"] = required_future.result()
-            states, found, counts, _, required_compared, required_differ = absorb(required_result)
+            states, found, required_counts, _, _, _ = absorb(required_result)
+            required_states = states
             merged_states.update(states)
             entries += found
             entries += missing_required(states, required_failure)
-            compared_count += required_compared
-            differ_count += required_differ
 
         broad_result, broad_failure, phase_seconds["broad"] = broad_future.result()
-        states, found, broad_counts, coverage, sweep_compared, sweep_differ = absorb(broad_result)
+        states, found, broad_counts, coverage, _, _ = absorb(broad_result)
+        broad_states = states
         merged_states.update(states)
         entries += found
-        compared_count += sweep_compared
-        differ_count += sweep_differ
 
     if broad_failure:
         reason = f"the export sweep did not finish: {broad_failure}"
@@ -1401,11 +1578,15 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
             entries.append({"function": "export discovery", "compared": False,
                             "infrastructure": True, "reason": reason})
 
-    notes.insert(0, f"behaviour compared with the base: {compared_count} functions, {differ_count} differ")
+    comparison = _comparison_totals(entries, required_counts, required_failure, required_future is not None,
+                                    broad_counts, coverage, broad_failure, broad, True,
+                                    required_states=required_states, broad_states=broad_states)
+    total = comparison["total"]
+    notes.insert(0, f"behaviour compared with the base: {total['compared']} functions, {total['differ']} differ")
     if coverage.get("exports"):
         notes.append(f"compared {coverage.get('compared', broad_counts['broad_compared'])} of {coverage['exports']} exports "
                      f"of the modules the pull request affected, {broad_counts['broad_differ']} differ")
-    merged = {"equivalence": merged_states, "broad": coverage,
+    merged = {"equivalence": merged_states, "broad": coverage, "comparison": comparison,
               "phases": {"required": round(phase_seconds.get("required", 0), 1),
                          "broad": round(phase_seconds.get("broad", 0), 1)}}
     (out / "result.json").write_text(json.dumps(merged))

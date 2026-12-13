@@ -34,6 +34,93 @@ targets:
 FUNCTION = "src/a.ts::f"
 
 
+def rust_manifest(rows):
+    lines = ["version: 1", "crate: .", "lean: proofci", "targets:"]
+    for target, function, guarantee, theorem in rows:
+        lines += [f"  - id: {target}", f"    function: {function}", "    guarantees:",
+                  f"      - id: {guarantee}", f"        theorem: {theorem}"]
+    return "\n".join(lines) + "\n"
+
+
+def run_rust_pipeline(tmp, rows, proofs=True, build_contract=None, export_module=None,
+                      audit=None, comparator=None, build_proofs=None, build_translation=None,
+                      pipeline_workers=1, parallel_judges=1):
+    base, head = Path(tmp) / "base", Path(tmp) / "head"
+    for directory in (base, head):
+        directory.mkdir()
+        (directory / "proofci.yaml").write_text(rust_manifest(rows))
+    ws_root = Path(tmp) / "leanws"
+    ws_root.mkdir()
+    if proofs:
+        (ws_root / "Proofs.lean").write_text("-- proofs\n")
+    workspace = lean_mod.Workspace(ws_root, "Ledger")
+    functions = sorted({function for _target, function, _guarantee, _theorem in rows})
+    extraction = SimpleNamespace(
+        failures={}, signatures={function: {} for function in functions}, checkout=head,
+        lean_file="def model : Unit := ()", module="Ledger", crate_name="ledger", modelled=[], names={},
+        assumed={}, assumptions={}, effects=None, effect_text={}, arguments_relied={}, constants_relied={})
+    audit_entries = {theorem: {"function_found": True, "kind": "theorem", "conclusion_mentions_function": True,
+                               "function_axioms": [], "models": []}
+                     for _target, _function, _guarantee, theorem in rows}
+    events = []
+    calls = {"comparator": [], "clone": [], "export": [], "audit": []}
+    original_clone = lean_mod.clone
+
+    def build_contract_tracked(*args, **kwargs):
+        events.append("contract-start")
+        try:
+            if build_contract is not None:
+                return build_contract(*args, **kwargs)
+        finally:
+            events.append("contract-end")
+
+    def export_tracked(*args, **kwargs):
+        calls["export"].append((args, kwargs))
+        if export_module is not None:
+            return export_module(*args, **kwargs)
+        return None
+
+    def audit_tracked(*args, **kwargs):
+        calls["audit"].append((args, kwargs))
+        if audit is not None:
+            return audit(*args, **kwargs)
+        return audit_entries
+
+    def comparator_tracked(*args, **kwargs):
+        calls["comparator"].append((args, kwargs))
+        if comparator is not None:
+            return comparator(*args, **kwargs)
+        return lean_mod.Verdict(True, "", "")
+
+    def clone_tracked(*args, **kwargs):
+        calls["clone"].append((args, kwargs))
+        return original_clone(*args, **kwargs)
+
+    def build_proofs_tracked(*args, **kwargs):
+        if build_proofs is not None:
+            return build_proofs(*args, **kwargs)
+        return {}
+
+    def translation_tracked(*args, **kwargs):
+        if build_translation is not None:
+            return build_translation(*args, **kwargs)
+        return None
+
+    with mock.patch.object(check_mod, "PIPELINE_WORKERS", pipeline_workers), \
+            mock.patch.object(check_mod, "PARALLEL_JUDGES", parallel_judges), \
+            mock.patch.object(check_mod.extract, "extract", return_value=extraction), \
+            mock.patch.object(lean_mod, "assemble", return_value=workspace), \
+            mock.patch.object(lean_mod, "build_translation", side_effect=translation_tracked), \
+            mock.patch.object(lean_mod, "clone", side_effect=clone_tracked), \
+            mock.patch.object(lean_mod, "build_contract", side_effect=build_contract_tracked), \
+            mock.patch.object(lean_mod, "export_module", side_effect=export_tracked), \
+            mock.patch.object(lean_mod, "audit", side_effect=audit_tracked), \
+            mock.patch.object(lean_mod, "build_proofs", side_effect=build_proofs_tracked), \
+            mock.patch.object(lean_mod, "comparator", side_effect=comparator_tracked):
+        report = check_mod.check(base, head)
+    return report, events, calls
+
+
 class PipelineOverlap(unittest.TestCase):
     def test_independent_typescript_stages_overlap(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -105,6 +192,198 @@ class PipelineOverlap(unittest.TestCase):
                 self.assertLess(report.timings[stage], delay * 3)
             self.assertLess(events.index("proof-judge-lazy"), events.index("contract-end"))
             self.assertLess(elapsed, delay * 3.6)
+
+    def test_rust_contract_and_first_proof_compile_in_parallel(self):
+        manifest = """
+version: 1
+crate: .
+lean: proofci
+targets:
+  - id: t
+    function: ledger::calculate_fee
+    guarantees:
+      - id: g
+        theorem: fee_capped
+"""
+        function = "ledger::calculate_fee"
+        with tempfile.TemporaryDirectory() as tmp:
+            base, head = Path(tmp) / "base", Path(tmp) / "head"
+            for directory in (base, head):
+                directory.mkdir()
+                (directory / "proofci.yaml").write_text(manifest)
+            ws_root = Path(tmp) / "leanws"
+            ws_root.mkdir()
+            (ws_root / "Proofs.lean").touch()
+            workspace = lean_mod.Workspace(ws_root, "Ledger")
+            extraction = SimpleNamespace(
+                failures={}, signatures={function: {}}, checkout=head, lean_file="def model : Unit := ()",
+                module="Ledger", crate_name="ledger", modelled=[], names={}, assumed={}, assumptions={},
+                effects=None, effect_text={}, arguments_relied={}, constants_relied={})
+            audit_entry = {"function_found": True, "kind": "theorem", "conclusion_mentions_function": True,
+                           "function_axioms": [], "models": []}
+            delay = 0.25
+            events = []
+
+            def build_contract_tracked(*args, **kwargs):
+                events.append("contract-start")
+                time.sleep(delay)
+                events.append("contract-end")
+
+            def comparator_tracked(*args, **kwargs):
+                events.append("proof-judge-lazy" if kwargs.get("challenge_export") is not None else "proof-judge")
+                return lean_mod.Verdict(True, "", "")
+
+            started = time.monotonic()
+            with mock.patch.object(check_mod.extract, "extract", return_value=extraction), \
+                    mock.patch.object(lean_mod, "assemble", return_value=workspace), \
+                    mock.patch.object(lean_mod, "build_translation", return_value=None), \
+                    mock.patch.object(lean_mod, "build_contract", side_effect=build_contract_tracked), \
+                    mock.patch.object(lean_mod, "export_module", return_value=None), \
+                    mock.patch.object(lean_mod, "audit", return_value={"fee_capped": audit_entry}), \
+                    mock.patch.object(lean_mod, "comparator", side_effect=comparator_tracked):
+                report = check_mod.check(base, head)
+            elapsed = time.monotonic() - started
+
+            self.assertEqual([(o.theorem, o.status) for o in report.outcomes], [("fee_capped", check_mod.VERIFIED)])
+            self.assertIn("proof-judge-lazy", events)
+            self.assertLess(events.index("proof-judge-lazy"), events.index("contract-end"))
+            self.assertLess(elapsed, delay * 2)
+
+    def test_rust_missing_proofs_fail_closed_under_one_worker(self):
+        rows = [("fees", "ledger::calculate_fee", "fee-capped", "fee_capped")]
+        with tempfile.TemporaryDirectory() as tmp:
+            report, events, calls = run_rust_pipeline(tmp, rows, proofs=False)
+            self.assertEqual([(o.theorem, o.status) for o in report.outcomes],
+                             [("fee_capped", check_mod.UNPROVEN)])
+            self.assertTrue(report.outcomes[0].reason.startswith("no proofs found at `proofci/Proofs.lean`"))
+            self.assertEqual(calls["comparator"], [])
+            self.assertEqual(events, ["contract-start", "contract-end"])
+            self.assertEqual(len(calls["audit"]), 1)
+
+    def test_rust_contract_failure_unblocks_the_speculative_proof_under_one_worker(self):
+        rows = [("fees", "ledger::calculate_fee", "fee-capped", "fee_capped")]
+        challenge_results = []
+
+        def broken_contract(*args, **kwargs):
+            raise lean_mod.ContractError("contract broken")
+
+        def comparator_using_challenge(*args, **kwargs):
+            challenge_results.append(kwargs["challenge_export"]())
+            return lean_mod.Verdict(True, "", "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report, _events, calls = run_rust_pipeline(
+                tmp, rows, build_contract=broken_contract, comparator=comparator_using_challenge)
+            self.assertEqual([(o.theorem, o.status) for o in report.outcomes],
+                             [("fee_capped", check_mod.CONTRACT_STALE)])
+            self.assertIn("the protected contract no longer elaborates", report.outcomes[0].reason)
+            self.assertEqual(challenge_results, [None])
+            self.assertEqual(calls["export"], [])
+            self.assertEqual(calls["audit"], [])
+
+    def test_rust_missing_challenge_export_uses_the_comparator_fallback_under_one_worker(self):
+        rows = [("fees", "ledger::calculate_fee", "fee-capped", "fee_capped")]
+        challenge_results = []
+
+        def comparator_using_challenge(*args, **kwargs):
+            challenge_results.append(kwargs["challenge_export"]())
+            return lean_mod.Verdict(True, "", "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report, _events, calls = run_rust_pipeline(tmp, rows, comparator=comparator_using_challenge)
+            self.assertEqual([(o.theorem, o.status) for o in report.outcomes],
+                             [("fee_capped", check_mod.VERIFIED)])
+            self.assertEqual(challenge_results, [None])
+            self.assertEqual(len(calls["export"]), 1)
+            self.assertEqual(len(calls["audit"]), 1)
+
+    def test_rust_export_infrastructure_errors_never_become_a_pass(self):
+        rows = [("fees", "ledger::calculate_fee", "fee-capped", "fee_capped")]
+
+        def broken_export(*args, **kwargs):
+            raise RuntimeError("exporter broke")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, "exporter broke"):
+                run_rust_pipeline(tmp, rows, export_module=broken_export)
+
+    def test_rust_audit_failure_is_contract_stale_under_one_worker(self):
+        rows = [("fees", "ledger::calculate_fee", "fee-capped", "fee_capped")]
+
+        def broken_audit(*args, **kwargs):
+            raise lean_mod.ContractError("audit broken")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report, _events, _calls = run_rust_pipeline(tmp, rows, audit=broken_audit)
+            self.assertEqual([(o.theorem, o.status) for o in report.outcomes],
+                             [("fee_capped", check_mod.CONTRACT_STALE)])
+            self.assertIn("audit broken", report.outcomes[0].reason)
+
+    def test_rust_mixed_proof_failure_keeps_exact_attribution_under_one_worker(self):
+        rows = [
+            ("fees", "ledger::calculate_fee", "fee-capped", "theorem_one"),
+            ("transfer", "ledger::transfer", "conservation", "theorem_two"),
+        ]
+        judgments = []
+
+        def mixed_comparator(*args, **kwargs):
+            judgments.append((list(args[1]), kwargs))
+            if len(judgments) == 1:
+                return lean_mod.Verdict(False, "the proof set was rejected", "")
+            return lean_mod.Verdict(True, "", "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report, _events, _calls = run_rust_pipeline(
+                tmp, rows, comparator=mixed_comparator,
+                build_proofs=lambda *args, **kwargs: {"theorem_one": "bad proof"})
+            outcomes = {o.theorem: o for o in report.outcomes}
+            self.assertEqual(outcomes["theorem_one"].status, check_mod.UNPROVEN)
+            self.assertEqual(outcomes["theorem_one"].reason, "the proof does not check:\nbad proof")
+            self.assertEqual(outcomes["theorem_two"].status, check_mod.VERIFIED)
+            self.assertEqual([theorems for theorems, _kwargs in judgments],
+                             [["theorem_one", "theorem_two"], ["theorem_two"]])
+            self.assertIsNone(judgments[0][1]["prebuilt_input_digest"])
+            self.assertIsNotNone(judgments[1][1]["prebuilt_input_digest"])
+            self.assertTrue(judgments[1][1]["read_only_solution_cache"])
+
+    def test_rust_contract_artifacts_do_not_enter_the_model_only_proof_base(self):
+        rows = [("fees", "ledger::calculate_fee", "fee-capped", "fee_capped")]
+        contract_workspaces = []
+        proof_workspaces = []
+
+        def write_contract_artifact(ws):
+            contract_workspaces.append(ws)
+            artifact = ws.root / ".lake" / "contract-written"
+            artifact.parent.mkdir(parents=True, exist_ok=True)
+            artifact.write_text("contract build artifact")
+
+        def comparator_recording(*args, **kwargs):
+            proof_workspaces.append((args[0], kwargs["controller_ws"]))
+            return lean_mod.Verdict(True, "", "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report, _events, _calls = run_rust_pipeline(
+                tmp, rows, build_contract=write_contract_artifact, comparator=comparator_recording)
+            self.assertEqual(report.outcomes[0].status, check_mod.VERIFIED)
+            contract_ws = contract_workspaces[0] if contract_workspaces else None
+            solution_ws, controller_ws = proof_workspaces[0]
+            self.assertIsNotNone(contract_ws)
+            self.assertTrue((contract_ws.root / ".lake" / "contract-written").is_file())
+            self.assertFalse((solution_ws.root / ".lake" / "contract-written").exists())
+            self.assertFalse((controller_ws.root / ".lake" / "contract-written").exists())
+            self.assertNotEqual(solution_ws.root, controller_ws.root)
+
+    def test_rust_translation_failure_returns_before_contract_scheduling(self):
+        rows = [("fees", "ledger::calculate_fee", "fee-capped", "fee_capped")]
+        with tempfile.TemporaryDirectory() as tmp:
+            report, events, calls = run_rust_pipeline(
+                tmp, rows, build_translation=lambda *args, **kwargs: "translation broke")
+            self.assertEqual([(o.theorem, o.status) for o in report.outcomes],
+                             [("fee_capped", check_mod.UNSUPPORTED)])
+            self.assertIn("translation broke", report.outcomes[0].reason)
+            self.assertEqual(events, [])
+            self.assertEqual(calls["clone"], [])
+            self.assertEqual(calls["comparator"], [])
 
     def test_followup_judges_share_the_observed_read_only_proof_cache(self):
         manifest = """

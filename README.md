@@ -52,7 +52,10 @@ agent can write them; they either check or they don't.
 
 ## Add it to a repository
 
-Follow [Getting started](docs/getting-started.md) — or [Getting started with TypeScript](docs/getting-started-typescript.md) for a TypeScript repository. The workflow is short:
+Follow [Getting started](docs/getting-started.md) — or [Getting started with
+TypeScript](docs/getting-started-typescript.md) for a TypeScript repository. For
+one supported Rust library crate, `proofci init` can scaffold the adoption
+conservatively; see [Rust adoption with init](docs/rust-init.md). The workflow is short:
 
 ```yaml
 name: ProofCI
