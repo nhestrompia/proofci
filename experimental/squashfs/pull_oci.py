@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -103,7 +104,64 @@ def open_range(url, token, start, end):
     raise RuntimeError("too many blob redirects")
 
 
-def download_range(url, token, start, end, fd):
+class RangeWriteProgress:
+    """Track contiguous bytes durably written by ordered parallel range writers."""
+
+    def __init__(self, slices, size):
+        self.slices = slices
+        self.size = size
+        self.written_until = [start for start, _end in slices]
+        self.condition = threading.Condition()
+        self.error = None
+
+    def advance(self, index, written_until):
+        with self.condition:
+            self.written_until[index] = written_until
+            self.condition.notify_all()
+
+    def fail(self, error):
+        with self.condition:
+            self.error = error
+            self.condition.notify_all()
+
+    def contiguous_limit_locked(self):
+        limit = self.written_until[0] if self.written_until else self.size
+        for index in range(1, len(self.slices)):
+            start, _end = self.slices[index]
+            if limit < start:
+                break
+            limit = max(limit, self.written_until[index])
+        return min(limit, self.size)
+
+    def wait_for_limit(self, offset):
+        with self.condition:
+            while self.error is None:
+                limit = self.contiguous_limit_locked()
+                if limit > offset or limit >= self.size:
+                    return limit
+                self.condition.wait()
+            raise RuntimeError(f"parallel blob writer failed before digest validation: {self.error}")
+
+
+def hash_file_progressive(path, size, progress):
+    digest = hashlib.sha256()
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        offset = 0
+        while offset < size:
+            limit = progress.wait_for_limit(offset)
+            count = min(4 << 20, limit - offset)
+            block = os.pread(fd, count, offset)
+            if not block:
+                raise RuntimeError("progressive digest reader reached EOF early")
+            digest.update(block)
+            offset += len(block)
+    finally:
+        os.close(fd)
+    return digest.hexdigest()
+
+
+def download_range(url, token, start, end, fd, progress=None, progress_index=None):
     for attempt in range(2):
         connection = None
         try:
@@ -122,6 +180,8 @@ def download_range(url, token, start, end, fd):
                     view = view[count:]
                     offset += count
                     written += count
+                    if progress is not None:
+                        progress.advance(progress_index, offset)
             if offset != end + 1:
                 raise RuntimeError(f"short range bytes={start}-{end}: got {written}")
             return written
@@ -140,19 +200,39 @@ def stream_blob_parallel(url, token, expected_digest, destination, expected_size
     try:
         os.ftruncate(fd, expected_size)
         slices = range_slices(expected_size, parts)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(slices)) as executor:
-            futures = [executor.submit(download_range, url, token, start, end, fd) for start, end in slices]
-            written = sum(future.result() for future in futures)
+        progress = RangeWriteProgress(slices, expected_size)
+        digest_result = {}
+        def hash_worker():
+            try:
+                digest_result["digest"] = hash_file_progressive(destination, expected_size, progress)
+            except Exception as error:
+                digest_result["error"] = error
+        hasher = threading.Thread(target=hash_worker, daemon=True)
+        hasher.start()
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(slices)) as executor:
+                futures = [executor.submit(download_range, url, token, start, end, fd, progress, index)
+                           for index, (start, end) in enumerate(slices)]
+                written = sum(future.result() for future in futures)
+        except Exception as error:
+            progress.fail(error)
+            hasher.join()
+            raise
+        network_done = time.perf_counter()
+        hasher.join()
+        if "error" in digest_result:
+            raise digest_result["error"]
         if written != expected_size:
             raise RuntimeError(f"parallel blob size mismatch: expected {expected_size}, got {written}")
     finally:
         os.close(fd)
-    downloaded = time.perf_counter()
-    actual = sha256_file(destination)
+    actual = digest_result.get("digest")
+    if actual is None:
+        raise RuntimeError("progressive digest validation did not produce a digest")
     if "sha256:" + actual != expected_digest:
         destination.unlink(missing_ok=True)
         raise RuntimeError(f"blob digest mismatch for {destination.name}: expected {expected_digest}, got sha256:{actual}")
-    return actual, expected_size, round(downloaded - started, 3), round(time.perf_counter() - downloaded, 3), len(slices)
+    return actual, expected_size, round(network_done - started, 3), round(time.perf_counter() - network_done, 3), len(slices)
 
 
 def stream_blob(url, token, expected_digest, destination):
