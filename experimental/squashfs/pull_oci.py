@@ -181,6 +181,13 @@ def stream_blob(url, token, expected_digest, destination):
     return actual, written
 
 
+def range_part_count():
+    try:
+        return max(1, min(32, int(os.environ.get("PROOFCI_OCI_RANGE_PARTS", "12"))))
+    except ValueError:
+        return 12
+
+
 def download_blob(url, token, expected_digest, destination, expected_size):
     """Download to a temporary sibling and publish only a digest-valid blob."""
     temporary = destination.with_name(f"{destination.name}.tmp-{os.getpid()}")
@@ -188,7 +195,7 @@ def download_blob(url, token, expected_digest, destination, expected_size):
     try:
         if expected_size >= 64 * 1024 * 1024:
             actual, written, download_seconds, hash_seconds, part_count = stream_blob_parallel(
-                url, token, expected_digest, temporary, expected_size, 3)
+                url, token, expected_digest, temporary, expected_size, range_part_count())
             details = {"range_parts": part_count, "download_seconds": download_seconds,
                        "hash_seconds": hash_seconds, "method": "parallel-ranges"}
         else:

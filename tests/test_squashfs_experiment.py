@@ -165,6 +165,14 @@ class TransferTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_range_part_count_is_configurable_and_bounded(self):
+        with mock.patch.dict(os.environ, {"PROOFCI_OCI_RANGE_PARTS": "24"}):
+            self.assertEqual(pull_oci.range_part_count(), 24)
+        with mock.patch.dict(os.environ, {"PROOFCI_OCI_RANGE_PARTS": "99"}):
+            self.assertEqual(pull_oci.range_part_count(), 32)
+        with mock.patch.dict(os.environ, {"PROOFCI_OCI_RANGE_PARTS": "invalid"}):
+            self.assertEqual(pull_oci.range_part_count(), 12)
+
     def test_range_slices_cover_every_byte_once(self):
         slices = pull_oci.range_slices(10, 3)
         self.assertEqual(slices, [(0, 3), (4, 7), (8, 9)])
@@ -425,6 +433,65 @@ class PrototypePipelineTests(unittest.TestCase):
         self.assertLess(events.index("mount"), events.index("smoke"))
         self.assertIn("fetch_verify_prepare_seconds", report["timings"])
         self.assertEqual(report["mount_options"], ["nodev", "nosuid", "ro"])
+
+    def test_only_kernel_absence_falls_back_to_the_signed_source_image(self):
+        index_digest = "sha256:" + "1" * 64
+        arch_digest = "sha256:" + "2" * 64
+        squashfs = b"squashfs payload"
+        events = []
+        root = {
+            "schema": "proofci-squashfs-root-v2", "arch": "amd64", "language": "rust",
+            "source_commit": "c" * 40, "source_index": index_digest,
+            "source_image": "ghcr.io/nhestrompia/proofci-toolchain@" + arch_digest,
+            "squashfs_sha256": hashlib.sha256(squashfs).hexdigest(), "squashfs_compressor": "zstd",
+            "squashfs_block_size": 131072, "squashfs_bytes": len(squashfs),
+            "runner_image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "4" * 64,
+            "runner_compressed_bytes": 12345, "payload_uncompressed_bytes": len(squashfs), "payload_files": 1,
+        }
+
+        def fake_pull_artifact(reference, outdir, username, password, layer_callback=None, cache_dir=None):
+            outdir.mkdir(parents=True, exist_ok=True)
+            root_path = outdir / "root.json"
+            payload_path = outdir / "proofci-opt.squashfs"
+            root_path.write_text(json.dumps(root))
+            payload_path.write_bytes(squashfs)
+            if layer_callback:
+                layer_callback("root.json", root_path)
+            return ({"root.json": str(root_path), "proofci-opt.squashfs": str(payload_path)},
+                    {"layers": [{"title": "proofci-opt.squashfs", "digest": "sha256:" + hashlib.sha256(squashfs).hexdigest(), "bytes": len(squashfs)}]})
+
+        def fake_run(command, **kwargs):
+            if command[:2] == ["sudo", "mount"]:
+                events.append("mount")
+                return subprocess.CompletedProcess(command, 1, "", "mount: unknown filesystem type 'squashfs'")
+            if command[:2] == ["docker", "pull"]:
+                events.append("pull-source" if arch_digest in command[-1] else "pull-runner")
+            elif command[:2] == ["docker", "run"]:
+                events.append("smoke")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        args = type("Args", (), {
+            "artifact": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "a" * 64,
+            "production_repository": "ghcr.io/nhestrompia/proofci-toolchain",
+            "source_commit": "c" * 40, "source_index": index_digest,
+            "source_image": "ghcr.io/nhestrompia/proofci-toolchain@" + arch_digest,
+            "arch": "amd64", "language": "rust", "cache_dir": None,
+            "signer_repo": "nhestrompia/proofci",
+            "production_signer_workflow": "nhestrompia/proofci/.github/workflows/ci.yml",
+            "experiment_signer_workflow": "nhestrompia/proofci/.github/workflows/squashfs-artifact.yml",
+            "experiment_source_ref": "refs/heads/t3/cold-language-squashfs",
+            "experiment_source_digest": "b" * 40,
+        })()
+        with tempfile.TemporaryDirectory() as temp:
+            args.work = Path(temp) / "work"
+            with mock.patch.object(prototype_ready, "verify_attestation", return_value=None),                  mock.patch.object(prototype_ready, "pull_artifact", side_effect=fake_pull_artifact),                  mock.patch.object(prototype_ready.subprocess, "run", side_effect=fake_run),                  mock.patch.object(prototype_ready.subprocess, "Popen", mock.Mock()):
+                report = prototype_ready.measure_ready(args)
+        self.assertEqual(report["mode"], "fallback-signed-docker-pull")
+        self.assertIsNone(report["state"]["opt_mount"])
+        self.assertEqual(report["state"]["image"], root["source_image"])
+        self.assertLess(events.index("mount"), events.index("pull-source"))
+        self.assertIn("fallback_signed_image_pull_seconds", report["timings"])
+        self.assertEqual(report["mount_options"], [])
 
 
 class ManifestComparisonTests(unittest.TestCase):
