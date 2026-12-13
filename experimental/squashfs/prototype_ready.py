@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -27,6 +28,41 @@ LANGUAGE_SMOKE = {
                    "test ! -e /opt/rustup && test ! -e /opt/charon"),
 }
 READONLY_SMOKE = "if touch /opt/.proofci-write-test 2>/dev/null; then exit 1; fi"
+
+TMPFS_ROOT = Path("/dev/shm")
+TMPFS_FREE_HEADROOM_BYTES = 256 * 1024 * 1024
+TMPFS_MEMORY_HEADROOM_BYTES = 3 * 1024 * 1024 * 1024
+
+
+def memory_available_bytes():
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def tmpfs_capacity_available(expected_size):
+    """Return whether /dev/shm can hold this compressed transport layer safely."""
+    if sys.platform != "linux" or not os.path.isdir(TMPFS_ROOT):
+        return False
+    try:
+        free = shutil.disk_usage(TMPFS_ROOT).free
+    except OSError:
+        return False
+    available_memory = memory_available_bytes()
+    return (free >= expected_size + TMPFS_FREE_HEADROOM_BYTES
+            and (available_memory is None or available_memory >= expected_size + TMPFS_MEMORY_HEADROOM_BYTES))
+
+
+def path_within(path, parent):
+    try:
+        Path(path).resolve().relative_to(Path(parent).resolve())
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 class MountError(RuntimeError):
@@ -228,20 +264,45 @@ def measure_ready(args):
             if title == "root.json" and runner_future is None:
                 runner_future = executor.submit(verify_root_and_pull_runner, Path(path))
 
+        transport_dir = None
+
+        def large_layer_directory(expected_size):
+            nonlocal transport_dir
+            if not tmpfs_capacity_available(expected_size):
+                return None
+            if transport_dir is None:
+                transport_dir = Path(tempfile.mkdtemp(prefix="proofci-squashfs-", dir=TMPFS_ROOT))
+            return transport_dir
+
         started = time.perf_counter()
-        files, artifact_pull = pull_artifact(args.artifact, artifact_dir, username, password,
-                                             layer_callback=layer_ready, cache_dir=args.cache_dir)
+        try:
+            files, artifact_pull = pull_artifact(args.artifact, artifact_dir, username, password,
+                                                 layer_callback=layer_ready, cache_dir=args.cache_dir,
+                                                 large_layer_dir=large_layer_directory)
+        except Exception:
+            if transport_dir is not None:
+                shutil.rmtree(transport_dir, ignore_errors=True)
+            raise
         timings["artifact_fetch_validate_seconds"] = round(time.perf_counter() - started, 3)
         sync_errors = []
         sync_thread = None
         downloaded_squashfs = files.get("proofci-opt.squashfs")
-        if downloaded_squashfs:
+        squashfs_on_tmpfs = (transport_dir is not None and downloaded_squashfs
+                             and path_within(downloaded_squashfs, transport_dir))
+        if downloaded_squashfs and not squashfs_on_tmpfs:
             sync_thread = threading.Thread(target=fdatasync_file,
                                            args=(Path(downloaded_squashfs), sync_errors), daemon=True)
             sync_thread.start()
         if runner_future is None:
+            if transport_dir is not None:
+                shutil.rmtree(transport_dir, ignore_errors=True)
             raise ValueError("the artifact did not contain a root.json layer")
-        root, index_digest, source_image = runner_future.result()
+        try:
+            root, index_digest, source_image = runner_future.result()
+        except Exception:
+            if transport_dir is not None:
+                shutil.rmtree(transport_dir, ignore_errors=True)
+            raise
         timings["fetch_verify_prepare_seconds"] = round(time.perf_counter() - total_start, 3)
 
     layer_digests = {layer["title"]: layer["digest"] for layer in artifact_pull["layers"]}
@@ -289,11 +350,16 @@ def measure_ready(args):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         timings["fallback_signed_image_pull_seconds"] = round(time.perf_counter() - started, 3)
 
+    if opt_mount is None and transport_dir is not None:
+        shutil.rmtree(transport_dir, ignore_errors=True)
+        transport_dir = None
+
     state = {
         "mode": mode,
         "image": image,
         "opt_mount": opt_mount,
         "mount_dir": str(mount_dir) if opt_mount else None,
+        "transport_dir": str(transport_dir) if transport_dir is not None and opt_mount else None,
         "work": str(work),
         "warm_hot_files": None,
     }

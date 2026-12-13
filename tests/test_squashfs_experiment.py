@@ -1,5 +1,6 @@
 """Focused unit tests for the disposable squashfs cold-delivery harness."""
 
+import contextlib
 import hashlib
 import http.server
 import importlib.util
@@ -349,6 +350,23 @@ class MountSafetyTests(unittest.TestCase):
         self.assertIn("touch /opt/.proofci-write-test", prototype_ready.READONLY_SMOKE)
 
 
+class TmpfsTransportTests(unittest.TestCase):
+    def capacity(self, free, memory):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(prototype_ready.sys, "platform", "linux"))
+            stack.enter_context(mock.patch.object(prototype_ready.os.path, "isdir", return_value=True))
+            stack.enter_context(mock.patch.object(prototype_ready.shutil, "disk_usage", return_value=mock.Mock(free=free)))
+            stack.enter_context(mock.patch.object(prototype_ready, "memory_available_bytes", return_value=memory))
+            return prototype_ready.tmpfs_capacity_available(2 * 1024**3)
+
+    def test_tmpfs_capacity_requires_free_space_and_memory_headroom(self):
+        self.assertTrue(self.capacity(5 * 1024**3, 6 * 1024**3))
+        self.assertFalse(self.capacity(2 * 1024**3, 6 * 1024**3))
+        self.assertFalse(self.capacity(5 * 1024**3, 4 * 1024**3))
+        with mock.patch.object(prototype_ready.sys, "platform", "darwin"):
+            self.assertFalse(prototype_ready.tmpfs_capacity_available(1))
+
+
 class PrototypePipelineTests(unittest.TestCase):
     def test_inert_runner_pull_starts_early_but_use_waits_for_verification(self):
         index_digest = "sha256:" + "1" * 64
@@ -374,10 +392,16 @@ class PrototypePipelineTests(unittest.TestCase):
             "payload_files": 1,
         }
 
-        def fake_pull_artifact(reference, outdir, username, password, layer_callback=None, cache_dir=None):
+        def fake_pull_artifact(reference, outdir, username, password, layer_callback=None, cache_dir=None, large_layer_dir=None):
             outdir.mkdir(parents=True, exist_ok=True)
             root_path = outdir / "root.json"
-            payload_path = outdir / "proofci-opt.squashfs"
+            payload_dir = outdir
+            if large_layer_dir:
+                selected = large_layer_dir(len(squashfs))
+                if selected is not None:
+                    payload_dir = Path(selected)
+                    events.append("tmpfs-selected")
+            payload_path = payload_dir / "proofci-opt.squashfs"
             root_path.write_text(json.dumps(root))
             events.append("root-downloaded")
             if layer_callback:
@@ -438,14 +462,20 @@ class PrototypePipelineTests(unittest.TestCase):
         })()
         with tempfile.TemporaryDirectory() as temp:
             args.work = Path(temp) / "work"
+            tmpfs = Path(temp) / "shm" / "proofci-squashfs-test"
+            tmpfs.mkdir(parents=True)
             with mock.patch.object(prototype_ready, "verify_attestation", side_effect=fake_verify), \
                  mock.patch.object(prototype_ready, "pull_artifact", side_effect=fake_pull_artifact), \
                  mock.patch.object(prototype_ready, "mount_options", return_value={"ro", "nosuid", "nodev"}), \
                  mock.patch.object(prototype_ready, "start_kernel_preheat", return_value=None), \
                  mock.patch.object(prototype_ready, "start_runner_pull", side_effect=fake_start_runner_pull), \
+                 mock.patch.object(prototype_ready, "tmpfs_capacity_available", return_value=True), \
+                 mock.patch.object(prototype_ready.tempfile, "mkdtemp", return_value=str(tmpfs)), \
                  mock.patch.object(prototype_ready.subprocess, "run", side_effect=fake_run):
                 report = prototype_ready.measure_ready(args)
         self.assertEqual(report["mode"], "squashfs")
+        self.assertIn("tmpfs-selected", events)
+        self.assertEqual(report["state"]["transport_dir"], str(tmpfs))
         self.assertLess(events.index("runner-pull-start"), events.index("verify-artifact"))
         self.assertLess(events.index("verify-artifact"), events.index("runner-pull-wait"))
         self.assertLess(events.index("verify-production"), events.index("mount"))
@@ -470,7 +500,7 @@ class PrototypePipelineTests(unittest.TestCase):
             "runner_compressed_bytes": 12345, "payload_uncompressed_bytes": len(squashfs), "payload_files": 1,
         }
 
-        def fake_pull_artifact(reference, outdir, username, password, layer_callback=None, cache_dir=None):
+        def fake_pull_artifact(reference, outdir, username, password, layer_callback=None, cache_dir=None, large_layer_dir=None):
             outdir.mkdir(parents=True, exist_ok=True)
             root_path = outdir / "root.json"
             root_path.write_text(json.dumps(root))
@@ -551,7 +581,7 @@ class PrototypePipelineTests(unittest.TestCase):
             "runner_compressed_bytes": 12345, "payload_uncompressed_bytes": len(squashfs), "payload_files": 1,
         }
 
-        def fake_pull_artifact(reference, outdir, username, password, layer_callback=None, cache_dir=None):
+        def fake_pull_artifact(reference, outdir, username, password, layer_callback=None, cache_dir=None, large_layer_dir=None):
             outdir.mkdir(parents=True, exist_ok=True)
             root_path = outdir / "root.json"
             payload_path = outdir / "proofci-opt.squashfs"

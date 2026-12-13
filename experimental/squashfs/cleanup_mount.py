@@ -58,6 +58,13 @@ def main(argv=None):
         result = subprocess.run(["sudo", "umount", mount], text=True, capture_output=True)
         if result.returncode != 0:
             errors.append((result.stderr or result.stdout).strip())
+    transport_dir = state.get("transport_dir")
+    if transport_dir:
+        transport = Path(transport_dir)
+        if transport.parent == Path("/dev/shm") and transport.name.startswith("proofci-squashfs-"):
+            shutil.rmtree(transport, ignore_errors=True)
+        else:
+            errors.append(f"refusing to remove unexpected transport directory {transport}")
     work = Path(state["work"])
     shutil.rmtree(work, ignore_errors=True)
     seconds = time.perf_counter() - started

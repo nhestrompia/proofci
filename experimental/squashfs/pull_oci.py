@@ -254,7 +254,7 @@ def safe_title(title):
     return title
 
 
-def pull_artifact(reference, outdir, username, password, layer_callback=None, cache_dir=None):
+def pull_artifact(reference, outdir, username, password, layer_callback=None, cache_dir=None, large_layer_dir=None):
     outdir.mkdir(parents=True, exist_ok=True)
     if cache_dir is not None:
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -281,9 +281,15 @@ def pull_artifact(reference, outdir, username, password, layer_callback=None, ca
         expected_size = layer.get("size")
         if not isinstance(expected_size, int) or expected_size < 0:
             raise RuntimeError(f"invalid layer size for {title}")
+        layer_outdir = outdir
+        if title == "proofci-opt.squashfs" and large_layer_dir is not None:
+            selected = large_layer_dir(expected_size)
+            if selected is not None:
+                layer_outdir = Path(selected)
+                layer_outdir.mkdir(parents=True, exist_ok=True)
         started = time.perf_counter()
         actual, written, details, destination = fetch_blob(
-            f"https://ghcr.io/v2/{repo}/blobs/{digest}", token, digest, title, outdir, expected_size, cache_dir)
+            f"https://ghcr.io/v2/{repo}/blobs/{digest}", token, digest, title, layer_outdir, expected_size, cache_dir)
         seconds = time.perf_counter() - started
         files[title] = str(destination)
         layers.append({"title": title, "digest": digest, "bytes": written, "seconds": round(seconds, 3),
