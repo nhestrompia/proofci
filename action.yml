@@ -137,54 +137,11 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
       run: |
         set -euo pipefail
-        pull_pid=""
-        pull_ref=""
-        pull_log=""
-        pull_started=false
-        cancel_pull() {
-          if [ -n "$pull_pid" ]; then
-            kill "$pull_pid" 2>/dev/null || true
-            wait "$pull_pid" 2>/dev/null || true
-            pull_pid=""
-          fi
-          if [ "$pull_started" = true ] && [ -n "$pull_ref" ] && docker image inspect "$pull_ref" >/dev/null 2>&1; then
-            docker image rm "$pull_ref" >/dev/null 2>&1 || true
-          fi
-          if [ -n "$pull_log" ]; then
-            rm -f -- "$pull_log"
-            pull_log=""
-          fi
-          pull_ref=""
-          pull_started=false
-        }
-        start_pull() {
-          pull_ref="$repo@$1"
-          pull_started=false
-          if docker image inspect "$pull_ref" >/dev/null 2>&1; then
-            return 0
-          fi
-          pull_log=$(mktemp "${RUNNER_TEMP:-/tmp}/proofci-pull.XXXXXX")
-          docker pull -q "$pull_ref" >"$pull_log" 2>&1 &
-          pull_pid=$!
-          pull_started=true
-        }
-        finish_pull() {
-          if [ "$provenance" = verified ] && [ -n "$pull_pid" ]; then
-            if ! wait "$pull_pid"; then
-              cat "$pull_log" || true
-              echo "::error::The verified toolchain image could not be pulled."
-              exit 1
-            fi
-            cat "$pull_log" || true
-            rm -f -- "$pull_log"
-            pull_pid=""
-            pull_log=""
-          elif ! docker image inspect "$ref" >/dev/null 2>&1; then
-            docker pull -q "$ref"
-          fi
+        seconds_since() {
+          echo $(( $(date +%s) - $1 ))
         }
         if [ -n "$IMAGE" ]; then
-          if [[ ! "$IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]{0,499}$ ]]; then
+          if [ "${#IMAGE}" -gt 500 ] || [[ ! "$IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]*$ ]]; then
             echo "::error::The toolchain image input is not a safe image reference."
             exit 1
           fi
@@ -201,8 +158,8 @@ runs:
             echo "::error::Pin ProofCI to a release (uses: ${ACTION_REPOSITORY:-owner/proofci}@v0.3.2) or a commit SHA, or set the 'image' input."
             exit 1
           fi
-          owner="${ACTION_REPOSITORY%%/*}"
-          repo="ghcr.io/${owner,,}/proofci-toolchain"
+          owner=$(printf '%s' "${ACTION_REPOSITORY%%/*}" | tr '[:upper:]' '[:lower:]')
+          repo="ghcr.io/$owner/proofci-toolchain"
           variant="${IMAGE_VARIANT:-full}"
           if [[ ! "$variant" =~ ^(rust|typescript|full)$ ]]; then
             variant=full
@@ -216,11 +173,13 @@ runs:
             docker buildx imagetools inspect "$repo:$1" --format '{{json .Manifest}}' 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])'
           }
           verifies() {
-            start_pull "$1"
+            local verify_started
+            verify_started=$(date +%s)
             if gh attestation verify "oci://$repo@$1" --repo "$ACTION_REPOSITORY" --signer-workflow "$ACTION_REPOSITORY/.github/workflows/ci.yml" --source-ref refs/heads/main --source-digest "$commit" >/dev/null 2>&1; then
+              echo "proofci-action verify_seconds=$(seconds_since "$verify_started") outcome=success"
               return 0
             fi
-            cancel_pull
+            echo "proofci-action verify_seconds=$(seconds_since "$verify_started") outcome=failure"
             return 1
           }
 
@@ -252,9 +211,16 @@ runs:
           ref="$repo@$digest"
           provenance=verified
         fi
-        start=$(date +%s)
-        finish_pull
-        echo "Toolchain pull wait completed in $(( $(date +%s) - start ))s"
+        pull_started=$(date +%s)
+        if docker image inspect "$ref" >/dev/null 2>&1; then
+          echo "proofci-action pull_seconds=$(seconds_since "$pull_started") outcome=cached"
+        elif docker pull -q "$ref"; then
+          echo "proofci-action pull_seconds=$(seconds_since "$pull_started") outcome=success"
+        else
+          echo "proofci-action pull_seconds=$(seconds_since "$pull_started") outcome=failure"
+          echo "::error::The toolchain image could not be pulled."
+          exit 1
+        fi
         echo "image=$ref" >> "$GITHUB_OUTPUT"
         echo "digest=$ref" >> "$GITHUB_OUTPUT"
         echo "provenance=$provenance" >> "$GITHUB_OUTPUT"
