@@ -104,14 +104,49 @@ runs:
         echo "invocation=$invocation" >> "$GITHUB_OUTPUT"
 
     # Both commits are checked out as data: no credentials are persisted and
-    # nothing from them is executed on the runner.
+    # nothing from them is executed on the runner. When one is already the
+    # clean workflow checkout, copying those files locally avoids a duplicate
+    # network checkout; the fallback remains actions/checkout for pull requests
+    # and for any dirty or partial working tree.
+    - name: Reuse the clean workflow checkout when it matches
+      id: local-checkouts
+      shell: bash
+      env:
+        BASE_SHA: ${{ steps.refs.outputs.base }}
+        HEAD_SHA: ${{ steps.refs.outputs.head }}
+      run: |
+        set -euo pipefail
+        base_reused=false
+        head_reused=false
+        copy_current_checkout() {
+          python3 "$GITHUB_ACTION_PATH/action/copy_checkout.py" "$1"
+        }
+        current=""
+        dirty=untracked
+        if current=$(git rev-parse HEAD 2>/dev/null) &&
+            [ -z "$(git status --porcelain --untracked-files=all 2>/dev/null)" ] &&
+            [ -z "$(git clean -ndX 2>/dev/null)" ]; then
+          dirty=false
+        fi
+        if [ "$dirty" = false ] && [ "$current" = "$BASE_SHA" ]; then
+          copy_current_checkout .proofci/base
+          base_reused=true
+        fi
+        if [ "$dirty" = false ] && [ "$current" = "$HEAD_SHA" ]; then
+          copy_current_checkout .proofci/head
+          head_reused=true
+        fi
+        echo "base=$base_reused" >> "$GITHUB_OUTPUT"
+        echo "head=$head_reused" >> "$GITHUB_OUTPUT"
     - name: Check out the protected base
+      if: steps.local-checkouts.outputs.base != 'true'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: ${{ steps.refs.outputs.base }}
         path: .proofci/base
         persist-credentials: false
     - name: Check out the candidate
+      if: steps.local-checkouts.outputs.head != 'true'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         # Pull requests from forks: fetch the commit from the fork itself.

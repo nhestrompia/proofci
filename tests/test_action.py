@@ -17,6 +17,7 @@ import select_language  # noqa: E402
 import approve as approve_action  # noqa: E402
 import comment as comment_action  # noqa: E402
 import runner_guard  # noqa: E402
+import copy_checkout  # noqa: E402
 from proofci.summary import comment_marker  # noqa: E402
 from proofci import summary  # noqa: E402
 
@@ -87,6 +88,26 @@ class RunnerGuardTests(unittest.TestCase):
             condition = str(step.get("if", ""))
             if "always()" in condition and step.get("name") != "Set ProofCI result":
                 self.assertIn("steps.runner.outcome == 'success'", condition, step["name"])
+
+
+class CheckoutCopyTests(unittest.TestCase):
+    def test_copy_excludes_git_and_proofci_metadata_without_recursing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src" / "code.txt").write_text("code")
+            (root / ".git").mkdir()
+            (root / ".git" / "config").write_text("secret")
+            old = Path.cwd()
+            os.chdir(root)
+            try:
+                with mock.patch.object(sys, "argv", ["copy_checkout.py", ".proofci/head"]):
+                    self.assertEqual(copy_checkout.main(), 0)
+            finally:
+                os.chdir(old)
+            self.assertEqual((root / ".proofci" / "head" / "src" / "code.txt").read_text(), "code")
+            self.assertFalse((root / ".proofci" / "head" / ".git").exists())
+            self.assertFalse((root / ".proofci" / "head" / ".proofci").exists())
 
 
 class LanguageSelectionTests(unittest.TestCase):
@@ -274,6 +295,25 @@ class LanguageSelectionTests(unittest.TestCase):
             finally:
                 os.chdir(old)
             self.assertIn("variant=full\n", output.read_text())
+
+    def test_matching_clean_checkouts_are_reused_before_network_checkout_fallbacks(self):
+        self.require_yaml()
+        import yaml
+        action = yaml.safe_load(Path(__file__).parents[1].joinpath("action.yml").read_text())
+        steps = action["runs"]["steps"]
+        positions = {step.get("id"): index for index, step in enumerate(steps)}
+        self.assertLess(positions["refs"], positions["local-checkouts"])
+        reuse = steps[positions["local-checkouts"]]
+        self.assertIn("git status --porcelain --untracked-files=all", reuse["run"])
+        self.assertIn("git clean -ndX", reuse["run"])
+        self.assertIn('copy_current_checkout .proofci/base', reuse["run"])
+        self.assertIn('copy_current_checkout .proofci/head', reuse["run"])
+        self.assertIn('copy_checkout.py', reuse["run"])
+        names = {step.get("name"): step for step in steps}
+        self.assertEqual(names["Check out the protected base"].get("if"),
+                         "steps.local-checkouts.outputs.base != 'true'")
+        self.assertEqual(names["Check out the candidate"].get("if"),
+                         "steps.local-checkouts.outputs.head != 'true'")
 
     def test_language_selection_happens_after_checkout_and_before_image_resolution(self):
         self.require_yaml()
