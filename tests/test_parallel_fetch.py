@@ -2,7 +2,6 @@ import shutil
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -30,20 +29,21 @@ class ParallelTypeScriptFetchTests(unittest.TestCase):
 
     def test_head_and_base_installs_overlap(self):
         calls = []
-        lock = threading.Lock()
+        both_started = threading.Barrier(2, timeout=10)
 
         def install(checkout, package, vendor, work):
-            with lock:
-                calls.append((checkout, package, vendor, work))
-            time.sleep(0.35)
+            # Neither installation can finish until the other has entered.
+            both_started.wait()
+            calls.append((checkout, vendor, work))
 
-        started = time.monotonic()
         self.run_fetch(install)
-        elapsed = time.monotonic() - started
-
         self.assertEqual(len(calls), 2)
-        self.assertLess(elapsed, 0.65, f"installs did not overlap: {elapsed:.3f}s")
-        self.assertEqual({call[2] for call in calls}, {self.vendor, self.vendor / "base"})
+        paths = {checkout: (vendor, work) for checkout, vendor, work in calls}
+        head_vendor, head_work = paths[self.head]
+        base_vendor, base_work = paths[self.base]
+        self.assertEqual(head_vendor, self.vendor)
+        self.assertEqual(base_vendor, self.vendor / "base")
+        self.assertNotEqual(head_work, base_work)
 
     def test_base_failure_is_still_recorded_without_blocking_the_head(self):
         def install(checkout, package, vendor, work):
