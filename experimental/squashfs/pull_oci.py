@@ -162,12 +162,14 @@ def hash_file_progressive(path, size, progress):
 
 
 def download_range(url, token, start, end, fd, progress=None, progress_index=None):
-    for attempt in range(2):
+    # Retry by resuming at the first unwritten byte. Restarting a range would
+    # rewrite bytes that the progressive validator may already have consumed.
+    offset = start
+    written = 0
+    for attempt in range(3):
         connection = None
-        written = 0
         try:
-            connection, response = open_range(url, token, start, end)
-            offset = start
+            connection, response = open_range(url, token, offset, end)
             while offset <= end:
                 block = response.read(min(4 << 20, end + 1 - offset))
                 if not block:
@@ -186,7 +188,7 @@ def download_range(url, token, start, end, fd, progress=None, progress_index=Non
                 raise RuntimeError(f"short range bytes={start}-{end}: got {written}")
             return written
         except Exception:
-            if attempt == 1 or written:
+            if attempt == 2:
                 raise
         finally:
             if connection is not None:
