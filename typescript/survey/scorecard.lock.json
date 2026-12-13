@@ -1,0 +1,239 @@
+{
+  "version": 1,
+  "seed": "proofci-typescript-scorecard-v1",
+  "sample_size": 32,
+  "batch_size": 8,
+  "bridge_timeout": 120,
+  "bridge_budget": 900,
+  "bridge_jobs": 4,
+  "node_cases": null,
+  "node_timeout": 300,
+  "host_timeout": 7200,
+  "proofci": {
+    "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+    "image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7",
+    "image_digest": "sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7"
+  },
+  "workloads": [
+    {
+      "id": "upstream-uniswap-liquidity-launcher",
+      "label": "Uniswap liquidity-launcher-sdk upstream",
+      "kind": "upstream",
+      "adoption": "none",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/Uniswap/sdks.git",
+        "revision": "187a6218bc100f25d16905a5d6b3df9ca91fd8f6",
+        "package": "sdks/liquidity-launcher-sdk",
+        "exclude": [],
+        "license": "MIT",
+        "provenance": "public upstream revision used by examples/ts-real; no fork"
+      },
+      "lockfile": {
+        "path": "bun.lock",
+        "manager": "bun",
+        "scripts": "disabled",
+        "sha256": "91f0dece569c17732c5b7771242d28d651905776f928cef2f46ea718fade5645"
+      },
+      "sample_size": 32,
+      "inventory": {
+        "denominator": 105,
+        "sha256": "280baa947125e5992f456e998a96212519fa70158e7dd13656cd6cafc787053c",
+        "files": 25
+      },
+      "package_tree_sha256": "f1d7c8a7f2022067ff417ed9b99f41ee9ff19843524cae27a86be6366bdb55f5",
+      "sample": [
+        "src/addresses.ts::getCreatorFeesPositionRecipient",
+        "src/addresses.ts::getInstantLaunchContracts",
+        "src/addresses.ts::getInstantLaunchStrategy",
+        "src/addresses.ts::getLauncherAddresses",
+        "src/addresses.ts::selectTokenFactory",
+        "src/build.ts::buildPermit2ApproveLauncherTx",
+        "src/config/blocks.ts::hasKnownBlockTime",
+        "src/config/positions.ts::percentToTickOffset",
+        "src/encode.ts::encodeAuctionParams",
+        "src/encode.ts::encodeConfigData",
+        "src/encode.ts::encodeCreateToken",
+        "src/encode.ts::encodeErc20Approve",
+        "src/encode.ts::encodeMigrate",
+        "src/encode.ts::encodePermit2Approve",
+        "src/encode.ts::encodeTokenSplitterConfig",
+        "src/format.ts::formatFeePercent",
+        "src/instantLaunch.ts::getInstantLaunchPoolKeys",
+        "src/instantLaunch.ts::quoteInstantLaunchBuy",
+        "src/instantLaunchFees.ts::creatorFeesAccumulated",
+        "src/lock.ts::buildLockRecipient",
+        "src/poolId.ts::computeGraffiti",
+        "src/quickLaunch.ts::isPermanentTimelock",
+        "src/reads.ts::erc20AllowanceCall",
+        "src/reads.ts::erc20BalanceCall",
+        "src/reads.ts::getErc20Decimals",
+        "src/reads.ts::getRegisteredInitializer",
+        "src/reads.ts::permit2AllowanceCall",
+        "src/reads.ts::predictTokenAddressCall",
+        "src/reads.ts::readContract",
+        "src/reads.ts::remainingSupplyCall",
+        "src/salts.ts::computeInitializerSalt",
+        "src/salts.ts::computeLauncherSalt"
+      ],
+      "sample_coverage": 0.3047619047619048,
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000upstream-uniswap-liquidity-launcher"
+    },
+    {
+      "id": "upstream-remeda",
+      "label": "Remeda upstream exported callable utilities",
+      "kind": "upstream",
+      "adoption": "none",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/remeda/remeda.git",
+        "revision": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+        "package": "packages/remeda",
+        "exclude": [
+          "^src/internal/"
+        ],
+        "license": "MIT",
+        "provenance": "v2.62.4 tag commit; internal helpers are excluded from the scoped exported-callable denominator"
+      },
+      "lockfile": {
+        "path": "package-lock.json",
+        "manager": "npm",
+        "scripts": "disabled",
+        "sha256": "b7019cf92bfc929ec33d7c4d01bc98d5fa2f9c6e25258372bd2d46839bf7f40b"
+      },
+      "sample_size": 32,
+      "inventory": {
+        "denominator": 163,
+        "sha256": "c6e194db00b00ad6400bad51a496f593985cb9f3d3967c8681809386e10c7f7b",
+        "files": 164
+      },
+      "package_tree_sha256": "4db3f58fae8881d220b99f2effc8a35f5b9aa3591abc2a062b67488fb84ad8a6",
+      "sample": [
+        "src/allPass.ts::allPass",
+        "src/anyPass.ts::anyPass",
+        "src/clone.ts::clone",
+        "src/conditional.ts::conditional",
+        "src/dropLast.ts::dropLast",
+        "src/dropWhile.ts::dropWhile",
+        "src/flat.ts::flat",
+        "src/fromKeys.ts::fromKeys",
+        "src/hasSubObject.ts::hasSubObject",
+        "src/intersection.ts::intersection",
+        "src/isDate.ts::isDate",
+        "src/isDeepEqual.ts::isDeepEqual",
+        "src/isEmptyish.ts::isEmptyish",
+        "src/isNonNull.ts::isNonNull",
+        "src/isNot.ts::isNot",
+        "src/isNullish.ts::isNullish",
+        "src/isStrictEqual.ts::isStrictEqual",
+        "src/isSymbol.ts::isSymbol",
+        "src/mapToObj.ts::mapToObj",
+        "src/median.ts::median",
+        "src/nthBy.ts::nthBy",
+        "src/objOf.ts::objOf",
+        "src/partialBind.ts::partialBind",
+        "src/partialLastBind.ts::partialLastBind",
+        "src/prop.ts::prop",
+        "src/purry.ts::purry",
+        "src/set.ts::set",
+        "src/sortBy.ts::sortBy",
+        "src/sortedIndexBy.ts::sortedIndexBy",
+        "src/sum.ts::sum",
+        "src/swapProps.ts::swapProps",
+        "src/takeLastWhile.ts::takeLastWhile"
+      ],
+      "sample_coverage": 0.19631901840490798,
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000upstream-remeda"
+    },
+    {
+      "id": "overlay-uniswap-sdk",
+      "label": "ProofCI ts-real overlay: Uniswap SDK pricing",
+      "kind": "overlay-fixture",
+      "adoption": "overlay",
+      "source": {
+        "type": "proofci-example",
+        "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+        "path": "examples/ts-real",
+        "package": ".",
+        "exclude": [],
+        "upstream": "Uniswap/sdks@187a6218bc100f25d16905a5d6b3df9ca91fd8f6 plus actualbudget/actual@a3a1c7fc41f891dc91936a488ef08f695c982580"
+      },
+      "lockfile": {},
+      "sample_size": 32,
+      "inventory": {
+        "denominator": 3,
+        "sha256": "e9ec87fad49024c32c876c666a72a6d41b584040b32cca1b742c320550ac5708",
+        "files": 3
+      },
+      "package_tree_sha256": "7448b64521ec275954f7f69d1363c96292a7df8d59b391db1ef65f24dc1ee6aa",
+      "sample": [
+        "src/config/price.ts::deriveAuctionPricing",
+        "src/config/price.ts::deriveAuctionTickSpacing",
+        "src/phases.ts::getActiveSpendingPhase"
+      ],
+      "sample_coverage": 1.0,
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000overlay-uniswap-sdk"
+    },
+    {
+      "id": "overlay-remeda-purry",
+      "label": "ProofCI ts-remeda overlay: purry dispatch",
+      "kind": "overlay-fixture",
+      "adoption": "overlay",
+      "source": {
+        "type": "proofci-example",
+        "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+        "path": "examples/ts-remeda",
+        "package": ".",
+        "exclude": [
+          "^src/internal/"
+        ],
+        "upstream": "remeda/remeda@v2.62.4 helper files, with adapted public functions"
+      },
+      "lockfile": {},
+      "sample_size": 32,
+      "inventory": {
+        "denominator": 3,
+        "sha256": "d3bd4a43a00d0fb1e3dbc077d058fc127cd84994c7377a3862423e75961e3a4b",
+        "files": 3
+      },
+      "package_tree_sha256": "df3d7936bb514bf4986e917d7d338db7e6fd972c8c4cfbd403fa55a83154ca17",
+      "sample": [
+        "src/clamp.ts::clamp",
+        "src/divide.ts::divide",
+        "src/join.ts::join"
+      ],
+      "sample_coverage": 1.0,
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000overlay-remeda-purry"
+    },
+    {
+      "id": "synthetic-ledger-control",
+      "label": "ProofCI ts-bank synthetic control",
+      "kind": "synthetic",
+      "adoption": "synthetic-fixture",
+      "source": {
+        "type": "proofci-example",
+        "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+        "path": "examples/ts-bank",
+        "package": ".",
+        "exclude": []
+      },
+      "lockfile": {},
+      "sample_size": 32,
+      "inventory": {
+        "denominator": 3,
+        "sha256": "f2d475d5dc2fbed4ba59b5632dfcc98af1e9846349901266aae03d34f4904925",
+        "files": 1
+      },
+      "package_tree_sha256": "7698affc4811591314e8cd9d89f303c07dc517047e9e8da1e0eae2dd7decbb34",
+      "sample": [
+        "src/ledger.ts::calculateFee",
+        "src/ledger.ts::sumAmounts",
+        "src/ledger.ts::transfer"
+      ],
+      "sample_coverage": 1.0,
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000synthetic-ledger-control"
+    }
+  ],
+  "created_at": "2026-12-08T00:30:46Z",
+  "lock_sha256": "ef440424dfc8fd9de899152bfe07000d69b46d085081db4590ea4fd7892e22f1"
+}
