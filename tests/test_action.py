@@ -393,6 +393,34 @@ class FetchTests(unittest.TestCase):
             docker.assert_not_called()
             self.assertTrue(vendor.is_dir())
 
+    def test_every_installer_lockfile_prevents_skipping_on_either_side(self):
+        from proofci.typescript import LOCKFILES
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base, head = Path(tmp) / "base", Path(tmp) / "head"
+            base.mkdir()
+            head.mkdir()
+            env = {"PROOFCI_LANGUAGE_BASE": "typescript", "PROOFCI_LANGUAGE_HEAD": "typescript"}
+            with mock.patch.dict(os.environ, env, clear=True):
+                for checkout in (base, head):
+                    package = checkout / "package"
+                    package.mkdir()
+                    for name, _ in LOCKFILES:
+                        with self.subTest(checkout=checkout.name, lockfile=name):
+                            lock = package / name
+                            lock.touch()
+                            self.assertFalse(run.typescript_fetch_is_noop(base, head))
+                            lock.unlink()
+
+    def test_incomplete_lockfile_scan_keeps_the_network_container(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "nested").mkdir()
+            with mock.patch.object(run.os, "scandir", side_effect=PermissionError):
+                self.assertTrue(run.checkout_has_lockfile(root))
+            with mock.patch.object(run, "MAX_LOCKFILE_SCAN_ENTRIES", 0):
+                self.assertTrue(run.checkout_has_lockfile(root))
+
     def test_a_typescript_lockfile_keeps_the_network_container(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

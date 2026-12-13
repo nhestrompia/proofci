@@ -42,7 +42,7 @@ def subdir(root, rel):
     return path
 
 
-TYPESCRIPT_LOCKFILES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock"}
+TYPESCRIPT_LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock"}
 MAX_LOCKFILE_SCAN_ENTRIES = 100_000
 
 
@@ -54,14 +54,17 @@ def checkout_has_lockfile(root):
     semantic change. Lockfiles inside symlinked directories are not followed,
     matching the checkout tree and avoiding host-side symlink loops.
     """
+    pending = [root]
     entries = 0
     try:
-        for directory, dirnames, filenames in os.walk(root, followlinks=False):
-            entries += len(dirnames) + len(filenames)
-            if entries > MAX_LOCKFILE_SCAN_ENTRIES:
-                return True
-            if any(name in TYPESCRIPT_LOCKFILES for name in filenames):
-                return True
+        while pending:
+            with os.scandir(pending.pop()) as directory:
+                for entry in directory:
+                    entries += 1
+                    if entries > MAX_LOCKFILE_SCAN_ENTRIES or entry.name in TYPESCRIPT_LOCKFILES:
+                        return True
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
     except OSError:
         return True
     return False
