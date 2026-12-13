@@ -1344,12 +1344,11 @@ function materialize(BN, type, v) {
   }
 }
 
-// The `Js.Settled` term an `Exit` stands for, or `undefined` for something the model can't express
 // What Node's `Exit` means for the comparison: a `term` the model must produce, `defect`
 // (the model must leave the model too), `undeclared` (a tagged failure the signature
 // doesn't declare — always a disagreement), or `unmodelled` (an interrupt, or a value
 // `term` can't write — counted and reported, never silently agreed).
-function expectedExit(effectNs, result, exit) {
+export function expectedExit(effectNs, result, exit) {
   if (exit._tag === "Success") {
     const t = term(result.value, exit.value);
 
@@ -1361,11 +1360,11 @@ function expectedExit(effectNs, result, exit) {
     const entry = (result.errors ?? []).find(e => e.tag === error?._tag);
     if (!entry) return "undeclared";
     const fields = entry.fields.map(f => term(f.type, error[f.name]));
-    if (fields.includes(undefined)) { console.error("UNMODELLED fail:", JSON.stringify(error).slice(0,400)); return "unmodelled"; }
+    if (fields.includes(undefined)) return "unmodelled";
     const record = `(⟨${text(entry.tag)}${fields.length ? `, ${fields.join(", ")}` : ""}⟩ : _root_.${entry.lean})`;
     return `(Js.Settled.failed (Proofci.Effects.Failure.${entry.ctor} ${record}))`;
   }
-  { const r_ = effectNs.Cause.hasDies(exit.cause) ? "defect" : "unmodelled"; if (r_ === "unmodelled") console.error("UNMODELLED exit:", JSON.stringify(exit).slice(0,500)); return r_; }
+  return effectNs.Cause.hasDies(exit.cause) ? "defect" : "unmodelled";
 }
 
 // The oracle that replays Node's answers, and the check that the model asked the same questions.

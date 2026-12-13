@@ -49,8 +49,11 @@ combinators, typed failures, sequential `all`/`forEach`, declared services, and
 promise-returning `effects` call whose receiver and arguments are pure values
 (a helper call or other potentially throwing prelude there is refused rather
 than evaluated before the thunk). Deferred captures of the thunk and of a
-`tryPromise` rejection mapper must stay unchanged; stable constructor and
-helper references remain accepted. Promise rejection is modelled only for
+`tryPromise` rejection mapper must stay unchanged: primitive snapshots and an
+oracle-owned opaque handle itself are accepted; ordinary object data is refused,
+even when `readonly` or never written in the file. Helper and constructor
+references are accepted only when their transitive closures cannot reach mutable
+state or a reference cycle. Promise rejection is modelled only for
 `Error` objects, by `name` and `message`; other thrown payloads are outside
 the model. Streams, `Fiber`, `Ref`, `Schedule`, arbitrary
 promise callbacks, interruption and `run*` inside translated code are refused

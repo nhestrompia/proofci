@@ -1,7 +1,8 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 
-import { equivalence, generator } from "./differential.mjs";
+import { Cause, Effect } from "effect";
+import { equivalence, expectedExit, generator } from "./differential.mjs";
 
 const hits = (seeds, make) => seeds.map(s => generator(s)(make));
 
@@ -24,6 +25,29 @@ test("generator injects hypothesis literals into matching kinds", () => {
 test("generator emits empty arrays sometimes", () => {
   const type = { kind: "array", item: { kind: "number" } };
   assert.ok(hits([...Array(40).keys()], type).some(v => v.length === 0));
+});
+
+
+test("bigint type mismatches and circular outcome data stay unmodelled", () => {
+  const effectNs = { Cause };
+  const errors = [{ tag: "Boom", ctor: "Boom", lean: "Boom", fields: [{ name: "value", type: { kind: "bigint" } }] }];
+  const result = { value: { kind: "number" }, errors };
+  const wrongBigint = Effect.runSyncExit(Effect.fail({ _tag: "Boom", value: 1 }));
+  assert.equal(expectedExit(effectNs, result, wrongBigint), "unmodelled");
+  const rightBigint = Effect.runSyncExit(Effect.fail({ _tag: "Boom", value: 1n }));
+  assert.match(expectedExit(effectNs, result, rightBigint), /Js\.Settled\.failed/);
+
+  const node = { kind: "record", lean: "Node", fields: [{ name: "next", type: { kind: "recursive", lean: "Node" } }] };
+  const circularNode = {};
+  circularNode.next = circularNode;
+  const circularFailure = Effect.runSyncExit(Effect.fail({ _tag: "Boom", value: circularNode }));
+  const failureResult = { value: { kind: "number" }, errors: [{ tag: "Boom", ctor: "Boom", lean: "Boom", fields: [{ name: "value", type: node }] }] };
+  assert.equal(expectedExit(effectNs, failureResult, circularFailure), "unmodelled");
+
+  const circularSuccess = {};
+  circularSuccess.next = circularSuccess;
+  const success = Effect.runSyncExit(Effect.succeed(circularSuccess));
+  assert.equal(expectedExit(effectNs, { value: node, errors: [] }, success), "unmodelled");
 });
 
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";

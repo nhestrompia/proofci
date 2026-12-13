@@ -98,12 +98,17 @@ Design around them when a guarantee must reach `verified`.
   Captured variables have the same laziness constraint: the thunk reads them when
   the promise runs, while the model passes values when the effect is constructed.
   A `tryPromise` rejection mapper is deferred the same way. A capture is accepted
-  only while it is stable — an unrewritten parameter or local, a stable primitive
-  module constant, an unwritten function/constructor reference, or a pure value
-  derived from one. Names declared inside the mapper are not captures, and
-  shadowed names resolve lexically. Rewriting a captured variable, receiver alias
-  or object root anywhere in the file is refused, as is changing the object
-  through a lexical alias.
+  only when it is stable — an unrewritten primitive parameter or `const` snapshot,
+  a primitive module constant, an explicitly oracle-owned opaque handle itself, or
+  a stable helper/`TaggedError` constructor reference. Ordinary object data is
+  refused even when it is `readonly` or never written in the file: copy primitive
+  fields into `const`s before constructing the effect. A wrapper that merely
+  contains a handle is object data too; pass the handle as the operation receiver
+  itself (`handle.stat(...)`, not `file.handle.stat(...)`). Helper references are
+  checked transitively, so a helper whose closure can reach mutable module state
+  is refused, as are mutable aliases and reference cycles, and constructors or
+  static state the model does not own. Names declared inside the mapper are execution-local, and
+  shadowed names resolve lexically.
 
   Services (`R ≠ never`): a `yield* Tag` or `yield* Effect.service(Tag)` gives an
   opaque handle; `Tag.method(args)` calls are outside calls — each is an

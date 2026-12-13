@@ -95,6 +95,44 @@ const rootOf = node => {
   return node;
 };
 
+// The bindings and object mutations in an assignment target. Destructuring
+// assignment patterns are object/array literals in the TypeScript syntax tree.
+const assignmentParts = target => {
+  const bindings = [];
+  const mutations = [];
+  const visit = node => {
+    node = unwrap(node);
+    if (ts.isIdentifier(node)) {
+      bindings.push(node);
+      return;
+    }
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      mutations.push(node);
+      return;
+    }
+    if (ts.isObjectLiteralExpression(node)) {
+      for (const property of node.properties) {
+        if (ts.isShorthandPropertyAssignment(property)) visit(property.name);
+        else if (ts.isPropertyAssignment(property)) visit(property.initializer);
+        else if (ts.isSpreadAssignment(property)) visit(property.expression);
+      }
+      return;
+    }
+    if (ts.isArrayLiteralExpression(node)) {
+      for (const element of node.elements) {
+        if (ts.isOmittedExpression(element)) continue;
+        if (ts.isSpreadElement(element)) visit(element.expression);
+        else if (ts.isBinaryExpression(element) && element.operatorToken.kind === ts.SyntaxKind.EqualsToken) visit(element.left);
+        else visit(element);
+      }
+      return;
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) visit(node.left);
+  };
+  visit(target);
+  return { bindings, mutations };
+};
+
 const name = text => {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(text)) throw new Unsupported(`the name \`${text}\` has no Lean spelling yet`);
   return LEAN_KEYWORDS.has(text) ? `«${text}»` : text;
@@ -219,7 +257,7 @@ export class Translator {
     this.taggedErrors = new Map(); // `TaggedError` class declaration -> { lean, tag, ctor, fields }
     this.failures = new Map();     // `_tag` -> the `TaggedError` entry
     this.hazardsOf = null;
-    this.writesByFile = new Map();
+    this.promiseWrites = null;         // writes and object aliases across the program files promise callbacks can reach
     this.purryInfo = new Map();    // implementation declaration -> its modelled `purry` dispatch
     this.overloadNames = new Map(); // a declared overload signature -> the Lean name a call to it uses
   }
@@ -2190,6 +2228,12 @@ export class Scope {
 
   noteWrite(target, nested, method) {
     target = unwrap(target);
+    if (ts.isObjectLiteralExpression(target) || ts.isArrayLiteralExpression(target)) {
+      const parts = assignmentParts(target);
+      for (const binding of parts.bindings) this.noteWrite(binding, nested, false);
+      for (const mutation of parts.mutations) this.noteWrite(mutation, nested, false);
+      return;
+    }
     const root = rootOf(target);
     if (nested) {
       const call = nested.parent;
@@ -2892,6 +2936,7 @@ export class Scope {
 
   assign(node, env, lines) {
     const target = unwrap(node.left);
+    if (ts.isObjectLiteralExpression(target) || ts.isArrayLiteralExpression(target)) throw this.t.fail(target, "this write is not supported yet");
     if (!ts.isIdentifier(target)) return this.writeInto(node, env, lines);
     const symbol = this.symbol(target);
     if (env.get(symbol)?.present) throw this.t.fail(node, "assigning to a variable inside its own null check is not supported yet");
@@ -5166,7 +5211,7 @@ export class Scope {
     // the effect value is constructed.
     const unstable = this.unstablePromiseCapture([catchFn], env, catchFn);
     if (unstable) {
-      const why = unstable.written ? "a write in this file can change it" : "it is not a stable local or primitive module constant";
+      const why = unstable.why;
       throw this.t.fail(node, `\`Effect.tryPromise\`'s rejection mapper captures \`${unstable.symbol.name}\`, which can change before the mapper runs — ${why}; capture only parameters, constants and pure values that stay unchanged while the effect exists`);
     }
     return `(Js.Eff.tryCatch ${operation} ${this.tryHandler(catchFn, env, node)})`;
@@ -5473,11 +5518,11 @@ export class Scope {
     return outside && this.t.effects.has(outside) ? { key: outside, entry: this.t.effects.get(outside) } : undefined;
   }
 
-  // Rebinding and in-place writes in one file, with simple lexical aliases shared
+  // Rebinding and in-place writes across the program, with simple lexical aliases shared
   // both ways. A rebinding is not an alias write (`alias = next` does not change
   // the object an earlier alias still points at); a write through `alias.field` is.
-  writeAnalysisIn(file) {
-    let found = this.t.writesByFile.get(file);
+  writeAnalysis() {
+    let found = this.t.promiseWrites;
     if (found) return found;
     const written = new Set();
     const mutated = new Set();
@@ -5508,14 +5553,43 @@ export class Scope {
       const type = this.checker.getTypeAtLocation(node);
       return this.t.mayBeObject(type) || Boolean(type.flags & ts.TypeFlags.AnyOrUnknown);
     };
+    const objectMutationTarget = node => {
+      if (!ts.isCallExpression(node)) return undefined;
+      const callee = unwrap(node.expression);
+      if (!ts.isPropertyAccessExpression(callee)) return undefined;
+      const receiver = unwrap(callee.expression);
+      if (!ts.isIdentifier(receiver)) return undefined;
+      const method = callee.name.text;
+      if (receiver.text === "Object" && ["assign", "defineProperties", "defineProperty", "freeze", "preventExtensions", "seal", "setPrototypeOf"].includes(method)) {
+        return node.arguments[0];
+      }
+      if (receiver.text === "Reflect" && ["defineProperty", "deleteProperty", "set", "setPrototypeOf"].includes(method)) {
+        return node.arguments[0];
+      }
+      return undefined;
+    };
+    const noteWrite = (target, mutatingCall = false) => {
+      if (mutatingCall) {
+        const symbol = rootSymbol(target);
+        if (symbol) mutated.add(symbol);
+        return;
+      }
+      const found = assignmentParts(target);
+      for (const identifier of found.bindings) {
+        const symbol = this.symbol(identifier);
+        if (symbol) written.add(symbol);
+      }
+      for (const target of found.mutations) {
+        const symbol = rootSymbol(target);
+        if (symbol) mutated.add(symbol);
+      }
+    };
     const walk = node => {
-      const write = writeTarget(node);
-      if (write) {
-        const symbol = rootSymbol(write);
-        if (symbol) {
-          if (ts.isCallExpression(node) || referenceRoot(write) !== unwrap(write)) mutated.add(symbol);
-          else written.add(symbol);
-        }
+      const write = writeTarget(node) ?? objectMutationTarget(node);
+      if (write) noteWrite(write, ts.isCallExpression(node));
+      if (ts.isDeleteExpression(node)) noteWrite(node.expression, true);
+      if ((ts.isForInStatement(node) || ts.isForOfStatement(node)) && !ts.isVariableDeclarationList(node.initializer)) {
+        noteWrite(node.initializer);
       }
       if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && sharesReference(node.initializer)) {
         link(this.symbol(node.name), rootSymbol(node.initializer));
@@ -5525,7 +5599,9 @@ export class Scope {
       }
       ts.forEachChild(node, walk);
     };
-    walk(file);
+    for (const file of this.t.program.getSourceFiles()) {
+      if (!file.isDeclarationFile) walk(file);
+    }
     const reached = new Set(mutated);
     const queue = [...mutated];
     for (let at = 0; at < queue.length; at += 1) {
@@ -5537,7 +5613,7 @@ export class Scope {
       }
     }
     found = { written, mutated: reached };
-    this.t.writesByFile.set(file, found);
+    this.t.promiseWrites = found;
     return found;
   }
 
@@ -5563,42 +5639,138 @@ export class Scope {
     return captures;
   }
 
-  stableModuleConstant(symbol) {
-    const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
-    if (!declaration || !ts.isVariableDeclaration(declaration)) return false;
-    const list = declaration.parent;
-    const statement = list?.parent;
-    if (!list || !ts.isVariableDeclarationList(list) || !(list.flags & ts.NodeFlags.Const)
-        || !statement || !ts.isVariableStatement(statement) || !ts.isSourceFile(statement.parent)) return false;
-    const type = this.checker.getTypeAtLocation(declaration.name);
-    return !(type.flags & ts.TypeFlags.Object) && !(type.flags & ts.TypeFlags.AnyOrUnknown);
+  primitiveCapture(type) {
+    if (!type || type.flags & ts.TypeFlags.AnyOrUnknown) return false;
+    return !this.t.mayBeObject(type);
   }
 
-  // A function or constructor reference is stable when its binding is. Such a
-  // reference is how supported mappers name `TaggedError` constructors and pure
-  // helpers; the object identity of the function itself is not data the model copies.
-  stableReference(symbol, use) {
+  opaqueCapture(type) {
+    if (!type || type.isUnion()) return false;
+    const bare = this.checker.getNonNullableType(type);
+    return Boolean(bare.flags & ts.TypeFlags.Object && this.t.handlesAllowed() && this.t.handleOf(bare));
+  }
+
+  stableTaggedErrorReference(declaration, state) {
+    for (const member of declaration.members) {
+      if (ts.isClassStaticBlockDeclaration(member) || ts.isConstructorDeclaration(member)
+          || member.modifiers?.some(m => m.kind === ts.SyntaxKind.StaticKeyword)) return false;
+      const captures = this.promiseCaptureSymbols([member], member);
+      for (const [captured, captureUse] of captures) {
+        if (state.visiting.has(captured) || this.captureProblem(captured, captureUse, state)) return false;
+      }
+    }
+    return true;
+  }
+
+  stableFunctionClosure(fn, state) {
+    const captures = this.promiseCaptureSymbols([...fn.parameters, fn.body].filter(Boolean), fn);
+    for (const [captured, captureUse] of captures) {
+      if (state.visiting.has(captured) || this.captureProblem(captured, captureUse, state)) return false;
+    }
+    return true;
+  }
+
+  // A function or constructor reference is stable only when its binding is stable
+  // and every binding its deferred execution can reach is stable too. Memoize the
+  // answer per callable: helper DAGs share subgraphs, and rewalking those shares
+  // once per incoming edge is exponential. Cycles stay refused; when one is met,
+  // every reference on the path is unstable because the recursive result is not a
+  // plain acyclic closure the model can reason about.
+  stableReference(symbol, use, state) {
+    if (state.visiting.has(symbol)) return false;
+    const memoized = state.memo.get(symbol);
+    if (memoized !== undefined) return memoized;
+    const remember = result => {
+      state.memo.set(symbol, result);
+      return result;
+    };
     const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
-    if (!declaration) return false;
-    if (ts.isFunctionDeclaration(declaration) || ts.isClassDeclaration(declaration)) return true;
+    if (!declaration) return remember(false);
+    if (declaration.getSourceFile().isDeclarationFile) {
+      const type = this.checker.getTypeOfSymbolAtLocation(symbol, use);
+      if (!type.getCallSignatures().length && !type.getConstructSignatures().length) return remember(false);
+      const writes = this.writeAnalysis();
+      if (writes.written.has(symbol) || writes.mutated.has(symbol)) return remember(false);
+      return remember(this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile()));
+    }
+    const writes = this.writeAnalysis();
+    if (writes.written.has(symbol) || writes.mutated.has(symbol)) return remember(false);
     const type = this.checker.getTypeOfSymbolAtLocation(symbol, use);
-    if (!type.getCallSignatures().length && !type.getConstructSignatures().length) return false;
-    if (declaration.getSourceFile().isDeclarationFile) return true;
-    if (!ts.isVariableDeclaration(declaration)) return false;
+    if (!type.getCallSignatures().length && !type.getConstructSignatures().length) return remember(false);
+    state.visiting.add(symbol);
+    let result = false;
+    try {
+      if (ts.isClassDeclaration(declaration)) {
+        result = Boolean(this.t.taggedErrorOf(declaration)) && this.stableTaggedErrorReference(declaration, state);
+      } else {
+        const fn = ts.isFunctionDeclaration(declaration) ? this.t.implementation(declaration) : declaration;
+        if (ts.isFunctionDeclaration(fn) && fn.body) {
+          result = this.stableFunctionClosure(fn, state);
+        } else if (ts.isVariableDeclaration(declaration) && declaration.initializer) {
+          const list = declaration.parent;
+          if (list && ts.isVariableDeclarationList(list) && (list.flags & ts.NodeFlags.Const)) {
+            const initializer = unwrap(declaration.initializer);
+            if (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer)) {
+              result = this.stableFunctionClosure(initializer, state);
+            } else if (ts.isIdentifier(initializer)) {
+              const target = this.symbol(initializer);
+              result = Boolean(target && target !== symbol && this.stableReference(target, initializer, state));
+            }
+          }
+        }
+      }
+    } finally {
+      state.visiting.delete(symbol);
+    }
+    return remember(result);
+  }
+
+  availableCapture(declaration) {
+    if (!declaration || declaration.getSourceFile().isDeclarationFile) return true;
+    if (!ts.isVariableDeclaration(declaration)) return true;
     const list = declaration.parent;
-    return Boolean(list && ts.isVariableDeclarationList(list) && (list.flags & ts.NodeFlags.Const));
+    const statement = list?.parent;
+    return Boolean(list && ts.isVariableDeclarationList(list) && (list.flags & ts.NodeFlags.Const)
+      && statement && ts.isVariableStatement(statement) && ts.isSourceFile(statement.parent));
+  }
+
+  captureProblem(symbol, use, state) {
+    const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
+    if (!declaration) {
+      const type = this.checker.getTypeOfSymbolAtLocation(symbol, use);
+      if (this.primitiveCapture(type) || this.opaqueCapture(type)) return undefined;
+      return { why: "its declaration is outside the model" };
+    }
+    const writes = declaration.getSourceFile().isDeclarationFile ? undefined : this.writeAnalysis();
+    if (writes && (writes.written.has(symbol) || writes.mutated.has(symbol))) {
+      return { written: true, why: "a write in the program can change it" };
+    }
+    if (ts.isVariableDeclaration(declaration) && !this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) {
+      const list = declaration.parent;
+      if (!(list && ts.isVariableDeclarationList(list) && (list.flags & ts.NodeFlags.Const))) {
+        return { written: true, why: "its binding is mutable" };
+      }
+    }
+    const type = this.checker.getTypeOfSymbolAtLocation(symbol, use);
+    const callable = type.getCallSignatures().length || type.getConstructSignatures().length
+      || ts.isFunctionDeclaration(declaration) || ts.isClassDeclaration(declaration);
+    if (callable) {
+      if (this.stableReference(symbol, use, state)) return undefined;
+      return { why: "its deferred closure can reach mutable state, a reference cycle, or an unsupported constructor" };
+    }
+    if (this.primitiveCapture(type) || this.opaqueCapture(type)) {
+      if (state.env.has(symbol) || this.availableCapture(declaration)) return undefined;
+      return { why: "it is not yet bound where the effect is constructed" };
+    }
+    return { why: "it is object data whose contents can change outside the model" };
   }
 
   unstablePromiseCapture(nodes, env, boundary = undefined) {
     const captures = this.promiseCaptureSymbols(nodes, boundary);
+    const state = { visiting: new Set(), memo: new Map(), env };
     for (const [symbol, use] of captures) {
-      const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
-      if (!declaration) continue;
-      const writes = this.writeAnalysisIn(declaration.getSourceFile());
-      if (writes.written.has(symbol) || writes.mutated.has(symbol)) return { symbol, use, written: true };
-      if (this.stableReference(symbol, use)) continue;
-      const local = env.has(symbol);
-      if (!local && !this.stableModuleConstant(symbol)) return { symbol, use };
+      const problem = this.captureProblem(symbol, use, state);
+      if (problem) return { symbol, use, ...problem };
     }
     return undefined;
   }
@@ -5646,7 +5818,7 @@ export class Scope {
     if (promiseMember) {
       const unstable = this.unstablePromiseCapture([receiver, ...node.arguments], env);
       if (unstable) {
-        const why = unstable.written ? "a write in this file can change it" : "it is not a stable local or primitive module constant";
+        const why = unstable.why;
         throw this.t.fail(node, `\`Effect.${promiseMember}\`'s operation captures \`${unstable.symbol.name}\`, which can change before the promise runs — ${why}; capture only parameters, constants and pure values that stay unchanged while the effect exists`);
       }
     }

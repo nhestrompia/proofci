@@ -272,15 +272,18 @@ would care about, in the `Js.Eff.Spec`/`ok (.failed …)` vocabulary.
 
 1. **`statMediaFile`** (`apps/server/src/assets/MediaFile.ts`) —
    `Effect.fn` wrapping one `Effect.tryPromise` whose `catch` builds a
-   `MediaFileStatError`. The success case matters too: the value is the stat
-   the file handle answered.
+   `MediaFileStatError`. The unmodified upstream wrapper is refused: its
+   `file.handle` chain is not a stable capture. The example here is therefore
+   adapted to take the `FileHandle` itself as a parameter, peeling the handle
+   off before the effect is constructed.
+   The success case matters too: the value is the stat the file handle answered.
 
    ```lean
    theorem statMediaFile_result :
      ∀ (o : Proofci.Effects.world.Oracle) (hist : Proofci.Effects.world.Hist),
-       Js.Eff.Spec (statMediaFile filePath file o hist) o hist
+       Js.Eff.Spec (statMediaFile filePath handle o hist) o hist
          (fun r _ => match r with
-           | .fulfilled st => st = fileStatOf file        -- the stat the handle answered
+           | .fulfilled st => st = fileStatOf handle      -- the stat the handle answered
            | .failed e     => e._tag = "MediaFileStatError" ∧ e.path = filePath
            | _             => True)                       -- defect: not covered
    ```
@@ -291,7 +294,7 @@ would care about, in the `Js.Eff.Spec`/`ok (.failed …)` vocabulary.
    call with success: the `.fulfilled` clause then *must* hold, which is what
    rules out vacuity. Degenerate check: an always-fail function fails the
    fulfilled case (the oracle can answer a stat), a constant stat fails
-   `st = fileStatOf file`, an identity/passthrough fails the failure clause —
+   `st = fileStatOf handle`, an identity/passthrough fails the failure clause —
    only the real tryPromise passes.
 
 2. **`checkRequestDpopProof`** (`apps/server/src/auth/dpop.ts`) — `Effect.fn`

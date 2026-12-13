@@ -31,12 +31,11 @@ WORLD = """export async function getCount(id: string): Promise<number> { throw n
 export interface Stats { size: bigint }
 export interface StatOptions { bigint: true }
 export interface FileHandle { stat(options: StatOptions): Promise<Stats> }
-export interface OpenMediaFile { readonly handle: FileHandle }
 """
 
 SOURCE = """import { Effect, Schema } from "effect";
 import { getCount } from "./world";
-import type { OpenMediaFile } from "./world";
+import type { FileHandle } from "./world";
 class LoadError extends Schema.TaggedError<LoadError>()("LoadError", { message: Schema.String }) {}
 class MediaFileStatError extends Schema.TaggedError<MediaFileStatError>()("MediaFileStatError", { path: Schema.String, cause: Schema.Defect() }) {
   override get message(): string {
@@ -70,8 +69,8 @@ export function mapperDefect(id: string): Effect.Effect<number, LoadError> {
 export function syncOperation(id: string): Effect.Effect<number, LoadError> {
   return Effect.tryPromise({ try: () => getCount(id), catch: u => new LoadError({ message: u instanceof Error ? u.message : "sync bad" }) });
 }
-export const statMediaFile = Effect.fn("statMediaFile")(function* (filePath: string, file: OpenMediaFile) {
-  return yield* Effect.tryPromise({ try: () => file.handle.stat({ bigint: true }), catch: cause => new MediaFileStatError({ path: filePath, cause }) });
+export const statMediaFile = Effect.fn("statMediaFile")(function* (filePath: string, handle: FileHandle) {
+  return yield* Effect.tryPromise({ try: () => handle.stat({ bigint: true }), catch: cause => new MediaFileStatError({ path: filePath, cause }) });
 });
 """
 
@@ -91,10 +90,10 @@ def effect_cases():
     handle = {"__proofciHandle": 100, "__class": "FileHandle"}
     return {
         "src/effects.ts::statMediaFile": [
-            {"inputs": ["/tmp/a", {"handle": handle}],
+            {"inputs": ["/tmp/a", handle],
              "trace": [{"id": "stat", "args": [handle, {"bigint": True}],
                         "answer": {"value": {"size": {"__proofciValue": "bigint", "value": "42"}}}, "turns": 0}]},
-            {"inputs": ["/tmp/a", {"handle": handle}],
+            {"inputs": ["/tmp/a", handle],
              "trace": [{"id": "stat", "args": [handle, {"bigint": True}],
                         "answer": {"kind": "Error", "reject": "stat failed"}, "turns": 0}]},
         ],

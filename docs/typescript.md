@@ -635,6 +635,19 @@ which isn't supported yet. An entry of the form `param: deps.fetch` (a function-
 parameter) is accepted in the policy, and a call that would use one stops with a message:
 it needs function types.
 
+`Effect.promise(() => operation(args))` and
+`Effect.tryPromise({ try: () => operation(args), catch: … })` use the same declared
+operation when the callback is exactly that one call. JavaScript evaluates the thunk —
+and a `tryPromise` rejection mapper — only when the effect runs, while the model passes
+values when the effect is constructed. Captures are therefore limited to values that
+cannot change in between: unrewritten primitive parameters or `const` snapshots and an
+opaque handle that is itself the operation receiver. Ordinary object data is refused,
+even when `readonly` or never written in the file; copy the primitive fields needed into
+`const`s first. A helper or `TaggedError` constructor reference is accepted only when its
+transitive closure cannot reach mutable state or a reference cycle. A wrapper object that
+merely contains a handle is not oracle-owned: write `handle.stat(...)` rather than
+`file.handle.stat(...)`.
+
 ### Objects: class and library types
 
 A value of a class, or of an interface with methods (a database client, a logger, a mailer,
