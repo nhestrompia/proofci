@@ -79,13 +79,42 @@ def write_tar_file(layout, blobs, destination):
 
 
 def docker_load_stream(layout, blobs, work):
-    archive = work / "runner-image.tar"
-    write_tar_file(layout, blobs, archive)
-    result = subprocess.run(["docker", "load", "-i", str(archive)], capture_output=True, text=True)
-    archive.unlink(missing_ok=True)
-    if result.returncode != 0:
-        raise RuntimeError("docker load failed: " + result.stderr[:500])
-    return result.stdout[-500:]
+    process = subprocess.Popen(["docker", "load"], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=False)
+
+    def add_bytes(tar, name, data):
+        import io
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        info.mode = 0o644
+        info.mtime = 0
+        tar.addfile(info, io.BytesIO(data))
+
+    write_error = None
+    try:
+        with tarfile.open(fileobj=process.stdin, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+            add_bytes(tar, "oci-layout", layout["oci_layout"])
+            add_bytes(tar, "index.json", layout["index"])
+            add_bytes(tar, "manifest.json", layout["legacy_manifest"])
+            for path in blobs:
+                info = tar.gettarinfo(str(path), arcname="blobs/sha256/" + path.name)
+                info.mtime = 0
+                with open(path, "rb") as handle:
+                    tar.addfile(info, handle)
+    except (BrokenPipeError, OSError) as error:
+        write_error = error
+    finally:
+        try:
+            process.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+    stdout = process.stdout.read().decode(errors="replace")
+    stderr = process.stderr.read().decode(errors="replace")
+    returncode = process.wait()
+    if returncode != 0 or write_error is not None:
+        detail = stderr[:500] or str(write_error)
+        raise RuntimeError("docker load failed: " + detail)
+    return stdout[-500:]
 
 
 def docker_pull(reference):
