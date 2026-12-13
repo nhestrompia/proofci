@@ -83,49 +83,49 @@ jobs:
             runner: ubuntu-24.04-arm
             variant: docker-zstd-sharded
             mode: docker
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:281679e6d52018d1c56b00d041a70307471cd452e0d881976fb9fc7234821a34
             sample: 1
           - arch: arm64
             runner: ubuntu-24.04-arm
             variant: docker-zstd-sharded
             mode: docker
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:281679e6d52018d1c56b00d041a70307471cd452e0d881976fb9fc7234821a34
             sample: 2
           - arch: arm64
             runner: ubuntu-24.04-arm
             variant: direct-zstd-sharded
             mode: direct
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:281679e6d52018d1c56b00d041a70307471cd452e0d881976fb9fc7234821a34
             sample: 1
           - arch: arm64
             runner: ubuntu-24.04-arm
             variant: direct-zstd-sharded
             mode: direct
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:281679e6d52018d1c56b00d041a70307471cd452e0d881976fb9fc7234821a34
             sample: 2
           - arch: arm64
             runner: ubuntu-24.04-arm
             variant: docker-gzip-single
             mode: docker
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5b031df4775781dd9a9d0420a6be147b5677e2340a84e1fd642bad48c87467cd
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:e39103c4ecfc4bbfbc733e629182a84c3267f944e8041d97d93aa33f89b35804
             sample: 1
           - arch: arm64
             runner: ubuntu-24.04-arm
             variant: docker-gzip-single
             mode: docker
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5b031df4775781dd9a9d0420a6be147b5677e2340a84e1fd642bad48c87467cd
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:e39103c4ecfc4bbfbc733e629182a84c3267f944e8041d97d93aa33f89b35804
             sample: 2
           - arch: arm64
             runner: ubuntu-24.04-arm
             variant: direct-gzip-single
             mode: direct
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5b031df4775781dd9a9d0420a6be147b5677e2340a84e1fd642bad48c87467cd
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:e39103c4ecfc4bbfbc733e629182a84c3267f944e8041d97d93aa33f89b35804
             sample: 1
           - arch: arm64
             runner: ubuntu-24.04-arm
             variant: direct-gzip-single
             mode: direct
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5b031df4775781dd9a9d0420a6be147b5677e2340a84e1fd642bad48c87467cd
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:e39103c4ecfc4bbfbc733e629182a84c3267f944e8041d97d93aa33f89b35804
             sample: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -170,7 +170,7 @@ jobs:
 
       - name: Upload runner import evidence
         if: always()
-        uses: actions/upload-artifact@330a01caa64d5b5c600ee92ad5d5b565ff333e12 # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: runner-import-${{ matrix.arch }}-${{ matrix.variant }}-s${{ matrix.sample }}-${{ github.run_id }}
           path: runner-import-evidence/
