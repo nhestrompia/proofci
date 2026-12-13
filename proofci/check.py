@@ -928,6 +928,62 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 started_audit = time.monotonic()
                 return lean.audit(ws, checks, list(model_names)), round(time.monotonic() - started_audit, 1)
 
+        else:
+            pipeline_pool = ThreadPoolExecutor(max_workers=max(1, PIPELINE_WORKERS))
+            pool_registry.append(pipeline_pool)
+            critical_pool = ThreadPoolExecutor(max_workers=max(1, PARALLEL_JUDGES))
+            pool_registry.append(critical_pool)
+            prebuild_started = time.monotonic()
+            problem = lean.build_translation(model_ws)
+            contract_prebuild_seconds = round(time.monotonic() - prebuild_started, 1)
+            if problem:
+                reason = "ProofCI translated this code but the result does not compile; please report it:\n" + problem
+                for o in pending:
+                    o.status, o.reason = UNSUPPORTED, reason
+                shutdown_pipeline()
+                return report
+            proof_base = lean.clone(model_ws, work / "lean-proof-base")
+            judge, judge_each = make_judges(proof_base, lazy_challenge=True)
+            model_names = {f"{extraction.crate_name}.{name}": path for path, name in (extraction.modelled or [])}
+            lean_names = extraction.names or {}
+            contract_checks = [(o.theorem, lean_names.get(o.function, lean_function(o.function))) for o in pending]
+            contract_built = threading.Event()
+            contract_build_ok = {"ok": False}
+
+            def build_contract_then_export():
+                try:
+                    export_result = None
+                    try:
+                        lean.build_contract(ws)
+                        contract_build_ok["ok"] = True
+                    finally:
+                        contract_built.set()
+                    if contract_checks:
+                        export_result = lean.export_module(
+                            ws, "Contract", challenge_export_theorems, work / "contract.export")
+                    challenge_export_future.set_result(export_result)
+                except BaseException as error:
+                    if not challenge_export_future.done():
+                        challenge_export_future.set_exception(error)
+                    raise
+
+            def audit_after_contract(checks):
+                contract_built.wait()
+                if not contract_build_ok["ok"]:
+                    return {}, 0.0
+                started_audit = time.monotonic()
+                return lean.audit(ws, checks, list(model_names)), round(time.monotonic() - started_audit, 1)
+
+            challenge_export_theorems = tuple(theorem for theorem, _ in contract_checks)
+            challenge_export_future = Future()
+            contract_future = pipeline_pool.submit(_timed_call, build_contract_then_export)
+            if (ws.root / "Proofs.lean").is_file() and contract_checks:
+                speculative_first_theorems = [theorem for theorem, _ in contract_checks]
+                speculative_first_future = (critical_pool or pipeline_pool).submit(
+                    _timed_call, judge, speculative_first_theorems)
+            audit_future = pipeline_pool.submit(_timed_call, audit_after_contract, contract_checks)
+
+        if active.language == "typescript":
             vacuity_outcomes = list(pending)
 
             def vacuity_after_dependencies():
@@ -1085,8 +1141,6 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 failures, vendor_dir, bridge_timeout, budget)
             if report.downgrades:
                 report.timings["ratchet"] = round(time.monotonic() - t0, 1)
-        if active.language != "typescript":
-            judge, judge_each = make_judges(ws)
         if not (ws.root / "Proofs.lean").is_file():
             mark(UNPROVEN, f"no proofs found at `{active.proofs}`", only={o.theorem for o in pending})
             shutdown_pipeline()

@@ -106,6 +106,62 @@ class PipelineOverlap(unittest.TestCase):
             self.assertLess(events.index("proof-judge-lazy"), events.index("contract-end"))
             self.assertLess(elapsed, delay * 3.6)
 
+    def test_rust_contract_and_first_proof_compile_in_parallel(self):
+        manifest = """
+version: 1
+crate: .
+lean: proofci
+targets:
+  - id: t
+    function: ledger::calculate_fee
+    guarantees:
+      - id: g
+        theorem: fee_capped
+"""
+        function = "ledger::calculate_fee"
+        with tempfile.TemporaryDirectory() as tmp:
+            base, head = Path(tmp) / "base", Path(tmp) / "head"
+            for directory in (base, head):
+                directory.mkdir()
+                (directory / "proofci.yaml").write_text(manifest)
+            ws_root = Path(tmp) / "leanws"
+            ws_root.mkdir()
+            (ws_root / "Proofs.lean").touch()
+            workspace = lean_mod.Workspace(ws_root, "Ledger")
+            extraction = SimpleNamespace(
+                failures={}, signatures={function: {}}, checkout=head, lean_file="def model : Unit := ()",
+                module="Ledger", crate_name="ledger", modelled=[], names={}, assumed={}, assumptions={},
+                effects=None, effect_text={}, arguments_relied={}, constants_relied={})
+            audit_entry = {"function_found": True, "kind": "theorem", "conclusion_mentions_function": True,
+                           "function_axioms": [], "models": []}
+            delay = 0.25
+            events = []
+
+            def build_contract_tracked(*args, **kwargs):
+                events.append("contract-start")
+                time.sleep(delay)
+                events.append("contract-end")
+
+            def comparator_tracked(*args, **kwargs):
+                events.append("proof-judge-lazy" if kwargs.get("challenge_export") is not None else "proof-judge")
+                return lean_mod.Verdict(True, "", "")
+
+            started = time.monotonic()
+            with mock.patch.object(check_mod.extract, "extract", return_value=extraction), \
+                    mock.patch.object(lean_mod, "assemble", return_value=workspace), \
+                    mock.patch.object(lean_mod, "build_translation", return_value=None), \
+                    mock.patch.object(lean_mod, "build_contract", side_effect=build_contract_tracked), \
+                    mock.patch.object(lean_mod, "export_module", return_value=None), \
+                    mock.patch.object(lean_mod, "audit", return_value={"fee_capped": audit_entry}), \
+                    mock.patch.object(lean_mod, "comparator", side_effect=comparator_tracked):
+                report = check_mod.check(base, head)
+            elapsed = time.monotonic() - started
+
+            self.assertEqual([(o.theorem, o.status) for o in report.outcomes], [("fee_capped", check_mod.VERIFIED)])
+            self.assertIn("proof-judge-lazy", events)
+            self.assertLess(events.index("proof-judge-lazy"), events.index("contract-end"))
+            self.assertLess(elapsed, delay * 2)
+
     def test_followup_judges_share_the_observed_read_only_proof_cache(self):
         manifest = """
 version: 1
