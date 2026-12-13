@@ -124,16 +124,40 @@ def validate_root(path, arch, language, source_commit, source_index, source_imag
         problems.append("runner_image")
     if not isinstance(root.get("runner_compressed_bytes"), int) or root.get("runner_compressed_bytes", 0) <= 0:
         problems.append("runner_compressed_bytes")
+    if "runner_squashfs_sha256" in root or "runner_squashfs_bytes" in root:
+        if not re.fullmatch(r"[0-9a-f]{64}", str(root.get("runner_squashfs_sha256", ""))):
+            problems.append("runner_squashfs_sha256")
+        if not isinstance(root.get("runner_squashfs_bytes"), int) or root.get("runner_squashfs_bytes", 0) <= 0:
+            problems.append("runner_squashfs_bytes")
     if problems:
         raise ValueError("attested root validation failed: " + ", ".join(problems))
     return root
 
 
-def smoke(image, language, opt_mount=None):
+RUNNER_MOUNT_SKIP = {"dev", "opt", "proc", "run", "sys", "tmp"}
+
+
+def runner_bind_options(runner_mount):
+    if runner_mount is None:
+        return []
+    root = Path(runner_mount)
+    options = []
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        return []
+    for child in children:
+        if child.name in RUNNER_MOUNT_SKIP or not child.is_dir():
+            continue
+        options += ["-v", f"{child}:/{child.name}:ro"]
+    return options
+
+
+def smoke(image, language, opt_mount=None, runner_mount=None):
     command = ["docker", "run", "--rm", "--network", "none"]
     script = LANGUAGE_SMOKE[language]
     if opt_mount is not None:
-        command += ["--user", "0:0", "-v", f"{opt_mount}:/opt:ro"]
+        command += ["--user", "0:0", "-v", f"{opt_mount}:/opt:ro", *runner_bind_options(runner_mount)]
         script += " && " + READONLY_SMOKE
     command += ["--entrypoint", "/bin/sh", image, "-c", script]
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -290,12 +314,18 @@ def measure_ready(args):
         timings["artifact_fetch_validate_seconds"] = round(time.perf_counter() - started, 3)
         sync_errors = []
         sync_thread = None
-        downloaded_squashfs = files.get("proofci-opt.squashfs")
-        squashfs_on_tmpfs = (transport_dir is not None and downloaded_squashfs
-                             and path_within(downloaded_squashfs, transport_dir))
-        if downloaded_squashfs and not squashfs_on_tmpfs:
-            sync_thread = threading.Thread(target=fdatasync_file,
-                                           args=(Path(downloaded_squashfs), sync_errors), daemon=True)
+        sync_paths = []
+        for title in ("proofci-opt.squashfs", "proofci-runner.squashfs"):
+            downloaded = files.get(title)
+            if downloaded and not (transport_dir is not None and path_within(downloaded, transport_dir)):
+                sync_paths.append(Path(downloaded))
+
+        def sync_payloads():
+            for path in sync_paths:
+                fdatasync_file(path, sync_errors)
+
+        if sync_paths:
+            sync_thread = threading.Thread(target=sync_payloads, daemon=True)
             sync_thread.start()
         if runner_future is None:
             if transport_dir is not None:
@@ -330,6 +360,16 @@ def measure_ready(args):
     squashfs_layer = next(layer for layer in artifact_pull["layers"] if layer["title"] == "proofci-opt.squashfs")
     if int(root["squashfs_bytes"]) != squashfs_layer["bytes"]:
         raise ValueError("the downloaded squashfs size does not match the attested root")
+    runner_squashfs = None
+    if "runner_squashfs_sha256" in root:
+        if "proofci-runner.squashfs" not in files:
+            raise ValueError("the artifact did not contain the attested runner squashfs")
+        if layer_digests.get("proofci-runner.squashfs") != "sha256:" + root["runner_squashfs_sha256"]:
+            raise ValueError("the downloaded runner squashfs digest does not match the attested root")
+        runner_layer = next(layer for layer in artifact_pull["layers"] if layer["title"] == "proofci-runner.squashfs")
+        if int(root["runner_squashfs_bytes"]) != runner_layer["bytes"]:
+            raise ValueError("the downloaded runner squashfs size does not match the attested root")
+        runner_squashfs = Path(files["proofci-runner.squashfs"])
 
     squashfs = Path(files["proofci-opt.squashfs"])
     mount_dir = work / "mount"
@@ -342,6 +382,7 @@ def measure_ready(args):
     timings["payload_sync_wait_seconds"] = round(time.perf_counter() - started, 3)
     if sync_errors:
         raise MountError(f"could not flush the squashfs backing file: {sync_errors[0]}")
+    runner_mount = None
     started = time.perf_counter()
     if kernel_preheat is not None:
         preheat_wait_started = time.perf_counter()
@@ -356,6 +397,14 @@ def measure_ready(args):
             raise RuntimeError("the squashfs mount lost its read-only nosuid nodev options")
         image = root["runner_image"]
         opt_mount = str(mount_dir)
+        runner_mount = None
+        if runner_squashfs is not None:
+            runner_mount_dir = work / "runner-mount"
+            mount_squashfs(runner_squashfs, runner_mount_dir)
+            runner_options = mount_options(runner_mount_dir)
+            if not {"ro", "nosuid", "nodev"}.issubset(runner_options):
+                raise RuntimeError("the runner squashfs mount lost its read-only nosuid nodev options")
+            runner_mount = str(runner_mount_dir)
     except MountError as error:
         timings["mount_seconds"] = round(time.perf_counter() - started, 3)
         if not unsupported_squashfs(error):
@@ -379,6 +428,7 @@ def measure_ready(args):
         "mode": mode,
         "image": image,
         "opt_mount": opt_mount,
+        "runner_mount": runner_mount if opt_mount else None,
         "mount_dir": str(mount_dir) if opt_mount else None,
         "transport_dir": str(transport_dir) if transport_dir is not None and opt_mount else None,
         "work": str(work),
@@ -416,7 +466,7 @@ def measure_ready(args):
     if not getattr(args, "skip_smoke", False):
         smoke_started = time.perf_counter()
         if opt_mount is not None:
-            smoke(image, args.language, opt_mount)
+            smoke(image, args.language, opt_mount, runner_mount)
         else:
             smoke(image, args.language)
         timings["smoke_seconds"] = round(time.perf_counter() - smoke_started, 3)
@@ -437,6 +487,7 @@ def measure_ready(args):
         "source_image": source_image,
         "runner_image": root["runner_image"],
         "runner_compressed_bytes": root["runner_compressed_bytes"],
+        "runner_squashfs_bytes": root.get("runner_squashfs_bytes"),
         "squashfs_bytes": root["squashfs_bytes"],
         "squashfs_mib": round(root["squashfs_bytes"] / 1024 / 1024, 1),
         "payload_uncompressed_bytes": root["payload_uncompressed_bytes"],

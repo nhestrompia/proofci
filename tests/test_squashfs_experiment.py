@@ -38,6 +38,7 @@ compare_manifest_tree = load("compare_manifest_tree")
 shard_runner = load("shard_runner")
 experiment_common = load("experiment_common")
 fast_runner_import = load("fast_runner_import")
+skeleton_runner = load("skeleton_runner")
 
 
 def add_file(tar, name, data, mode=0o644):
@@ -356,6 +357,8 @@ class IdentityValidationTests(unittest.TestCase):
             root = Path(temp)
             payload = root / "proofci-opt.squashfs"
             payload.write_bytes(b"squashfs")
+            runner_payload = root / "proofci-runner.squashfs"
+            runner_payload.write_bytes(b"runner")
             stats = root / "stats.json"
             stats.write_text(json.dumps({"files": 1, "bytes": 8, "symlinks": 0, "hardlinks": 0}))
             completed = subprocess.run([
@@ -364,7 +367,8 @@ class IdentityValidationTests(unittest.TestCase):
                 "--source-commit", "c" * 40, "--source-index", "sha256:" + "1" * 64,
                 "--source-image", "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "2" * 64,
                 "--squashfs", str(payload), "--runner-image", "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "4" * 64,
-                "--runner-compressed-bytes", "123", "--split-stats", str(stats),
+                "--runner-compressed-bytes", "123", "--runner-squashfs", str(runner_payload),
+                "--split-stats", str(stats),
                 "--block-size", "131072", "--compression-level", "19", "--compressor", "zstd",
             ], capture_output=True)
             self.assertEqual(completed.returncode, 0, completed.stderr.decode())
@@ -372,6 +376,7 @@ class IdentityValidationTests(unittest.TestCase):
             self.assertEqual(data["schema"], "proofci-squashfs-root-v2")
             self.assertEqual((data["arch"], data["language"]), ("arm64", "typescript"))
             self.assertEqual(data["squashfs_sha256"], hashlib.sha256(b"squashfs").hexdigest())
+            self.assertEqual(data["runner_squashfs_sha256"], hashlib.sha256(b"runner").hexdigest())
 
 
 class AttestationRetryTests(unittest.TestCase):
@@ -393,6 +398,35 @@ class AttestationRetryTests(unittest.TestCase):
         self.assertEqual(calls[0], calls[1])
         self.assertIn("--signer-workflow", calls[0])
         self.assertIn("--source-digest", calls[0])
+
+
+class RunnerMountTests(unittest.TestCase):
+    def test_skeleton_contains_only_mount_structure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "skeleton.tar"
+            skeleton_runner.write_skeleton(path)
+            with tarfile.open(path) as tar:
+                members = {member.name: member for member in tar}
+            self.assertIn("usr", members)
+            self.assertIn("etc", members)
+            self.assertEqual(members["bin"].linkname, "usr/bin")
+            self.assertEqual(members["lib64"].linkname, "usr/lib64")
+            self.assertTrue(all(not member.isfile() for member in members.values()))
+
+    def test_runner_binds_runtime_directories_but_not_managed_filesystems(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("usr", "etc", "var", "opt", "proc", "dev", "tmp", "run"):
+                (root / name).mkdir()
+            (root / ".dockerenv").write_text("")
+            options = prototype_ready.runner_bind_options(root)
+            mounts = [options[index + 1] for index, value in enumerate(options) if value == "-v"]
+            self.assertIn(f"{root / 'usr'}:/usr:ro", mounts)
+            self.assertIn(f"{root / 'etc'}:/etc:ro", mounts)
+            self.assertIn(f"{root / 'var'}:/var:ro", mounts)
+            self.assertNotIn(f"{root / 'opt'}:/opt:ro", mounts)
+            self.assertNotIn(f"{root / 'proc'}:/proc:ro", mounts)
+            self.assertEqual(len(mounts), 3)
 
 
 class RunnerShardTests(unittest.TestCase):

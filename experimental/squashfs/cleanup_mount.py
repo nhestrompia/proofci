@@ -53,11 +53,11 @@ def main(argv=None):
             warm_report = json.loads(Path(report_path).read_text())
         except json.JSONDecodeError as error:
             errors.append(f"hot-cache warm report unreadable: {error}")
-    mount = state.get("mount_dir")
-    if mount:
-        result = subprocess.run(["sudo", "umount", mount], text=True, capture_output=True)
-        if result.returncode != 0:
-            errors.append((result.stderr or result.stdout).strip())
+    for mount in (state.get("runner_mount"), state.get("mount_dir")):
+        if mount:
+            result = subprocess.run(["sudo", "umount", mount], text=True, capture_output=True)
+            if result.returncode != 0:
+                errors.append((result.stderr or result.stdout).strip())
     transport_dir = state.get("transport_dir")
     if transport_dir:
         transport = Path(transport_dir)

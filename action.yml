@@ -61,6 +61,11 @@ inputs:
       Experimental digest-pinned runner image used only with opt-host-mount after the released
       toolchain image's provenance has been verified. The runner must not contain verifier /opt bytes.
     default: ""
+  runner-host-mount:
+    description: >-
+      Experimental absolute host directory containing the authenticated runner system root. Its
+      top-level runtime directories are mounted read-only inside fetch and check containers.
+    default: ""
   verified-source-receipt:
     description: >-
       Experimental path to a source-verification receipt produced by the matching host-side
@@ -204,6 +209,7 @@ runs:
         VERIFIED_SOURCE_RECEIPT: ${{ inputs.verified-source-receipt }}
         VERIFIED_SOURCE_IMAGE: ${{ inputs.verified-source-image }}
         RUNNER_IMAGE: ${{ inputs.runner-image }}
+        RUNNER_HOST_MOUNT: ${{ inputs.runner-host-mount }}
         OPT_HOST_MOUNT: ${{ inputs.opt-host-mount }}
         GH_TOKEN: ${{ inputs.token }}
       run: |
@@ -304,6 +310,10 @@ runs:
             echo "::error::The experimental runner image requires an authenticated opt-host-mount."
             exit 1
           fi
+          if [ -n "$RUNNER_HOST_MOUNT" ] && [[ ! "$RUNNER_HOST_MOUNT" =~ ^/ ]]; then
+            echo "::error::The experimental runner host mount must be an absolute path."
+            exit 1
+          fi
           if [[ ! "$RUNNER_IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*@sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::The experimental runner image must be a digest-pinned reference."
             exit 1
@@ -330,6 +340,7 @@ runs:
         IMAGE_PROVENANCE: ${{ steps.image.outputs.provenance }}
         PROOFCI_PATH: ${{ inputs.path }}
         PROOFCI_OPT_HOST_MOUNT: ${{ inputs.opt-host-mount }}
+        PROOFCI_RUNNER_HOST_MOUNT: ${{ inputs.runner-host-mount }}
         PROOFCI_ACTION_VERIFIER_OVERLAY: ${{ inputs.overlay-action-verifier }}
         PROOFCI_LANGUAGE_BASE: ${{ steps.language.outputs.base }}
         PROOFCI_LANGUAGE_HEAD: ${{ steps.language.outputs.head }}
@@ -365,6 +376,7 @@ runs:
         IMAGE_PROVENANCE: ${{ steps.image.outputs.provenance }}
         PROOFCI_PATH: ${{ inputs.path }}
         PROOFCI_OPT_HOST_MOUNT: ${{ inputs.opt-host-mount }}
+        PROOFCI_RUNNER_HOST_MOUNT: ${{ inputs.runner-host-mount }}
         PROOFCI_ACTION_VERIFIER_OVERLAY: ${{ inputs.overlay-action-verifier }}
         PROOFCI_LANGUAGE_BASE: ${{ steps.language.outputs.base }}
         PROOFCI_LANGUAGE_HEAD: ${{ steps.language.outputs.head }}

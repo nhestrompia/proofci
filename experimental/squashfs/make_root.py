@@ -27,6 +27,7 @@ def main(argv=None):
     parser.add_argument("--squashfs", type=Path, required=True)
     parser.add_argument("--runner-image", required=True)
     parser.add_argument("--runner-compressed-bytes", type=int, required=True)
+    parser.add_argument("--runner-squashfs", type=Path, required=True)
     parser.add_argument("--split-stats", type=Path, required=True)
     parser.add_argument("--block-size", type=int, required=True)
     parser.add_argument("--compression-level", type=int, required=True)
@@ -47,6 +48,9 @@ def main(argv=None):
         "squashfs_zstd_level": args.compression_level,
         "runner_image": args.runner_image,
         "runner_compressed_bytes": args.runner_compressed_bytes,
+        "runner_squashfs_sha256": sha256_file(args.runner_squashfs),
+        "runner_squashfs_bytes": os.path.getsize(args.runner_squashfs),
+        "runner_squashfs_compressor": args.compressor,
         "payload_files": stats["files"],
         "payload_uncompressed_bytes": stats["bytes"],
         "payload_symlinks": stats["symlinks"],

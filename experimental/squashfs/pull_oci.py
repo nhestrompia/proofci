@@ -364,7 +364,7 @@ def pull_artifact(reference, outdir, username, password, layer_callback=None, ca
         if not isinstance(expected_size, int) or expected_size < 0:
             raise RuntimeError(f"invalid layer size for {title}")
         layer_outdir = outdir
-        if title == "proofci-opt.squashfs" and large_layer_dir is not None:
+        if title in ("proofci-opt.squashfs", "proofci-runner.squashfs") and large_layer_dir is not None:
             selected = large_layer_dir(expected_size)
             if selected is not None:
                 layer_outdir = Path(selected)
