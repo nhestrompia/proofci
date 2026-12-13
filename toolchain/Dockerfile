@@ -165,6 +165,7 @@ COPY --from=lean-run /opt/lean /opt/lean
 COPY --from=aeneas /opt/aeneas /opt/aeneas
 COPY --from=node /opt/node /opt/node
 COPY --from=node /opt/proofci/typescript /opt/proofci/typescript
+COPY --from=node /opt/proofci/tools/node_modules /opt/proofci/tools/node_modules
 # bubblewrap (used by ProofCI and lake comparator) mounts a tmpfs here. A volume
 # mounted at /tmp/proofci-dev (`proofci dev`) copies this directory's mode on first use,
 # so the non-root user can write to it.
