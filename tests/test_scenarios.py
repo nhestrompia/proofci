@@ -1253,8 +1253,8 @@ ts_broad_block_accepted.also_base = ts_broad_block.also_base
 
 def _ts_broad_ungeneratable_export(checkout):
     with open(checkout / TS_LEDGER, "a") as ledger:
-        ledger.write("\nexport function hasFunds(a: Accounts): boolean {\n"
-                     "  return a.from > 0 || a.to > 0;\n}\n")
+        ledger.write("\nexport function hasFunds(read: () => Accounts): boolean {\n"
+                     "  const a = read();\n  return a.from > 0 || a.to > 0;\n}\n")
 
 
 # The export is identical on both sides; its parameter type has no generator, so
