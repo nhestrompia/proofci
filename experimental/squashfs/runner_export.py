@@ -52,6 +52,44 @@ def finish_hardlinks(entries, links, totals):
             totals["olean_private_files"] += 1
             totals["olean_private_bytes"] += item["size"]
 
+PRUNE_PREFIXES = (
+    "usr/libexec/gcc/",
+    "usr/lib/gcc/",
+    "usr/include/",
+    "usr/lib/git-core/",
+    "usr/share/gitweb/",
+    "usr/share/git-core/",
+    "usr/share/perl/",
+    "usr/share/perl5/",
+)
+PRUNE_USR_BIN_EXACT = {
+    "cc", "cpp", "c++", "g++", "gcc", "curl", "scalar",
+    "xz", "unxz", "xzcat", "lzma", "unlzma", "lzcat",
+    "ld", "ld.bfd", "ld.gold",
+}
+PRUNE_SHARED_PREFIXES = (
+    "libasan", "libtsan", "libhwasan", "libubsan", "liblsan", "libgprofng",
+    "libisl", "libmpc", "libmpfr", "libbfd", "libopcodes", "libctf", "libsframe",
+)
+
+
+def prune_runner_member(name):
+    """Whether a flattened build-time system file is outside the runner runtime closure."""
+    base = name.rsplit("/", 1)[-1]
+    if any(name.startswith(prefix) for prefix in PRUNE_PREFIXES):
+        return True
+    if name.startswith("usr/bin/"):
+        if base in PRUNE_USR_BIN_EXACT or base.startswith("git") or base.startswith("zstd"):
+            return True
+        if "gcc" in base or base.endswith("-ld.bfd") or base.endswith("-ld.gold"):
+            return True
+    if name.startswith("usr/lib/"):
+        if "/perl/" in name or base.startswith("libperl") or base.endswith(".a"):
+            return True
+        if any(base.startswith(prefix) for prefix in PRUNE_SHARED_PREFIXES):
+            return True
+    return False
+
 
 def runner_export(runner_tar_path, manifest_path, stats_path):
     entries = {}
@@ -103,11 +141,12 @@ def runner_export(runner_tar_path, manifest_path, stats_path):
                         continue
                     entries[rel] = item
                 continue
-            copied = copy.copy(member)
-            copied.name = name
-            data = source.extractfile(member) if member.isreg() else None
-            runner.addfile(copied, data)
-            totals["runner_entries"] += 1
+            if not prune_runner_member(name):
+                copied = copy.copy(member)
+                copied.name = name
+                data = source.extractfile(member) if member.isreg() else None
+                runner.addfile(copied, data)
+                totals["runner_entries"] += 1
     finish_hardlinks(entries, hardlinks, totals)
     totals["entries"] = len(entries)
     manifest = {"schema": "proofci-payload-manifest-v1", "entries": entries, "totals": totals}

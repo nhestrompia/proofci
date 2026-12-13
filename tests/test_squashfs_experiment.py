@@ -59,6 +59,10 @@ class RunnerExportTests(unittest.TestCase):
             etc.mode = 0o755
             tar.addfile(etc)
             add_file(tar, "etc/passwd", b"root:x:0:0::/root:/bin/sh\n")
+            add_file(tar, "usr/bin/x86_64-linux-gnu-gcc-14", b"compiler")
+            add_file(tar, "usr/lib/x86_64-linux-gnu/libc.a", b"static")
+            add_file(tar, "usr/lib/git-core/git", b"git")
+            add_file(tar, "usr/bin/python3", b"python")
             opt = tarfile.TarInfo("opt")
             opt.type = tarfile.DIRTYPE
             opt.mode = 0o755
@@ -90,8 +94,12 @@ class RunnerExportTests(unittest.TestCase):
             with tarfile.open(root / "runner.tar") as runner:
                 names = set(runner.getnames())
             self.assertIn("etc/passwd", names)
+            self.assertIn("usr/bin/python3", names)
             self.assertIn("opt", names)
             self.assertNotIn("opt/tool", names)
+            self.assertNotIn("usr/bin/x86_64-linux-gnu-gcc-14", names)
+            self.assertNotIn("usr/lib/x86_64-linux-gnu/libc.a", names)
+            self.assertNotIn("usr/lib/git-core/git", names)
             manifest = json.loads((root / "manifest.json").read_text())
             entries = manifest["entries"]
             self.assertEqual(entries["tool"]["sha256"], hashlib.sha256(normal).hexdigest())
