@@ -237,7 +237,10 @@ def _reviewer_summary(report, trusted_context=None):
         lines.append(f"- **Proof/bridge status:** {proved} proved, {tested} tested but not proved, "
                      f"{neither} neither proved nor compared, {failed} failed.")
     behavior = report.get("behavior") or []
-    if behavior:
+    totals = report.get("behavior_summary")
+    if isinstance(totals, dict) and isinstance(totals.get("required"), dict):
+        lines.append("- **Base comparisons:** " + _comparison_totals_text(totals))
+    elif behavior:
         compared = sum(bool(b.get("compared")) for b in behavior)
         differ = sum(bool(b.get("compared")) and bool(b.get("differences")) for b in behavior)
         notcompared = sum(not b.get("compared") for b in behavior)
@@ -280,6 +283,114 @@ def _reviewer_summary(report, trusted_context=None):
             lines.append("- **Proof diagnostic:** a protected statement is not proved. Open Details for Lean's file, line, "
                          "goal state, and any fix-it hint.")
     return lines + [""]
+
+
+def _count(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _phase_status(value):
+    return value if value in ("complete", "partial", "not-run", "disabled") else "unknown"
+
+
+def _comparison_totals_text(totals):
+    """Exact lane counts; legacy reports use the older entry-derived fallback."""
+    required = totals.get("required") if isinstance(totals.get("required"), dict) else {}
+    broad = totals.get("broad") if isinstance(totals.get("broad"), dict) else {}
+    required_compared = _count(required.get("compared"))
+    required_differ = _count(required.get("differ"))
+    broad_compared = _count(broad.get("compared"))
+    broad_differ = _count(broad.get("differ"))
+    aggregate = totals.get("total") if isinstance(totals.get("total"), dict) else {}
+    total = _count(aggregate.get("compared")) if "compared" in aggregate else required_compared + broad_compared
+    total_differ = _count(aggregate.get("differ")) if "differ" in aggregate else required_differ + broad_differ
+    parts = []
+    required_status = _phase_status(required.get("status"))
+    if required_status != "not-run" or required_compared or _count(required.get("records")):
+        parts.append(
+            f"required phase {required_compared} completed "
+            f"({_count(required.get('same'))} same, {required_differ} differ), "
+            f"{_count(required.get('not_compared'))} not compared, {required_status}")
+    else:
+        parts.append("required phase not run")
+    broad_status = _phase_status(broad.get("status"))
+    if broad_status not in ("disabled", "not-run") or broad_compared or _count(broad.get("exports")):
+        exports = _count(broad.get("exports"))
+        denominator = f" of {exports} enumerated exports" if exports else ""
+        parts.append(
+            f"broad sweep {broad_compared}{denominator} completed "
+            f"({_count(broad.get('same'))} same, {broad_differ} differ), "
+            f"{_count(broad.get('skipped'))} skipped, {broad_status}")
+    else:
+        parts.append(f"broad sweep {broad_status.replace('-', ' ')}")
+    plural = "s" if total != 1 else ""
+    return (f"{total} completed comparison{plural} in total, {total_differ} differ — "
+            + "; ".join(parts) + ".")
+
+
+def _next_actions(report):
+    """A short human view of the machine-readable next actions."""
+    actions = report.get("next_actions") or []
+    if report.get("passed") or not isinstance(actions, list) or not actions:
+        return []
+    lines = ["", "### Next actions", ""]
+    rendered = 0
+    for item in actions[:3]:
+        if not isinstance(item, dict):
+            continue
+        code = item.get("code")
+        if code == "proof-failed":
+            subject = _inline(item.get("guarantee") or "guarantee")
+            location = ""
+            if item.get("file"):
+                location = " at `" + _location(item) + "`"
+            cause = item.get("proof_cause") or {}
+            if cause.get("name") and cause.get("kind") != "direct-proof-failure":
+                text = (f"- Proof `{subject}`: the failure is attributed to `{_inline(cause.get('name'))}`"
+                        f"{location}. Run `proofci dev --repo . --json` and fix the reported goal; "
+                        "do not weaken the contract.")
+            else:
+                text = (f"- Proof `{subject}`: run `proofci dev --repo . --json` and fix the reported goal"
+                        f"{location}; do not weaken the contract.")
+        elif code == "behavior-differs":
+            function = _inline(item.get("function") or "function")
+            replay = item.get("replay") or {}
+            if replay.get("state") == "command":
+                first = "run the validated replay command below, then"
+            elif replay.get("state") == "payload":
+                first = "inspect the replay payload in the report artifact, then"
+            else:
+                first = "inspect the recorded input difference, then"
+            text = (f"- Behaviour `{function}`: {first} restore the base behavior or leave the change "
+                    "for maintainer approval through `accept_changes`.")
+        elif code == "behavior-uncompared":
+            function = _inline(item.get("function") or "function")
+            text = (f"- Behaviour `{function}`: inspect the comparison reason in Details. Missing comparison "
+                    "evidence is not a behavior difference. Make the function comparable if comparison is required.")
+        elif code == "unsupported":
+            subject = _inline(item.get("guarantee") or item.get("function") or "guarantee")
+            text = (f"- Unsupported construct `{subject}`: apply the hint in Details or remove the construct; "
+                    "do not weaken the contract.")
+        elif code == "model-disagreement":
+            text = ("- Model disagreement: report the first disagreement in Details as a ProofCI model problem; "
+                    "it is not evidence of candidate misconduct.")
+        elif code == "infrastructure-error":
+            text = ("- Infrastructure: rerun the job. If the error repeats, report the evidence in Details; "
+                    "this is not a proof failure in the candidate.")
+        else:
+            continue
+        lines.append(text)
+        rendered += 1
+    remaining = len(actions) - rendered
+    omitted = _count(report.get("next_actions_truncated"))
+    parts = []
+    if remaining:
+        parts.append(f"{remaining} more bounded next action{'s are' if remaining != 1 else ' is'} in the report JSON")
+    if omitted:
+        parts.append(f"{omitted} further derived action{'s were' if omitted != 1 else ' was'} omitted by the report bound")
+    if parts:
+        lines.append("- " + " and ".join(parts) + ".")
+    return lines
 
 
 def _reproductions(report, trusted_context=None):
@@ -706,6 +817,7 @@ def _verdict(report, trusted_context=None):
 def markdown(report, trusted_context=None):
     lines = ["## ProofCI", "", _verdict(report, trusted_context), ""]
     lines += _reviewer_summary(report, trusted_context)
+    lines += _next_actions(report)
     lines += _reproductions(report, trusted_context)
     if report.get("first_adoption"):
         approved = _approval(report, trusted_context)

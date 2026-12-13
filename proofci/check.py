@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import (bridge, claims, extract, lean, manifest as manifest_mod, mutants as mutants_mod,
-              mutation, replay as replay_mod, resources, statements, typescript)
+              mutation, next_actions, replay as replay_mod, resources, statements, typescript)
 
 VERIFIED = "verified"
 UNPROVEN = "unproven"
@@ -100,6 +100,7 @@ class Report:
     escapes: list = field(default_factory=list)      # TypeScript only: verified guarantees a planted defect escaped
     mutants: list = field(default_factory=list)      # TypeScript only: committed mutants and what became of each
     behavior: list = field(default_factory=list)     # TypeScript only: functions behaving differently from the base
+    behavior_summary: dict = None                     # TypeScript only: exact required/broad comparison totals
     reproductions: list = field(default_factory=list)  # TypeScript only: exact replay evidence for behaviour differences
     strength_required: bool = False                  # from the policy's `require_strength`: escapes block
     general_required: bool = False                   # from the policy's `require_general`: example-scope guarantees block
@@ -127,7 +128,7 @@ class Report:
                 and not (self.fractional_required and any(o.inputs == "integers" for o in self.outcomes)))
 
     def to_json(self):
-        return {
+        return next_actions.attach({
             "version": 1,
             "passed": self.passed,
             "language": self.language,
@@ -148,6 +149,7 @@ class Report:
             "mutants": self.mutants,
             "mutant_counts": mutants_mod.counts(self.mutants),
             "behavior": self.behavior,
+            "behavior_summary": self.behavior_summary,
             "reproductions": self.reproductions,
             "require_strength": self.strength_required,
             "require_general": self.general_required,
@@ -155,7 +157,7 @@ class Report:
             "proof_diagnostics": self.proof_diagnostics,
             "notes": self.notes,
             "timings_seconds": self.timings,
-        }
+        })
 
 
 UNKNOWN_PROOF_REFERENCE = re.compile(r"\bunknown\s+(?:identifier|constant)\s+`([^`]+)`", re.I)
@@ -1007,6 +1009,11 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                     if equivalence_error is not None:
                         raise equivalence_error
                     report.behavior, eq_notes = equivalence_result
+                    try:
+                        artifact = json.loads((work / "equivalence" / "result.json").read_text())
+                        report.behavior_summary = artifact.get("comparison")
+                    except (OSError, ValueError):
+                        report.behavior_summary = None
                 except Exception as error:
                     # The behaviour check crashing is infrastructure, not a
                     # pass: every target is uncompared, which blocks, and the

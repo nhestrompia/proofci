@@ -130,7 +130,7 @@ class SplitEquivalenceTests(unittest.TestCase):
         self.assertFalse(by_kind[False]["broad"])
         self.assertTrue(by_kind[True]["broadOnly"])
         self.assertNotIn(TARGET, [entry["function"] for entry in entries if not entry.get("skipped")])
-        self.assertIn("behaviour compared with the base: 1 functions, 0 differ", notes[0])
+        self.assertIn("behaviour compared with the base: 2 functions, 0 differ", notes[0])
         slow = next(entry for entry in entries if entry["function"] == SLOW)
         self.assertTrue(slow["skipped"])
         self.assertTrue(slow["broad"])
@@ -140,6 +140,63 @@ class SplitEquivalenceTests(unittest.TestCase):
         self.assertTrue(late["skipped"])
         self.assertIn("not examined", late["reason"])
         self.assertIn("compared 1 of 3 exports", "\n".join(notes))
+        comparison = json.loads((self.root / "work" / "equivalence" / "result.json").read_text())["comparison"]
+        self.assertEqual(comparison["required"], {
+            "status": "complete", "compared": 1, "same": 1, "differ": 0,
+            "not_compared": 0, "records": 1})
+        self.assertEqual(comparison["broad"], {
+            "status": "partial", "exports": 3, "compared": 1, "same": 1, "differ": 0,
+            "skipped": 2, "not_compared": 2})
+        self.assertEqual(comparison["total"], {"compared": 2, "same": 2, "differ": 0})
+
+    def test_an_overlapping_checkpoint_counts_a_compared_function_once(self):
+        # differential.mjs reserves required keys before the broad sweep. If a
+        # recovered checkpoint ever violates that invariant, the aggregate is
+        # still a count of distinct compared functions; the lane counts show
+        # exactly what each checkpoint claimed.
+        def responses(config, out):
+            if not config.get("broadOnly"):
+                return sandbox.Result(0, json.dumps({
+                    "equivalence": {TARGET: {"state": "same"}},
+                    "broad": {"exports": 0, "compared": 0, "skipped": 0}}))
+            (out / "checkpoint.json").write_text(json.dumps({
+                "equivalence": {TARGET: {"state": "same", "broad": True}},
+                "broad": {"exports": 1, "compared": 1, "skipped": 0},
+                "completed": [TARGET], "discoveryComplete": True, "phase": "compare", "timings": {},
+            }))
+            (out / "broad.json").write_text(json.dumps({"keys": [TARGET]}))
+            return sandbox.Result(124, "", timed_out=True)
+
+        (self.root / "work").mkdir()
+        (_, _), _ = self.run_equivalence(responses)
+
+        comparison = json.loads((self.root / "work" / "equivalence" / "result.json").read_text())["comparison"]
+        self.assertEqual(comparison["required"]["compared"], 1)
+        self.assertEqual(comparison["broad"]["compared"], 1)
+        self.assertEqual(comparison["total"], {"compared": 1, "same": 1, "differ": 0})
+
+    def test_a_conflicting_overlapping_checkpoint_counts_the_difference_conservatively(self):
+        def responses(config, out):
+            if not config.get("broadOnly"):
+                return sandbox.Result(0, json.dumps({
+                    "equivalence": {TARGET: {"state": "same"}},
+                    "broad": {"exports": 0, "compared": 0, "skipped": 0}}))
+            (out / "checkpoint.json").write_text(json.dumps({
+                "equivalence": {TARGET: {"state": "differ", "broad": True, "count": 1,
+                                          "differences": ["input 0 differs"]}},
+                "broad": {"exports": 1, "compared": 1, "skipped": 0},
+                "completed": [TARGET], "discoveryComplete": True, "phase": "compare", "timings": {},
+            }))
+            (out / "broad.json").write_text(json.dumps({"keys": [TARGET]}))
+            return sandbox.Result(124, "", timed_out=True)
+
+        (self.root / "work").mkdir()
+        self.run_equivalence(responses)
+
+        comparison = json.loads((self.root / "work" / "equivalence" / "result.json").read_text())["comparison"]
+        self.assertEqual(comparison["required"]["same"], 1)
+        self.assertEqual(comparison["broad"]["differ"], 1)
+        self.assertEqual(comparison["total"], {"compared": 1, "same": 0, "differ": 1})
 
     def test_an_outer_wall_deadline_reaches_both_comparison_phases(self):
         def responses(config, out):
@@ -174,6 +231,11 @@ class SplitEquivalenceTests(unittest.TestCase):
 
         self.assertEqual(len(calls), 2)
         self.assertTrue(all(event.is_set() for event in started.values()))
+        comparison = json.loads((self.root / "work" / "equivalence" / "result.json").read_text())["comparison"]
+        self.assertEqual(comparison["required"]["status"], "complete")
+        self.assertEqual(comparison["required"]["compared"], 1)
+        self.assertEqual(comparison["broad"]["status"], "complete")
+        self.assertEqual(comparison["total"], {"compared": 1, "same": 1, "differ": 0})
 
     def test_an_unfinished_required_comparison_still_fails_closed(self):
         def responses(config, out):
@@ -192,6 +254,12 @@ class SplitEquivalenceTests(unittest.TestCase):
         self.assertFalse(target.get("skipped", False))
         self.assertTrue(target["infrastructure"])
         self.assertIn("did not finish", target["reason"])
+        comparison = json.loads((self.root / "work" / "equivalence" / "result.json").read_text())["comparison"]
+        self.assertEqual(comparison["required"], {
+            "status": "partial", "compared": 0, "same": 0, "differ": 0,
+            "not_compared": 1, "records": 1})
+        self.assertEqual(comparison["broad"]["status"], "complete")
+        self.assertEqual(comparison["total"], {"compared": 0, "same": 0, "differ": 0})
 
 
 if __name__ == "__main__":

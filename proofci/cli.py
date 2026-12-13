@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from . import check as check_mod
-from . import manifest, replay as replay_mod, sandbox, typescript
+from . import manifest, next_actions, replay as replay_mod, sandbox, typescript
 from .summary import markdown
 
 
@@ -46,12 +46,17 @@ def attach_replay_commands(data):
     itself validates. A malformed or missing pin means no command, never a
     best-effort shell string.
     """
+    data.pop("replay_context", None)
+    data.pop("replay_context_error", None)
+    for item in data.get("reproductions") or []:
+        item.pop("command", None)
+        item.pop("command_error", None)
     context, error = trusted_replay_context()
     if error:
         data["replay_context_error"] = error
-        return data
+        return next_actions.attach(data)
     if context is None:
-        return data
+        return next_actions.attach(data)
     data["replay_context"] = context
     for item in data.get("reproductions") or []:
         token = item.get("payload")
@@ -61,7 +66,7 @@ def attach_replay_commands(data):
             item["command"] = replay_mod.command_for(token, context)
         except replay_mod.ReplayError as error:
             item["command_error"] = f"the embedded replay payload is invalid: {error}"
-    return data
+    return next_actions.attach(data)
 
 
 def main(argv=None):
