@@ -775,40 +775,36 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
         if extraction is None:
             return report
         pending = [o for o in report.outcomes if o.status == ERROR and not o.infrastructure]
-        pipeline_pool = None
-        critical_pool = None
+        pipeline_pool = ThreadPoolExecutor(max_workers=max(1, PIPELINE_WORKERS))
+        pool_registry.append(pipeline_pool)
+        critical_pool = ThreadPoolExecutor(max_workers=max(1, PARALLEL_JUDGES))
+        pool_registry.append(critical_pool)
         behavior_future = None
         bridge_future = None
         differential_future = None
-        contract_future = None
-        audit_future = None
         vacuity_future = None
         speculative_first_future = None
         speculative_first_theorems = None
 
         def shutdown_pipeline():
-            if pipeline_pool is not None:
-                pipeline_pool.shutdown(wait=True)
-            if critical_pool is not None:
-                critical_pool.shutdown(wait=True)
+            pipeline_pool.shutdown(wait=True)
+            critical_pool.shutdown(wait=True)
 
-        challenge_export_future = None
+        challenge_export_future = Future()
         challenge_export_theorems = ()
 
         def current_challenge_export(theorems):
-            if challenge_export_future is None or not set(theorems).issubset(challenge_export_theorems):
+            if not set(theorems).issubset(challenge_export_theorems):
                 return None
             try:
                 return challenge_export_future.result()
             except Exception:
                 return None
 
-        def make_judges(workspace, lazy_challenge=False):
+        def make_judges(workspace):
             proof_runs = itertools.count(1)
 
             def judge(theorems, proofs_from=None, prebuilt_input_digest=None):
-                challenge = (lambda: current_challenge_export(theorems)) \
-                    if lazy_challenge or challenge_export_future is not None else None
                 reuse_cache = prebuilt_input_digest is not None and proofs_from is not None
                 if reuse_cache:
                     # `proofs_from` is the one proof-built tree whose exact
@@ -821,7 +817,8 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 else:
                     solution_ws = lean.clone(workspace, work / f"judge-{next(proof_runs)}", proofs_from=proofs_from)
                 return lean.comparator(
-                    solution_ws, theorems, challenge_export=challenge, controller_ws=workspace,
+                    solution_ws, theorems, controller_ws=workspace,
+                    challenge_export=lambda: current_challenge_export(theorems),
                     prebuilt_input_digest=prebuilt_input_digest if reuse_cache else None,
                     read_only_solution_cache=reuse_cache)
 
@@ -836,10 +833,6 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             return judge, judge_each
 
         if active.language == "typescript":
-            pipeline_pool = ThreadPoolExecutor(max_workers=max(1, PIPELINE_WORKERS))
-            pool_registry.append(pipeline_pool)
-            critical_pool = ThreadPoolExecutor(max_workers=max(1, PARALLEL_JUDGES))
-            pool_registry.append(critical_pool)
             literals = _literals(report.outcomes)
             live_functions = [f for f in functions if f not in failures]
             behavior_future = pipeline_pool.submit(
@@ -857,7 +850,6 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
         model_ws = lean.assemble(work / "lean", extraction.lean_file, extraction.module,
                                  policy_checkout / active.lean, head_checkout / active.lean)
         ws = model_ws
-        contract_prebuild_seconds = 0.0
         if active.language == "typescript":
             detail = {}
             func_warnings = _function_warnings(head_checkout, active.crate, extraction, functions, failures)
@@ -885,56 +877,60 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 problem = lean.build_translation(model_ws)
             finally:
                 translation_ready.set()
-            contract_prebuild_seconds = round(time.monotonic() - prebuild_started, 1)
-            if problem:
-                reason = "ProofCI translated this code but the result does not compile; please report it:\n" + problem
-                for o in pending:
-                    o.status, o.reason = UNSUPPORTED, reason
-                shutdown_pipeline()
-                return report
-            ws = model_ws
-            # The comparator establishes statements without requiring proofs to
-            # import the contract. Once the translated model is built, copy that
-            # clean state for proof builds before the contract build starts
-            # writing `.lake` here; proof compilation and the contract build can
-            # then occupy independent lanes instead of forming a serial chain.
-            proof_base = lean.clone(model_ws, work / "lean-proof-base")
-            judge, judge_each = make_judges(proof_base, lazy_challenge=True)
-            model_names = {f"{extraction.crate_name}.{name}": path for path, name in (extraction.modelled or [])}
-            lean_names = extraction.names or {}
-            contract_checks = [(o.theorem, lean_names.get(o.function, lean_function(o.function))) for o in pending]
-            contract_built = threading.Event()
-            contract_build_ok = {"ok": False}
+        else:
+            prebuild_started = time.monotonic()
+            problem = lean.build_translation(model_ws)
+        contract_prebuild_seconds = round(time.monotonic() - prebuild_started, 1)
+        if problem:
+            reason = "ProofCI translated this code but the result does not compile; please report it:\n" + problem
+            for o in pending:
+                o.status, o.reason = UNSUPPORTED, reason
+            shutdown_pipeline()
+            return report
 
-            def build_contract_then_export():
+        # The comparator establishes statements without requiring proofs to
+        # import the contract. Once the translated model is built, copy that
+        # clean state for proof builds before the contract build starts
+        # writing `.lake` here; proof compilation and the contract build can
+        # then occupy independent lanes instead of forming a serial chain.
+        proof_base = lean.clone(model_ws, work / "lean-proof-base")
+        judge, judge_each = make_judges(proof_base)
+        model_names = {f"{extraction.crate_name}.{name}": path for path, name in (extraction.modelled or [])}
+        lean_names = extraction.names or {}
+        contract_checks = [(o.theorem, lean_names.get(o.function, lean_function(o.function))) for o in pending]
+        contract_build_finished = threading.Event()
+        contract_build_succeeded = threading.Event()
+
+        def build_contract_then_export():
+            try:
+                export_result = None
                 try:
-                    export_result = None
-                    try:
-                        lean.build_contract(ws)
-                        contract_build_ok["ok"] = True
-                    finally:
-                        contract_built.set()
-                    if contract_checks:
-                        export_result = lean.export_module(
-                            ws, "Contract", challenge_export_theorems, work / "contract.export")
-                    challenge_export_future.set_result(export_result)
-                except BaseException as error:
-                    if not challenge_export_future.done():
-                        challenge_export_future.set_exception(error)
-                    raise
+                    lean.build_contract(ws)
+                    contract_build_succeeded.set()
+                finally:
+                    contract_build_finished.set()
+                if contract_checks:
+                    export_result = lean.export_module(
+                        ws, "Contract", challenge_export_theorems, work / "contract.export")
+                challenge_export_future.set_result(export_result)
+            except BaseException as error:
+                if not challenge_export_future.done():
+                    challenge_export_future.set_exception(error)
+                raise
 
-            def audit_after_contract(checks):
-                contract_built.wait()
-                if not contract_build_ok["ok"]:
-                    return {}, 0.0
-                started_audit = time.monotonic()
-                return lean.audit(ws, checks, list(model_names)), round(time.monotonic() - started_audit, 1)
+        def audit_after_contract(checks):
+            contract_build_finished.wait()
+            if not contract_build_succeeded.is_set():
+                return {}, 0.0
+            started_audit = time.monotonic()
+            return lean.audit(ws, checks, list(model_names)), round(time.monotonic() - started_audit, 1)
 
+        if active.language == "typescript":
             vacuity_outcomes = list(pending)
 
             def vacuity_after_dependencies():
-                contract_built.wait()
-                if not contract_build_ok["ok"]:
+                contract_build_finished.wait()
+                if not contract_build_succeeded.is_set():
                     return None
                 # The witness files are complete when Node exits, while the
                 # authoritative model-vs-Node replay is still running. Vacuity
@@ -955,15 +951,17 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 return (lean.vacuity(ws, checks), witness, ts_inputs,
                         round(time.monotonic() - started_vacuity, 1))
 
-            challenge_export_theorems = tuple(theorem for theorem, _ in contract_checks)
-            challenge_export_future = Future()
-            contract_future = pipeline_pool.submit(_timed_call, build_contract_then_export)
-            if (ws.root / "Proofs.lean").is_file() and contract_checks:
-                speculative_first_theorems = [theorem for theorem, _ in contract_checks]
-                speculative_first_future = (critical_pool or pipeline_pool).submit(
-                    _timed_call, judge, speculative_first_theorems)
+        challenge_export_theorems = tuple(theorem for theorem, _ in contract_checks)
+        contract_future = pipeline_pool.submit(_timed_call, build_contract_then_export)
+        if (ws.root / "Proofs.lean").is_file() and contract_checks:
+            speculative_first_theorems = [theorem for theorem, _ in contract_checks]
+            speculative_first_future = critical_pool.submit(
+                _timed_call, judge, speculative_first_theorems)
+        if active.language == "typescript":
             vacuity_future = pipeline_pool.submit(_timed_call, vacuity_after_dependencies)
-            audit_future = pipeline_pool.submit(_timed_call, audit_after_contract, contract_checks)
+        audit_future = pipeline_pool.submit(_timed_call, audit_after_contract, contract_checks)
+
+        if active.language == "typescript":
             differential_result, _, differential_error = differential_future.result()
             if differential_error is not None:
                 shutdown_pipeline()
@@ -1092,42 +1090,22 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 failures, vendor_dir, bridge_timeout, budget)
             if report.downgrades:
                 report.timings["ratchet"] = round(time.monotonic() - t0, 1)
-        if active.language != "typescript":
-            judge, judge_each = make_judges(ws)
         if not (ws.root / "Proofs.lean").is_file():
             mark(UNPROVEN, f"no proofs found at `{active.proofs}`", only={o.theorem for o in pending})
             shutdown_pipeline()
             return report
 
         # 3. The contract must still elaborate against the new code.
-        t0 = time.monotonic()
-        contract_error = None
-        if contract_future is not None:
-            _, contract_build_seconds, contract_build_error = contract_future.result()
-            audit_payload, _, audit_error = audit_future.result()
-            audit = audit_payload[0] if audit_payload else None
-            audit_execution_seconds = audit_payload[1] if audit_payload else 0.0
-            contract_error = contract_build_error or audit_error
-            contract_seconds = round(contract_prebuild_seconds + contract_build_seconds + audit_execution_seconds, 1)
-        else:
-            try:
-                lean.build_contract(ws)
-                model_names = {f"{extraction.crate_name}.{name}": path for path, name in (extraction.modelled or [])}
-                lean_names = extraction.names or {}
-                contract_result = (lean.audit(
-                    ws, [(o.theorem, lean_names.get(o.function, lean_function(o.function))) for o in pending],
-                    list(model_names)), model_names, lean_names)
-                contract_seconds = round(time.monotonic() - t0, 1)
-            except lean.ContractError as error:
-                contract_error = error
-                contract_seconds = round(time.monotonic() - t0, 1)
+        _, contract_build_seconds, contract_build_error = contract_future.result()
+        audit_payload, _, audit_error = audit_future.result()
+        audit = audit_payload[0] if audit_payload else None
+        audit_execution_seconds = audit_payload[1] if audit_payload else 0.0
+        contract_error = contract_build_error or audit_error
+        contract_seconds = round(contract_prebuild_seconds + contract_build_seconds + audit_execution_seconds, 1)
         if contract_error is not None and not isinstance(contract_error, lean.ContractError):
             shutdown_pipeline()
             raise contract_error
-        if contract_error is None:
-            if contract_future is None:
-                audit, model_names, lean_names = contract_result
-        else:
+        if contract_error is not None:
             error = contract_error
             contract_src = _contract_text(policy_checkout, active.lean)
             for o in pending:
@@ -1190,7 +1168,7 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
 
         first_proof_future = None
         first_proof_theorems = [o.theorem for o in candidates]
-        if pipeline_pool is not None and candidates:
+        if candidates:
             if speculative_first_future is not None:
                 first_proof_future = speculative_first_future
                 first_proof_theorems = speculative_first_theorems
@@ -1289,28 +1267,11 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 o.status, o.reason = VERIFIED, ""
             candidates = []
         if candidates:
-            export_pool = None
-            if active.language != "typescript" and challenge_export_future is None:
-                contract_theorems = tuple(o.theorem for o in candidates)
-                if contract_theorems:
-                    # The first, as-submitted judgment stays on the ordinary
-                    # comparator path. Once it rejects, pruning gives the
-                    # trusted challenge export enough time to finish before
-                    # the repaired proofs need a second judgment.
-                    challenge_export_theorems = contract_theorems
-                    export_pool = ThreadPoolExecutor(max_workers=1)
-                    challenge_export_future = export_pool.submit(
-                        lean.export_module, ws, "Contract", contract_theorems,
-                        work / "contract.export")
             trial = lean.clone(ws, work / "proofs-build")
             proof_entries = []
-            try:
-                removed = lean.build_proofs(
-                    trial, diagnostics=proof_entries,
-                    initial_evidence=first.proof_build_evidence if first is not None else None)
-            finally:
-                if export_pool is not None:
-                    export_pool.shutdown(wait=True)
+            removed = lean.build_proofs(
+                trial, diagnostics=proof_entries,
+                initial_evidence=first.proof_build_evidence if first is not None else None)
             if removed is not None:
                 prebuilt_input_digest = lean.proof_input_digest(trial)
             if proof_entries:
