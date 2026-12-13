@@ -164,9 +164,9 @@ def hash_file_progressive(path, size, progress):
 def download_range(url, token, start, end, fd, progress=None, progress_index=None):
     for attempt in range(2):
         connection = None
+        written = 0
         try:
             connection, response = open_range(url, token, start, end)
-            written = 0
             offset = start
             while offset <= end:
                 block = response.read(min(4 << 20, end + 1 - offset))
@@ -186,7 +186,7 @@ def download_range(url, token, start, end, fd, progress=None, progress_index=Non
                 raise RuntimeError(f"short range bytes={start}-{end}: got {written}")
             return written
         except Exception:
-            if attempt == 1:
+            if attempt == 1 or written:
                 raise
         finally:
             if connection is not None:

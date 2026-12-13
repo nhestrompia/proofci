@@ -169,6 +169,29 @@ class TransferTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_parallel_range_does_not_rewrite_partially_hashed_bytes(self):
+        class Response:
+            def __init__(self):
+                self.reads = 0
+
+            def read(self, _count):
+                self.reads += 1
+                return b"partial" if self.reads == 1 else b""
+
+        class Connection:
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as temp:
+            fd = os.open(Path(temp) / "blob", os.O_WRONLY | os.O_CREAT)
+            try:
+                with mock.patch.object(pull_oci, "open_range", return_value=(Connection(), Response())) as opened:
+                    with self.assertRaisesRegex(RuntimeError, "short range"):
+                        pull_oci.download_range("http://unused", "token", 0, 20, fd)
+                    self.assertEqual(opened.call_count, 1)
+            finally:
+                os.close(fd)
+
     def test_range_part_count_is_configurable_and_bounded(self):
         with mock.patch.dict(os.environ, {"PROOFCI_OCI_RANGE_PARTS": "24"}):
             self.assertEqual(pull_oci.range_part_count(), 24)
