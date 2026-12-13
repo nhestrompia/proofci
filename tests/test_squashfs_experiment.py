@@ -878,7 +878,11 @@ class HotWarmTests(unittest.TestCase):
         self.assertTrue(warm_mount.hot_file(Path("x.olean.server")))
         self.assertTrue(warm_mount.hot_file(Path("x.ir")))
         self.assertTrue(warm_mount.hot_file(Path("x.ir.sig")))
+        self.assertTrue(warm_mount.hot_file(Path("x.snap")))
+        self.assertTrue(warm_mount.hot_file(Path("x.rmeta")))
+        self.assertTrue(warm_mount.hot_file(Path("x.rlib")))
         self.assertFalse(warm_mount.hot_file(Path("x.ilean")))
+        self.assertFalse(warm_mount.hot_file(Path("libleanshared.so")))
 
     def test_collect_streams_only_hot_proof_artifacts_in_shared_first_order(self):
         warm_mount = load("warm_mount")
@@ -889,6 +893,7 @@ class HotWarmTests(unittest.TestCase):
                 "lean/middle.olean": 0o644,
                 "lean/lib/lean/libleanshared.so": 0o644,
                 "proofci/first.olean": 0o644,
+                "proofci/lean-runtime-cache/build/headers/typescript.snap": 0o644,
                 "proofci/proofci/check.py": 0o644,
                 "rustup/toolchains/nightly/bin/rustc": 0o755,
                 "rustup/toolchains/nightly/lib/libstd.rlib": 0o644,
@@ -902,8 +907,11 @@ class HotWarmTests(unittest.TestCase):
                 path.chmod(mode)
             self.assertEqual([path.relative_to(root).as_posix() for path in warm_mount.collect(root)], [
                 "proofci/first.olean",
+                "proofci/lean-runtime-cache/build/headers/typescript.snap",
                 "lean/middle.olean",
                 "aeneas/late.olean",
+                "rustup/toolchains/nightly/lib/libcore.rmeta",
+                "rustup/toolchains/nightly/lib/libstd.rlib",
             ])
 
     def test_hot_warm_reads_every_matching_byte_and_reports_completion(self):

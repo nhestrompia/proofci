@@ -22,7 +22,7 @@ def stop(signum, frame):
 
 def hot_file(path):
     name = path.name
-    return name.endswith((".olean", ".olean.private", ".olean.server", ".ir", ".ir.sig"))
+    return name.endswith((".olean", ".olean.private", ".olean.server", ".ir", ".ir.sig", ".snap", ".rmeta", ".rlib"))
 
 
 def priority(rel):
