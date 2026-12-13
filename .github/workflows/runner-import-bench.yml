@@ -19,7 +19,7 @@ permissions:
   packages: read
 
 env:
-  ZSTD_SHARDED: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+  ZSTD_SHARDED: ghcr.io/nhestrompia/proofci-toolchain@sha256:4bea88c97c766bc6b9108e9c960db57679f47379fd3659064f7129442e373a39
   GZIP_SINGLE: ghcr.io/nhestrompia/proofci-toolchain@sha256:5b031df4775781dd9a9d0420a6be147b5677e2340a84e1fd642bad48c87467cd
 
 jobs:
@@ -33,27 +33,27 @@ jobs:
         include:
           - arch: amd64
             runner: ubuntu-latest
-            variant: docker-zstd-sharded
+            variant: docker-zstd-single
             mode: docker
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:4bea88c97c766bc6b9108e9c960db57679f47379fd3659064f7129442e373a39
             sample: 1
           - arch: amd64
             runner: ubuntu-latest
-            variant: docker-zstd-sharded
+            variant: docker-zstd-single
             mode: docker
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:4bea88c97c766bc6b9108e9c960db57679f47379fd3659064f7129442e373a39
             sample: 2
           - arch: amd64
             runner: ubuntu-latest
-            variant: direct-zstd-sharded
+            variant: direct-zstd-single
             mode: direct
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:4bea88c97c766bc6b9108e9c960db57679f47379fd3659064f7129442e373a39
             sample: 1
           - arch: amd64
             runner: ubuntu-latest
-            variant: direct-zstd-sharded
+            variant: direct-zstd-single
             mode: direct
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:4bea88c97c766bc6b9108e9c960db57679f47379fd3659064f7129442e373a39
             sample: 2
           - arch: amd64
             runner: ubuntu-latest
@@ -81,27 +81,27 @@ jobs:
             sample: 2
           - arch: arm64
             runner: ubuntu-24.04-arm
-            variant: docker-zstd-sharded
+            variant: docker-zstd-single
             mode: docker
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:281679e6d52018d1c56b00d041a70307471cd452e0d881976fb9fc7234821a34
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5e5dff5c60045b6ebeb95dc7366e5d74f96d35483022e831dcc48ebfe79c746c
             sample: 1
           - arch: arm64
             runner: ubuntu-24.04-arm
-            variant: docker-zstd-sharded
+            variant: docker-zstd-single
             mode: docker
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:281679e6d52018d1c56b00d041a70307471cd452e0d881976fb9fc7234821a34
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5e5dff5c60045b6ebeb95dc7366e5d74f96d35483022e831dcc48ebfe79c746c
             sample: 2
           - arch: arm64
             runner: ubuntu-24.04-arm
-            variant: direct-zstd-sharded
+            variant: direct-zstd-single
             mode: direct
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:281679e6d52018d1c56b00d041a70307471cd452e0d881976fb9fc7234821a34
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5e5dff5c60045b6ebeb95dc7366e5d74f96d35483022e831dcc48ebfe79c746c
             sample: 1
           - arch: arm64
             runner: ubuntu-24.04-arm
-            variant: direct-zstd-sharded
+            variant: direct-zstd-single
             mode: direct
-            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:281679e6d52018d1c56b00d041a70307471cd452e0d881976fb9fc7234821a34
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5e5dff5c60045b6ebeb95dc7366e5d74f96d35483022e831dcc48ebfe79c746c
             sample: 2
           - arch: arm64
             runner: ubuntu-24.04-arm
