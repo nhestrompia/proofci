@@ -398,16 +398,16 @@ class RunnerShardTests(unittest.TestCase):
             self.assertEqual(hardlinks[0][1], "usr/bin/tool-hard")
             self.assertTrue(hardlinks[0][3])
 
-    def test_shard_compression_is_deterministic_zstd(self):
+    def test_shard_compression_is_deterministic_gzip(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "layer.tar"
             path.write_bytes(bytes(range(256)) * 1024)
-            first = shard_runner.zstd_compress(path)
+            first = shard_runner.gzip_compress(path)
             initial = first.read_bytes()
             first.unlink()
-            second = shard_runner.zstd_compress(path)
+            second = shard_runner.gzip_compress(path)
             self.assertEqual(initial, second.read_bytes())
-            self.assertEqual(initial[:4], b"\x28\xb5\x2f\xfd")
+            self.assertEqual(initial[:2], b"\x1f\x8b")
 
 
 class MountSafetyTests(unittest.TestCase):
@@ -890,7 +890,7 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn('--language "${{ matrix.language }}"', text)
         self.assertIn("squashfs-runner-experiment-${{ github.sha }}-${{ matrix.language }}-${{ matrix.arch }}", text)
         self.assertIn("experimental/squashfs/shard_runner.py", text)
-        self.assertIn("--shards 3", text)
+        self.assertIn("--shards 1", text)
         self.assertIn("squashfs-experiment-${{ github.sha }}-${{ matrix.language }}-${{ matrix.arch }}", text)
         self.assertIn('COMPRESSOR="${COMPRESSOR:-lz4}"', text)
         self.assertNotIn('COMPRESSOR="${COMPRESSOR:-zstd}"', text)

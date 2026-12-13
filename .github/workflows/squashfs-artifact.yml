@@ -137,7 +137,7 @@ jobs:
             --runner-tar artifact/runner-root.tar \
             --work artifact/sharded-runner \
             --out artifact/runner-image.json \
-            --shards 3
+            --shards 1
           echo "sharded and pushed small runner image in $(( $(date +%s) - start ))s"
           digest=$(python3 -c 'import json; print(json.load(open("artifact/runner-image.json"))["digest"])')
           echo "runner image ghcr.io/$ARTIFACT_REPO@$digest"
@@ -148,7 +148,7 @@ jobs:
           docker pull -q "ghcr.io/$ARTIFACT_REPO@$digest" >/dev/null
           docker run --rm --network none --entrypoint /bin/sh "ghcr.io/$ARTIFACT_REPO@$digest" -c 'test -x /usr/bin/python3 && test -d /opt && test ! -e /opt/proofci'
           docker image rm -f "ghcr.io/$ARTIFACT_REPO@$digest" >/dev/null 2>&1 || true
-          echo "pulled and smoke-tested the zstd-sharded runner image"
+          echo "pulled and smoke-tested the gzip runner image"
       - name: Stream /opt directly into a read-only compressed squashfs image
         env:
           SOURCE: ${{ steps.source.outputs.image }}
