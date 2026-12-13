@@ -120,6 +120,17 @@ fails unless that marker appears in the container output. The package examples
 commit their dependency tarballs so this proof cannot be lost to an
 offline-registry skip.
 
+The action prints a small fixed set of phase timings for diagnosing cold-start
+costs. `proofci-action verify_seconds=N outcome=success|failure` appears once
+for each attestation check (at most twice: an optional language-image candidate
+and the full image); the signed image is pulled only after this verification
+succeeds. `proofci-action pull_seconds=N outcome=success|cached|failure` then
+records the pull phase, including a failed pull. Inside the runner,
+`proofci-runner fetch_seconds=N` and `proofci-runner check_seconds=N` are
+printed even when those containers exit nonzero. These lines are diagnostics,
+not benchmark evidence: compare them only with matched controls on equivalent
+runners and image-cache state.
+
 `main` publishes a multi-arch image for each commit and signs its build
 provenance. Pushing a `vX.Y.Z` tag on a commit gives that commit's image the
 version tag; nothing is rebuilt.
