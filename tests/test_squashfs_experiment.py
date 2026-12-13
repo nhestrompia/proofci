@@ -350,7 +350,7 @@ class MountSafetyTests(unittest.TestCase):
 
 
 class PrototypePipelineTests(unittest.TestCase):
-    def test_runner_pull_waits_for_both_attestations_while_download_can_continue(self):
+    def test_runner_pull_overlaps_production_attestation_but_use_waits_for_it(self):
         index_digest = "sha256:" + "1" * 64
         arch_digest = "sha256:" + "2" * 64
         squashfs = b"squashfs payload"
@@ -428,8 +428,8 @@ class PrototypePipelineTests(unittest.TestCase):
                  mock.patch.object(prototype_ready.subprocess, "Popen", fake_popen):
                 report = prototype_ready.measure_ready(args)
         self.assertEqual(report["mode"], "squashfs")
-        self.assertLess(events.index("verify-production"), events.index("runner-pull"))
         self.assertLess(events.index("verify-artifact"), events.index("runner-pull"))
+        self.assertLess(events.index("verify-production"), events.index("mount"))
         self.assertLess(events.index("runner-pull"), events.index("mount"))
         self.assertLess(events.index("mount"), events.index("smoke"))
         self.assertIn("fetch_verify_prepare_seconds", report["timings"])

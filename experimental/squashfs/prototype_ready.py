@@ -135,13 +135,18 @@ def measure_ready(args):
             verify_attestation(str(root_path), args.signer_repo, args.experiment_signer_workflow,
                                args.experiment_source_ref, args.experiment_source_digest)
             timings["artifact_attestation_seconds"] = round(time.perf_counter() - started, 3)
-            index_digest, source_image = production_future.result()
-            root = validate_root(root_path, args.arch, args.language, args.source_commit, index_digest, source_image)
+            root = validate_root(root_path, args.arch, args.language, args.source_commit,
+                                 args.source_index, args.source_image)
             timings["runner_image_pull_started_at"] = round(time.perf_counter() - total_start, 3)
             started = time.perf_counter()
+            # The pull overlaps the production-image attestation. Its bytes are
+            # inert transport input only: the image is not run or mounted with
+            # until `production_future` has verified the immutable source image
+            # whose /opt tree the attested root claims to carry.
             subprocess.run(["docker", "pull", "-q", root["runner_image"]], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             timings["runner_image_pull_seconds"] = round(time.perf_counter() - started, 3)
+            index_digest, source_image = production_future.result()
             return root, index_digest, source_image
 
         def layer_ready(title, path):
