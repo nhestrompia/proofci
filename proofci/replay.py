@@ -22,8 +22,7 @@ MAX_JSON = 2 * 1024 * 1024
 _TARGET = re.compile(r"^[A-Za-z0-9_./-]+::[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$")
 _NAME = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$")
 _ENCODING = "__proofciValue"
-_ENCODING_TAGS = {"undefined", "bigint", "number", "decimal", "map", "set", "object"}
-_ERROR_KINDS = {"Error", "TypeError", "RangeError"}
+_ENCODING_TAGS = {"undefined", "bigint", "number", "decimal", "map", "set", "object", "error"}
 _EFFECT_ID = re.compile(r"^[a-z][A-Za-z0-9_]{0,63}$")
 _TOP_LEVEL = {
     "version", "target", "package", "basePackage", "input", "inputText", "baseOutcome",
@@ -200,6 +199,12 @@ def _encoded(value, depth=0):
             elif tag == "decimal":
                 if not isinstance(item, str) or len(item) > 2000:
                     raise ReplayError("the replay evidence has a malformed encoded decimal")
+            elif tag == "error":
+                if (not isinstance(item, list) or len(item) != 2
+                        or any(not isinstance(part, str) for part in item)):
+                    raise ReplayError("the replay evidence has a malformed encoded error")
+                if len(item[0]) > 300:
+                    raise ReplayError("the replay evidence has an oversized encoded error name")
             elif tag in ("map", "set", "object"):
                 if not isinstance(item, list) or len(item) > 500:
                     raise ReplayError("the replay evidence has an oversized encoded container")
@@ -293,11 +298,21 @@ def _trace(value, name):
         if answer is not None:
             if (not isinstance(answer, dict)
                     or sum(k in answer for k in ("value", "failed", "reject")) != 1
-                    or set(answer) - {"value", "failed", "reject", "kind"}):
+                    or set(answer) - {"value", "failed", "reject", "kind", "sync"}):
                 raise ReplayError(f"the replay evidence has an invalid effect answer in {name}")
+            if "sync" in answer and ("reject" not in answer or answer["sync"] is not True):
+                raise ReplayError(f"the replay evidence has an invalid synchronous throw mark in {name}")
             if "reject" in answer:
-                if not isinstance(answer.get("kind"), str) or answer["kind"] not in _ERROR_KINDS or not isinstance(answer["reject"], str):
-                    raise ReplayError(f"the replay evidence has an unsupported error kind in {name}")
+                reject = answer["reject"]
+                encoded_error = isinstance(reject, dict) and reject.get(_ENCODING) == "error"
+                if not isinstance(answer.get("kind"), str) or len(answer["kind"]) > 300:
+                    raise ReplayError(f"the replay evidence has an invalid error kind in {name}")
+                if encoded_error:
+                    _encoded(reject)
+                    if reject["value"][0] != answer["kind"]:
+                        raise ReplayError(f"the replay evidence has an inconsistent error kind in {name}")
+                elif not isinstance(reject, str):
+                    raise ReplayError(f"the replay evidence has an invalid error rejection in {name}")
             else:
                 _encoded(answer.get("value" if "value" in answer else "failed"))
         turns = call.get("turns", 0)

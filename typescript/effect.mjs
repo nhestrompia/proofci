@@ -1,4 +1,4 @@
-// `effect` (effect-ts) support, phases 1-2 — the surface in docs/research/effect.md §2, §4.
+// `effect` (effect-ts) support, phases 1-3 — the surface in docs/research/effect.md §2, §4.
 //
 // An `Effect<A, E, R>` becomes a `Proofci.Effects.Eff` (the async monad) whose typed-failure
 // channel is the generated `Proofci.Effects.Failure` inductive, one constructor per
@@ -7,7 +7,7 @@
 // `yield* Tag` hands the function an opaque handle and `svc.method(...)` is an oracle call with
 // a recorded signature, like a `method:` entry on an injected object. Concurrency, `Stream`,
 // `Cause`, `Layer` composition, running effects inside translated code, and promise
-// constructors are refused here with the hint the design note gives each.
+// constructors beyond one declared operation are refused here with the hint the design note gives each.
 //
 // Detection is structural, not syntactic: `Effect` must resolve to the `effect` package
 // (a `* as Effect` namespace import, or `import { Effect } from "effect"`), and an effect type
@@ -58,7 +58,7 @@ function integrityMiss(dir) {
 // Members that produce an `Effect` value or run one (handled in `Scope.eff`/`effectApply`).
 export const PRODUCERS = new Set([
   "succeed", "fail", "failSync", "sync", "try", "die", "orDie", "zip",
-  "gen", "suspend", "all", "forEach",
+  "gen", "suspend", "all", "forEach", "promise", "tryPromise",
   "log", "logTrace", "logDebug", "logInfo", "logWarning", "logError", "logFatal",
   "annotateCurrentSpan",
 ]);
@@ -117,7 +117,7 @@ export const REFUSED = {
   runFork: "run", runForkWith: "run", runPromise: "run", runPromiseExit: "run",
   runPromiseWith: "run", runPromiseExitWith: "run", runCallback: "run", runCallbackWith: "run",
   runAll: "run", runRequestBlock: "run",
-  promise: "promise", tryPromise: "promise", tryMapPromise: "promise", callback: "promise",
+  tryMapPromise: "promise", callback: "promise",
   suspendSucceed: "promise", abortSignal: "promise", effectify: "promise",
   // other namespaces of the package reached through `Effect`
   either: "either", option: "either", optionOrElse: "either", allOption: "either",
@@ -172,7 +172,7 @@ export function refuseEffect(member, kind) {
     concurrency: `\`Effect.${member}\` runs effects concurrently or on a clock — not supported`,
     cause: `\`Effect.${member}\` inspects defects (\`Cause\`) — not supported`,
     run: `\`Effect.${member}\` runs an effect — return the \`Effect\`; run it at the edge`,
-    promise: `\`Effect.${member}\` is an asynchronous effect — only synchronous effects are supported yet`,
+    promise: `\`Effect.${member}\` is an asynchronous effect — only \`promise\` and \`tryPromise\` around one declared \`effects\` call are supported`,
     either: `\`Effect.${member}\` converts to \`Either\`/\`Option\` — not supported yet`,
     flip: `\`Effect.${member}\` swaps the success and failure channels — not supported`,
     match: `\`Effect.${member}\` folds an \`Effect\` into a value — not supported; return the \`Effect\``,
