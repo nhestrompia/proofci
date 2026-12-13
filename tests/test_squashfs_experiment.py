@@ -35,6 +35,7 @@ def load(name):
 pull_oci = load("pull_oci")
 prototype_ready = load("prototype_ready")
 compare_manifest_tree = load("compare_manifest_tree")
+shard_runner = load("shard_runner")
 
 
 def add_file(tar, name, data, mode=0o644):
@@ -329,6 +330,60 @@ class IdentityValidationTests(unittest.TestCase):
             self.assertEqual(data["schema"], "proofci-squashfs-root-v2")
             self.assertEqual((data["arch"], data["language"]), ("arm64", "typescript"))
             self.assertEqual(data["squashfs_sha256"], hashlib.sha256(b"squashfs").hexdigest())
+
+
+class RunnerShardTests(unittest.TestCase):
+    def make_runner_tar(self, path):
+        with tarfile.open(path, "w") as tar:
+            directory = tarfile.TarInfo("usr/bin")
+            directory.type = tarfile.DIRTYPE
+            directory.mode = 0o755
+            tar.addfile(directory)
+            add_file(tar, "usr/bin/tool", b"t" * 1000, 0o755)
+            add_file(tar, "usr/bin/other", b"o" * 900, 0o755)
+            link = tarfile.TarInfo("usr/bin/tool-hard")
+            link.type = tarfile.LNKTYPE
+            link.linkname = "usr/bin/tool"
+            tar.addfile(link)
+            symlink = tarfile.TarInfo("usr/bin/tool-link")
+            symlink.type = tarfile.SYMTYPE
+            symlink.linkname = "/usr/bin/tool"
+            tar.addfile(symlink)
+
+    def test_shards_preserve_the_runner_union_and_keep_hardlinks_with_targets(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "runner.tar"
+            self.make_runner_tar(source)
+            paths, loads = shard_runner.split_runner_tar(source, root / "shards", 2)
+            self.assertEqual(len(paths), 2)
+            self.assertEqual(sum(loads), 1900)
+            contents = {}
+            hardlinks = []
+            for index, shard in enumerate(paths):
+                with tarfile.open(shard) as tar:
+                    names = set(tar.getnames())
+                    self.assertIn("usr/bin", names)
+                    for member in tar:
+                        if member.isfile():
+                            contents[member.name] = tar.extractfile(member).read()
+                        elif member.islnk():
+                            hardlinks.append((index, member.name, member.linkname, member.linkname in names))
+            self.assertEqual(contents["usr/bin/tool"], b"t" * 1000)
+            self.assertEqual(contents["usr/bin/other"], b"o" * 900)
+            self.assertEqual(len(hardlinks), 1)
+            self.assertEqual(hardlinks[0][1], "usr/bin/tool-hard")
+            self.assertTrue(hardlinks[0][3])
+
+    def test_shard_compression_is_deterministic(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "layer.tar"
+            path.write_bytes(bytes(range(256)) * 1024)
+            first = shard_runner.gzip_deterministic(path)
+            initial = first.read_bytes()
+            first.unlink()
+            second = shard_runner.gzip_deterministic(path)
+            self.assertEqual(initial, second.read_bytes())
 
 
 class MountSafetyTests(unittest.TestCase):
@@ -694,6 +749,8 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn('tag="$SOURCE_COMMIT-$LANGUAGE"', text)
         self.assertIn('--language "${{ matrix.language }}"', text)
         self.assertIn("squashfs-runner-experiment-${{ github.sha }}-${{ matrix.language }}-${{ matrix.arch }}", text)
+        self.assertIn("experimental/squashfs/shard_runner.py", text)
+        self.assertIn("--shards 3", text)
         self.assertIn("squashfs-experiment-${{ github.sha }}-${{ matrix.language }}-${{ matrix.arch }}", text)
 
     def test_client_verification_covers_cache_isolation_and_cleanup(self):

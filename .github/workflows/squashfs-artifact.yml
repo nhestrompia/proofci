@@ -6,6 +6,7 @@ on:
       - .github/workflows/squashfs-artifact.yml
       - experimental/squashfs/runner_export.py
       - experimental/squashfs/import_runner.py
+      - experimental/squashfs/shard_runner.py
       - experimental/squashfs/make_root.py
       - experimental/squashfs/push_oci.py
       - experimental/squashfs/compare_manifest_tree.py
@@ -119,23 +120,31 @@ jobs:
           docker rm -f "$container" >/dev/null
           trap - EXIT
           cat artifact/split-stats.json
-      - name: Import and push the small runner image
+      - name: Shard and push the small runner image
         id: runner
         env:
           SOURCE: ${{ steps.source.outputs.image }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           tag="squashfs-runner-experiment-${{ github.sha }}-${{ matrix.language }}-${{ matrix.arch }}"
-          image="ghcr.io/$ARTIFACT_REPO:$tag"
-          python3 experimental/squashfs/import_runner.py --source "$SOURCE" --tar artifact/runner-root.tar --target "$image"
           start=$(date +%s)
-          docker push -q "$image" >/dev/null
-          echo "pushed small runner image in $(( $(date +%s) - start ))s"
-          digest=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
+          python3 experimental/squashfs/shard_runner.py \
+            --repo "$ARTIFACT_REPO" \
+            --tag "$tag" \
+            --source "$SOURCE" \
+            --runner-tar artifact/runner-root.tar \
+            --work artifact/sharded-runner \
+            --out artifact/runner-image.json \
+            --shards 3
+          echo "sharded and pushed small runner image in $(( $(date +%s) - start ))s"
+          digest=$(python3 -c 'import json; print(json.load(open("artifact/runner-image.json"))["digest"])')
           echo "runner image ghcr.io/$ARTIFACT_REPO@$digest"
+          cat artifact/runner-image.json
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "reference=ghcr.io/$ARTIFACT_REPO@$digest" >> "$GITHUB_OUTPUT"
-          echo "bytes=$(docker buildx imagetools inspect --raw "$image" | python3 -c 'import json,sys; print(sum(layer.get("size",0) for layer in json.load(sys.stdin).get("layers",[])))')" >> "$GITHUB_OUTPUT"
+          echo "bytes=$(python3 -c 'import json; print(json.load(open("artifact/runner-image.json"))["bytes"])')" >> "$GITHUB_OUTPUT"
       - name: Stream /opt directly into a read-only compressed squashfs image
         env:
           SOURCE: ${{ steps.source.outputs.image }}
