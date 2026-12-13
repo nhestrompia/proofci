@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -260,15 +261,7 @@ def measure_ready(args):
                     runner_pull = start_runner_pull(root["runner_image"])
                 except OSError as error:
                     raise RuntimeError(f"could not start runner image pull: {error}") from error
-            if runner_pull.wait() != 0:
-                raise RuntimeError("runner image pull failed")
-            timings["runner_image_pull_seconds"] = round(time.perf_counter() - pull_started, 3)
-            try:
-                index_digest, source_image = production_future.result()
-            except Exception:
-                stop_runner_pull(runner_pull)
-                raise
-            return root, index_digest, source_image
+            return root, runner_pull, pull_started
 
         def layer_ready(title, path):
             nonlocal runner_future
@@ -309,8 +302,15 @@ def measure_ready(args):
                 shutil.rmtree(transport_dir, ignore_errors=True)
             raise ValueError("the artifact did not contain a root.json layer")
         try:
-            root, index_digest, source_image = runner_future.result()
+            root, runner_pull, runner_pull_started = runner_future.result()
         except Exception:
+            if transport_dir is not None:
+                shutil.rmtree(transport_dir, ignore_errors=True)
+            raise
+        try:
+            index_digest, source_image = production_future.result()
+        except Exception:
+            stop_runner_pull(runner_pull)
             if transport_dir is not None:
                 shutil.rmtree(transport_dir, ignore_errors=True)
             raise
@@ -364,6 +364,8 @@ def measure_ready(args):
         mode = "fallback-signed-docker-pull"
         image = source_image
         opt_mount = None
+        stop_runner_pull(runner_pull)
+        runner_pull = None
         started = time.perf_counter()
         subprocess.run(["docker", "pull", "-q", image], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -394,6 +396,23 @@ def measure_ready(args):
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         warm_hot_files = {"pid": warm_process.pid, "report": str(warm_report), "mount": str(mount_dir),
                           "workers": getattr(args, "warm_workers", 2)}
+    if runner_pull is not None:
+        runner_wait_started = time.perf_counter()
+        if runner_pull.wait() != 0:
+            if warm_hot_files is not None:
+                try:
+                    os.killpg(warm_hot_files["pid"], signal.SIGTERM)
+                except OSError:
+                    pass
+            if opt_mount is not None:
+                subprocess.run(["sudo", "umount", str(mount_dir)], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+            if transport_dir is not None:
+                shutil.rmtree(transport_dir, ignore_errors=True)
+            raise RuntimeError("runner image pull failed")
+        timings["runner_image_pull_wait_seconds"] = round(time.perf_counter() - runner_wait_started, 3)
+        timings["runner_image_pull_seconds"] = round(time.perf_counter() - runner_pull_started, 3)
+
     if not getattr(args, "skip_smoke", False):
         if opt_mount is not None:
             smoke(image, args.language, opt_mount)
