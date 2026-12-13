@@ -204,13 +204,15 @@ def measure_ready(args):
 
     warm_hot_files = None
     started = time.perf_counter()
-    if opt_mount is not None:
+    if opt_mount is not None and getattr(args, "warm_workers", 2) > 0:
         warm_report = work / "warm-hot-files.json"
         warm_process = subprocess.Popen([
             sys.executable, str(Path(__file__).with_name("warm_mount.py")),
-            "--mount", str(mount_dir), "--report", str(warm_report), "--workers", "2",
+            "--mount", str(mount_dir), "--report", str(warm_report), "--workers", str(getattr(args, "warm_workers", 2)),
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        warm_hot_files = {"pid": warm_process.pid, "report": str(warm_report), "mount": str(mount_dir), "workers": 2}
+        warm_hot_files = {"pid": warm_process.pid, "report": str(warm_report), "mount": str(mount_dir),
+                          "workers": getattr(args, "warm_workers", 2)}
+    if opt_mount is not None:
         smoke(image, args.language, opt_mount)
     else:
         smoke(image, args.language)
@@ -262,7 +264,10 @@ def main(argv=None):
     parser.add_argument("--experiment-signer-workflow", required=True)
     parser.add_argument("--experiment-source-ref", required=True)
     parser.add_argument("--experiment-source-digest", required=True)
+    parser.add_argument("--warm-workers", type=int, default=2)
     args = parser.parse_args(argv)
+    if args.warm_workers < 0:
+        parser.error("--warm-workers must be zero or greater")
     try:
         report = measure_ready(args)
     except Exception as error:

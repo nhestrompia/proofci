@@ -416,6 +416,7 @@ class PrototypePipelineTests(unittest.TestCase):
             "experiment_signer_workflow": "nhestrompia/proofci/.github/workflows/squashfs-artifact.yml",
             "experiment_source_ref": "refs/heads/t3/cold-language-squashfs",
             "experiment_source_digest": "b" * 40,
+            "warm_workers": 0,
         })()
         with tempfile.TemporaryDirectory() as temp:
             args.work = Path(temp) / "work"
@@ -433,6 +434,24 @@ class PrototypePipelineTests(unittest.TestCase):
         self.assertLess(events.index("mount"), events.index("smoke"))
         self.assertIn("fetch_verify_prepare_seconds", report["timings"])
         self.assertEqual(report["mount_options"], ["nodev", "nosuid", "ro"])
+        fake_popen.assert_not_called()
+        self.assertIsNone(report["state"]["warm_hot_files"])
+
+    def test_negative_warm_worker_count_is_rejected_before_any_fetch(self):
+        with self.assertRaises(SystemExit):
+            prototype_ready.main([
+                "--artifact", "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "a" * 64,
+                "--production-repository", "ghcr.io/nhestrompia/proofci-toolchain",
+                "--source-commit", "c" * 40,
+                "--source-index", "sha256:" + "1" * 64,
+                "--source-image", "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "2" * 64,
+                "--arch", "amd64", "--language", "rust",
+                "--work", "work", "--out", "out.json",
+                "--experiment-signer-workflow", "nhestrompia/proofci/.github/workflows/squashfs-artifact.yml",
+                "--experiment-source-ref", "refs/heads/t3/cold-language-squashfs",
+                "--experiment-source-digest", "b" * 40,
+                "--warm-workers", "-1",
+            ])
 
     def test_only_kernel_absence_falls_back_to_the_signed_source_image(self):
         index_digest = "sha256:" + "1" * 64
