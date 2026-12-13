@@ -50,12 +50,15 @@ def read_file(path, stats):
     return total
 
 
-def worker(items, stats, lock):
+def worker(items, scan_complete, stats, lock):
     while not STOP.is_set():
         try:
             path = items.get_nowait()
         except queue.Empty:
-            return
+            if scan_complete.is_set():
+                return
+            time.sleep(0.005)
+            continue
         count = read_file(path, stats)
         with lock:
             stats["completed_files"] += 1
@@ -63,21 +66,42 @@ def worker(items, stats, lock):
         items.task_done()
 
 
-def collect(root):
-    files = []
-    for base, dirs, names in os.walk(root):
+def iter_tree(base):
+    try:
+        if base.is_file():
+            if hot_file(base) and stat.S_ISREG(os.lstat(base).st_mode):
+                yield base
+            return
+    except OSError:
+        return
+    for current, dirs, names in os.walk(base):
         dirs.sort()
         for name in sorted(names):
-            path = Path(base) / name
+            path = Path(current) / name
             try:
                 if hot_file(path) and stat.S_ISREG(os.lstat(path).st_mode):
-                    files.append(path)
+                    yield path
             except OSError:
                 continue
-    # The small ProofCI runtime cache and the Lean core are common to Rust and
-    # TypeScript; Aeneas follows. Within each bucket interleave directory order
-    # rather than consuming one very large package subtree at a time.
-    return sorted(files, key=lambda path: (priority(path.relative_to(root)), str(path)))
+
+
+def collect(root):
+    # Scan the hottest top-level buckets first and stream discoveries to the
+    # workers. Waiting for a complete 60k-file walk before the first read would
+    # waste most of the otherwise idle runner-import window.
+    preferred = ("proofci", "lean", "aeneas")
+    seen = set()
+    for name in preferred:
+        base = root / name
+        seen.add(name)
+        yield from iter_tree(base)
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        return
+    for child in children:
+        if child.name not in seen:
+            yield from iter_tree(child)
 
 
 def warm(root, report_path, workers):
@@ -88,16 +112,21 @@ def warm(root, report_path, workers):
             pass
     root = root.resolve()
     started = time.perf_counter()
-    files = collect(root)
     items = queue.Queue()
-    for path in files:
-        items.put(path)
+    scan_complete = threading.Event()
     lock = threading.Lock()
     stats = {"completed_files": 0, "completed_bytes": 0}
-    threads = [threading.Thread(target=worker, args=(items, stats, lock), daemon=True)
+    threads = [threading.Thread(target=worker, args=(items, scan_complete, stats, lock), daemon=True)
                for _ in range(max(1, workers))]
     for thread in threads:
         thread.start()
+    candidate_files = 0
+    for path in collect(root):
+        if STOP.is_set():
+            break
+        candidate_files += 1
+        items.put(path)
+    scan_complete.set()
     for thread in threads:
         thread.join()
     seconds = time.perf_counter() - started
@@ -107,7 +136,7 @@ def warm(root, report_path, workers):
         "status": status,
         "root": str(root),
         "workers": workers,
-        "candidate_files": len(files),
+        "candidate_files": candidate_files,
         "read_files": stats["completed_files"],
         "read_bytes": stats["completed_bytes"],
         "seconds": round(seconds, 3),
