@@ -461,10 +461,11 @@ class RunnerMountTests(unittest.TestCase):
             self.assertIn(f"{root / 'usr'}:/usr:ro", mounts)
             self.assertIn(f"{root / 'etc'}:/etc:ro", mounts)
             self.assertIn(f"{root / 'var'}:/var:ro", mounts)
+            self.assertIn(f"{root / 'run'}:/run:ro", mounts)
             self.assertNotIn(f"{root / 'opt'}:/opt:ro", mounts)
             self.assertNotIn(f"{root / 'proc'}:/proc:ro", mounts)
             self.assertNotIn(f"{root / 'bin'}:/bin:ro", mounts)
-            self.assertEqual(len(mounts), 3)
+            self.assertEqual(len(mounts), 4)
 
 
 class RunnerShardTests(unittest.TestCase):

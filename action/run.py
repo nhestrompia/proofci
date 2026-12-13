@@ -114,7 +114,7 @@ def prototype_opt_mount():
     return ["-v", f"{path}:/opt:ro"]
 
 
-RUNNER_MOUNT_SKIP = {"dev", "opt", "proc", "run", "sys", "tmp"}
+RUNNER_MOUNT_SKIP = {"dev", "opt", "proc", "sys", "tmp"}
 
 
 def prototype_runner_mount():

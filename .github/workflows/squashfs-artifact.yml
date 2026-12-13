@@ -170,7 +170,7 @@ jobs:
           cleanup() { sudo umount "$RUNNER_TEMP/runner-smoke" >/dev/null 2>&1 || true; }
           trap cleanup EXIT
           sudo mount -t squashfs -o ro,nosuid,nodev artifact/proofci-runner.squashfs "$RUNNER_TEMP/runner-smoke"
-          docker run --rm --network none             -v "$RUNNER_TEMP/runner-smoke/usr:/usr:ro"             -v "$RUNNER_TEMP/runner-smoke/etc:/etc:ro"             --entrypoint /bin/sh "ghcr.io/$ARTIFACT_REPO@$digest"             -c 'test -x /usr/bin/python3 && python3 -c "pass" && test -d /opt && test ! -e /opt/proofci'
+          docker run --rm --network none             -v "$RUNNER_TEMP/runner-smoke/usr:/usr:ro"             -v "$RUNNER_TEMP/runner-smoke/etc:/etc:ro"             -v "$RUNNER_TEMP/runner-smoke/run:/run:ro"             --entrypoint /bin/sh "ghcr.io/$ARTIFACT_REPO@$digest"             -c 'test -x /usr/bin/python3 && python3 -c "pass" && test -d /opt && test -d /run/user && test ! -e /opt/proofci'
           sudo umount "$RUNNER_TEMP/runner-smoke"
           trap - EXIT
           docker image rm -f "ghcr.io/$ARTIFACT_REPO@$digest" >/dev/null 2>&1 || true

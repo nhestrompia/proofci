@@ -596,7 +596,7 @@ class WorkspaceFreshnessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             mount = tmp / "runner-mount"
-            for name in ("usr", "etc", "var", "opt", "proc", "tmp"):
+            for name in ("usr", "etc", "var", "opt", "proc", "tmp", "run"):
                 (mount / name).mkdir(parents=True)
             work = tmp / ".proofci"
             base, head, out = tmp / "base", tmp / "head", tmp / "out"
@@ -616,6 +616,7 @@ class WorkspaceFreshnessTests(unittest.TestCase):
                 self.assertIn(f"{mount / 'usr'}:/usr:ro", mounts)
                 self.assertIn(f"{mount / 'etc'}:/etc:ro", mounts)
                 self.assertIn(f"{mount / 'var'}:/var:ro", mounts)
+                self.assertIn(f"{mount / 'run'}:/run:ro", mounts)
                 self.assertNotIn(f"{mount / 'opt'}:/opt:ro", mounts)
                 self.assertNotIn(f"{mount / 'proc'}:/proc:ro", mounts)
                 self.assertNotIn(f"{mount / 'tmp'}:/tmp:ro", mounts)

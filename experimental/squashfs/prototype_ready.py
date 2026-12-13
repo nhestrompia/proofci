@@ -20,7 +20,7 @@ from pull_oci import pull_artifact
 
 COMMON_SMOKE = ("test -x /opt/lean/bin/lean && test -x /opt/lean/bin/lake && "
                 "command -v nanoda_bin >/dev/null && "
-                "test -f /opt/proofci/lean-runtime-cache/manifest.json")
+                "test -f /opt/proofci/lean-runtime-cache/manifest.json && test -d /run/user")
 LANGUAGE_SMOKE = {
     "rust": (COMMON_SMOKE + " && test -x /opt/cargo/bin/cargo && test -x /opt/charon/bin/charon && "
              "test -x /opt/aeneas/aeneas && test ! -e /opt/node"),
@@ -141,7 +141,7 @@ def validate_root(path, arch, language, source_commit, source_index, source_imag
     return root
 
 
-RUNNER_MOUNT_SKIP = {"dev", "opt", "proc", "run", "sys", "tmp"}
+RUNNER_MOUNT_SKIP = {"dev", "opt", "proc", "sys", "tmp"}
 
 
 def runner_bind_options(runner_mount):
