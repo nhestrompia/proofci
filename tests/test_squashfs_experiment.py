@@ -418,6 +418,22 @@ class MountCommandTests(unittest.TestCase):
             self.assertIn("ro,nosuid,nodev,threads=4", command)
             self.assertEqual(command[-2:], [str(payload), str(mount)])
 
+    def test_squashfs_mount_retries_without_parallel_threads(self):
+        with tempfile.TemporaryDirectory() as temp:
+            payload = Path(temp) / "payload.squashfs"
+            mount = Path(temp) / "mount"
+            commands = []
+
+            def run(command, **kwargs):
+                commands.append(command)
+                return subprocess.CompletedProcess(command, 0 if len(commands) == 2 else 1, "", "bad option")
+
+            with mock.patch.object(prototype_ready.subprocess, "run", side_effect=run):
+                prototype_ready.mount_squashfs(payload, mount)
+            self.assertEqual(len(commands), 2)
+            self.assertIn("threads=4", commands[0][5])
+            self.assertEqual(commands[1][5], "ro,nosuid,nodev")
+
 
 class RunnerMountTests(unittest.TestCase):
     def test_skeleton_contains_only_mount_structure(self):
