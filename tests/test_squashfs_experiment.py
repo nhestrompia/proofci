@@ -875,6 +875,13 @@ class ConsumerAnalysisTests(unittest.TestCase):
                 if treatment == "prototype":
                     (directory / "prepare-timing.env").write_text(
                         "prepare_started_epoch_ms=0\nprepare_ended_epoch_ms=5000\n")
+                    (directory / "repeat-action-timing.env").write_text(
+                        "repeat_started_epoch_ms=1000\nrepeat_ended_epoch_ms=21000\n")
+                    (directory / "repeat-host-timing.json").write_text(json.dumps({"fetch_check_seconds": 18.5}))
+                    (directory / "repeat-report.json").write_text(json.dumps({
+                        "replay_context": {"image_provenance": "verified"}}))
+                    (directory / "repeat-step-outcome").write_text("success\n")
+                    (directory / "repeat-passed").write_text("true\n")
                 (directory / "report.json").write_text(json.dumps({
                     "timings_seconds": {"total": verifier},
                     "replay_context": {"image_provenance": "verified"},
@@ -888,6 +895,11 @@ class ConsumerAnalysisTests(unittest.TestCase):
             self.assertEqual(comparison["production_end_to_end_seconds"], 80)
             self.assertEqual(comparison["treatment_end_to_end_seconds"], 45)
             self.assertEqual(comparison["saving_percent"], 43.8)
+            prototype = next(row for row in rows if row["treatment"] == "prototype")
+            self.assertEqual(prototype["repeat_action_seconds"], 20)
+            self.assertEqual(prototype["repeat_host_timing"]["fetch_check_seconds"], 18.5)
+            self.assertEqual(prototype["repeat_image_provenance"], "verified")
+            self.assertIn("Repeat warmed prototype", analyze_consumer.markdown(rows, summary))
 
     def test_log_parser_separates_image_resolution_from_fetch_and_check(self):
         analyze_consumer = load("analyze_consumer")

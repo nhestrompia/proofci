@@ -125,6 +125,11 @@ def read_rows(artifacts, logs_dir=None):
         coordinates = read_env(directory / "coordinates.env")
         host_timing_path = directory / "host-timing.json"
         host_timing = json.loads(host_timing_path.read_text()) if host_timing_path.is_file() else {}
+        repeat_action = read_env(directory / "repeat-action-timing.env")
+        repeat_host_path = directory / "repeat-host-timing.json"
+        repeat_host = json.loads(repeat_host_path.read_text()) if repeat_host_path.is_file() else {}
+        repeat_report_path = directory / "repeat-report.json"
+        repeat_report = json.loads(repeat_report_path.read_text()) if repeat_report_path.is_file() else {}
         ready_path = directory / "prototype-ready.json"
         ready = json.loads(ready_path.read_text()) if ready_path.is_file() else {}
         cleanup_path = directory / "prototype-cleanup.json"
@@ -149,6 +154,13 @@ def read_rows(artifacts, logs_dir=None):
             "action_less_verifier_seconds": round(action_seconds - verifier_seconds, 3) if verifier_seconds is not None else None,
             "report_timings": report.get("timings_seconds") or {},
             "host_timing": host_timing,
+            "repeat_action_seconds": round(elapsed(repeat_action, "repeat_started_epoch_ms", "repeat_ended_epoch_ms"), 3),
+            "repeat_host_timing": repeat_host,
+            "repeat_image_provenance": (repeat_report.get("replay_context") or {}).get("image_provenance"),
+            "repeat_outcome": (directory / "repeat-step-outcome").read_text().strip()
+                if (directory / "repeat-step-outcome").is_file() else None,
+            "repeat_passed": (directory / "repeat-passed").read_text().strip()
+                if (directory / "repeat-passed").is_file() else None,
             "ready": ready,
             "cleanup": cleanup,
             "coordinates": coordinates,
@@ -234,6 +246,16 @@ def markdown(rows, summary):
             f"{fmt(row['prepare_seconds'])} | {fmt(row['action_seconds'])} | {fmt(row['end_to_end_seconds'])} | "
             f"{fmt(row['verifier_seconds'])} | {fmt(row.get('job_log', {}).get('image_step_seconds'))} | "
             f"{fmt(row.get('job_log', {}).get('verify_step_seconds'))} | {provenance} |")
+    repeated = [row for row in rows if row.get("repeat_outcome")]
+    if repeated:
+        lines += ["", "## Repeat warmed prototype invocations", "",
+                  "| arch | workload | sample | action s | fetch+check s | verdict | provenance |",
+                  "|---|---|---:|---:|---:|---|---|"]
+        for row in sorted(repeated, key=lambda item: (item["arch"], item["case"])):
+            lines.append(
+                f"| {row['arch']} | {row['case']} | {row['sample']} | {fmt(row['repeat_action_seconds'])} | "
+                f"{fmt(row.get('repeat_host_timing', {}).get('fetch_check_seconds'))} | "
+                f"{row.get('repeat_outcome')}/{row.get('repeat_passed')} | {row.get('repeat_image_provenance') or 'missing'} |")
     lines.append("")
     return "\n".join(lines)
 
