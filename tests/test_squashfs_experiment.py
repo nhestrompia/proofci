@@ -825,6 +825,9 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("experimental/squashfs/shard_runner.py", text)
         self.assertIn("--shards 3", text)
         self.assertIn("squashfs-experiment-${{ github.sha }}-${{ matrix.language }}-${{ matrix.arch }}", text)
+        self.assertIn('COMPRESSOR="${COMPRESSOR:-lz4}"', text)
+        self.assertNotIn('COMPRESSOR="${COMPRESSOR:-zstd}"', text)
+        self.assertEqual(self.workflow[True]["workflow_dispatch"]["inputs"]["compressor"]["default"], "lz4")
 
     def test_client_verification_covers_cache_isolation_and_cleanup(self):
         verify = self.workflow["jobs"]["verify-client"]

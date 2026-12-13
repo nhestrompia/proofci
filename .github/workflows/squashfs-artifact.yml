@@ -159,7 +159,7 @@ jobs:
           set -euo pipefail
           BLOCK_SIZE="${BLOCK_SIZE:-131072}"
           ZSTD_LEVEL="${ZSTD_LEVEL:-19}"
-          COMPRESSOR="${COMPRESSOR:-zstd}"
+          COMPRESSOR="${COMPRESSOR:-lz4}"
           if [[ ! "$BLOCK_SIZE" =~ ^[0-9]+$ || ! "$ZSTD_LEVEL" =~ ^[0-9]+$ ]]; then
             echo "::error::block_size and zstd_level must be decimal"
             exit 1
@@ -219,7 +219,7 @@ jobs:
             --split-stats artifact/split-stats.json \
             --block-size "${BLOCK_SIZE:-131072}" \
             --compression-level "${ZSTD_LEVEL:-19}" \
-            --compressor "${COMPRESSOR:-zstd}"
+            --compressor "${COMPRESSOR:-lz4}"
       - name: Push immutable content-addressed squashfs artifact blobs
         id: push
         env:
@@ -229,7 +229,7 @@ jobs:
           BLOCK_SIZE: ${{ inputs.block_size }}
         run: |
           set -euo pipefail
-          compressor_variant="${COMPRESSOR:-zstd}-b${BLOCK_SIZE:-131072}"
+          compressor_variant="${COMPRESSOR:-lz4}-b${BLOCK_SIZE:-131072}"
           tag="squashfs-experiment-${{ github.sha }}-${{ matrix.language }}-${{ matrix.arch }}-${compressor_variant}"
           python3 experimental/squashfs/push_oci.py \
             --repo "$ARTIFACT_REPO" --tag "$tag" --out artifact/artifact.json \
