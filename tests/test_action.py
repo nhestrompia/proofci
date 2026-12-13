@@ -363,6 +363,9 @@ class ActionPathTests(unittest.TestCase):
         self.assertIn("PROOFCI_REPLAY_POLICY=head", values)
         self.assertIn("PROOFCI_REPLAY_IMAGE_PROVENANCE=override", values)
         self.assertIn("PROOFCI_POLICY_APPROVED=1", values)
+        with mock.patch.dict(os.environ, {"IMAGE_PROVENANCE": "experimental-runner-verified-source"}, clear=True):
+            values = run.replay_env("base")
+        self.assertIn("PROOFCI_REPLAY_IMAGE_PROVENANCE=verified", values)
         with mock.patch.dict(os.environ, {"PROOFCI_PATH": "../outside"}, clear=True), self.assertRaises(SystemExit):
             run.replay_env("base")
 
@@ -453,6 +456,10 @@ class WorkspaceFreshnessTests(unittest.TestCase):
                 status, report = run.run_image(base, head, "base", out)
 
             self.assertEqual((status, report), (0, None))
+            timing = json.loads((out / "host-timing.json").read_text())
+            self.assertEqual(timing["schema"], "proofci-action-host-timing-v1")
+            self.assertGreaterEqual(timing["fetch_seconds"], 0)
+            self.assertGreaterEqual(timing["check_seconds"], 0)
             self.assertEqual(len(commands), 2)
             for command in commands:
                 user = command.index("--user")
