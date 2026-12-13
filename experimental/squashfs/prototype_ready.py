@@ -147,7 +147,7 @@ def runner_bind_options(runner_mount):
     except OSError:
         return []
     for child in children:
-        if child.name in RUNNER_MOUNT_SKIP or not child.is_dir():
+        if child.name in RUNNER_MOUNT_SKIP or child.is_symlink() or not child.is_dir():
             continue
         options += ["-v", f"{child}:/{child.name}:ro"]
     return options

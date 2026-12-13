@@ -131,7 +131,7 @@ def prototype_runner_mount():
     except OSError:
         fail("the experimental runner host mount is not readable")
     for child in children:
-        if child.name in RUNNER_MOUNT_SKIP or not child.is_dir():
+        if child.name in RUNNER_MOUNT_SKIP or child.is_symlink() or not child.is_dir():
             continue
         options += ["-v", f"{child}:/{child.name}:ro"]
     return options

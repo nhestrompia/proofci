@@ -419,6 +419,8 @@ class RunnerMountTests(unittest.TestCase):
             for name in ("usr", "etc", "var", "opt", "proc", "dev", "tmp", "run"):
                 (root / name).mkdir()
             (root / ".dockerenv").write_text("")
+            if hasattr(os, "symlink"):
+                os.symlink("usr/bin", root / "bin")
             options = prototype_ready.runner_bind_options(root)
             mounts = [options[index + 1] for index, value in enumerate(options) if value == "-v"]
             self.assertIn(f"{root / 'usr'}:/usr:ro", mounts)
@@ -426,6 +428,7 @@ class RunnerMountTests(unittest.TestCase):
             self.assertIn(f"{root / 'var'}:/var:ro", mounts)
             self.assertNotIn(f"{root / 'opt'}:/opt:ro", mounts)
             self.assertNotIn(f"{root / 'proc'}:/proc:ro", mounts)
+            self.assertNotIn(f"{root / 'bin'}:/bin:ro", mounts)
             self.assertEqual(len(mounts), 3)
 
 
