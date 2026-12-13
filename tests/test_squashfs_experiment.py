@@ -37,6 +37,7 @@ prototype_ready = load("prototype_ready")
 compare_manifest_tree = load("compare_manifest_tree")
 shard_runner = load("shard_runner")
 experiment_common = load("experiment_common")
+fast_runner_import = load("fast_runner_import")
 
 
 def add_file(tar, name, data, mode=0o644):
@@ -708,6 +709,54 @@ class PrototypePipelineTests(unittest.TestCase):
         self.assertLess(events.index("mount"), events.index("pull-source"))
         self.assertIn("fallback_signed_image_pull_seconds", report["timings"])
         self.assertEqual(report["mount_options"], [])
+
+
+class FastRunnerImportTests(unittest.TestCase):
+    def test_layout_names_the_exact_canonical_digest_and_a_local_tag(self):
+        manifest_digest = "sha256:" + "a" * 64
+        config_digest = "sha256:" + "b" * 64
+        layer_digest = "sha256:" + "c" * 64
+        raw_manifest = json.dumps({
+            "mediaType": fast_runner_import.OCI_MANIFEST,
+            "config": {"digest": config_digest},
+            "layers": [{"digest": layer_digest}],
+        }).encode()
+        manifest = json.loads(raw_manifest)
+        layout = fast_runner_import.build_layout(
+            "nhestrompia/proofci-toolchain",
+            "ghcr.io/nhestrompia/proofci-toolchain@" + manifest_digest,
+            manifest_digest, raw_manifest, manifest,
+            {"os": "linux", "architecture": "amd64"})
+        index = json.loads(layout["index"])
+        descriptor = index["manifests"][0]
+        canonical = "ghcr.io/nhestrompia/proofci-toolchain@" + manifest_digest
+        self.assertEqual(descriptor["digest"], manifest_digest)
+        self.assertEqual(descriptor["annotations"]["io.containerd.image.name"], canonical)
+        self.assertEqual(descriptor["annotations"]["org.opencontainers.image.ref.name"], manifest_digest)
+        self.assertEqual(descriptor["platform"], {"os": "linux", "architecture": "amd64"})
+        legacy = json.loads(layout["legacy_manifest"])
+        self.assertEqual(legacy[0]["Layers"], ["blobs/sha256/" + "c" * 64])
+        self.assertTrue(legacy[0]["RepoTags"][0].endswith(":proofci-fast-" + "a" * 32))
+
+    def test_fast_runner_helper_is_opt_in_and_carries_the_exact_digest_reference(self):
+        image = "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "d" * 64
+        with mock.patch.dict(os.environ, {"PROOFCI_FAST_RUNNER_IMPORT": "1", "PROOFCI_FAST_RUNNER_REPORT": "report.json"}), \
+             mock.patch.object(prototype_ready.subprocess, "Popen", return_value=mock.Mock()) as popen, \
+             mock.patch.object(prototype_ready.tempfile, "mkdtemp", return_value="/tmp/proofci-fast-test"):
+            prototype_ready.start_runner_pull(image)
+        command = popen.call_args.args[0]
+        self.assertIn("fast_runner_import.py", command[1])
+        self.assertIn("--reference", command)
+        self.assertIn(image, command)
+        self.assertIn("/tmp/proofci-fast-test", command)
+        self.assertIn("report.json", command)
+
+    def test_fast_runner_helper_is_not_the_default_pull_path(self):
+        image = "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "d" * 64
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(prototype_ready.subprocess, "Popen", return_value=mock.Mock()) as popen:
+            prototype_ready.start_runner_pull(image)
+        self.assertEqual(popen.call_args.args[0], ["docker", "pull", "-q", image])
 
 
 class ManifestComparisonTests(unittest.TestCase):

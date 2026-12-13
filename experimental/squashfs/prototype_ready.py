@@ -156,6 +156,15 @@ def start_kernel_preheat():
 
 
 def start_runner_pull(image):
+    if os.environ.get("PROOFCI_FAST_RUNNER_IMPORT") == "1":
+        helper = Path(__file__).with_name("fast_runner_import.py")
+        work = Path(tempfile.mkdtemp(prefix="proofci-fast-runner-"))
+        command = [sys.executable, str(helper), "--reference", image, "--work", str(work)]
+        report = os.environ.get("PROOFCI_FAST_RUNNER_REPORT")
+        if report:
+            command += ["--report", report]
+        return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
     return subprocess.Popen(["docker", "pull", "-q", image],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
