@@ -194,10 +194,19 @@ def fast_import(reference, work, report_path=None):
     load_output = docker_load_stream(layout, blob_paths, work)
     timings["docker_load_seconds"] = round(time.perf_counter() - started, 3)
     started = time.perf_counter()
-    pulled = docker_pull(reference)
+    inspected = subprocess.run(
+        ["docker", "image", "inspect", reference],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if inspected.returncode == 0:
+        digest_pull_skipped = True
+    else:
+        pulled = docker_pull(reference)
+        digest_pull_skipped = False
+        if pulled.returncode != 0:
+            raise RuntimeError("digest-pinned runner pull after preload failed: " + pulled.stderr[:500])
     timings["digest_pull_seconds"] = round(time.perf_counter() - started, 3)
-    if pulled.returncode != 0:
-        raise RuntimeError("digest-pinned runner pull after preload failed: " + pulled.stderr[:500])
     timings["total_seconds"] = round(time.perf_counter() - total_started, 3)
     report = {
         "schema": "proofci-fast-runner-import-v1",
@@ -208,6 +217,7 @@ def fast_import(reference, work, report_path=None):
         "layers": len(layers),
         "timings": timings,
         "load_output": load_output,
+        "digest_pull_skipped": digest_pull_skipped,
     }
     if report_path is not None:
         report_path.parent.mkdir(parents=True, exist_ok=True)
