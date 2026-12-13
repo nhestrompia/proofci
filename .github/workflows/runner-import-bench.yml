@@ -57,6 +57,18 @@ jobs:
             sample: 2
           - arch: amd64
             runner: ubuntu-latest
+            variant: import-zstd-single
+            mode: import
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:4bea88c97c766bc6b9108e9c960db57679f47379fd3659064f7129442e373a39
+            sample: 1
+          - arch: amd64
+            runner: ubuntu-latest
+            variant: import-zstd-single
+            mode: import
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:4bea88c97c766bc6b9108e9c960db57679f47379fd3659064f7129442e373a39
+            sample: 2
+          - arch: amd64
+            runner: ubuntu-latest
             variant: docker-gzip-single
             mode: docker
             reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5b031df4775781dd9a9d0420a6be147b5677e2340a84e1fd642bad48c87467cd
@@ -101,6 +113,18 @@ jobs:
             runner: ubuntu-24.04-arm
             variant: direct-zstd-single
             mode: direct
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5e5dff5c60045b6ebeb95dc7366e5d74f96d35483022e831dcc48ebfe79c746c
+            sample: 2
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            variant: import-zstd-single
+            mode: import
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5e5dff5c60045b6ebeb95dc7366e5d74f96d35483022e831dcc48ebfe79c746c
+            sample: 1
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            variant: import-zstd-single
+            mode: import
             reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5e5dff5c60045b6ebeb95dc7366e5d74f96d35483022e831dcc48ebfe79c746c
             sample: 2
           - arch: arm64
@@ -153,6 +177,11 @@ jobs:
           mkdir -p runner-import-evidence
           if [ "$MODE" = direct ]; then
             python3 experimental/squashfs/fast_runner_import.py \
+              --reference "$REFERENCE" \
+              --work runner-import-evidence/work \
+              --report runner-import-evidence/report.json
+          elif [ "$MODE" = import ]; then
+            python3 experimental/squashfs/import_runner_bench.py \
               --reference "$REFERENCE" \
               --work runner-import-evidence/work \
               --report runner-import-evidence/report.json
