@@ -233,7 +233,18 @@ def main(argv=None):
     except Exception as error:
         print(f"fast_runner_import: falling back to docker pull after: {error}", file=sys.stderr)
         shutil.rmtree(work, ignore_errors=True)
-        return fallback_pull(args.reference)
+        started = time.perf_counter()
+        status = fallback_pull(args.reference)
+        if args.report is not None:
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            args.report.write_text(json.dumps({
+                "schema": "proofci-fast-runner-import-v1",
+                "reference": args.reference,
+                "method": "fallback-docker-pull",
+                "error": str(error),
+                "timings": {"fallback_pull_seconds": round(time.perf_counter() - started, 3)},
+            }, indent=2, sort_keys=True) + "\n")
+        return status
 
 
 if __name__ == "__main__":
