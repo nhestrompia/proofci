@@ -107,7 +107,7 @@ runs:
     # nothing from them is executed on the runner. When one is already the
     # clean workflow checkout, copying those files locally avoids a duplicate
     # network checkout; the fallback remains actions/checkout for pull requests
-    # and for any dirty or partial working tree.
+    # and for any tracked modification or sparse working tree.
     - name: Reuse the clean workflow checkout when it matches
       id: local-checkouts
       shell: bash
@@ -122,17 +122,17 @@ runs:
           python3 "$GITHUB_ACTION_PATH/action/copy_checkout.py" "$1"
         }
         current=""
-        dirty=untracked
+        tracked_clean=false
+        sparse=$(git config --bool core.sparseCheckout 2>/dev/null || echo false)
         if current=$(git rev-parse HEAD 2>/dev/null) &&
-            [ -z "$(git status --porcelain --untracked-files=all 2>/dev/null)" ] &&
-            [ -z "$(git clean -ndX 2>/dev/null)" ]; then
-          dirty=false
+            [ "$sparse" != true ] && git diff --quiet HEAD -- 2>/dev/null; then
+          tracked_clean=true
         fi
-        if [ "$dirty" = false ] && [ "$current" = "$BASE_SHA" ]; then
+        if [ "$tracked_clean" = true ] && [ "$current" = "$BASE_SHA" ]; then
           copy_current_checkout .proofci/base
           base_reused=true
         fi
-        if [ "$dirty" = false ] && [ "$current" = "$HEAD_SHA" ]; then
+        if [ "$tracked_clean" = true ] && [ "$current" = "$HEAD_SHA" ]; then
           copy_current_checkout .proofci/head
           head_reused=true
         fi

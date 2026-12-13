@@ -94,9 +94,11 @@ class CheckoutCopyTests(unittest.TestCase):
     def test_copy_excludes_git_and_proofci_metadata_without_recursing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
             (root / "src").mkdir()
             (root / "src" / "code.txt").write_text("code")
-            (root / ".git").mkdir()
+            (root / "harness.txt").write_text("untracked")
+            subprocess.run(["git", "add", "src/code.txt"], cwd=root, check=True)
             (root / ".git" / "config").write_text("secret")
             old = Path.cwd()
             os.chdir(root)
@@ -108,6 +110,7 @@ class CheckoutCopyTests(unittest.TestCase):
             self.assertEqual((root / ".proofci" / "head" / "src" / "code.txt").read_text(), "code")
             self.assertFalse((root / ".proofci" / "head" / ".git").exists())
             self.assertFalse((root / ".proofci" / "head" / ".proofci").exists())
+            self.assertFalse((root / ".proofci" / "head" / "harness.txt").exists())
 
 
 class LanguageSelectionTests(unittest.TestCase):
@@ -304,8 +307,8 @@ class LanguageSelectionTests(unittest.TestCase):
         positions = {step.get("id"): index for index, step in enumerate(steps)}
         self.assertLess(positions["refs"], positions["local-checkouts"])
         reuse = steps[positions["local-checkouts"]]
-        self.assertIn("git status --porcelain --untracked-files=all", reuse["run"])
-        self.assertIn("git clean -ndX", reuse["run"])
+        self.assertIn("git diff --quiet HEAD --", reuse["run"])
+        self.assertIn("core.sparseCheckout", reuse["run"])
         self.assertIn('copy_current_checkout .proofci/base', reuse["run"])
         self.assertIn('copy_current_checkout .proofci/head', reuse["run"])
         self.assertIn('copy_checkout.py', reuse["run"])

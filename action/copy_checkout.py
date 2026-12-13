@@ -1,18 +1,40 @@
 #!/usr/bin/env python3
-"""Copy the clean workflow checkout without its git or ProofCI metadata."""
+"""Copy exactly the tracked files in the clean workflow checkout."""
 
+import os
 import shutil
+import subprocess
 import sys
 
 
-def ignored(directory, names):
-    return {".git", ".proofci"}.intersection(names)
+def tracked_files():
+    output = subprocess.check_output(["git", "ls-files", "-z"])
+    return [path for path in output.split(b"\0") if path]
+
+
+def copy_tree(target):
+    target = os.fsencode(target)
+    for relative in tracked_files():
+        parts = relative.split(b"/")
+        if relative.startswith(b"/") or b".." in parts:
+            raise ValueError("unsafe git path")
+        source = os.path.join(b".", relative)
+        destination = os.path.join(target, relative)
+        parent = os.path.dirname(destination)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        if os.path.islink(source):
+            os.symlink(os.readlink(source), destination)
+        elif os.path.isdir(source):
+            os.makedirs(destination, exist_ok=True)
+        else:
+            shutil.copy2(source, destination)
 
 
 def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: copy_checkout.py TARGET")
-    shutil.copytree(".", sys.argv[1], symlinks=True, ignore=ignored)
+    copy_tree(sys.argv[1])
     return 0
 
 
