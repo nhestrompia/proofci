@@ -217,7 +217,8 @@ def measure_ready(args):
             timings["production_started_at"] = round(time.perf_counter() - total_start, 3)
             started = time.perf_counter()
             verify_attestation(f"oci://{args.production_repository}@{args.source_index}", args.signer_repo,
-                               args.production_signer_workflow, "refs/heads/main", args.source_commit)
+                               args.production_signer_workflow, "refs/heads/main", args.source_commit,
+                               getattr(args, "trusted_root", None))
             timings["production_attestation_seconds"] = round(time.perf_counter() - started, 3)
             return args.source_index, args.source_image
 
@@ -244,7 +245,8 @@ def measure_ready(args):
             started = time.perf_counter()
             try:
                 verify_attestation(str(root_path), args.signer_repo, args.experiment_signer_workflow,
-                                   args.experiment_source_ref, args.experiment_source_digest)
+                                   args.experiment_source_ref, args.experiment_source_digest,
+                                   getattr(args, "trusted_root", None))
                 timings["artifact_attestation_seconds"] = round(time.perf_counter() - started, 3)
                 root = validate_root(root_path, args.arch, args.language, args.source_commit,
                                      args.source_index, args.source_image)
@@ -446,6 +448,7 @@ def main(argv=None):
     parser.add_argument("--experiment-source-ref", required=True)
     parser.add_argument("--experiment-source-digest", required=True)
     parser.add_argument("--warm-workers", type=int, default=2)
+    parser.add_argument("--trusted-root", type=Path)
     parser.add_argument("--skip-smoke", action="store_true")
     args = parser.parse_args(argv)
     if args.warm_workers < 0:

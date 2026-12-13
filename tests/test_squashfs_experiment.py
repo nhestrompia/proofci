@@ -758,6 +758,24 @@ class FastRunnerImportTests(unittest.TestCase):
             prototype_ready.start_runner_pull(image)
         self.assertEqual(popen.call_args.args[0], ["docker", "pull", "-q", image])
 
+    def test_verify_attestation_can_use_an_explicit_trusted_root(self):
+        with mock.patch.object(experiment_common, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            experiment_common.verify_attestation(
+                "oci://example.test/image@sha256:" + "1" * 64,
+                "owner/repo", "owner/repo/.github/workflows/ci.yml",
+                "refs/heads/main", "a" * 40, "trusted_root.jsonl")
+        command = run.call_args.args[0]
+        self.assertIn("--custom-trusted-root", command)
+        self.assertIn("trusted_root.jsonl", command)
+
+    def test_verify_attestation_omits_a_custom_root_by_default(self):
+        with mock.patch.object(experiment_common, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            experiment_common.verify_attestation(
+                "oci://example.test/image@sha256:" + "1" * 64,
+                "owner/repo", "owner/repo/.github/workflows/ci.yml",
+                "refs/heads/main", "a" * 40)
+        self.assertNotIn("--custom-trusted-root", run.call_args.args[0])
+
 
 class ManifestComparisonTests(unittest.TestCase):
     def test_compare_detects_changed_payload_bytes(self):

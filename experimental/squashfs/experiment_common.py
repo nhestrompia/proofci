@@ -10,7 +10,7 @@ def run(command, **kwargs):
     return subprocess.run(command, check=True, text=True, capture_output=True, **kwargs)
 
 
-def verify_attestation(reference, repo, signer_workflow, source_ref, source_digest):
+def verify_attestation(reference, repo, signer_workflow, source_ref, source_digest, trusted_root=None):
     command = [
         "gh", "attestation", "verify", reference,
         "--repo", repo,
@@ -18,6 +18,8 @@ def verify_attestation(reference, repo, signer_workflow, source_ref, source_dige
         "--source-ref", source_ref,
         "--source-digest", source_digest,
     ]
+    if trusted_root is not None:
+        command += ["--custom-trusted-root", str(trusted_root)]
     # GitHub's attestation index is eventually consistent immediately after a
     # build job completes. Retrying never relaxes the policy: every attempt
     # must satisfy the same signer workflow, source ref and source digest.
