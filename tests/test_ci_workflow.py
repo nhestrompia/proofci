@@ -2,6 +2,7 @@
 
 import importlib.util
 import io
+import json
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -333,6 +334,18 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertEqual(release["strategy"]["matrix"]["variant"], ["full", "rust", "typescript"])
         self.assertEqual(release["permissions"]["id-token"], "write")
         self.assertEqual(release["permissions"]["attestations"], "write")
+
+    def test_typescript_closure_copies_the_pinned_pnpm_and_yarn_closure(self):
+        dockerfile = Path(__file__).parents[1].joinpath("toolchain/Language.Dockerfile").read_text()
+        stage = dockerfile.split("FROM common AS typescript", 1)[1].split("\nFROM ", 1)[0]
+        self.assertIn(
+            "COPY --from=source /opt/proofci/tools/node_modules /opt/proofci/tools/node_modules", stage)
+        lock = json.loads(Path(__file__).parents[1].joinpath(
+            "toolchain/package-managers/package-lock.json").read_text())
+        expected = {"pnpm": "bin/pnpm.cjs", "yarn": "bin/yarn.js"}
+        for manager, binary in expected.items():
+            package = lock["packages"][f"node_modules/{manager}"]
+            self.assertIn(binary, package["bin"].values())
 
     def test_action_repeat_regression_reuses_released_capacity(self):
         job = self.workflow["jobs"]["action-tests"]
