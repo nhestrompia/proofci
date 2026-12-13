@@ -24,7 +24,7 @@ from push_oci import registry_token, upload_blob
 
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 OCI_CONFIG = "application/vnd.oci.image.config.v1+json"
-OCI_LAYER_GZIP = "application/vnd.docker.image.rootfs.diff.tar.gzip"
+OCI_LAYER_ZSTD = "application/vnd.oci.image.layer.v1.tar+zstd"
 
 
 def sha256_file(path):
@@ -82,9 +82,9 @@ def split_runner_tar(runner_tar, outdir, shards):
     return shard_paths, loads
 
 
-def gzip_compress(path, level=9):
-    compressed = path.with_suffix(path.suffix + ".gz")
-    command = ["gzip", f"-{level}", "-n", "-c", str(path)]
+def zstd_compress(path, level=19):
+    compressed = path.with_suffix(path.suffix + ".zst")
+    command = ["zstd", "-q", f"-{level}", "-T0", "-c", str(path)]
     with open(compressed, "wb") as raw:
         subprocess.run(command, check=True, stdout=raw)
     return compressed
@@ -92,7 +92,7 @@ def gzip_compress(path, level=9):
 
 def compress_shards(shard_paths):
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(shard_paths)) as executor:
-        return list(executor.map(gzip_compress, shard_paths))
+        return list(executor.map(zstd_compress, shard_paths))
 
 
 def inspect_source(image):
@@ -130,7 +130,7 @@ def push_image(repo, tag, config_json, compressed_layers):
         for path in compressed_layers:
             digest = sha256_file(path)
             upload_blob(repo, token, str(path), digest)
-            layers.append({"mediaType": OCI_LAYER_GZIP, "digest": "sha256:" + digest,
+            layers.append({"mediaType": OCI_LAYER_ZSTD, "digest": "sha256:" + digest,
                            "size": os.path.getsize(path)})
             print(f"pushed runner shard sha256:{digest} bytes={os.path.getsize(path)}")
         manifest = {
