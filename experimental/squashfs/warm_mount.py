@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 CHUNK = 1024 * 1024
+RUNTIME_FILE_CAP = 64 * 1024 * 1024
 STOP = threading.Event()
 
 
@@ -66,9 +67,9 @@ def worker(items, scan_complete, stats, lock):
         items.task_done()
 
 
-def runtime_file(rel, mode):
+def runtime_file(rel, mode, size):
     """Toolchain executables and control-plane files needed before the proof cache."""
-    if not stat.S_ISREG(mode):
+    if not stat.S_ISREG(mode) or size > RUNTIME_FILE_CAP:
         return False
     parts = rel.parts
     name = rel.name
@@ -88,7 +89,7 @@ def iter_tree(base, root, include):
     try:
         if base.is_file():
             mode = os.lstat(base).st_mode
-            if stat.S_ISREG(mode) and include(base.relative_to(root), mode):
+            if stat.S_ISREG(mode) and include(base.relative_to(root), mode, os.lstat(base).st_size):
                 yield base
             return
     except OSError:
@@ -99,7 +100,7 @@ def iter_tree(base, root, include):
             path = Path(current) / name
             try:
                 mode = os.lstat(path).st_mode
-                if stat.S_ISREG(mode) and include(path.relative_to(root), mode):
+                if stat.S_ISREG(mode) and include(path.relative_to(root), mode, os.lstat(path).st_size):
                     yield path
             except OSError:
                 continue
@@ -114,8 +115,8 @@ def collect(root):
     seen = set()
     emitted = set()
 
-    def hot_only(rel, mode):
-        return hot_file(rel) and not runtime_file(rel, mode)
+    def hot_only(rel, mode, size):
+        return hot_file(rel) and not runtime_file(rel, mode, size)
 
     for name in ("proofci/action", "proofci/proofci", "proofci/typescript"):
         for path in iter_tree(root / name, root, runtime_file):

@@ -854,6 +854,7 @@ class HotWarmTests(unittest.TestCase):
                 "aeneas/late.olean": 0o644,
                 "lean/middle.olean": 0o644,
                 "lean/lib/lean/libleanshared.so": 0o644,
+                "lean/lib/libLLVM.so.23.1": 0o644,
                 "proofci/first.olean": 0o644,
                 "proofci/proofci/check.py": 0o644,
                 "rustup/toolchains/nightly/bin/rustc": 0o755,
@@ -866,6 +867,9 @@ class HotWarmTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"x")
                 path.chmod(mode)
+                if name == "lean/lib/libLLVM.so.23.1":
+                    with path.open("r+b") as handle:
+                        handle.truncate(65 * 1024 * 1024)
             self.assertEqual([path.relative_to(root).as_posix() for path in warm_mount.collect(root)], [
                 "proofci/proofci/check.py",
                 "node/bin/node",
