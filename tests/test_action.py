@@ -470,9 +470,14 @@ class WorkspaceFreshnessTests(unittest.TestCase):
         import yaml
         action = yaml.safe_load(Path(__file__).parents[1].joinpath("action.yml").read_text())
         self.assertEqual(action["inputs"]["opt-host-mount"]["default"], "")
+        self.assertEqual(action["inputs"]["runner-image"]["default"], "")
+        self.assertEqual(action["inputs"]["verified-source-commit"]["default"], "")
         steps = {step.get("id"): step for step in action["runs"]["steps"] if step.get("id")}
         for step_id in ("check-base", "check-head"):
             self.assertEqual(steps[step_id]["env"]["PROOFCI_OPT_HOST_MOUNT"], "${{ inputs.opt-host-mount }}")
+        self.assertEqual(steps["image"]["env"]["RUNNER_IMAGE"], "${{ inputs.runner-image }}")
+        self.assertEqual(steps["image"]["env"]["VERIFIED_SOURCE_COMMIT"], "${{ inputs.verified-source-commit }}")
+        self.assertEqual(steps["image"]["env"]["OPT_HOST_MOUNT"], "${{ inputs.opt-host-mount }}")
 
     def test_opt_host_mount_is_read_only_in_fetch_and_check(self):
         with tempfile.TemporaryDirectory() as tmp:

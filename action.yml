@@ -51,6 +51,16 @@ inputs:
       Experimental absolute host directory mounted read-only at /opt in the fetch and check
       containers. Use only with a verifier that has already authenticated the directory contents.
     default: ""
+  verified-source-commit:
+    description: >-
+      Experimental commit whose signed toolchain image is resolved and verified when the action
+      itself is a candidate host implementation rather than a released main-branch commit.
+    default: ""
+  runner-image:
+    description: >-
+      Experimental digest-pinned runner image used only with opt-host-mount after the released
+      toolchain image's provenance has been verified. The runner must not contain verifier /opt bytes.
+    default: ""
 
 outputs:
   passed:
@@ -175,9 +185,16 @@ runs:
         ACTION_REF: ${{ github.action_ref }}
         ACTION_REPOSITORY: ${{ github.action_repository }}
         IMAGE_VARIANT: ${{ steps.language.outputs.variant }}
+        VERIFIED_SOURCE_COMMIT: ${{ inputs.verified-source-commit }}
+        RUNNER_IMAGE: ${{ inputs.runner-image }}
+        OPT_HOST_MOUNT: ${{ inputs.opt-host-mount }}
         GH_TOKEN: ${{ inputs.token }}
       run: |
         set -euo pipefail
+        if [ -n "$IMAGE" ] && [ -n "$RUNNER_IMAGE" ]; then
+          echo "::error::The experimental runner image cannot be combined with the image override."
+          exit 1
+        fi
         if [ -n "$IMAGE" ]; then
           if [[ ! "$IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]{0,499}$ ]]; then
             echo "::error::The toolchain image input is not a safe image reference."
@@ -195,6 +212,13 @@ runs:
           else
             echo "::error::Pin ProofCI to a release (uses: ${ACTION_REPOSITORY:-owner/proofci}@v0.3.2) or a commit SHA, or set the 'image' input."
             exit 1
+          fi
+          if [ -n "$VERIFIED_SOURCE_COMMIT" ]; then
+            if [[ ! "$VERIFIED_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::The verified source commit must be a 40-character commit SHA."
+              exit 1
+            fi
+            commit="$VERIFIED_SOURCE_COMMIT"
           fi
           owner="${ACTION_REPOSITORY%%/*}"
           repo="ghcr.io/${owner,,}/proofci-toolchain"
@@ -242,10 +266,24 @@ runs:
           ref="$repo@$digest"
           provenance=verified
         fi
+        execution_ref="$ref"
+        if [ -n "$RUNNER_IMAGE" ]; then
+          if [ -z "$OPT_HOST_MOUNT" ]; then
+            echo "::error::The experimental runner image requires an authenticated opt-host-mount."
+            exit 1
+          fi
+          if [[ ! "$RUNNER_IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::The experimental runner image must be a digest-pinned reference."
+            exit 1
+          fi
+          execution_ref="$RUNNER_IMAGE"
+          provenance=experimental-runner-verified-source
+          echo "Using experimental runner $execution_ref; verifier payload comes from the authenticated /opt mount."
+        fi
         start=$(date +%s)
-        docker image inspect "$ref" >/dev/null 2>&1 || docker pull -q "$ref"
+        docker image inspect "$execution_ref" >/dev/null 2>&1 || docker pull -q "$execution_ref"
         echo "Pulled toolchain in $(( $(date +%s) - start ))s"
-        echo "image=$ref" >> "$GITHUB_OUTPUT"
+        echo "image=$execution_ref" >> "$GITHUB_OUTPUT"
         echo "digest=$ref" >> "$GITHUB_OUTPUT"
         echo "provenance=$provenance" >> "$GITHUB_OUTPUT"
         echo "variant=$variant" >> "$GITHUB_OUTPUT"
