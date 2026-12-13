@@ -13,7 +13,6 @@ import time
 from pathlib import Path
 
 CHUNK = 1024 * 1024
-RUNTIME_FILE_CAP = 64 * 1024 * 1024
 STOP = threading.Event()
 
 
@@ -67,29 +66,10 @@ def worker(items, scan_complete, stats, lock):
         items.task_done()
 
 
-def runtime_file(rel, mode, size):
-    """Toolchain executables and control-plane files needed before the proof cache."""
-    if not stat.S_ISREG(mode) or size > RUNTIME_FILE_CAP:
-        return False
-    parts = rel.parts
-    name = rel.name
-    if not parts:
-        return False
-    if parts[0] == "proofci" and len(parts) > 1 and parts[1] in ("action", "proofci", "typescript"):
-        return True
-    if parts[0] in ("node", "cargo", "charon"):
-        return True
-    if mode & 0o111:
-        return True
-    return (name.endswith(".so") or ".so." in name
-            or name.endswith((".rlib", ".rmeta")))
-
-
-def iter_tree(base, root, include):
+def iter_tree(base):
     try:
         if base.is_file():
-            mode = os.lstat(base).st_mode
-            if stat.S_ISREG(mode) and include(base.relative_to(root), mode, os.lstat(base).st_size):
+            if hot_file(base) and stat.S_ISREG(os.lstat(base).st_mode):
                 yield base
             return
     except OSError:
@@ -99,46 +79,29 @@ def iter_tree(base, root, include):
         for name in sorted(names):
             path = Path(current) / name
             try:
-                mode = os.lstat(path).st_mode
-                if stat.S_ISREG(mode) and include(path.relative_to(root), mode, os.lstat(path).st_size):
+                if hot_file(path) and stat.S_ISREG(os.lstat(path).st_mode):
                     yield path
             except OSError:
                 continue
 
 
 def collect(root):
-    # Scan runtime executables before proof caches in every top-level bucket,
-    # and stream discoveries to the workers. Waiting for a complete 60k-file
-    # walk before the first read would waste most of the otherwise idle
-    # runner-import window.
-    preferred = ("proofci", "node", "cargo", "rustup", "charon", "lean", "aeneas")
+    # Scan the hottest top-level buckets first and stream discoveries to the
+    # workers. Waiting for a complete 60k-file walk before the first read would
+    # waste most of the otherwise idle runner-import window.
+    preferred = ("proofci", "lean", "aeneas")
     seen = set()
-    emitted = set()
-
-    def hot_only(rel, mode, size):
-        return hot_file(rel) and not runtime_file(rel, mode, size)
-
-    for name in ("proofci/action", "proofci/proofci", "proofci/typescript"):
-        for path in iter_tree(root / name, root, runtime_file):
-            emitted.add(path)
-            yield path
-
-    bases = []
     for name in preferred:
         base = root / name
         seen.add(name)
-        bases.append(base)
+        yield from iter_tree(base)
     try:
         children = sorted(root.iterdir())
     except OSError:
-        children = []
-    bases += [child for child in children if child.name not in seen]
-    for include in (runtime_file, hot_only):
-        for base in bases:
-            for path in iter_tree(base, root, include):
-                if path not in emitted:
-                    emitted.add(path)
-                    yield path
+        return
+    for child in children:
+        if child.name not in seen:
+            yield from iter_tree(child)
 
 
 def warm(root, report_path, workers):
