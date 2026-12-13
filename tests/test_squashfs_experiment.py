@@ -757,6 +757,56 @@ class HotWarmTests(unittest.TestCase):
             self.assertEqual(data["read_bytes"], 26)
 
 
+class ConsumerAnalysisTests(unittest.TestCase):
+    def test_sample_rows_are_aggregated_into_pairwise_savings(self):
+        analyze_consumer = load("analyze_consumer")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for treatment, action_seconds, verifier in (("production", 80, 20), ("prototype", 40, 30)):
+                directory = root / f"language-squashfs-consumer-{treatment}-ledger-amd64-s1-r1"
+                directory.mkdir()
+                (directory / "context.env").write_text(
+                    f"arch=amd64\ncase=ledger\ntreatment={treatment}\nsample=1\n")
+                (directory / "action-timing.env").write_text(
+                    f"action_started_epoch_ms=1000\naction_ended_epoch_ms={1000 + action_seconds * 1000}\n")
+                if treatment == "prototype":
+                    (directory / "prepare-timing.env").write_text(
+                        "prepare_started_epoch_ms=0\nprepare_ended_epoch_ms=5000\n")
+                (directory / "report.json").write_text(json.dumps({
+                    "timings_seconds": {"total": verifier},
+                    "replay_context": {"image_provenance": "verified"},
+                }))
+                (directory / "step-outcome").write_text("success\n")
+                (directory / "passed").write_text("true\n")
+            rows = analyze_consumer.read_rows(root)
+            self.assertEqual(len(rows), 2)
+            summary = analyze_consumer.aggregate(rows)
+            comparison = summary["comparisons"][0]
+            self.assertEqual(comparison["production_end_to_end_seconds"], 80)
+            self.assertEqual(comparison["treatment_end_to_end_seconds"], 45)
+            self.assertEqual(comparison["saving_percent"], 43.8)
+
+    def test_log_parser_separates_image_resolution_from_fetch_and_check(self):
+        analyze_consumer = load("analyze_consumer")
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "job.log"
+            events = [
+                ("2026-12-13T14:38:36.0000000Z", "Refuse runners that aren't GitHub-hosted"),
+                ("2026-12-13T14:38:37.0000000Z", "Check out the protected base"),
+                ("2026-12-13T14:38:38.0000000Z", "Check out the candidate"),
+                ("2026-12-13T14:38:39.0000000Z", "Resolve, verify and pull the toolchain"),
+                ("2026-12-13T14:39:09.0000000Z", "Verify guarantees"),
+                ("2026-12-13T14:39:39.0000000Z", "Check approved policy"),
+            ]
+            path.write_text("".join(
+                f"{when} ##[start-action display={name};id=x]\n" for when, name in events)
+                + "2026-12-13T14:39:08.0000000Z Pulled toolchain in 29s\n")
+            parsed = analyze_consumer.parse_log(path)
+            self.assertEqual(parsed["image_step_seconds"], 30)
+            self.assertEqual(parsed["verify_step_seconds"], 30)
+            self.assertEqual(parsed["reported_image_pull_seconds"], 29)
+
+
 class WorkflowShapeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
