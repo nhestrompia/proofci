@@ -101,9 +101,46 @@ def smoke(image, language, opt_mount=None):
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def start_kernel_preheat():
+    """Begin loading the kernel modules needed for a first squashfs loop mount.
+
+    The module load is host setup only. It does not trust or execute artifact
+    bytes, and failure is intentionally non-fatal because the real mount below
+    remains the authority on whether squashfs is available.
+    """
+    if sys.platform != "linux":
+        return None
+    try:
+        return subprocess.Popen([
+            "sudo", "sh", "-c", "modprobe loop 2>/dev/null || true; modprobe squashfs 2>/dev/null || true",
+        ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+
+
+def start_runner_pull(image):
+    return subprocess.Popen(["docker", "pull", "-q", image],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+
+
+def stop_runner_pull(process):
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
 def measure_ready(args):
     total_start = time.perf_counter()
     timings = {}
+
+    kernel_preheat = start_kernel_preheat()
+    timings["kernel_preheat_started_at"] = 0.0 if kernel_preheat is not None else None
 
     work = args.work
     if work.exists():
@@ -113,10 +150,10 @@ def measure_ready(args):
     username = os.environ.get("GHCR_USER") or os.environ.get("GITHUB_ACTOR")
     password = os.environ.get("GHCR_TOKEN") or os.environ.get("GITHUB_TOKEN")
 
-    # The artifact bytes are inert until the attested root has been checked, so
-    # production-image verification, root verification, small runner pull
-    # and large payload download can overlap. Nothing is mounted or run
-    # until every verification future below has succeeded.
+    # Artifact bytes are inert transport input until the attested root has been
+    # checked. Even the runner reference is used only for a digest-pinned docker
+    # pull before that check: nothing is mounted or run until root validation,
+    # artifact provenance and production-image provenance have all succeeded.
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
         def production_identity():
             timings["production_started_at"] = round(time.perf_counter() - total_start, 3)
@@ -130,23 +167,47 @@ def measure_ready(args):
         runner_future = None
 
         def verify_root_and_pull_runner(root_path):
+            # The digest-shaped runner reference in the unverified root may be
+            # used only as inert transport input. Pulling bytes does not execute
+            # them; every use remains gated by the root attestation, exact root
+            # validation and the production-image attestation below. If either
+            # verification fails the speculative pull is terminated immediately.
+            runner_pull = None
+            try:
+                unverified = json.loads(Path(root_path).read_text())
+                candidate = unverified.get("runner_image")
+                if digest_reference(candidate):
+                    timings["runner_image_pull_started_at"] = round(time.perf_counter() - total_start, 3)
+                    pull_started = time.perf_counter()
+                    runner_pull = start_runner_pull(candidate)
+            except (OSError, json.JSONDecodeError):
+                pass
             timings["artifact_attestation_started_at"] = round(time.perf_counter() - total_start, 3)
             started = time.perf_counter()
-            verify_attestation(str(root_path), args.signer_repo, args.experiment_signer_workflow,
-                               args.experiment_source_ref, args.experiment_source_digest)
-            timings["artifact_attestation_seconds"] = round(time.perf_counter() - started, 3)
-            root = validate_root(root_path, args.arch, args.language, args.source_commit,
-                                 args.source_index, args.source_image)
-            timings["runner_image_pull_started_at"] = round(time.perf_counter() - total_start, 3)
-            started = time.perf_counter()
-            # The pull overlaps the production-image attestation. Its bytes are
-            # inert transport input only: the image is not run or mounted with
-            # until `production_future` has verified the immutable source image
-            # whose /opt tree the attested root claims to carry.
-            subprocess.run(["docker", "pull", "-q", root["runner_image"]], check=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            timings["runner_image_pull_seconds"] = round(time.perf_counter() - started, 3)
-            index_digest, source_image = production_future.result()
+            try:
+                verify_attestation(str(root_path), args.signer_repo, args.experiment_signer_workflow,
+                                   args.experiment_source_ref, args.experiment_source_digest)
+                timings["artifact_attestation_seconds"] = round(time.perf_counter() - started, 3)
+                root = validate_root(root_path, args.arch, args.language, args.source_commit,
+                                     args.source_index, args.source_image)
+            except Exception:
+                stop_runner_pull(runner_pull)
+                raise
+            if runner_pull is None:
+                timings["runner_image_pull_started_at"] = round(time.perf_counter() - total_start, 3)
+                pull_started = time.perf_counter()
+                try:
+                    runner_pull = start_runner_pull(root["runner_image"])
+                except OSError as error:
+                    raise RuntimeError(f"could not start runner image pull: {error}") from error
+            if runner_pull.wait() != 0:
+                raise RuntimeError("runner image pull failed")
+            timings["runner_image_pull_seconds"] = round(time.perf_counter() - pull_started, 3)
+            try:
+                index_digest, source_image = production_future.result()
+            except Exception:
+                stop_runner_pull(runner_pull)
+                raise
             return root, index_digest, source_image
 
         def layer_ready(title, path):
@@ -176,6 +237,11 @@ def measure_ready(args):
     fallback = None
     options = set()
     started = time.perf_counter()
+    if kernel_preheat is not None:
+        preheat_wait_started = time.perf_counter()
+        kernel_preheat.wait()
+        timings["kernel_preheat_wait_seconds"] = round(time.perf_counter() - preheat_wait_started, 3)
+        started = time.perf_counter()
     try:
         mount_squashfs(squashfs, mount_dir)
         timings["mount_seconds"] = round(time.perf_counter() - started, 3)

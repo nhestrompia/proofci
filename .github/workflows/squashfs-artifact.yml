@@ -4,11 +4,11 @@ on:
     branches: [t3/cold-language-squashfs]
     paths:
       - .github/workflows/squashfs-artifact.yml
-      - experimental/squashfs/**
-      - action.yml
-      - action/run.py
-      - tests/test_action.py
-      - tests/test_squashfs_experiment.py
+      - experimental/squashfs/runner_export.py
+      - experimental/squashfs/import_runner.py
+      - experimental/squashfs/make_root.py
+      - experimental/squashfs/push_oci.py
+      - experimental/squashfs/compare_manifest_tree.py
   workflow_dispatch:
     inputs:
       source_commit:

@@ -350,7 +350,7 @@ class MountSafetyTests(unittest.TestCase):
 
 
 class PrototypePipelineTests(unittest.TestCase):
-    def test_runner_pull_overlaps_production_attestation_but_use_waits_for_it(self):
+    def test_inert_runner_pull_starts_early_but_use_waits_for_verification(self):
         index_digest = "sha256:" + "1" * 64
         arch_digest = "sha256:" + "2" * 64
         squashfs = b"squashfs payload"
@@ -394,13 +394,31 @@ class PrototypePipelineTests(unittest.TestCase):
             events.append("verify-production" if reference.startswith("oci://") else "verify-artifact")
 
         def fake_run(command, **kwargs):
-            if command[:2] == ["docker", "pull"]:
-                events.append("runner-pull")
-            elif command[:2] == ["docker", "run"]:
+            if command[:2] == ["docker", "run"]:
                 events.append("smoke")
             elif command[:2] == ["sudo", "mount"]:
                 events.append("mount")
             return subprocess.CompletedProcess(command, 0, "", "")
+
+        class FakeRunnerPull:
+            def __init__(self, image):
+                events.append("runner-pull-start")
+
+            def wait(self, timeout=None):
+                events.append("runner-pull-wait")
+                return 0
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                events.append("runner-pull-terminate")
+
+            def kill(self):
+                events.append("runner-pull-kill")
+
+        def fake_start_runner_pull(image):
+            return FakeRunnerPull(image)
 
         args = type("Args", (), {
             "artifact": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "a" * 64,
@@ -420,22 +438,87 @@ class PrototypePipelineTests(unittest.TestCase):
         })()
         with tempfile.TemporaryDirectory() as temp:
             args.work = Path(temp) / "work"
-            fake_popen = mock.Mock(return_value=mock.Mock(pid=4321))
             with mock.patch.object(prototype_ready, "verify_attestation", side_effect=fake_verify), \
                  mock.patch.object(prototype_ready, "pull_artifact", side_effect=fake_pull_artifact), \
                  mock.patch.object(prototype_ready, "mount_options", return_value={"ro", "nosuid", "nodev"}), \
-                 mock.patch.object(prototype_ready.subprocess, "run", side_effect=fake_run), \
-                 mock.patch.object(prototype_ready.subprocess, "Popen", fake_popen):
+                 mock.patch.object(prototype_ready, "start_kernel_preheat", return_value=None), \
+                 mock.patch.object(prototype_ready, "start_runner_pull", side_effect=fake_start_runner_pull), \
+                 mock.patch.object(prototype_ready.subprocess, "run", side_effect=fake_run):
                 report = prototype_ready.measure_ready(args)
         self.assertEqual(report["mode"], "squashfs")
-        self.assertLess(events.index("verify-artifact"), events.index("runner-pull"))
+        self.assertLess(events.index("runner-pull-start"), events.index("verify-artifact"))
+        self.assertLess(events.index("verify-artifact"), events.index("runner-pull-wait"))
         self.assertLess(events.index("verify-production"), events.index("mount"))
-        self.assertLess(events.index("runner-pull"), events.index("mount"))
+        self.assertLess(events.index("runner-pull-wait"), events.index("mount"))
         self.assertLess(events.index("mount"), events.index("smoke"))
         self.assertIn("fetch_verify_prepare_seconds", report["timings"])
         self.assertEqual(report["mount_options"], ["nodev", "nosuid", "ro"])
-        fake_popen.assert_not_called()
         self.assertIsNone(report["state"]["warm_hot_files"])
+
+    def test_failed_root_attestation_terminates_the_speculative_inert_pull(self):
+        index_digest = "sha256:" + "1" * 64
+        arch_digest = "sha256:" + "2" * 64
+        squashfs = b"squashfs payload"
+        events = []
+        root = {
+            "schema": "proofci-squashfs-root-v2", "arch": "amd64", "language": "rust",
+            "source_commit": "c" * 40, "source_index": index_digest,
+            "source_image": "ghcr.io/nhestrompia/proofci-toolchain@" + arch_digest,
+            "squashfs_sha256": hashlib.sha256(squashfs).hexdigest(), "squashfs_compressor": "zstd",
+            "squashfs_block_size": 131072, "squashfs_bytes": len(squashfs),
+            "runner_image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "4" * 64,
+            "runner_compressed_bytes": 12345, "payload_uncompressed_bytes": len(squashfs), "payload_files": 1,
+        }
+
+        def fake_pull_artifact(reference, outdir, username, password, layer_callback=None, cache_dir=None):
+            outdir.mkdir(parents=True, exist_ok=True)
+            root_path = outdir / "root.json"
+            root_path.write_text(json.dumps(root))
+            if layer_callback:
+                layer_callback("root.json", root_path)
+            return {"root.json": str(root_path)}, {"layers": []}
+
+        def fake_verify(reference, *args):
+            if reference.startswith("oci://"):
+                return
+            raise RuntimeError("bad artifact provenance")
+
+        class FakeRunnerPull:
+            def poll(self):
+                return None
+
+            def terminate(self):
+                events.append("terminated")
+
+            def wait(self, timeout=None):
+                events.append("wait")
+                return 0
+
+            def kill(self):
+                events.append("killed")
+
+        args = type("Args", (), {
+            "artifact": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "a" * 64,
+            "production_repository": "ghcr.io/nhestrompia/proofci-toolchain",
+            "source_commit": "c" * 40, "source_index": index_digest,
+            "source_image": "ghcr.io/nhestrompia/proofci-toolchain@" + arch_digest,
+            "arch": "amd64", "language": "rust", "cache_dir": None,
+            "signer_repo": "nhestrompia/proofci",
+            "production_signer_workflow": "nhestrompia/proofci/.github/workflows/ci.yml",
+            "experiment_signer_workflow": "nhestrompia/proofci/.github/workflows/squashfs-artifact.yml",
+            "experiment_source_ref": "refs/heads/t3/cold-language-squashfs",
+            "experiment_source_digest": "b" * 40,
+            "warm_workers": 0, "skip_smoke": True,
+        })()
+        with tempfile.TemporaryDirectory() as temp:
+            args.work = Path(temp) / "work"
+            with mock.patch.object(prototype_ready, "verify_attestation", side_effect=fake_verify), \
+                 mock.patch.object(prototype_ready, "pull_artifact", side_effect=fake_pull_artifact), \
+                 mock.patch.object(prototype_ready, "start_kernel_preheat", return_value=None), \
+                 mock.patch.object(prototype_ready, "start_runner_pull", return_value=FakeRunnerPull()):
+                with self.assertRaises(RuntimeError, msg="bad artifact provenance"):
+                    prototype_ready.measure_ready(args)
+        self.assertEqual(events, ["terminated", "wait"])
 
     def test_negative_warm_worker_count_is_rejected_before_any_fetch(self):
         with self.assertRaises(SystemExit):
@@ -500,10 +583,16 @@ class PrototypePipelineTests(unittest.TestCase):
             "experiment_signer_workflow": "nhestrompia/proofci/.github/workflows/squashfs-artifact.yml",
             "experiment_source_ref": "refs/heads/t3/cold-language-squashfs",
             "experiment_source_digest": "b" * 40,
+            "warm_workers": 0,
+            "skip_smoke": False,
         })()
         with tempfile.TemporaryDirectory() as temp:
             args.work = Path(temp) / "work"
-            with mock.patch.object(prototype_ready, "verify_attestation", return_value=None),                  mock.patch.object(prototype_ready, "pull_artifact", side_effect=fake_pull_artifact),                  mock.patch.object(prototype_ready.subprocess, "run", side_effect=fake_run),                  mock.patch.object(prototype_ready.subprocess, "Popen", mock.Mock()):
+            with mock.patch.object(prototype_ready, "verify_attestation", return_value=None), \
+                 mock.patch.object(prototype_ready, "pull_artifact", side_effect=fake_pull_artifact), \
+                 mock.patch.object(prototype_ready, "start_kernel_preheat", return_value=None), \
+                 mock.patch.object(prototype_ready, "start_runner_pull", return_value=mock.Mock(wait=mock.Mock(return_value=0))), \
+                 mock.patch.object(prototype_ready.subprocess, "run", side_effect=fake_run):
                 report = prototype_ready.measure_ready(args)
         self.assertEqual(report["mode"], "fallback-signed-docker-pull")
         self.assertIsNone(report["state"]["opt_mount"])
@@ -593,6 +682,15 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertNotIn("validate-actions", self.workflow["jobs"])
         for name in ("baseline_ready.py", "measure_docker_pull.py", "paired_cycle.py", "validate_actions.py", "run_action_case.py"):
             self.assertFalse((SCRIPTS / name).exists(), name)
+
+    def test_consumer_delivery_changes_do_not_rebuild_identical_artifacts(self):
+        push = self.workflow[True]["push"] if True in self.workflow else self.workflow["on"]["push"]
+        paths = set(push["paths"])
+        self.assertIn("experimental/squashfs/runner_export.py", paths)
+        self.assertIn("experimental/squashfs/push_oci.py", paths)
+        self.assertNotIn("experimental/squashfs/prototype_ready.py", paths)
+        self.assertNotIn("experimental/squashfs/pull_oci.py", paths)
+        self.assertNotIn("experimental/squashfs/**", paths)
 
 
 if __name__ == "__main__":
