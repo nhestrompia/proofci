@@ -472,12 +472,15 @@ class WorkspaceFreshnessTests(unittest.TestCase):
         self.assertEqual(action["inputs"]["opt-host-mount"]["default"], "")
         self.assertEqual(action["inputs"]["runner-image"]["default"], "")
         self.assertEqual(action["inputs"]["verified-source-commit"]["default"], "")
+        self.assertEqual(action["inputs"]["overlay-action-verifier"]["default"], "false")
         steps = {step.get("id"): step for step in action["runs"]["steps"] if step.get("id")}
         for step_id in ("check-base", "check-head"):
             self.assertEqual(steps[step_id]["env"]["PROOFCI_OPT_HOST_MOUNT"], "${{ inputs.opt-host-mount }}")
         self.assertEqual(steps["image"]["env"]["RUNNER_IMAGE"], "${{ inputs.runner-image }}")
         self.assertEqual(steps["image"]["env"]["VERIFIED_SOURCE_COMMIT"], "${{ inputs.verified-source-commit }}")
         self.assertEqual(steps["image"]["env"]["OPT_HOST_MOUNT"], "${{ inputs.opt-host-mount }}")
+        for step_id in ("check-base", "check-head"):
+            self.assertEqual(steps[step_id]["env"]["PROOFCI_ACTION_VERIFIER_OVERLAY"], "${{ inputs.overlay-action-verifier }}")
 
     def test_opt_host_mount_is_read_only_in_fetch_and_check(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -500,6 +503,33 @@ class WorkspaceFreshnessTests(unittest.TestCase):
             for command in commands:
                 mounts = [command[index + 1] for index, value in enumerate(command) if value == "-v"]
                 self.assertIn(f"{mount}:/opt:ro", mounts)
+
+    def test_action_verifier_overlay_is_read_only_and_requires_the_opt_mount(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            mount = tmp / "opt-mount"
+            mount.mkdir()
+            work = tmp / ".proofci"
+            base, head, out = tmp / "base", tmp / "head", tmp / "out"
+            commands = []
+
+            def docker(command):
+                commands.append(command)
+                return mock.Mock(returncode=0)
+
+            env = {"IMAGE": "img", "PROOFCI_OPT_HOST_MOUNT": str(mount),
+                   "PROOFCI_ACTION_VERIFIER_OVERLAY": "true"}
+            with mock.patch.object(run, "WORK", work), \
+                    mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(run.subprocess, "run", side_effect=docker):
+                run.run_image(base, head, "base", out)
+
+            package = Path(run.__file__).resolve().parent.parent / "proofci"
+            self.assertEqual(len(commands), 2)
+            for command in commands:
+                mounts = [command[index + 1] for index, value in enumerate(command) if value == "-v"]
+                self.assertIn(f"{mount}:/opt:ro", mounts)
+                self.assertIn(f"{package}:/opt/proofci/proofci:ro", mounts)
 
     def test_successful_process_requires_a_passing_report(self):
         for report in (None, {"passed": False, "policy_changes": []}):

@@ -61,6 +61,11 @@ inputs:
       Experimental digest-pinned runner image used only with opt-host-mount after the released
       toolchain image's provenance has been verified. The runner must not contain verifier /opt bytes.
     default: ""
+  overlay-action-verifier:
+    description: >-
+      Experimental: mount this action revision's proofci Python package over the authenticated
+      /opt payload, isolating a candidate verifier change from the released transport bytes.
+    default: "false"
 
 outputs:
   passed:
@@ -298,6 +303,7 @@ runs:
         IMAGE_PROVENANCE: ${{ steps.image.outputs.provenance }}
         PROOFCI_PATH: ${{ inputs.path }}
         PROOFCI_OPT_HOST_MOUNT: ${{ inputs.opt-host-mount }}
+        PROOFCI_ACTION_VERIFIER_OVERLAY: ${{ inputs.overlay-action-verifier }}
         PROOFCI_BRIDGE_TIMEOUT: ${{ inputs.bridge-timeout }}
         PROOFCI_BRIDGE_BUDGET: ${{ inputs.bridge-budget }}
         BASE_SHA: ${{ steps.refs.outputs.base }}
@@ -330,6 +336,7 @@ runs:
         IMAGE_PROVENANCE: ${{ steps.image.outputs.provenance }}
         PROOFCI_PATH: ${{ inputs.path }}
         PROOFCI_OPT_HOST_MOUNT: ${{ inputs.opt-host-mount }}
+        PROOFCI_ACTION_VERIFIER_OVERLAY: ${{ inputs.overlay-action-verifier }}
         PROOFCI_BRIDGE_TIMEOUT: ${{ inputs.bridge-timeout }}
         PROOFCI_BRIDGE_BUDGET: ${{ inputs.bridge-budget }}
         BASE_SHA: ${{ steps.refs.outputs.base }}

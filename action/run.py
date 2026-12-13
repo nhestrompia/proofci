@@ -72,6 +72,18 @@ def prototype_opt_mount():
     return ["-v", f"{path}:/opt:ro"]
 
 
+def prototype_action_verifier_overlay():
+    """Experimental action-pinned verifier package mounted over an authenticated /opt payload."""
+    if os.environ.get("PROOFCI_ACTION_VERIFIER_OVERLAY") != "true":
+        return []
+    if not os.environ.get("PROOFCI_OPT_HOST_MOUNT"):
+        fail("the experimental verifier overlay requires an authenticated /opt host mount")
+    package = Path(__file__).resolve().parent.parent / "proofci"
+    if not package.is_dir():
+        fail("the experimental verifier overlay package is missing")
+    return ["-v", f"{package}:/opt/proofci/proofci:ro"]
+
+
 def fresh_output_dir(policy):
     """An empty report directory owned by this invocation of the check."""
     root = WORK / "out"
@@ -99,7 +111,7 @@ def fetch(base, head, policy, vendor):
     command = [
         "docker", "run", "--rm", "--user", host_user(), *SANDBOX_OPTS, "--memory", "4g", "--pids-limit", "1024",
         "-v", f"{base}:/base:ro", "-v", f"{head}:/head:ro", "-v", f"{vendor}:/vendor",
-        *prototype_opt_mount(),
+        *prototype_opt_mount(), *prototype_action_verifier_overlay(),
         os.environ["IMAGE"], "fetch", "--base", "/base", "--head", "/head", "--policy", policy, "--out", "/vendor",
     ]
     status = subprocess.run(command).returncode
@@ -150,7 +162,7 @@ def run_image(base, head, policy, out):
         "--cpus", str(os.cpu_count() or 2), "--memory", "8g", "--pids-limit", "4096",
         "-v", f"{base}:/base:ro", "-v", f"{head}:/head:ro", "-v", f"{out}:/out",
         "-v", f"{vendor}:/vendor:ro",
-        *prototype_opt_mount(), *bridge_limits(), *replay_env(policy),
+        *prototype_opt_mount(), *prototype_action_verifier_overlay(), *bridge_limits(), *replay_env(policy),
         "-e", f"PROOFCI_REPLAY_IMAGE={os.environ.get('IMAGE_DIGEST') or os.environ['IMAGE']}",
         "-e", f"PROOFCI_REPLAY_BASE={os.environ.get('BASE_SHA', '')}",
         "-e", f"PROOFCI_REPLAY_HEAD={os.environ.get('HEAD_SHA', '')}",
