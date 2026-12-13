@@ -61,6 +61,16 @@ inputs:
       Experimental digest-pinned runner image used only with opt-host-mount after the released
       toolchain image's provenance has been verified. The runner must not contain verifier /opt bytes.
     default: ""
+  verified-source-receipt:
+    description: >-
+      Experimental path to a source-verification receipt produced by the matching host-side
+      transport preparation. The action still resolves the released image digest normally and uses
+      the receipt only when it exactly matches that digest, source commit and platform image.
+    default: ""
+  verified-source-image:
+    description: >-
+      Experimental digest-pinned platform image expected in verified-source-receipt.
+    default: ""
   overlay-action-verifier:
     description: >-
       Experimental: mount this action revision's proofci Python package over the authenticated
@@ -191,6 +201,8 @@ runs:
         ACTION_REPOSITORY: ${{ github.action_repository }}
         IMAGE_VARIANT: ${{ steps.language.outputs.variant }}
         VERIFIED_SOURCE_COMMIT: ${{ inputs.verified-source-commit }}
+        VERIFIED_SOURCE_RECEIPT: ${{ inputs.verified-source-receipt }}
+        VERIFIED_SOURCE_IMAGE: ${{ inputs.verified-source-image }}
         RUNNER_IMAGE: ${{ inputs.runner-image }}
         OPT_HOST_MOUNT: ${{ inputs.opt-host-mount }}
         GH_TOKEN: ${{ inputs.token }}
@@ -239,7 +251,19 @@ runs:
           digest_for() {
             docker buildx imagetools inspect "$repo:$1" --format '{{json .Manifest}}' 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])'
           }
+          receipt_index=""
+          if [ -n "$VERIFIED_SOURCE_RECEIPT" ]; then
+            if [ -z "$RUNNER_IMAGE" ] || [ -z "$OPT_HOST_MOUNT" ] || [ -z "$VERIFIED_SOURCE_COMMIT" ] || [ -z "$VERIFIED_SOURCE_IMAGE" ]; then
+              echo "::error::The experimental source verification receipt requires runner-image, opt-host-mount, verified-source-commit and verified-source-image."
+              exit 1
+            fi
+            receipt_index=$(python3 "$GITHUB_ACTION_PATH/action/verify_source_receipt.py" "$VERIFIED_SOURCE_RECEIPT" "$VERIFIED_SOURCE_COMMIT" "$VERIFIED_SOURCE_IMAGE")
+          fi
           verifies() {
+            if [ -n "$receipt_index" ] && [ "$receipt_index" = "$1" ]; then
+              echo "Using the experimental preparation's verified provenance receipt for $repo@$1."
+              return 0
+            fi
             gh attestation verify "oci://$repo@$1" --repo "$ACTION_REPOSITORY" --signer-workflow "$ACTION_REPOSITORY/.github/workflows/ci.yml" --source-ref refs/heads/main --source-digest "$commit" >/dev/null 2>&1
           }
 

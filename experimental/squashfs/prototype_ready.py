@@ -303,6 +303,14 @@ def measure_ready(args):
             if transport_dir is not None:
                 shutil.rmtree(transport_dir, ignore_errors=True)
             raise
+        (work / "source-verification.json").write_text(json.dumps({
+            "schema": "proofci-squashfs-source-verification-v1",
+            "source_commit": args.source_commit,
+            "source_index": index_digest,
+            "source_image": source_image,
+            "production_repository": args.production_repository,
+            "production_signer_workflow": args.production_signer_workflow,
+        }, indent=2, sort_keys=True) + "\n")
         timings["fetch_verify_prepare_seconds"] = round(time.perf_counter() - total_start, 3)
 
     layer_digests = {layer["title"]: layer["digest"] for layer in artifact_pull["layers"]}

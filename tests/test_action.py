@@ -1,6 +1,7 @@
 """Policy-change approval rules in action/run.py (GitHub API mocked)."""
 
 import io
+import contextlib
 import json
 import os
 import subprocess
@@ -18,6 +19,7 @@ import approve as approve_action  # noqa: E402
 import comment as comment_action  # noqa: E402
 import runner_guard  # noqa: E402
 import copy_checkout  # noqa: E402
+import verify_source_receipt  # noqa: E402
 from proofci.summary import comment_marker  # noqa: E402
 from proofci import summary  # noqa: E402
 
@@ -370,6 +372,34 @@ class ActionPathTests(unittest.TestCase):
             run.replay_env("base")
 
 
+class SourceVerificationReceiptTests(unittest.TestCase):
+    def test_receipt_must_match_the_commit_index_and_platform_image(self):
+        index = "sha256:" + "b" * 64
+        image = "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "c" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "receipt.json"
+            payload = {
+                "schema": "proofci-squashfs-source-verification-v1",
+                "source_commit": HEAD,
+                "source_index": index,
+                "source_image": image,
+            }
+            path.write_text(json.dumps(payload))
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(verify_source_receipt.main(["receipt", str(path), HEAD, image]), 0)
+            self.assertEqual(stdout.getvalue().strip(), index)
+            for key, value in (
+                ("schema", "other"), ("source_commit", "d" * 40),
+                ("source_index", "sha256:bad"), ("source_image", image[:-1] + "0"),
+            ):
+                with self.subTest(key=key):
+                    changed = dict(payload, **{key: value})
+                    path.write_text(json.dumps(changed))
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        verify_source_receipt.main(["receipt", str(path), HEAD, image])
+
+
 class ApprovalTests(unittest.TestCase):
     def approved(self, reviews, approvers=None, author="author"):
         env = {"PR_NUMBER": "7", "GH_TOKEN": "t", "API_URL": "https://api.github.test",
@@ -480,12 +510,17 @@ class WorkspaceFreshnessTests(unittest.TestCase):
         self.assertEqual(action["inputs"]["runner-image"]["default"], "")
         self.assertEqual(action["inputs"]["verified-source-commit"]["default"], "")
         self.assertEqual(action["inputs"]["overlay-action-verifier"]["default"], "false")
+        self.assertEqual(action["inputs"]["verified-source-receipt"]["default"], "")
+        self.assertEqual(action["inputs"]["verified-source-image"]["default"], "")
         steps = {step.get("id"): step for step in action["runs"]["steps"] if step.get("id")}
         for step_id in ("check-base", "check-head"):
             self.assertEqual(steps[step_id]["env"]["PROOFCI_OPT_HOST_MOUNT"], "${{ inputs.opt-host-mount }}")
         self.assertEqual(steps["image"]["env"]["RUNNER_IMAGE"], "${{ inputs.runner-image }}")
         self.assertEqual(steps["image"]["env"]["VERIFIED_SOURCE_COMMIT"], "${{ inputs.verified-source-commit }}")
         self.assertEqual(steps["image"]["env"]["OPT_HOST_MOUNT"], "${{ inputs.opt-host-mount }}")
+        self.assertEqual(steps["image"]["env"]["VERIFIED_SOURCE_RECEIPT"], "${{ inputs.verified-source-receipt }}")
+        self.assertEqual(steps["image"]["env"]["VERIFIED_SOURCE_IMAGE"], "${{ inputs.verified-source-image }}")
+        self.assertIn('"$receipt_index" = "$1"', steps["image"]["run"])
         for step_id in ("check-base", "check-head"):
             self.assertEqual(steps[step_id]["env"]["PROOFCI_ACTION_VERIFIER_OVERLAY"], "${{ inputs.overlay-action-verifier }}")
 
