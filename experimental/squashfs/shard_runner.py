@@ -10,11 +10,9 @@ the attested squashfs root records its exact digest before any client use.
 import argparse
 import concurrent.futures
 import copy
-import gzip
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -24,9 +22,9 @@ from pathlib import Path
 
 from push_oci import registry_token, upload_blob
 
-DOCKER_MANIFEST = "application/vnd.docker.distribution.manifest.v2+json"
-DOCKER_CONFIG = "application/vnd.docker.container.image.v1+json"
-DOCKER_LAYER = "application/vnd.docker.image.rootfs.diff.tar.gzip"
+OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+OCI_CONFIG = "application/vnd.oci.image.config.v1+json"
+OCI_LAYER_ZSTD = "application/vnd.oci.image.layer.v1.tar+zstd"
 
 
 def sha256_file(path):
@@ -84,17 +82,17 @@ def split_runner_tar(runner_tar, outdir, shards):
     return shard_paths, loads
 
 
-def gzip_deterministic(path):
-    compressed = path.with_suffix(path.suffix + ".gz")
-    with open(path, "rb") as source, open(compressed, "wb") as raw:
-        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=6, mtime=0) as encoder:
-            shutil.copyfileobj(source, encoder, 8 << 20)
+def zstd_compress(path, level=19):
+    compressed = path.with_suffix(path.suffix + ".zst")
+    command = ["zstd", "-q", f"-{level}", "--no-check", "-T0", "-c", str(path)]
+    with open(compressed, "wb") as raw:
+        subprocess.run(command, check=True, stdout=raw)
     return compressed
 
 
 def compress_shards(shard_paths):
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(shard_paths)) as executor:
-        return list(executor.map(gzip_deterministic, shard_paths))
+        return list(executor.map(zstd_compress, shard_paths))
 
 
 def inspect_source(image):
@@ -132,13 +130,13 @@ def push_image(repo, tag, config_json, compressed_layers):
         for path in compressed_layers:
             digest = sha256_file(path)
             upload_blob(repo, token, str(path), digest)
-            layers.append({"mediaType": DOCKER_LAYER, "digest": "sha256:" + digest,
+            layers.append({"mediaType": OCI_LAYER_ZSTD, "digest": "sha256:" + digest,
                            "size": os.path.getsize(path)})
             print(f"pushed runner shard sha256:{digest} bytes={os.path.getsize(path)}")
         manifest = {
             "schemaVersion": 2,
-            "mediaType": DOCKER_MANIFEST,
-            "config": {"mediaType": DOCKER_CONFIG, "digest": "sha256:" + config_digest,
+            "mediaType": OCI_MANIFEST,
+            "config": {"mediaType": OCI_CONFIG, "digest": "sha256:" + config_digest,
                        "size": len(encoded_config)},
             "layers": layers,
         }
@@ -147,7 +145,7 @@ def push_image(repo, tag, config_json, compressed_layers):
         manifest_path.write_bytes(encoded_manifest)
         upload_url = f"https://ghcr.io/v2/{repo}/manifests/{tag}"
         subprocess.run(["curl", "-fsS", "-X", "PUT", "-H", f"Authorization: Bearer {token}",
-                        "-H", f"Content-Type: {DOCKER_MANIFEST}", "-T", str(manifest_path), upload_url],
+                        "-H", f"Content-Type: {OCI_MANIFEST}", "-T", str(manifest_path), upload_url],
                        check=True, capture_output=True)
     digest = hashlib.sha256(encoded_manifest).hexdigest()
     return {"reference": f"ghcr.io/{repo}@sha256:{digest}", "digest": "sha256:" + digest,

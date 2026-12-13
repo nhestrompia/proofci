@@ -27,7 +27,7 @@ on:
       compressor:
         description: squashfs compressor (zstd or lz4)
         required: true
-        default: "zstd"
+        default: "lz4"
 
 permissions:
   contents: read
@@ -64,7 +64,7 @@ jobs:
         run: |
           if ! command -v tar2sqfs >/dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends squashfs-tools squashfs-tools-ng
+            sudo apt-get install -y --no-install-recommends squashfs-tools squashfs-tools-ng zstd
           fi
           tar2sqfs --version | head -2
       - name: Verify and pull the signed language image
@@ -145,6 +145,10 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "reference=ghcr.io/$ARTIFACT_REPO@$digest" >> "$GITHUB_OUTPUT"
           echo "bytes=$(python3 -c 'import json; print(json.load(open("artifact/runner-image.json"))["bytes"])')" >> "$GITHUB_OUTPUT"
+          docker pull -q "ghcr.io/$ARTIFACT_REPO@$digest" >/dev/null
+          docker run --rm --network none --entrypoint /bin/sh "ghcr.io/$ARTIFACT_REPO@$digest" -c 'test -x /usr/bin/python3 && test -d /opt && test ! -e /opt/proofci'
+          docker image rm -f "ghcr.io/$ARTIFACT_REPO@$digest" >/dev/null 2>&1 || true
+          echo "pulled and smoke-tested the zstd-sharded runner image"
       - name: Stream /opt directly into a read-only compressed squashfs image
         env:
           SOURCE: ${{ steps.source.outputs.image }}
