@@ -72,7 +72,7 @@ class MountError(RuntimeError):
 
 def mount_squashfs(payload, mount_dir):
     mount_dir.mkdir(parents=True, exist_ok=True)
-    command = ["sudo", "mount", "-t", "squashfs", "-o", "ro,nosuid,nodev", str(payload), str(mount_dir)]
+    command = ["sudo", "mount", "-t", "squashfs", "-o", "ro,nosuid,nodev,threads=4", str(payload), str(mount_dir)]
     result = subprocess.run(command, text=True, capture_output=True)
     if result.returncode != 0:
         raise MountError((result.stderr or result.stdout).strip() or "mount failed")

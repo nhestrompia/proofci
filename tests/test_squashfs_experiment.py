@@ -400,6 +400,25 @@ class AttestationRetryTests(unittest.TestCase):
         self.assertIn("--source-digest", calls[0])
 
 
+class MountCommandTests(unittest.TestCase):
+    def test_squashfs_mount_is_read_only_isolated_and_parallel(self):
+        with tempfile.TemporaryDirectory() as temp:
+            payload = Path(temp) / "payload.squashfs"
+            mount = Path(temp) / "mount"
+            commands = []
+
+            def run(command, **kwargs):
+                commands.append(command)
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with mock.patch.object(prototype_ready.subprocess, "run", side_effect=run):
+                prototype_ready.mount_squashfs(payload, mount)
+            self.assertEqual(len(commands), 1)
+            command = commands[0]
+            self.assertIn("ro,nosuid,nodev,threads=4", command)
+            self.assertEqual(command[-2:], [str(payload), str(mount)])
+
+
 class RunnerMountTests(unittest.TestCase):
     def test_skeleton_contains_only_mount_structure(self):
         with tempfile.TemporaryDirectory() as temp:
