@@ -286,12 +286,22 @@ class LanguageSelectionTests(unittest.TestCase):
         self.assertEqual(steps[positions["language"]]["env"]["PROOFCI_PATH"], "${{ inputs.path }}")
         image = steps[positions["image"]]
         self.assertEqual(image["env"]["IMAGE_VARIANT"], "${{ steps.language.outputs.variant }}")
+        self.assertEqual(image["env"]["IMAGE_SOURCE"], "${{ inputs.image-source }}")
+        self.assertIn("image-source", action["inputs"])
+        self.assertEqual(action["outputs"]["image-provenance"]["value"], "${{ steps.image.outputs.provenance }}")
+        self.assertEqual(action["outputs"]["image-source"]["value"], "${{ steps.image.outputs.image_source }}")
+        self.assertEqual(action["outputs"]["host-ref"]["value"], "${{ steps.image.outputs.host_ref }}")
         self.assertIn('tag="$commit-$variant"', image["run"])
         self.assertIn('using the full image', image["run"])
         self.assertIn('digest_for "$commit"', image["run"])
+        self.assertIn('commit="$IMAGE_SOURCE"', image["run"])
+        self.assertIn('never both', image["run"])
+        self.assertLess(image["run"].index('commit="$IMAGE_SOURCE"'), image["run"].index('gh attestation verify'))
         self.assertIn('--signer-workflow "$ACTION_REPOSITORY/.github/workflows/ci.yml"', image["run"])
         self.assertIn('--source-ref refs/heads/main --source-digest "$commit"', image["run"])
         self.assertIn('echo "variant=$variant" >> "$GITHUB_OUTPUT"', image["run"])
+        self.assertIn('echo "image_source=$image_source" >> "$GITHUB_OUTPUT"', image["run"])
+        self.assertIn('echo "host_ref=$ACTION_REF" >> "$GITHUB_OUTPUT"', image["run"])
 
 
     def test_signed_pull_overlap_still_gates_execution_on_verified_provenance(self):

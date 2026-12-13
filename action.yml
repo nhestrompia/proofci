@@ -14,6 +14,12 @@ inputs:
       commit this action is pinned to (`uses: owner/proofci@v0.3.2` or
       `@<commit sha>`); set it to pin a digest explicitly.
     default: ""
+  image-source:
+    description: >-
+      Benchmarking only. Exact main-branch commit whose signed toolchain image
+      is resolved instead of the ref this host action was invoked from. Leave
+      empty in real use; never use it together with the `image` override.
+    default: ""
   base:
     description: >-
       Override the commit whose policy is enforced. Leave empty in real use (the
@@ -54,6 +60,15 @@ outputs:
   report:
     description: Path to this invocation's selected report.json, when available.
     value: ${{ steps.result.outputs.report }}
+  image-provenance:
+    description: Provenance state of the toolchain image used by this invocation (`verified` or `override`).
+    value: ${{ steps.image.outputs.provenance }}
+  image-source:
+    description: Main-branch source commit of the toolchain image, or `override` when the image input bypassed resolution.
+    value: ${{ steps.image.outputs.image_source }}
+  host-ref:
+    description: Ref this host action was invoked from, recorded separately from the image source for benchmarks.
+    value: ${{ steps.image.outputs.host_ref }}
 
 runs:
   using: composite
@@ -131,6 +146,7 @@ runs:
       shell: bash
       env:
         IMAGE: ${{ inputs.image }}
+        IMAGE_SOURCE: ${{ inputs.image-source }}
         ACTION_REF: ${{ github.action_ref }}
         ACTION_REPOSITORY: ${{ github.action_repository }}
         IMAGE_VARIANT: ${{ steps.language.outputs.variant }}
@@ -183,6 +199,11 @@ runs:
             docker pull -q "$ref"
           fi
         }
+        image_source=""
+        if [ -n "$IMAGE" ] && [ -n "$IMAGE_SOURCE" ]; then
+          echo "::error::Set either the explicit 'image' override or the benchmark-only 'image-source' input, never both."
+          exit 1
+        fi
         if [ -n "$IMAGE" ]; then
           if [[ ! "$IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]{0,499}$ ]]; then
             echo "::error::The toolchain image input is not a safe image reference."
@@ -192,11 +213,22 @@ runs:
           ref="$IMAGE"
           provenance=override
           variant=override
+          image_source=override
         else
-          if [[ "$ACTION_REF" =~ ^[0-9a-f]{40}$ ]]; then
+          if [[ -n "$IMAGE_SOURCE" ]]; then
+            if [[ ! "$IMAGE_SOURCE" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::The 'image-source' input must be an exact 40-character commit SHA on main."
+              exit 1
+            fi
+            commit="$IMAGE_SOURCE"
+            image_source="$commit"
+            echo "::warning::ProofCI image source is fixed to $commit for benchmarking; the host action ref is $ACTION_REF."
+          elif [[ "$ACTION_REF" =~ ^[0-9a-f]{40}$ ]]; then
             commit="$ACTION_REF"
+            image_source="$commit"
           elif [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             commit=$(gh api "repos/$ACTION_REPOSITORY/commits/$ACTION_REF" --jq .sha)
+            image_source="$commit"
           else
             echo "::error::Pin ProofCI to a release (uses: ${ACTION_REPOSITORY:-owner/proofci}@v0.3.2) or a commit SHA, or set the 'image' input."
             exit 1
@@ -259,6 +291,8 @@ runs:
         echo "digest=$ref" >> "$GITHUB_OUTPUT"
         echo "provenance=$provenance" >> "$GITHUB_OUTPUT"
         echo "variant=$variant" >> "$GITHUB_OUTPUT"
+        echo "image_source=$image_source" >> "$GITHUB_OUTPUT"
+        echo "host_ref=$ACTION_REF" >> "$GITHUB_OUTPUT"
 
     - name: Verify guarantees
       id: check-base
