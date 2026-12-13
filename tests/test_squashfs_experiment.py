@@ -36,6 +36,7 @@ pull_oci = load("pull_oci")
 prototype_ready = load("prototype_ready")
 compare_manifest_tree = load("compare_manifest_tree")
 shard_runner = load("shard_runner")
+experiment_common = load("experiment_common")
 
 
 def add_file(tar, name, data, mode=0o644):
@@ -330,6 +331,27 @@ class IdentityValidationTests(unittest.TestCase):
             self.assertEqual(data["schema"], "proofci-squashfs-root-v2")
             self.assertEqual((data["arch"], data["language"]), ("arm64", "typescript"))
             self.assertEqual(data["squashfs_sha256"], hashlib.sha256(b"squashfs").hexdigest())
+
+
+class AttestationRetryTests(unittest.TestCase):
+    def test_retry_uses_the_same_strict_verification_policy(self):
+        failure = subprocess.CalledProcessError(1, ["gh"], stderr="not indexed yet")
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            if len(calls) == 1:
+                raise failure
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with mock.patch.object(experiment_common.subprocess, "run", side_effect=fake_run),              mock.patch.object(experiment_common.time, "sleep", return_value=None):
+            experiment_common.verify_attestation("root.json", "nhestrompia/proofci",
+                                                 "nhestrompia/proofci/.github/workflows/squashfs-artifact.yml",
+                                                 "refs/heads/t3/cold-language-squashfs", "b" * 40)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], calls[1])
+        self.assertIn("--signer-workflow", calls[0])
+        self.assertIn("--source-digest", calls[0])
 
 
 class RunnerShardTests(unittest.TestCase):

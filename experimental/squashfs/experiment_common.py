@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+import time
 
 
 def run(command, **kwargs):
@@ -17,7 +18,17 @@ def verify_attestation(reference, repo, signer_workflow, source_ref, source_dige
         "--source-ref", source_ref,
         "--source-digest", source_digest,
     ]
-    run(command)
+    # GitHub's attestation index is eventually consistent immediately after a
+    # build job completes. Retrying never relaxes the policy: every attempt
+    # must satisfy the same signer workflow, source ref and source digest.
+    for attempt in range(3):
+        try:
+            run(command)
+            return
+        except subprocess.CalledProcessError:
+            if attempt == 2:
+                raise
+            time.sleep(1 + attempt)
 
 
 def digest_reference(reference):
