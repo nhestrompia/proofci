@@ -138,6 +138,7 @@ def read_rows(artifacts, logs_dir=None):
             "arch": context.get("arch"),
             "case": context.get("case"),
             "treatment": context.get("treatment"),
+            "compressor": context.get("artifact_compressor", "lz4"),
             "sample": int(context.get("sample", "0")),
             "outcome": (directory / "step-outcome").read_text().strip(),
             "passed": (directory / "passed").read_text().strip(),
@@ -168,15 +169,15 @@ def mean(rows, key):
 def group_rows(rows):
     groups = {}
     for row in rows:
-        groups.setdefault((row["arch"], row["case"], row["treatment"]), []).append(row)
+        groups.setdefault((row["arch"], row["case"], row["treatment"], row.get("compressor", "lz4")), []).append(row)
     return groups
 
 
 def aggregate(rows):
     result = {}
     for key, items in sorted(group_rows(rows).items()):
-        arch, case, treatment = key
-        result.setdefault((arch, case), {})[treatment] = {
+        arch, case, treatment, compressor = key
+        result.setdefault((arch, case, compressor), {})[treatment] = {
             "n": len(items),
             "prepare_seconds": mean(items, "prepare_seconds"),
             "action_seconds": mean(items, "action_seconds"),
@@ -186,7 +187,7 @@ def aggregate(rows):
             "verify_step_seconds": mean([row for row in items for row in [dict(row, **row.get("job_log", {}))]], "verify_step_seconds"),
         }
     comparisons = []
-    for (arch, case), treatments in sorted(result.items()):
+    for (arch, case, compressor), treatments in sorted(result.items()):
         production = treatments.get("production")
         if not production:
             continue
@@ -198,6 +199,7 @@ def aggregate(rows):
                 "arch": arch,
                 "case": case,
                 "treatment": treatment,
+                "compressor": compressor,
                 "production_end_to_end_seconds": production["end_to_end_seconds"],
                 "treatment_end_to_end_seconds": values["end_to_end_seconds"],
                 "saving_seconds": round(saving, 3),
@@ -213,22 +215,22 @@ def fmt(value):
 def markdown(rows, summary):
     lines = ["# ProofCI squashfs consumer analysis", ""]
     lines += ["## End-to-end comparison", "",
-              "| arch | workload | treatment | production s | treatment s | saving s | saving % | n |",
-              "|---|---|---:|---:|---:|---:|---:|---:|"]
+              "| arch | workload | compressor | treatment | production s | treatment s | saving s | saving % | n |",
+              "|---|---|---|---:|---:|---:|---:|---:|---:|"]
     groups = group_rows(rows)
     for item in summary["comparisons"]:
-        key = (item["arch"], item["case"], item["treatment"])
+        key = (item["arch"], item["case"], item["treatment"], item.get("compressor", "lz4"))
         lines.append(
-            f"| {item['arch']} | {item['case']} | {item['treatment']} | "
+            f"| {item['arch']} | {item['case']} | {item.get('compressor', 'lz4')} | {item['treatment']} | "
             f"{fmt(item['production_end_to_end_seconds'])} | {fmt(item['treatment_end_to_end_seconds'])} | "
             f"{fmt(item['saving_seconds'])} | {item['saving_percent']:.1f}% | {len(groups[key])} |")
     lines += ["", "## Samples", "",
-              "| arch | workload | treatment | sample | prepare | action | end-to-end | verifier | image step | fetch+check step | provenance |",
-              "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|"]
-    for row in sorted(rows, key=lambda item: (item["arch"], item["case"], item["treatment"], item["sample"])):
+              "| arch | workload | compressor | treatment | sample | prepare | action | end-to-end | verifier | image step | fetch+check step | provenance |",
+              "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|"]
+    for row in sorted(rows, key=lambda item: (item["arch"], item["case"], item.get("compressor", "lz4"), item["treatment"], item["sample"])):
         provenance = row.get("replay_image_provenance") or ("error: " + row["replay_context_error"] if row.get("replay_context_error") else "missing")
         lines.append(
-            f"| {row['arch']} | {row['case']} | {row['treatment']} | {row['sample']} | "
+            f"| {row['arch']} | {row['case']} | {row.get('compressor', 'lz4')} | {row['treatment']} | {row['sample']} | "
             f"{fmt(row['prepare_seconds'])} | {fmt(row['action_seconds'])} | {fmt(row['end_to_end_seconds'])} | "
             f"{fmt(row['verifier_seconds'])} | {fmt(row.get('job_log', {}).get('image_step_seconds'))} | "
             f"{fmt(row.get('job_log', {}).get('verify_step_seconds'))} | {provenance} |")
