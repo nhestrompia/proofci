@@ -1,0 +1,174 @@
+name: Runner image import microbenchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      samples:
+        description: samples for each runner transport variant
+        required: true
+        default: "2"
+        type: choice
+        options: ["1", "2", "3"]
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  ZSTD_SHARDED: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+  GZIP_SINGLE: ghcr.io/nhestrompia/proofci-toolchain@sha256:5b031df4775781dd9a9d0420a6be147b5677e2340a84e1fd642bad48c87467cd
+
+jobs:
+  measure:
+    name: ${{ matrix.arch }} ${{ matrix.variant }} s${{ matrix.sample }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            variant: docker-zstd-sharded
+            mode: docker
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            sample: 1
+          - arch: amd64
+            runner: ubuntu-latest
+            variant: docker-zstd-sharded
+            mode: docker
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            sample: 2
+          - arch: amd64
+            runner: ubuntu-latest
+            variant: direct-zstd-sharded
+            mode: direct
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            sample: 1
+          - arch: amd64
+            runner: ubuntu-latest
+            variant: direct-zstd-sharded
+            mode: direct
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            sample: 2
+          - arch: amd64
+            runner: ubuntu-latest
+            variant: docker-gzip-single
+            mode: docker
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5b031df4775781dd9a9d0420a6be147b5677e2340a84e1fd642bad48c87467cd
+            sample: 1
+          - arch: amd64
+            runner: ubuntu-latest
+            variant: docker-gzip-single
+            mode: docker
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5b031df4775781dd9a9d0420a6be147b5677e2340a84e1fd642bad48c87467cd
+            sample: 2
+          - arch: amd64
+            runner: ubuntu-latest
+            variant: direct-gzip-single
+            mode: direct
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5b031df4775781dd9a9d0420a6be147b5677e2340a84e1fd642bad48c87467cd
+            sample: 1
+          - arch: amd64
+            runner: ubuntu-latest
+            variant: direct-gzip-single
+            mode: direct
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5b031df4775781dd9a9d0420a6be147b5677e2340a84e1fd642bad48c87467cd
+            sample: 2
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            variant: docker-zstd-sharded
+            mode: docker
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            sample: 1
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            variant: docker-zstd-sharded
+            mode: docker
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            sample: 2
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            variant: direct-zstd-sharded
+            mode: direct
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            sample: 1
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            variant: direct-zstd-sharded
+            mode: direct
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:45037d8b55ab93b7a838f0a0361c17afb39ee2873287b7a241e9ad4e32433766
+            sample: 2
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            variant: docker-gzip-single
+            mode: docker
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5b031df4775781dd9a9d0420a6be147b5677e2340a84e1fd642bad48c87467cd
+            sample: 1
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            variant: docker-gzip-single
+            mode: docker
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5b031df4775781dd9a9d0420a6be147b5677e2340a84e1fd642bad48c87467cd
+            sample: 2
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            variant: direct-gzip-single
+            mode: direct
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5b031df4775781dd9a9d0420a6be147b5677e2340a84e1fd642bad48c87467cd
+            sample: 1
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            variant: direct-gzip-single
+            mode: direct
+            reference: ghcr.io/nhestrompia/proofci-toolchain@sha256:5b031df4775781dd9a9d0420a6be147b5677e2340a84e1fd642bad48c87467cd
+            sample: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require a cold image
+        run: |
+          digest="${{ matrix.reference }}"
+          id="${digest##*@}"
+          docker rmi "$digest" >/dev/null 2>&1 || true
+          docker rmi "$id" >/dev/null 2>&1 || true
+          if docker image inspect "$digest" >/dev/null 2>&1; then
+            echo "runner image was not cold" >&2
+            exit 1
+          fi
+
+      - name: Measure cold image import
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REFERENCE: ${{ matrix.reference }}
+          MODE: ${{ matrix.mode }}
+        run: |
+          mkdir -p runner-import-evidence
+          if [ "$MODE" = direct ]; then
+            python3 experimental/squashfs/fast_runner_import.py \
+              --reference "$REFERENCE" \
+              --work runner-import-evidence/work \
+              --report runner-import-evidence/report.json
+          else
+            start=$(python3 -c 'import time; print(time.monotonic())')
+            docker pull --quiet "$REFERENCE" >/dev/null
+            python3 -c 'import json,sys,time; elapsed=time.monotonic()-float(sys.argv[1]); result={"schema":"proofci-runner-import-bench-v1","timings":{"total_seconds":elapsed,"docker_pull_seconds":elapsed}}; json.dump(result,open("runner-import-evidence/report.json","w"),indent=2,sort_keys=True)' "$start"
+          fi
+
+      - name: Record measurement metadata
+        run: |
+          ARCH='${{ matrix.arch }}' VARIANT='${{ matrix.variant }}' MODE='${{ matrix.mode }}' REFERENCE='${{ matrix.reference }}' SAMPLE='${{ matrix.sample }}' RUN_ID='${{ github.run_id }}' JOB='${{ github.job }}' python3 -c 'import json,os; result={k:os.environ[k.upper()] for k in ["arch","variant","mode","reference","sample","run_id","job"]}; result["sample"]=int(result["sample"]); json.dump(result,open("runner-import-evidence/metadata.json","w"),indent=2,sort_keys=True)'
+          python3 -m json.tool runner-import-evidence/report.json
+          cat runner-import-evidence/metadata.json
+
+      - name: Upload runner import evidence
+        if: always()
+        uses: actions/upload-artifact@330a01caa64d5b5c600ee92ad5d5b565ff333e12 # v7.0.1
+        with:
+          name: runner-import-${{ matrix.arch }}-${{ matrix.variant }}-s${{ matrix.sample }}-${{ github.run_id }}
+          path: runner-import-evidence/
+          if-no-files-found: error
+          retention-days: 30
