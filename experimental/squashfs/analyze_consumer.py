@@ -69,14 +69,42 @@ def parse_log(path):
     }
 
 
+def step_order(path):
+    try:
+        return int(path.name.split("_", 1)[0])
+    except ValueError:
+        return 999
+
+
+def concatenated_job_log(directory, output):
+    steps = sorted(directory.glob("[0-9]*_*.txt"), key=step_order)
+    if not steps:
+        return None
+    with open(output, "w", encoding="utf-8") as target:
+        for step in steps:
+            target.write(step.read_text(errors="ignore"))
+            target.write("\n")
+    return output
+
+
 def load_logs(logs_dir):
     if not logs_dir:
         return {}
     root = Path(logs_dir)
+    result = {}
+    for directory in root.iterdir() if root.is_dir() else []:
+        if not directory.is_dir():
+            continue
+        combined = root / ".combined" / directory.name
+        combined.parent.mkdir(exist_ok=True)
+        path = concatenated_job_log(directory, combined)
+        if path:
+            result[directory.name] = parse_log(path)
+    if result:
+        return result
     jobs_path = root / "jobs.json"
     if not jobs_path.is_file():
         return {}
-    result = {}
     jobs = json.loads(jobs_path.read_text())["jobs"]
     for job in jobs:
         path = root / f"{job['databaseId']}.log"
