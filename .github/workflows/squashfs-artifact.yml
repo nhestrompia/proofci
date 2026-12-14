@@ -461,8 +461,10 @@ jobs:
               --cache-dir "$cache" \
               --out "$out" \
               --artifact-builder-commit "${{ github.sha }}"
+            scratch=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state"]["work"])' "$out")
+            if [ "$round" = cold ]; then cold_scratch="$scratch"; else warm_scratch="$scratch"; fi
             python3 experimental/squashfs/cleanup_mount.py \
-              --state "$work/state.json" \
+              --state "$scratch/state.json" \
               --out "client-verification/$round-cleanup.json"
           done
           python3 - <<'PY'
@@ -485,8 +487,10 @@ jobs:
       - name: Verify cleanup removed host state
         run: |
           set -euo pipefail
-          test ! -e "$RUNNER_TEMP/prototype-cold/mount"
-          test ! -e "$RUNNER_TEMP/prototype-warm/mount"
+          cold_scratch=$(python3 -c 'import json; print(json.load(open("client-verification/cold-ready.json"))["state"]["work"])')
+          warm_scratch=$(python3 -c 'import json; print(json.load(open("client-verification/warm-ready.json"))["state"]["work"])')
+          test ! -e "$cold_scratch"
+          test ! -e "$warm_scratch"
           if mount | grep -F "$RUNNER_TEMP/prototype-"; then
             echo "::error::a prototype squashfs mount survived cleanup"
             exit 1

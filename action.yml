@@ -207,7 +207,7 @@ runs:
             exit 1
           fi
           if [[ ! "$ACTION_REF" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::The experimental runner requires this action to be pinned to its exact builder commit."
+            echo "::error::The experimental runner requires this action to be pinned to an exact commit."
             exit 1
           fi
         fi

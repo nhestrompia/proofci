@@ -11,6 +11,15 @@ import time
 from pathlib import Path
 
 
+SCRATCH_PREFIX = ".proofci-ready-"
+
+
+def owned_scratch(path):
+    path = Path(path)
+    return (path.name.startswith(SCRATCH_PREFIX) and not path.is_symlink()
+            and (path / ".proofci-owned-scratch").is_file())
+
+
 def warm_process_matches(pid, warm):
     try:
         parts = Path(f"/proc/{int(pid)}/cmdline").read_bytes().split(b"\0")
@@ -61,12 +70,16 @@ def main(argv=None):
     transport_dir = state.get("transport_dir")
     if transport_dir:
         transport = Path(transport_dir)
-        if transport.parent == Path("/dev/shm") and transport.name.startswith("proofci-squashfs-"):
+        if (transport.parent == Path("/dev/shm") and transport.name.startswith("proofci-squashfs-")
+                and not transport.is_symlink()):
             shutil.rmtree(transport, ignore_errors=True)
         else:
             errors.append(f"refusing to remove unexpected transport directory {transport}")
     work = Path(state["work"])
-    shutil.rmtree(work, ignore_errors=True)
+    if owned_scratch(work):
+        shutil.rmtree(work, ignore_errors=True)
+    else:
+        errors.append(f"refusing to remove unexpected work directory {work}")
     seconds = time.perf_counter() - started
     report = {"cleanup_seconds": round(seconds, 3), "errors": errors, "warm_hot_files": warm_report}
     if args.out:

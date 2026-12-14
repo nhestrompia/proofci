@@ -1,5 +1,6 @@
 """Focused unit tests for the disposable squashfs cold-delivery harness."""
 
+import concurrent.futures
 import contextlib
 import hashlib
 import http.server
@@ -34,6 +35,7 @@ def load(name):
 
 pull_oci = load("pull_oci")
 prototype_ready = load("prototype_ready")
+cleanup_mount = load("cleanup_mount")
 compare_manifest_tree = load("compare_manifest_tree")
 shard_runner = load("shard_runner")
 experiment_common = load("experiment_common")
@@ -671,7 +673,8 @@ class PrototypePipelineTests(unittest.TestCase):
             return FakeRunnerPull()
         return start
 
-    def run_pipeline(self, events=None, failures=None, payload=None, corrupt=False, mount_failure=None):
+    def run_pipeline(self, events=None, failures=None, payload=None, corrupt=False, mount_failure=None,
+                     prepare_work=None, smoke_error=None):
         events = [] if events is None else events
         original_payload, root, args = self.fixture(payload or b"squashfs payload")
         transferred_payload = payload or original_payload
@@ -680,18 +683,29 @@ class PrototypePipelineTests(unittest.TestCase):
                 events.append("mount")
                 return subprocess.CompletedProcess(command, 1, "", mount_failure)
             return self.fake_commands(events)(command, **kwargs)
+        real_mkdtemp = tempfile.mkdtemp
         with tempfile.TemporaryDirectory() as temp:
-            args.work = Path(temp) / "work"
+            args.work = prepare_work or Path(temp) / "work"
             tmpfs = Path(temp) / "shm" / "proofci-squashfs-test"
-            tmpfs.mkdir(parents=True)
+            tmpfs.parent.mkdir(parents=True)
+
+            def fake_mkdtemp(prefix=None, dir=None):
+                if dir == prototype_ready.TMPFS_ROOT:
+                    tmpfs.mkdir()
+                    return str(tmpfs)
+                return real_mkdtemp(prefix=prefix, dir=dir)
+
+            smoke_patch = (mock.patch.object(prototype_ready, "smoke", side_effect=smoke_error)
+                           if smoke_error is not None else contextlib.nullcontext())
             with mock.patch.object(prototype_ready, "verify_attestation", side_effect=self.verify_events(events, failures)), \
                  mock.patch.object(prototype_ready, "pull_artifact", side_effect=self.pull_payload_artifact(transferred_payload, root, events, corrupt)), \
                  mock.patch.object(prototype_ready, "mount_options", return_value={"ro", "nosuid", "nodev"}), \
                  mock.patch.object(prototype_ready, "start_kernel_preheat", return_value=None), \
                  mock.patch.object(prototype_ready, "start_runner_pull", side_effect=self.fake_runner_pull(events)), \
                  mock.patch.object(prototype_ready, "tmpfs_capacity_available", return_value=True), \
-                 mock.patch.object(prototype_ready.tempfile, "mkdtemp", return_value=str(tmpfs)), \
-                 mock.patch.object(prototype_ready.subprocess, "run", side_effect=fake_run):
+                 mock.patch.object(prototype_ready.tempfile, "mkdtemp", side_effect=fake_mkdtemp), \
+                 mock.patch.object(prototype_ready.subprocess, "run", side_effect=fake_run), \
+                 smoke_patch:
                 return prototype_ready.measure_ready(args), events, tmpfs
 
     def test_verified_pipeline_mounts_and_smokes_only_after_exact_provenance(self):
@@ -777,6 +791,133 @@ class PrototypePipelineTests(unittest.TestCase):
         self.assertIn("fallback_signed_image_pull_seconds", report["timings"])
         self.assertEqual(report["mount_options"], [])
         self.assertEqual(events.count("smoke"), 1)
+
+
+    def test_private_scratch_preserves_caller_files_and_symlinks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            parent = Path(temp) / "work"
+            parent.mkdir()
+            caller_file = parent / "caller.txt"
+            caller_file.write_text("keep me")
+            caller_target = parent / "caller-target"
+            caller_target.mkdir()
+            (caller_target / "nested.txt").write_text("keep nested")
+            caller_link = parent / "caller-link"
+            if hasattr(os, "symlink"):
+                os.symlink(caller_target, caller_link)
+
+            report, _events, _tmpfs = self.run_pipeline(prepare_work=parent)
+
+            scratch = Path(report["state"]["work"])
+            self.assertEqual(scratch.parent, parent)
+            self.assertTrue(scratch.name.startswith(prototype_ready.SCRATCH_PREFIX))
+            self.assertNotEqual(scratch, parent)
+            self.assertEqual(caller_file.read_text(), "keep me")
+            self.assertEqual((caller_target / "nested.txt").read_text(), "keep nested")
+            if hasattr(os, "symlink"):
+                self.assertTrue(caller_link.is_symlink())
+                self.assertEqual((caller_link / "nested.txt").read_text(), "keep nested")
+
+    def test_private_scratch_creation_is_unique_under_concurrent_calls(self):
+        with tempfile.TemporaryDirectory() as temp:
+            parent = Path(temp) / "shared-work"
+            parent.mkdir()
+            caller_file = parent / "caller.txt"
+            caller_file.write_text("shared parent state")
+
+            def make(index):
+                scratch = prototype_ready.make_private_scratch(parent)
+                (scratch / f"invocation-{index}").write_text(str(index))
+                return scratch
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+                scratches = list(executor.map(make, range(16)))
+
+            self.assertEqual(len({path.name for path in scratches}), 16)
+            self.assertTrue(all(path.parent == parent for path in scratches))
+            self.assertTrue(all(path.name.startswith(prototype_ready.SCRATCH_PREFIX) for path in scratches))
+            self.assertEqual(caller_file.read_text(), "shared parent state")
+
+    def failure_cleanup_poststate(self, parent, **kwargs):
+        original = prototype_ready.cleanup_failed_ready
+        calls = []
+
+        def spy(work, resources):
+            snapshot = dict(resources)
+            errors = original(work, resources)
+            transport = snapshot.get("transport_dir")
+            calls.append({
+                "errors": errors,
+                "work": work,
+                "work_exists": work.exists(),
+                "transport": transport,
+                "transport_exists": Path(transport).exists() if transport else None,
+                "mount_dir": snapshot.get("mount_dir"),
+                "runner_mount_dir": snapshot.get("runner_mount_dir"),
+            })
+            return errors
+
+        with mock.patch.object(prototype_ready, "cleanup_failed_ready", side_effect=spy):
+            with self.assertRaises(RuntimeError):
+                self.run_pipeline(prepare_work=parent, **kwargs)
+        self.assertEqual(len(calls), 1)
+        return calls[0]
+
+    def test_attestation_failure_cleans_owned_tmpfs_and_scratch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            parent = Path(temp) / "work"
+            parent.mkdir()
+            call = self.failure_cleanup_poststate(parent, failures={"verify-root"})
+            self.assertFalse(call["work_exists"])
+            self.assertFalse(call["transport_exists"])
+            self.assertIsNone(call["mount_dir"])
+            self.assertEqual(list(parent.iterdir()), [])
+
+    def test_smoke_failure_cleans_owned_mount_tmpfs_and_scratch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            parent = Path(temp) / "work"
+            parent.mkdir()
+            call = self.failure_cleanup_poststate(parent, smoke_error=RuntimeError("smoke failed"))
+            self.assertFalse(call["work_exists"])
+            self.assertFalse(call["transport_exists"])
+            self.assertIsNotNone(call["mount_dir"])
+            self.assertEqual(list(parent.iterdir()), [])
+
+    def test_cleanup_mount_removes_only_owned_private_scratch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            parent = Path(temp) / "work"
+            parent.mkdir()
+            caller_file = parent / "caller.txt"
+            caller_file.write_text("keep me")
+            scratch = prototype_ready.make_private_scratch(parent)
+            state = scratch / "state.json"
+            state.write_text(json.dumps({"work": str(scratch)}))
+            report = Path(temp) / "cleanup.json"
+
+            result = cleanup_mount.main(["--state", str(state), "--out", str(report)])
+
+            self.assertEqual(result, 0)
+            self.assertFalse(scratch.exists())
+            self.assertEqual(caller_file.read_text(), "keep me")
+            self.assertEqual(json.loads(report.read_text())["errors"], [])
+
+    def test_cleanup_mount_refuses_caller_owned_work_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            caller = Path(temp) / "caller-work"
+            caller.mkdir()
+            caller_file = caller / "caller.txt"
+            caller_file.write_text("keep me")
+            state = caller / "state.json"
+            state.write_text(json.dumps({"work": str(caller)}))
+            report = Path(temp) / "cleanup.json"
+
+            result = cleanup_mount.main(["--state", str(state), "--out", str(report)])
+
+            self.assertEqual(result, 1)
+            self.assertTrue(caller.exists())
+            self.assertEqual(caller_file.read_text(), "keep me")
+            errors = json.loads(report.read_text())["errors"]
+            self.assertIn("refusing to remove unexpected work directory", errors[0])
 
 
 class FastRunnerImportTests(unittest.TestCase):

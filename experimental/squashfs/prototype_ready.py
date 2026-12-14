@@ -318,17 +318,13 @@ def validate_source_image_member(repository, index_digest, source_image, arch):
     raise ValueError("the source image is not the production index member for this architecture")
 
 
-def measure_ready(args):
+def measure_ready_in_scratch(args, work, resources):
     total_start = time.perf_counter()
     timings = {}
 
     kernel_preheat = start_kernel_preheat()
     timings["kernel_preheat_started_at"] = 0.0 if kernel_preheat is not None else None
 
-    work = args.work
-    if work.exists():
-        shutil.rmtree(work)
-    work.mkdir(parents=True)
     decision_log = DecisionLog(getattr(args, "decision_log", None))
     decision_log.event("prepare_started", artifact=args.artifact, language=args.language, arch=args.arch)
     artifact_dir = work / "artifact"
@@ -358,6 +354,7 @@ def measure_ready(args):
             return None
         if transport_dir is None:
             transport_dir = Path(tempfile.mkdtemp(prefix="proofci-squashfs-", dir=TMPFS_ROOT))
+            resources["transport_dir"] = transport_dir
         return transport_dir
 
     runner_pull = None
@@ -411,6 +408,7 @@ def measure_ready(args):
 
         if sync_paths:
             sync_thread = threading.Thread(target=sync_payloads, daemon=True)
+            resources["sync_thread"] = sync_thread
             sync_thread.start()
         root_path = files.get("root.json")
         if root_path is None:
@@ -451,6 +449,7 @@ def measure_ready(args):
             runner_pull_started = time.perf_counter()
             decision_log.event("runner_import_started", runner_image=root["runner_image"])
             runner_pull = start_runner_pull(root["runner_image"])
+            resources["runner_pull"] = runner_pull
         except OSError as error:
             raise RuntimeError(f"could not start runner image pull: {error}") from error
 
@@ -478,6 +477,7 @@ def measure_ready(args):
     started = time.perf_counter()
     if sync_thread is not None:
         sync_thread.join()
+        resources["sync_thread"] = None
     timings["payload_sync_wait_seconds"] = round(time.perf_counter() - started, 3)
     if sync_errors:
         raise MountError(f"could not flush the squashfs backing file: {sync_errors[0]}")
@@ -491,6 +491,7 @@ def measure_ready(args):
     try:
         decision_log.event("mount_started")
         mount_squashfs(squashfs, mount_dir)
+        resources["mount_dir"] = mount_dir
         timings["mount_seconds"] = round(time.perf_counter() - started, 3)
         decision_log.event("mount_verified")
         options = mount_options(mount_dir)
@@ -502,6 +503,7 @@ def measure_ready(args):
         if runner_squashfs is not None:
             runner_mount_dir = work / "runner-mount"
             mount_squashfs(runner_squashfs, runner_mount_dir)
+            resources["runner_mount_dir"] = runner_mount_dir
             runner_options = mount_options(runner_mount_dir)
             if not {"ro", "nosuid", "nodev"}.issubset(runner_options):
                 raise RuntimeError("the runner squashfs mount lost its read-only nosuid nodev options")
@@ -516,6 +518,7 @@ def measure_ready(args):
         opt_mount = None
         stop_runner_pull(runner_pull)
         runner_pull = None
+        resources["runner_pull"] = None
         started = time.perf_counter()
         subprocess.run(["docker", "pull", "-q", image], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -524,6 +527,7 @@ def measure_ready(args):
     if opt_mount is None and transport_dir is not None:
         shutil.rmtree(transport_dir, ignore_errors=True)
         transport_dir = None
+        resources["transport_dir"] = None
 
     state = {
         "mode": mode,
@@ -546,6 +550,8 @@ def measure_ready(args):
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         warm_hot_files = {"pid": warm_process.pid, "report": str(warm_report), "mount": str(mount_dir),
                           "workers": getattr(args, "warm_workers", 2)}
+        resources["warm_hot_files"] = warm_hot_files
+        resources["warm_process"] = warm_process
     if runner_pull is not None:
         runner_wait_started = time.perf_counter()
         if runner_pull.wait() != 0:
@@ -562,6 +568,7 @@ def measure_ready(args):
             raise RuntimeError("runner image pull failed")
         timings["runner_image_pull_wait_seconds"] = round(time.perf_counter() - runner_wait_started, 3)
         timings["runner_image_pull_seconds"] = round(time.perf_counter() - runner_pull_started, 3)
+        resources["runner_pull"] = None
 
     smoke_started = time.perf_counter()
     decision_log.event("smoke_started")
@@ -612,6 +619,91 @@ def measure_ready(args):
         "ready_seconds": round(ready_seconds, 3),
         "state": state,
     }
+
+
+SCRATCH_PREFIX = ".proofci-ready-"
+
+
+def make_private_scratch(parent):
+    """Create the only recursive deletion target measure_ready may use."""
+    parent = Path(parent)
+    if parent.exists() and not parent.is_dir():
+        raise ValueError("the work parent exists and is not a directory")
+    parent.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix=SCRATCH_PREFIX, dir=parent))
+    (scratch / ".proofci-owned-scratch").write_text(json.dumps({
+        "schema": "proofci-squashfs-scratch-owner-v1",
+        "pid": os.getpid(),
+    }, sort_keys=True) + "\n")
+    return scratch
+
+
+def owned_scratch(path):
+    path = Path(path)
+    return (path.name.startswith(SCRATCH_PREFIX) and not path.is_symlink()
+            and (path / ".proofci-owned-scratch").is_file())
+
+
+def stop_owned_process(process):
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def cleanup_failed_ready(work, resources):
+    """Best-effort teardown of process-owned state after a failed preparation."""
+    errors = []
+    sync_thread = resources.get("sync_thread")
+    if sync_thread is not None:
+        sync_thread.join()
+    stop_owned_process(resources.get("warm_process"))
+    stop_runner_pull(resources.get("runner_pull"))
+    for key in ("runner_mount_dir", "mount_dir"):
+        mount = resources.get(key)
+        if not mount:
+            continue
+        result = subprocess.run(["sudo", "umount", str(mount)], text=True, capture_output=True)
+        if result.returncode != 0:
+            errors.append((result.stderr or result.stdout).strip() or f"umount failed for {mount}")
+    transport_dir = resources.get("transport_dir")
+    if transport_dir is not None:
+        try:
+            shutil.rmtree(transport_dir)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            errors.append(f"could not remove owned transport directory {transport_dir}: {error}")
+    if owned_scratch(work):
+        try:
+            shutil.rmtree(work)
+        except OSError as error:
+            errors.append(f"could not remove owned scratch directory {work}: {error}")
+    else:
+        errors.append(f"refusing to remove unexpected scratch directory {work}")
+    return errors
+
+
+def measure_ready(args):
+    """Prepare in a private scratch directory without deleting caller state.
+
+    ``--work`` is a parent chosen by the caller, not the recursive workspace
+    itself.  The private child is unique for concurrent invocations and is the
+    only directory automatic failure cleanup may remove.
+    """
+    work = make_private_scratch(args.work)
+    resources = {}
+    try:
+        return measure_ready_in_scratch(args, work, resources)
+    except Exception as error:
+        cleanup_errors = cleanup_failed_ready(work, resources)
+        if cleanup_errors and hasattr(error, "add_note"):
+            error.add_note("failure cleanup errors: " + "; ".join(cleanup_errors))
+        raise
 
 
 def main(argv=None):
