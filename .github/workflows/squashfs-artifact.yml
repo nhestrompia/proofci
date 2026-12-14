@@ -1,0 +1,501 @@
+name: squashfs cold delivery experiment
+on:
+  push:
+    branches: [t3/squashfs-trust-policy-1]
+    paths:
+      - .github/workflows/squashfs-artifact.yml
+      - experimental/squashfs/runner_export.py
+      - experimental/squashfs/import_runner.py
+      - experimental/squashfs/shard_runner.py
+      - experimental/squashfs/make_root.py
+      - experimental/squashfs/push_oci.py
+      - experimental/squashfs/compare_manifest_tree.py
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: ProofCI main commit whose signed language toolchains are repacked
+        required: true
+        default: "604d54b5fb217f3c9fe1aa95acace61b7aad04bf"
+      block_size:
+        description: squashfs uncompressed block size in bytes
+        required: true
+        default: "131072"
+      zstd_level:
+        description: squashfs zstd compression level
+        required: true
+        default: "19"
+      compressor:
+        description: squashfs compressor (zstd or lz4)
+        required: true
+        default: "lz4"
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+env:
+  PRODUCTION_REPO: ghcr.io/nhestrompia/proofci-toolchain
+  ARTIFACT_REPO: nhestrompia/proofci-toolchain
+  EXPERIMENT_SIGNER: nhestrompia/proofci/.github/workflows/squashfs-artifact.yml
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        arch: [amd64, arm64]
+        language: [rust, typescript]
+    name: build ${{ matrix.language }} squashfs artifact (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install the artifact builder explicitly
+        run: |
+          if ! command -v tar2sqfs >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends squashfs-tools squashfs-tools-ng zstd
+          fi
+          tar2sqfs --version | head -2
+      - name: Verify and pull the signed language image
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          ARCH: ${{ matrix.arch }}
+          LANGUAGE: ${{ matrix.language }}
+        run: |
+          set -euo pipefail
+          SOURCE_COMMIT="${SOURCE_COMMIT:-604d54b5fb217f3c9fe1aa95acace61b7aad04bf}"
+          if [[ ! "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::source_commit must be a full commit SHA"
+            exit 1
+          fi
+          tag="$SOURCE_COMMIT-$LANGUAGE"
+          index_json=$(docker buildx imagetools inspect "$PRODUCTION_REPO:$tag" --format '{{json .Manifest}}')
+          index_digest=$(printf '%s' "$index_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
+          gh attestation verify "oci://$PRODUCTION_REPO@$index_digest" --repo nhestrompia/proofci \
+            --signer-workflow nhestrompia/proofci/.github/workflows/ci.yml \
+            --source-ref refs/heads/main --source-digest "$SOURCE_COMMIT" \
+            --signer-digest "$SOURCE_COMMIT" --deny-self-hosted-runners >/dev/null
+          arch_digest=$(docker buildx imagetools inspect --raw "$PRODUCTION_REPO@$index_digest" \
+            | python3 -c 'import json,sys,os; arch=os.environ["ARCH"]; data=json.load(sys.stdin); print(next(m["digest"] for m in data["manifests"] if m.get("platform",{}).get("os") == "linux" and m.get("platform",{}).get("architecture") == arch))')
+          image="$PRODUCTION_REPO@$arch_digest"
+          start=$(date +%s)
+          docker pull -q "$image" >/dev/null
+          echo "pulled $LANGUAGE ${{ matrix.arch }} image in $(( $(date +%s) - start ))s"
+          if [ "$LANGUAGE" = rust ]; then
+            docker run --rm --network none --entrypoint /bin/sh "$image" -c 'test -x /opt/cargo/bin/cargo && test -x /opt/charon/bin/charon && test -x /opt/aeneas/aeneas && test ! -e /opt/node'
+          else
+            docker run --rm --network none --entrypoint /bin/sh "$image" -c 'test -x /opt/node/bin/node && test ! -e /opt/rustup && test ! -e /opt/charon'
+          fi
+          echo "index_digest=$index_digest" >> "$GITHUB_OUTPUT"
+          echo "arch_digest=$arch_digest" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "commit=$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
+      - name: Export the runner root and hash every /opt payload byte
+        env:
+          SOURCE: ${{ steps.source.outputs.image }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifact
+          container=$(docker create "$SOURCE")
+          cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          start=$(date +%s)
+          docker export "$container" | python3 experimental/squashfs/runner_export.py \
+            --runner-tar artifact/runner-root.tar \
+            --manifest artifact/source-manifest.json \
+            --stats artifact/split-stats.json
+          echo "exported runner and hashed complete /opt in $(( $(date +%s) - start ))s"
+          docker rm -f "$container" >/dev/null
+          trap - EXIT
+          cat artifact/split-stats.json
+      - name: Compress the complete runner system root as squashfs
+        env:
+          BLOCK_SIZE: ${{ inputs.block_size }}
+          ZSTD_LEVEL: ${{ inputs.zstd_level }}
+          COMPRESSOR: ${{ inputs.compressor }}
+        run: |
+          set -euo pipefail
+          BLOCK_SIZE="${BLOCK_SIZE:-131072}"
+          ZSTD_LEVEL="${ZSTD_LEVEL:-19}"
+          COMPRESSOR="${COMPRESSOR:-lz4}"
+          compressor_options=()
+          if [[ "$COMPRESSOR" == zstd ]]; then
+            compressor_options+=(--comp-extra "level=$ZSTD_LEVEL")
+          fi
+          tar2sqfs --quiet --force --no-symlink-retarget \
+            --compressor "$COMPRESSOR" "${compressor_options[@]}" \
+            --block-size "$BLOCK_SIZE" artifact/proofci-runner.squashfs < artifact/runner-root.tar
+          ls -lh artifact/proofci-runner.squashfs
+      - name: Create the tiny execution-image skeleton
+        run: python3 experimental/squashfs/skeleton_runner.py --out artifact/runner-skeleton.tar
+      - name: Shard and push the small runner image
+        id: runner
+        env:
+          SOURCE: ${{ steps.source.outputs.image }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="squashfs-runner-experiment-${{ github.sha }}-${{ matrix.language }}-${{ matrix.arch }}"
+          start=$(date +%s)
+          python3 experimental/squashfs/shard_runner.py \
+            --repo "$ARTIFACT_REPO" \
+            --tag "$tag" \
+            --source "$SOURCE" \
+            --runner-tar artifact/runner-skeleton.tar \
+            --work artifact/sharded-runner \
+            --out artifact/runner-image.json \
+            --shards 1
+          echo "sharded and pushed small runner image in $(( $(date +%s) - start ))s"
+          digest=$(python3 -c 'import json; print(json.load(open("artifact/runner-image.json"))["digest"])')
+          echo "runner image ghcr.io/$ARTIFACT_REPO@$digest"
+          cat artifact/runner-image.json
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "reference=ghcr.io/$ARTIFACT_REPO@$digest" >> "$GITHUB_OUTPUT"
+          echo "bytes=$(python3 -c 'import json; print(json.load(open("artifact/runner-image.json"))["bytes"])')" >> "$GITHUB_OUTPUT"
+          docker pull -q "ghcr.io/$ARTIFACT_REPO@$digest" >/dev/null
+          mkdir -p "$RUNNER_TEMP/runner-smoke"
+          cleanup() { sudo umount "$RUNNER_TEMP/runner-smoke" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          sudo mount -t squashfs -o ro,nosuid,nodev artifact/proofci-runner.squashfs "$RUNNER_TEMP/runner-smoke"
+          docker run --rm --network none             -v "$RUNNER_TEMP/runner-smoke/usr:/usr:ro"             -v "$RUNNER_TEMP/runner-smoke/etc:/etc:ro"             -v "$RUNNER_TEMP/runner-smoke/run:/run:ro"             --entrypoint /bin/sh "ghcr.io/$ARTIFACT_REPO@$digest"             -c 'test -x /usr/bin/python3 && python3 -c "pass" && test -d /opt && test -d /run/user && test ! -e /opt/proofci'
+          sudo umount "$RUNNER_TEMP/runner-smoke"
+          trap - EXIT
+          docker image rm -f "ghcr.io/$ARTIFACT_REPO@$digest" >/dev/null 2>&1 || true
+          echo "pulled and smoke-tested the mounted tiny execution runner image"
+      - name: Attest the tiny runner image digest directly
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ env.ARTIFACT_REPO }}
+          subject-digest: ${{ steps.runner.outputs.digest }}
+          push-to-registry: true
+      - name: Stream /opt directly into a read-only compressed squashfs image
+        env:
+          SOURCE: ${{ steps.source.outputs.image }}
+          BLOCK_SIZE: ${{ inputs.block_size }}
+          ZSTD_LEVEL: ${{ inputs.zstd_level }}
+          COMPRESSOR: ${{ inputs.compressor }}
+        run: |
+          set -euo pipefail
+          BLOCK_SIZE="${BLOCK_SIZE:-131072}"
+          ZSTD_LEVEL="${ZSTD_LEVEL:-19}"
+          COMPRESSOR="${COMPRESSOR:-lz4}"
+          if [[ ! "$BLOCK_SIZE" =~ ^[0-9]+$ || ! "$ZSTD_LEVEL" =~ ^[0-9]+$ ]]; then
+            echo "::error::block_size and zstd_level must be decimal"
+            exit 1
+          fi
+          if [[ "$COMPRESSOR" != zstd && "$COMPRESSOR" != lz4 ]]; then
+            echo "::error::compressor must be zstd or lz4"
+            exit 1
+          fi
+          compressor_options=()
+          if [[ "$COMPRESSOR" == zstd ]]; then
+            compressor_options+=(--comp-extra "level=$ZSTD_LEVEL")
+          fi
+          container=$(docker create "$SOURCE")
+          cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          start=$(date +%s)
+          docker export "$container" | tar2sqfs --quiet --force --no-symlink-retarget \
+            --root-becomes opt --compressor "$COMPRESSOR" "${compressor_options[@]}" \
+            --block-size "$BLOCK_SIZE" artifact/proofci-opt.squashfs
+          echo "compressed squashfs in $(( $(date +%s) - start ))s"
+          docker rm -f "$container" >/dev/null
+          trap - EXIT
+          docker image rm -f "$SOURCE" >/dev/null 2>&1 || true
+          ls -lh artifact/proofci-opt.squashfs
+      - name: Mount once and compare every payload byte and metadata entry
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/squashfs-check"
+          cleanup() { sudo umount "$RUNNER_TEMP/squashfs-check" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          sudo mount -t squashfs -o ro,nosuid,nodev artifact/proofci-opt.squashfs "$RUNNER_TEMP/squashfs-check"
+          sudo python3 experimental/squashfs/compare_manifest_tree.py artifact/source-manifest.json "$RUNNER_TEMP/squashfs-check" --out artifact/tree-comparison.json
+          sudo umount "$RUNNER_TEMP/squashfs-check"
+          trap - EXIT
+          sudo chown -R "$(id -u):$(id -g)" artifact
+      - name: Create the attested root description
+        env:
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+          SOURCE_INDEX: ${{ steps.source.outputs.index_digest }}
+          SOURCE_IMAGE: ${{ steps.source.outputs.image }}
+          RUNNER_IMAGE: ${{ steps.runner.outputs.reference }}
+          RUNNER_COMPRESSED_BYTES: ${{ steps.runner.outputs.bytes }}
+          BLOCK_SIZE: ${{ inputs.block_size }}
+          ZSTD_LEVEL: ${{ inputs.zstd_level }}
+          COMPRESSOR: ${{ inputs.compressor }}
+        run: |
+          python3 experimental/squashfs/make_root.py \
+            --out artifact/root.json \
+            --arch "${{ matrix.arch }}" \
+            --language "${{ matrix.language }}" \
+            --source-commit "${SOURCE_COMMIT:-604d54b5fb217f3c9fe1aa95acace61b7aad04bf}" \
+            --source-index "$SOURCE_INDEX" \
+            --source-image "$SOURCE_IMAGE" \
+            --squashfs artifact/proofci-opt.squashfs \
+            --runner-image "$RUNNER_IMAGE" \
+            --runner-compressed-bytes "$RUNNER_COMPRESSED_BYTES" \
+            --runner-squashfs artifact/proofci-runner.squashfs \
+            --split-stats artifact/split-stats.json \
+            --block-size "${BLOCK_SIZE:-131072}" \
+            --compression-level "${ZSTD_LEVEL:-19}" \
+            --compressor "${COMPRESSOR:-lz4}"
+      - name: Push immutable content-addressed squashfs artifact blobs
+        id: push
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMPRESSOR: ${{ inputs.compressor }}
+          BLOCK_SIZE: ${{ inputs.block_size }}
+        run: |
+          set -euo pipefail
+          compressor_variant="${COMPRESSOR:-lz4}-b${BLOCK_SIZE:-131072}"
+          tag="squashfs-experiment-${{ github.sha }}-${{ matrix.language }}-${{ matrix.arch }}-${compressor_variant}"
+          python3 experimental/squashfs/push_oci.py \
+            --repo "$ARTIFACT_REPO" --tag "$tag" --out artifact/artifact.json \
+            --file root.json=artifact/root.json \
+            --file proofci-opt.squashfs=artifact/proofci-opt.squashfs \
+            --file proofci-runner.squashfs=artifact/proofci-runner.squashfs
+          cat artifact/artifact.json
+          digest=$(python3 -c 'import json; print(json.load(open("artifact/artifact.json"))["digest"])')
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Attest the outer squashfs OCI manifest digest directly
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ env.ARTIFACT_REPO }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: Attest the experimental root description
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: artifact/root.json
+      - name: Record artifact coordinates
+        run: |
+          set -euo pipefail
+          {
+            echo "artifact_reference=$(python3 -c 'import json; print(json.load(open("artifact/artifact.json"))["reference"])')"
+            echo "artifact_digest=${{ steps.push.outputs.digest }}"
+            echo "artifact_tag=${{ steps.push.outputs.tag }}"
+            echo "artifact_builder_commit=${{ github.sha }}"
+            echo "source_commit=${{ steps.source.outputs.commit }}"
+            echo "source_index=${{ steps.source.outputs.index_digest }}"
+            echo "source_image=${{ steps.source.outputs.image }}"
+            echo "runner_image=${{ steps.runner.outputs.reference }}"
+            echo "language=${{ matrix.language }}"
+            echo "arch=${{ matrix.arch }}"
+            echo "squashfs_bytes=$(python3 -c 'import json; print(json.load(open("artifact/root.json"))["squashfs_bytes"])')"
+            echo "squashfs_compressor=$(python3 -c 'import json; print(json.load(open("artifact/root.json"))["squashfs_compressor"])')"
+            echo "payload_uncompressed_bytes=$(python3 -c 'import json; print(json.load(open("artifact/root.json"))["payload_uncompressed_bytes"])')"
+          } | tee artifact/coordinates.env
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: squashfs-coordinates-${{ github.sha }}-${{ matrix.language }}-${{ matrix.arch }}
+          path: |
+            artifact/coordinates.env
+            artifact/root.json
+            artifact/tree-comparison.json
+            artifact/split-stats.json
+          if-no-files-found: error
+
+  negative-controls:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [rust, typescript]
+    name: hosted negative controls (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download rust coordinates
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: squashfs-coordinates-${{ github.sha }}-rust-amd64
+          path: negative-inputs/coordinates/rust-amd64
+      - name: Download rust arm64 coordinates
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: squashfs-coordinates-${{ github.sha }}-rust-arm64
+          path: negative-inputs/coordinates/rust-arm64
+      - name: Download TypeScript coordinates
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: squashfs-coordinates-${{ github.sha }}-typescript-amd64
+          path: negative-inputs/coordinates/typescript-amd64
+      - name: Download TypeScript arm64 coordinates
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: squashfs-coordinates-${{ github.sha }}-typescript-arm64
+          path: negative-inputs/coordinates/typescript-arm64
+      - name: Prepare malformed substitution artifacts
+        id: negative
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 experimental/squashfs/negative_artifact.py \
+            --coordinates "negative-inputs/coordinates/${{ matrix.language }}-amd64/coordinates.env" \
+            --language "${{ matrix.language }}" --arch amd64 \
+            --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" \
+            --work negative-artifacts --github-output "$GITHUB_OUTPUT"
+      - name: Attest the wrong-source outer artifact digest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ env.ARTIFACT_REPO }}
+          subject-digest: ${{ steps.negative.outputs.wrong_source_digest }}
+          push-to-registry: true
+      - name: Attest the wrong-runner outer artifact digest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ env.ARTIFACT_REPO }}
+          subject-digest: ${{ steps.negative.outputs.wrong_runner_digest }}
+          push-to-registry: true
+      - name: Attest the corrupted-payload outer artifact digest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ env.ARTIFACT_REPO }}
+          subject-digest: ${{ steps.negative.outputs.corrupted_payload_digest }}
+          push-to-registry: true
+      - name: Attest the wrong-source root description
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: negative-artifacts/wrong-source/root.json
+      - name: Attest the wrong-runner root description
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: negative-artifacts/wrong-runner/root.json
+      - name: Attest the corrupted-payload root description
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: negative-artifacts/corrupted-payload/root.json
+      - name: Require every substitution control to fail before import, mount or smoke
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 experimental/squashfs/negative_controls.py \
+            --coordinates negative-inputs/coordinates \
+            --negative-artifacts negative-artifacts \
+            --language "${{ matrix.language }}" \
+            --work "$RUNNER_TEMP/negative-control-work" \
+            --out negative-control-evidence
+      - name: Hosted negative-control evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: squashfs-negative-controls-${{ matrix.language }}-${{ github.run_id }}
+          path: negative-control-evidence/
+          if-no-files-found: error
+
+  verify-client:
+    needs: build
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        language: [rust, typescript]
+    name: client verification (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download artifact coordinates
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: squashfs-coordinates-${{ github.sha }}-${{ matrix.language }}-amd64
+          path: ${{ runner.temp }}/coordinates
+      - name: Exercise cold-cache and warm-cache client preparation
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          set -a
+          . "$RUNNER_TEMP/coordinates/coordinates.env"
+          set +a
+          mkdir -p client-verification
+          cache="$RUNNER_TEMP/proofci-squashfs-cache"
+          for round in cold warm; do
+            work="$RUNNER_TEMP/prototype-$round"
+            out="client-verification/$round-ready.json"
+            python3 experimental/squashfs/prototype_ready.py \
+              --artifact "$artifact_reference" \
+              --source-commit "$source_commit" \
+              --source-index "$source_index" \
+              --source-image "$source_image" \
+              --arch amd64 \
+              --language "${{ matrix.language }}" \
+              --work "$work" \
+              --cache-dir "$cache" \
+              --out "$out" \
+              --artifact-builder-commit "${{ github.sha }}"
+            python3 experimental/squashfs/cleanup_mount.py \
+              --state "$work/state.json" \
+              --out "client-verification/$round-cleanup.json"
+          done
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          cold = json.loads(Path("client-verification/cold-ready.json").read_text())
+          warm = json.loads(Path("client-verification/warm-ready.json").read_text())
+          for name, report, expected in (("cold", cold, "miss"), ("warm", warm, "hit")):
+              assert report["mode"] == "squashfs", report["mode"]
+              assert report["readonly_smoke"] is True
+              assert {"ro", "nosuid", "nodev"}.issubset(report["mount_options"]), report["mount_options"]
+              states = [layer.get("cache") for layer in report["artifact_pull"]["layers"]]
+              assert states and all(state == expected for state in states), (name, states)
+          for name in ("cold", "warm"):
+              cleanup = json.loads(Path(f"client-verification/{name}-cleanup.json").read_text())
+              assert cleanup["errors"] == [], cleanup
+          print("cache, mount isolation and cleanup verification passed")
+          PY
+      - name: Verify cleanup removed host state
+        run: |
+          set -euo pipefail
+          test ! -e "$RUNNER_TEMP/prototype-cold/mount"
+          test ! -e "$RUNNER_TEMP/prototype-warm/mount"
+          if mount | grep -F "$RUNNER_TEMP/prototype-"; then
+            echo "::error::a prototype squashfs mount survived cleanup"
+            exit 1
+          fi
+          docker system prune -af >/dev/null 2>&1 || true
+      - name: Client verification report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: squashfs-client-verification-${{ matrix.language }}-${{ github.run_id }}
+          path: client-verification/
+          if-no-files-found: error

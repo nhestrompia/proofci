@@ -112,13 +112,23 @@ def event(name, **fields):
 
 
 args = sys.argv[1:]
-expected_suffix = [
+production_suffix = [
     "--repo", os.environ["ACTION_REPOSITORY"],
     "--signer-workflow", os.environ["ACTION_REPOSITORY"] + "/.github/workflows/ci.yml",
     "--source-ref", "refs/heads/main",
     "--source-digest", os.environ["ACTION_REF"],
+    "--signer-digest", os.environ["ACTION_REF"],
+    "--deny-self-hosted-runners",
 ]
-if args[:2] != ["attestation", "verify"] or len(args) < 3 or args[3:] != expected_suffix:
+experiment_suffix = [
+    "--repo", "nhestrompia/proofci",
+    "--signer-workflow", "nhestrompia/proofci/.github/workflows/squashfs-artifact.yml",
+    "--source-ref", "refs/heads/t3/squashfs-trust-policy-1",
+    "--source-digest", "b" * 40,
+    "--signer-digest", "b" * 40,
+    "--deny-self-hosted-runners",
+]
+if args[:2] != ["attestation", "verify"] or len(args) < 3 or args[3:] not in (production_suffix, experiment_suffix):
     print("unsupported gh arguments: " + repr(args), file=sys.stderr)
     sys.exit(2)
 ref = args[2]
@@ -413,7 +423,7 @@ class LanguageSelectionTests(unittest.TestCase):
         self.assertNotIn('cancel_pull', script)
         self.assertNotIn('finish_pull', script)
         self.assertNotIn('docker image rm', script)
-        self.assertLess(script.index('verifies "$candidate"'), script.index('docker pull -q "$ref"'))
+        self.assertLess(script.index('verifies "$candidate"'), script.index('elif docker pull -q "$execution_ref"'))
         self.assertNotIn('docker run', script)
 
 
@@ -447,6 +457,12 @@ class ImageShellTests(unittest.TestCase):
                 "FIXTURE_EVENTS": str(events_path),
                 "FIXTURE_STATE": str(state_path),
                 "IMAGE": "",
+                "RUNNER_IMAGE": "",
+                "OPT_HOST_MOUNT": "",
+                "VERIFIED_SOURCE_COMMIT": "",
+                "VERIFIED_SOURCE_IMAGE": "",
+                "VERIFIED_SOURCE_RECEIPT": "",
+                "RUNNER_HOST_MOUNT": "",
                 "ACTION_REF": ACTION_COMMIT,
                 "ACTION_REPOSITORY": "Acme/ProofCI",
                 "IMAGE_VARIANT": "full",
@@ -532,6 +548,108 @@ class ImageShellTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(events, [])
         self.assertIn("not a safe image reference", result.stdout)
+        self.assertEqual(output, "")
+
+    def experimental_overrides(self, receipt):
+        experiment_repo = "ghcr.io/nhestrompia/proofci-toolchain"
+        return {
+            "GITHUB_ACTION_PATH": str(Path(__file__).resolve().parents[1]),
+            "ACTION_REPOSITORY": "nhestrompia/proofci",
+            "IMAGE_VARIANT": "rust",
+            "RUNNER_IMAGE": experiment_repo + "@sha256:" + "d" * 64,
+            "OPT_HOST_MOUNT": "/tmp/proofci-opt",
+            "RUNNER_HOST_MOUNT": "/tmp/proofci-runner",
+            "VERIFIED_SOURCE_COMMIT": ACTION_COMMIT,
+            "VERIFIED_SOURCE_IMAGE": experiment_repo + "@sha256:" + "e" * 64,
+            "VERIFIED_SOURCE_RECEIPT": str(receipt),
+        }
+
+    def write_receipt(self, root, **changes):
+        receipt = {
+            "schema": "proofci-squashfs-source-verification-v2",
+            "source_commit": ACTION_COMMIT,
+            "source_index": CANDIDATE_DIGEST,
+            "source_image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "e" * 64,
+            "runner_image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "d" * 64,
+            "artifact_digest": "sha256:" + "f" * 64,
+            "experiment_source_ref": "refs/heads/t3/squashfs-trust-policy-1",
+            "experiment_signer_workflow": "nhestrompia/proofci/.github/workflows/squashfs-artifact.yml",
+            "experiment_source_digest": "b" * 40,
+        }
+        receipt.update(changes)
+        path = root / "receipt.json"
+        path.write_text(json.dumps(receipt))
+        return path
+
+    def test_experimental_inputs_without_runner_are_rejected_before_any_docker_use(self):
+        result, events, output = self.run_image_step(self.config(), {"OPT_HOST_MOUNT": "/tmp/proofci-opt"})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(events, [])
+        self.assertIn("require a digest-pinned runner-image", result.stdout)
+        self.assertEqual(output, "")
+
+    def test_runner_image_rejects_the_unsigned_image_override_before_any_docker_use(self):
+        result, events, output = self.run_image_step(self.config(), {
+            "IMAGE": OVERRIDE_REF,
+            "RUNNER_IMAGE": TOOLCHAIN_REPO + "@sha256:" + "d" * 64,
+        })
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(events, [])
+        self.assertIn("cannot be combined with the image override", result.stdout)
+        self.assertEqual(output, "")
+
+    def test_runner_image_requires_the_complete_authenticated_mount_contract(self):
+        result, events, output = self.run_image_step(self.config(), {
+            "RUNNER_IMAGE": TOOLCHAIN_REPO + "@sha256:" + "d" * 64,
+        })
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(events, [])
+        self.assertIn("requires opt-host-mount, runner-host-mount", result.stdout)
+        self.assertEqual(output, "")
+
+    def test_wrong_runner_receipt_is_rejected_before_runner_verification_or_pull(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = self.write_receipt(Path(tmp), runner_image="ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "9" * 64)
+            config = self.config(
+                digests={f"{ACTION_COMMIT}-rust": CANDIDATE_DIGEST, ACTION_COMMIT: FULL_DIGEST},
+                verify={CANDIDATE_DIGEST: True, FULL_DIGEST: True},
+            )
+            result, events, output = self.run_image_step(config, self.experimental_overrides(receipt))
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        kinds = [event["event"] for event in events]
+        self.assertIn("verify-start", kinds)
+        self.assertNotIn("pull", kinds)
+        self.assertEqual(len([event for event in events if event.get("digest") == "sha256:" + "d" * 64]), 0)
+        self.assertIn("does not match the requested runner image", result.stderr + result.stdout)
+        self.assertEqual(output, "")
+
+    def test_verified_experimental_runner_pulls_only_the_attested_runner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = self.write_receipt(Path(tmp))
+            config = self.config(
+                digests={f"{ACTION_COMMIT}-rust": CANDIDATE_DIGEST, ACTION_COMMIT: FULL_DIGEST},
+                verify={CANDIDATE_DIGEST: True, FULL_DIGEST: True, "sha256:" + "d" * 64: True, "sha256:" + "f" * 64: True},
+            )
+            result, events, output = self.run_image_step(config, self.experimental_overrides(receipt))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        pulled = [event["ref"] for event in events if event["event"] == "pull"]
+        self.assertEqual(pulled, ["ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "d" * 64])
+        self.assertIn("experimental-runner-verified-source\n", output)
+        self.assertIn("image=ghcr.io/nhestrompia/proofci-toolchain@sha256:" + "d" * 64 + "\n", output)
+        self.assertIn("digest=ghcr.io/nhestrompia/proofci-toolchain@" + CANDIDATE_DIGEST + "\n", output)
+
+    def test_missing_runner_attestation_rejects_before_pull(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = self.write_receipt(Path(tmp))
+            config = self.config(
+                digests={f"{ACTION_COMMIT}-rust": CANDIDATE_DIGEST, ACTION_COMMIT: FULL_DIGEST},
+                verify={CANDIDATE_DIGEST: True, FULL_DIGEST: True, "sha256:" + "d" * 64: False, "sha256:" + "f" * 64: True},
+            )
+            result, events, output = self.run_image_step(config, self.experimental_overrides(receipt))
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        kinds = [event["event"] for event in events]
+        self.assertNotIn("pull", kinds)
+        self.assertIn("has no valid provenance", result.stdout)
         self.assertEqual(output, "")
 
     def test_cached_verified_image_is_not_pulled_again(self):

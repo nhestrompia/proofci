@@ -46,6 +46,36 @@ inputs:
       runs the toolchain without Docker's AppArmor profile and with /proc unmasked, so by default
       it refuses any runner but an ephemeral GitHub-hosted one (see SECURITY.md).
     default: "false"
+  opt-host-mount:
+    description: >-
+      Experimental absolute host directory mounted read-only at /opt in the fetch and check
+      containers. Use only after the exact artifact, root, runner and production provenance
+      have been verified by the matching experimental preparation.
+    default: ""
+  verified-source-commit:
+    description: >-
+      Experimental main-branch commit whose signed toolchain image is resolved and verified when
+      the action itself is an experimental transport implementation.
+    default: ""
+  runner-image:
+    description: >-
+      Experimental digest-pinned runner image used only with opt-host-mount. The action verifies
+      its exact signed experimental provenance before pulling or running it.
+    default: ""
+  runner-host-mount:
+    description: >-
+      Experimental absolute host directory containing the authenticated runner system root. Its
+      top-level runtime directories are mounted read-only inside fetch and check containers.
+    default: ""
+  verified-source-receipt:
+    description: >-
+      Experimental path to the preparation receipt. The action still verifies the production image
+      and runner image itself; the receipt must exactly match both and the requested runner.
+    default: ""
+  verified-source-image:
+    description: >-
+      Experimental digest-pinned platform image expected in verified-source-receipt.
+    default: ""
 
 outputs:
   passed:
@@ -134,12 +164,53 @@ runs:
         ACTION_REF: ${{ github.action_ref }}
         ACTION_REPOSITORY: ${{ github.action_repository }}
         IMAGE_VARIANT: ${{ steps.language.outputs.variant }}
+        VERIFIED_SOURCE_COMMIT: ${{ inputs.verified-source-commit }}
+        VERIFIED_SOURCE_RECEIPT: ${{ inputs.verified-source-receipt }}
+        VERIFIED_SOURCE_IMAGE: ${{ inputs.verified-source-image }}
+        RUNNER_IMAGE: ${{ inputs.runner-image }}
+        RUNNER_HOST_MOUNT: ${{ inputs.runner-host-mount }}
+        OPT_HOST_MOUNT: ${{ inputs.opt-host-mount }}
         GH_TOKEN: ${{ inputs.token }}
       run: |
         set -euo pipefail
         seconds_since() {
           echo $(( $(date +%s) - $1 ))
         }
+        if [ -n "$IMAGE" ] && [ -n "$RUNNER_IMAGE" ]; then
+          echo "::error::The experimental runner image cannot be combined with the image override."
+          exit 1
+        fi
+        if [ -z "$RUNNER_IMAGE" ]; then
+          if [ -n "$OPT_HOST_MOUNT" ] || [ -n "$RUNNER_HOST_MOUNT" ] || [ -n "$VERIFIED_SOURCE_COMMIT" ] || [ -n "$VERIFIED_SOURCE_IMAGE" ] || [ -n "$VERIFIED_SOURCE_RECEIPT" ]; then
+            echo "::error::Experimental squashfs inputs require a digest-pinned runner-image; refusing unauthenticated host mounts."
+            exit 1
+          fi
+        else
+          if [ -z "$OPT_HOST_MOUNT" ] || [ -z "$RUNNER_HOST_MOUNT" ] || [ -z "$VERIFIED_SOURCE_COMMIT" ] || [ -z "$VERIFIED_SOURCE_IMAGE" ] || [ -z "$VERIFIED_SOURCE_RECEIPT" ]; then
+            echo "::error::The experimental runner image requires opt-host-mount, runner-host-mount, verified-source-commit, verified-source-image and verified-source-receipt."
+            exit 1
+          fi
+          if [[ ! "$RUNNER_HOST_MOUNT" =~ ^/ ]]; then
+            echo "::error::The experimental runner host mount must be an absolute path."
+            exit 1
+          fi
+          if [[ ! "$RUNNER_IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::The experimental runner image must be a digest-pinned reference."
+            exit 1
+          fi
+          if [[ ! "$VERIFIED_SOURCE_IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::The verified source image must be a digest-pinned reference."
+            exit 1
+          fi
+          if [ ! -f "$VERIFIED_SOURCE_RECEIPT" ]; then
+            echo "::error::The experimental source verification receipt is not a readable file."
+            exit 1
+          fi
+          if [[ ! "$ACTION_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The experimental runner requires this action to be pinned to its exact builder commit."
+            exit 1
+          fi
+        fi
         if [ -n "$IMAGE" ]; then
           if [ "${#IMAGE}" -gt 500 ] || [[ ! "$IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/@:-]*$ ]]; then
             echo "::error::The toolchain image input is not a safe image reference."
@@ -158,6 +229,13 @@ runs:
             echo "::error::Pin ProofCI to a release (uses: ${ACTION_REPOSITORY:-owner/proofci}@v0.3.2) or a commit SHA, or set the 'image' input."
             exit 1
           fi
+          if [ -n "$VERIFIED_SOURCE_COMMIT" ]; then
+            if [[ ! "$VERIFIED_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::The verified source commit must be a 40-character commit SHA."
+              exit 1
+            fi
+            commit="$VERIFIED_SOURCE_COMMIT"
+          fi
           owner=$(printf '%s' "${ACTION_REPOSITORY%%/*}" | tr '[:upper:]' '[:lower:]')
           repo="ghcr.io/$owner/proofci-toolchain"
           variant="${IMAGE_VARIANT:-full}"
@@ -175,7 +253,7 @@ runs:
           verifies() {
             local verify_started
             verify_started=$(date +%s)
-            if gh attestation verify "oci://$repo@$1" --repo "$ACTION_REPOSITORY" --signer-workflow "$ACTION_REPOSITORY/.github/workflows/ci.yml" --source-ref refs/heads/main --source-digest "$commit" >/dev/null 2>&1; then
+            if gh attestation verify "oci://$repo@$1" --repo "$ACTION_REPOSITORY" --signer-workflow "$ACTION_REPOSITORY/.github/workflows/ci.yml" --source-ref refs/heads/main --source-digest "$commit" --signer-digest "$commit" --deny-self-hosted-runners >/dev/null 2>&1; then
               echo "proofci-action verify_seconds=$(seconds_since "$verify_started") outcome=success"
               return 0
             fi
@@ -211,17 +289,53 @@ runs:
           ref="$repo@$digest"
           provenance=verified
         fi
+        execution_ref="$ref"
+        if [ -n "$RUNNER_IMAGE" ]; then
+          receipt_output=$(python3 "$GITHUB_ACTION_PATH/action/verify_source_receipt.py" "$VERIFIED_SOURCE_RECEIPT" "$VERIFIED_SOURCE_COMMIT" "$VERIFIED_SOURCE_IMAGE" "$RUNNER_IMAGE")
+          receipt_index=$(printf '%s\n' "$receipt_output" | sed -n '1p')
+          experiment_digest=$(printf '%s\n' "$receipt_output" | sed -n '2p')
+          artifact_digest=$(printf '%s\n' "$receipt_output" | sed -n '3p')
+          if [ "$receipt_index" != "$digest" ]; then
+            echo "::error::The experimental preparation receipt does not match the independently verified production image $repo@$digest."
+            exit 1
+          fi
+          if [ "$ACTION_REPOSITORY" != "nhestrompia/proofci" ]; then
+            echo "::error::The experimental runner requires the exact nhestrompia/proofci action repository."
+            exit 1
+          fi
+          experiment_ref=refs/heads/t3/squashfs-trust-policy-1
+          experiment_workflow=nhestrompia/proofci/.github/workflows/squashfs-artifact.yml
+          artifact_repo="${RUNNER_IMAGE%@*}"
+          if ! gh attestation verify "oci://$artifact_repo@$artifact_digest" --repo nhestrompia/proofci \
+            --signer-workflow "$experiment_workflow" \
+            --source-ref "$experiment_ref" --source-digest "$experiment_digest" --signer-digest "$experiment_digest" \
+            --deny-self-hosted-runners >/dev/null 2>&1; then
+            echo "::error::The experimental squashfs artifact $artifact_repo@$artifact_digest has no valid provenance for nhestrompia/proofci@$experiment_digest; refusing to run it."
+            exit 1
+          fi
+          if ! gh attestation verify "oci://$RUNNER_IMAGE" --repo nhestrompia/proofci \
+            --signer-workflow "$experiment_workflow" \
+            --source-ref "$experiment_ref" --source-digest "$experiment_digest" --signer-digest "$experiment_digest" \
+            --deny-self-hosted-runners >/dev/null 2>&1; then
+            echo "::error::The experimental runner image $RUNNER_IMAGE has no valid provenance for nhestrompia/proofci@$experiment_digest; refusing to run it."
+            exit 1
+          fi
+          echo "Verified direct provenance of experimental artifact $artifact_repo@$artifact_digest and runner $RUNNER_IMAGE (nhestrompia/proofci@$experiment_digest, squashfs-artifact workflow, $experiment_ref)"
+          execution_ref="$RUNNER_IMAGE"
+          provenance=experimental-runner-verified-source
+          echo "Using experimental runner $execution_ref; verifier payload comes from the authenticated /opt mount."
+        fi
         pull_started=$(date +%s)
-        if docker image inspect "$ref" >/dev/null 2>&1; then
+        if docker image inspect "$execution_ref" >/dev/null 2>&1; then
           echo "proofci-action pull_seconds=$(seconds_since "$pull_started") outcome=cached"
-        elif docker pull -q "$ref"; then
+        elif docker pull -q "$execution_ref"; then
           echo "proofci-action pull_seconds=$(seconds_since "$pull_started") outcome=success"
         else
           echo "proofci-action pull_seconds=$(seconds_since "$pull_started") outcome=failure"
           echo "::error::The toolchain image could not be pulled."
           exit 1
         fi
-        echo "image=$ref" >> "$GITHUB_OUTPUT"
+        echo "image=$execution_ref" >> "$GITHUB_OUTPUT"
         echo "digest=$ref" >> "$GITHUB_OUTPUT"
         echo "provenance=$provenance" >> "$GITHUB_OUTPUT"
         echo "variant=$variant" >> "$GITHUB_OUTPUT"
@@ -235,6 +349,8 @@ runs:
         IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         IMAGE_PROVENANCE: ${{ steps.image.outputs.provenance }}
         PROOFCI_PATH: ${{ inputs.path }}
+        PROOFCI_OPT_HOST_MOUNT: ${{ inputs.opt-host-mount }}
+        PROOFCI_RUNNER_HOST_MOUNT: ${{ inputs.runner-host-mount }}
         PROOFCI_LANGUAGE_BASE: ${{ steps.language.outputs.base }}
         PROOFCI_LANGUAGE_HEAD: ${{ steps.language.outputs.head }}
         PROOFCI_BRIDGE_TIMEOUT: ${{ inputs.bridge-timeout }}
@@ -268,6 +384,8 @@ runs:
         IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         IMAGE_PROVENANCE: ${{ steps.image.outputs.provenance }}
         PROOFCI_PATH: ${{ inputs.path }}
+        PROOFCI_OPT_HOST_MOUNT: ${{ inputs.opt-host-mount }}
+        PROOFCI_RUNNER_HOST_MOUNT: ${{ inputs.runner-host-mount }}
         PROOFCI_LANGUAGE_BASE: ${{ steps.language.outputs.base }}
         PROOFCI_LANGUAGE_HEAD: ${{ steps.language.outputs.head }}
         PROOFCI_BRIDGE_TIMEOUT: ${{ inputs.bridge-timeout }}

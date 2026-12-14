@@ -106,6 +106,40 @@ def host_user():
     return f"{os.getuid()}:{os.getgid()}"
 
 
+def prototype_opt_mount():
+    """Experimental read-only host mount that replaces the image's /opt tree."""
+    mount = os.environ.get("PROOFCI_OPT_HOST_MOUNT")
+    if not mount:
+        return []
+    path = Path(mount)
+    if not path.is_absolute() or not path.is_dir():
+        fail("the experimental /opt host mount is not an absolute directory")
+    return ["-v", f"{path}:/opt:ro"]
+
+
+RUNNER_MOUNT_SKIP = {"dev", "opt", "proc", "sys", "tmp"}
+
+
+def prototype_runner_mount():
+    """Experimental read-only host mount that supplies the runner system root."""
+    mount = os.environ.get("PROOFCI_RUNNER_HOST_MOUNT")
+    if not mount:
+        return []
+    path = Path(mount)
+    if not path.is_absolute() or not path.is_dir():
+        fail("the experimental runner host mount is not an absolute directory")
+    options = []
+    try:
+        children = sorted(path.iterdir())
+    except OSError:
+        fail("the experimental runner host mount is not readable")
+    for child in children:
+        if child.name in RUNNER_MOUNT_SKIP or child.is_symlink() or not child.is_dir():
+            continue
+        options += ["-v", f"{child}:/{child.name}:ro"]
+    return options
+
+
 def fresh_output_dir(policy):
     """An empty report directory owned by this invocation of the check."""
     root = WORK / "out"
@@ -136,6 +170,7 @@ def fetch(base, head, policy, vendor):
     command = [
         "docker", "run", "--rm", "--user", host_user(), *SANDBOX_OPTS, "--memory", "4g", "--pids-limit", "1024",
         "-v", f"{base}:/base:ro", "-v", f"{head}:/head:ro", "-v", f"{vendor}:/vendor",
+        *prototype_opt_mount(), *prototype_runner_mount(),
         os.environ["IMAGE"], "fetch", "--base", "/base", "--head", "/head", "--policy", policy, "--out", "/vendor",
     ]
     started = time.monotonic()
@@ -168,10 +203,13 @@ def bridge_limits():
 def replay_env(policy):
     """Trusted structured facts the in-image report may use to derive a command."""
     approved = "1" if policy == "head" and os.environ.get("PROOFCI_APPROVER") else "0"
+    provenance = os.environ.get("IMAGE_PROVENANCE", "unknown")
+    if provenance == "experimental-runner-verified-source":
+        provenance = "verified"
     return [
         "-e", f"PROOFCI_REPLAY_PATH={repository_path(os.environ.get('PROOFCI_PATH') or '.')}",
         "-e", f"PROOFCI_REPLAY_POLICY={policy}",
-        "-e", f"PROOFCI_REPLAY_IMAGE_PROVENANCE={os.environ.get('IMAGE_PROVENANCE', 'unknown')}",
+        "-e", f"PROOFCI_REPLAY_IMAGE_PROVENANCE={provenance}",
         "-e", f"PROOFCI_POLICY_APPROVED={approved}",
     ]
 
@@ -179,16 +217,19 @@ def replay_env(policy):
 def run_image(base, head, policy, out):
     out.mkdir(parents=True, exist_ok=True)
     os.chmod(out, 0o777)
-    for stale in (out / "report.json", out / "summary.md"):
+    for stale in (out / "report.json", out / "summary.md", out / "host-timing.json"):
         stale.unlink(missing_ok=True)
     vendor = WORK / f"vendor-{policy}"
+    fetch_started = time.monotonic()
     fetch(base, head, policy, vendor)
+    fetch_seconds = time.monotonic() - fetch_started
+    check_started = time.monotonic()
     command = [
         "docker", "run", "--rm", "--user", host_user(), "--network", "none", *SANDBOX_OPTS,
         "--cpus", str(os.cpu_count() or 2), "--memory", "8g", "--pids-limit", "4096",
         "-v", f"{base}:/base:ro", "-v", f"{head}:/head:ro", "-v", f"{out}:/out",
         "-v", f"{vendor}:/vendor:ro",
-        *bridge_limits(), *replay_env(policy),
+        *prototype_opt_mount(), *prototype_runner_mount(), *bridge_limits(), *replay_env(policy),
         "-e", f"PROOFCI_REPLAY_IMAGE={os.environ.get('IMAGE_DIGEST') or os.environ['IMAGE']}",
         "-e", f"PROOFCI_REPLAY_BASE={os.environ.get('BASE_SHA', '')}",
         "-e", f"PROOFCI_REPLAY_HEAD={os.environ.get('HEAD_SHA', '')}",
@@ -197,7 +238,14 @@ def run_image(base, head, policy, out):
     ]
     started = time.monotonic()
     status = subprocess.run(command).returncode
-    print(f"proofci-runner check_seconds={time.monotonic() - started:.3f}")
+    check_seconds = time.monotonic() - check_started
+    print(f"proofci-runner check_seconds={check_seconds:.3f}")
+    (out / "host-timing.json").write_text(json.dumps({
+        "schema": "proofci-action-host-timing-v1",
+        "fetch_seconds": round(fetch_seconds, 3),
+        "check_seconds": round(check_seconds, 3),
+        "fetch_check_seconds": round(fetch_seconds + check_seconds, 3),
+    }))
     report = out / "report.json"
     return status, (json.loads(report.read_text()) if report.exists() else None)
 
