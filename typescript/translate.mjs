@@ -75,6 +75,20 @@ const isUpdate = node => node.operator === ts.SyntaxKind.PlusPlusToken || node.o
 
 const MUTATING = new Set(["push", "pop", "shift", "unshift", "reverse", "sort", "splice", "fill", "copyWithin", "set", "add", "delete", "clear"]);
 
+// Primitive-preserving operators in the positive error-initialization grammar.
+// Assignment, `in`, `instanceof` and the comma operator are deliberately absent.
+const ERROR_INIT_OPERATORS = new Set([
+  ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.SlashToken,
+  ts.SyntaxKind.PercentToken, ts.SyntaxKind.AsteriskAsteriskToken, ts.SyntaxKind.LessThanToken,
+  ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.GreaterThanEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken,
+  ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.AmpersandToken, ts.SyntaxKind.BarToken, ts.SyntaxKind.CaretToken,
+  ts.SyntaxKind.LessThanLessThanToken, ts.SyntaxKind.GreaterThanGreaterThanToken,
+  ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken,
+  ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken,
+]);
+
 // What `node` writes to, if it is a write. A method call writes to its receiver.
 const writeTarget = node => {
   if (ts.isBinaryExpression(node) && ts.isAssignmentOperator(node.operatorToken.kind)) return node.left;
@@ -2665,10 +2679,15 @@ export class Scope {
     // message still changes `xs` for the `catch` in JavaScript.
     if (!ts.isNewExpression(thrown)) throw this.t.fail(statement, "only `throw new SomeError(...)` is supported for now");
     if (!this.errorConstructor(thrown)) {
-      throw this.t.fail(thrown, "only a built-in error class, or a subclass whose constructor is just `super(...)`, can be thrown");
+      throw this.t.fail(thrown, "only a built-in error class, or a subclass whose constructor only initializes the error instance, can be thrown");
     }
-    const bad = this.scanThrownArg(thrown);
-    if (bad) throw this.t.fail(bad.node, `a ${bad.kind} inside a thrown error's arguments is not supported yet`);
+    // A subclass's whole construction path has already been checked by the
+    // positive grammar in `errorConstructor`. Built-in errors keep the older,
+    // wider argument scan for the data-shaped arguments they merely store.
+    if (this.builtinError(unwrap(thrown.expression))) {
+      const bad = this.scanThrownArg(thrown);
+      if (bad) throw this.t.fail(bad.node, `a ${bad.kind} inside a thrown error's arguments is not supported yet`);
+    }
     return ["Result.fail .panic"];
   }
 
@@ -2684,43 +2703,241 @@ export class Scope {
     return Boolean(declaration) && this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile());
   }
 
+  errorParentDeclaration(expression) {
+    const node = unwrap(expression);
+    const declaration = ts.isIdentifier(node) ? this.symbol(node)?.valueDeclaration : undefined;
+    return declaration && ts.isClassDeclaration(declaration) ? declaration : undefined;
+  }
+
+  hasDecorator(node) {
+    let found = false;
+    const walk = current => {
+      if (found) return;
+      if ((ts.getDecorators(current)?.length ?? 0) > 0) { found = true; return; }
+      ts.forEachChild(current, walk);
+    };
+    walk(node);
+    return found;
+  }
+
+  // Whether assigning `this.<property>` reaches an accessor through the
+  // prototype chain instead of initializing data on the fresh object. The
+  // object itself is invisible in synchronous code, where a thrown value is
+  // `.panic` and a catch can't read it; a setter is user code the model
+  // doesn't see, and a getter-only accessor makes the write throw instead.
+  errorHasAccessor(declaration, property, seen = new Set()) {
+    if (property === "__proto__") return true;
+    if (seen.has(declaration)) return true;
+    seen.add(declaration);
+    const named = member => {
+      if (!member.name || ts.isComputedPropertyName(member.name)) return true;
+      return member.name.text === property;
+    };
+    const instanceMember = member => !member.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.StaticKeyword);
+    if (declaration.members.some(member => (ts.isSetAccessorDeclaration(member) || ts.isGetAccessorDeclaration(member))
+      && instanceMember(member) && named(member))) return true;
+    for (const parent of declaration.heritageClauses
+      ?.filter(clause => clause.token === ts.SyntaxKind.ExtendsKeyword)
+      .flatMap(clause => [...clause.types]) ?? []) {
+      if (this.builtinError(unwrap(parent.expression))) continue;
+      const parentDeclaration = this.errorParentDeclaration(parent.expression);
+      if (!parentDeclaration || this.errorHasAccessor(parentDeclaration, property, seen)) return true;
+    }
+    return false;
+  }
+
+  // `this.x = value` in a thrown error's constructor. The value is primitive
+  // and pure, and no accessor answers it, so the write only initializes the fresh
+  // object whose contents synchronous code never observes.
+  ownErrorWrite(statement, instance, pure) {
+    if (!ts.isExpressionStatement(statement)) return false;
+    const write = unwrap(statement.expression);
+    if (!ts.isBinaryExpression(write) || write.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return false;
+    const left = unwrap(write.left);
+    if (!ts.isPropertyAccessExpression(left) || unwrap(left.expression).kind !== ts.SyntaxKind.ThisKeyword) return false;
+    return !this.errorHasAccessor(instance, left.name.text) && pure(write.right);
+  }
+
+  // A constructor parameter property (`constructor(public x: string)`) writes
+  // `this.x` after `super(...)`, so it is an initialization on the same terms.
+  ownParameterWrite(param, instance) {
+    const property = param.modifiers?.some(modifier => [
+      ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword, ts.SyntaxKind.ReadonlyKeyword,
+    ].includes(modifier.kind));
+    if (!property) return true;
+    return ts.isIdentifier(param.name) && !this.errorHasAccessor(instance, param.name.text);
+  }
+
+  unasserted(node) {
+    for (;;) {
+      node = unwrap(node);
+      if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node)) {
+        node = node.expression;
+        continue;
+      }
+      return node;
+    }
+  }
+
+  scanTypeOf(node) {
+    return this.typeOf(this.unasserted(node));
+  }
+
+  // `Object.setPrototypeOf(this, C.prototype)` — the downlevel-class fix — is
+  // another write only to the fresh object when `C` is the class being built.
+  ownPrototypeReset(statement, declaration) {
+    if (!ts.isExpressionStatement(statement)) return false;
+    const call = unwrap(statement.expression);
+    if (!ts.isCallExpression(call) || call.arguments.length !== 2) return false;
+    const callee = unwrap(call.expression);
+    if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "setPrototypeOf"
+      || !ts.isIdentifier(callee.expression) || callee.expression.text !== "Object" || this.isLocal(callee.expression)) return false;
+    if (unwrap(call.arguments[0]).kind !== ts.SyntaxKind.ThisKeyword) return false;
+    const prototype = unwrap(call.arguments[1]);
+    if (!ts.isPropertyAccessExpression(prototype) || prototype.name.text !== "prototype") return false;
+    const owner = unwrap(prototype.expression);
+    return ts.isIdentifier(owner) && this.symbol(owner)?.valueDeclaration === declaration;
+  }
+
+  // Whether a primitive-valued identifier in error initialization is bound in
+  // a way this check can prove: a simple parameter, or a simple `const` whose
+  // initializer passes the same positive grammar. Following the initializer is
+  // what keeps an assertion inside it from laundering an object into a primitive
+  // type. Imported constants resolve to their original declaration through
+  // `symbol`, so the SDK's shared numeric constants are covered too.
+  errorPrimitiveBinding(node, constants) {
+    if (this.isUndefined(node)) return true;
+    const symbol = this.symbol(node);
+    const declaration = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+    if (!symbol || !declaration) return false;
+    const type = this.checker.getTypeOfSymbolAtLocation(symbol, node);
+    if (!this.isPrimitiveType(type)) return false;
+    if (declaration.kind === ts.SyntaxKind.Parameter) return ts.isIdentifier(declaration.name);
+    if (!ts.isVariableDeclaration(declaration) || !ts.isIdentifier(declaration.name)) return false;
+    if (!(ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) || !declaration.initializer) return false;
+    // A provisional false rejects cycles. Cache the completed result so a
+    // shared initializer is checked only once per constructor.
+    if (constants.has(symbol)) return constants.get(symbol);
+    constants.set(symbol, false);
+    this.t.checkFile(declaration.getSourceFile());
+    this.t.checkDeclaration(declaration);
+    const safe = !this.errorExpressionProblem(declaration.initializer, constants);
+    constants.set(symbol, safe);
+    return safe;
+  }
+
+  // The only call in the positive initialization grammar: an unshadowed global
+  // primitive conversion. With recursively primitive inputs these are specified
+  // built-ins, not user code. In particular `BigInt(number)` stays available in
+  // safe-integer mode, while object inputs remain outside the grammar altogether.
+  errorConversionCall(node) {
+    if (node.questionDotToken) return false;
+    const callee = unwrap(node.expression);
+    return ts.isIdentifier(callee)
+      && ["String", "Number", "Boolean", "BigInt", "Symbol"].includes(callee.text)
+      && !this.isLocal(callee);
+  }
+
+  // Positive grammar for evaluation on the error-construction path. Every
+  // production both evaluates without user code and yields a primitive:
+  // literals; well-bound primitive parameters/constants; primitive templates;
+  // primitive arithmetic, comparison, boolean and conditional composition;
+  // assertions only when their operand independently passes the same grammar;
+  // and unshadowed primitive conversions. Property/element reads, spreads,
+  // writes, tagged templates, object evaluation tricks such as `in` and
+  // `instanceof`, arbitrary calls and nested constructor objects are outside
+  // the grammar. Returns the first problem, or null when the expression passes.
+  errorExpressionProblem(node, constants) {
+    node = unwrap(node);
+    if (writeTarget(node)) return { kind: "write", node };
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isNumericLiteral(node)
+      || ts.isBigIntLiteral(node) || [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(node.kind)) {
+      return null;
+    }
+    const each = nodes => {
+      for (const child of nodes) {
+        const bad = this.errorExpressionProblem(child, constants);
+        if (bad) return bad;
+      }
+      return null;
+    };
+    if (ts.isIdentifier(node)) {
+      return this.errorPrimitiveBinding(node, constants) ? null : { kind: "non-primitive value", node };
+    }
+    if (ts.isTemplateExpression(node)) return each(node.templateSpans.map(span => span.expression));
+    if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node)) {
+      return this.errorExpressionProblem(node.expression, constants);
+    }
+    if (ts.isConditionalExpression(node)) return each([node.condition, node.whenTrue, node.whenFalse]);
+    if (ts.isPrefixUnaryExpression(node)
+      && [ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.TildeToken,
+        ts.SyntaxKind.ExclamationToken, ts.SyntaxKind.TypeOfKeyword].includes(node.operator)) {
+      return this.errorExpressionProblem(node.operand, constants);
+    }
+    if (ts.isBinaryExpression(node)) {
+      if (!ERROR_INIT_OPERATORS.has(node.operatorToken.kind)) return { kind: "non-primitive value", node };
+      return each([node.left, node.right]);
+    }
+    if (ts.isCallExpression(node)) {
+      if (!this.errorConversionCall(node)) return { kind: "call", node };
+      return each(node.arguments ?? []);
+    }
+    // Even an inert nested constructor produces an object, outside this primitive
+    // grammar, and proving it inert is unnecessary for the SDK pattern.
+    if (ts.isNewExpression(node)) return { kind: "call", node };
+    return { kind: "non-primitive value", node };
+  }
+
   // The callee of a `new` expression is an error class that runs no code the
-  // model can't see: a built-in error, or a subclass whose `extends` heritage
-  // is itself one of these, whose constructor is only `super(...)` calls over
-  // primitive arguments, with primitive-only parameter defaults and field
-  // initialisers. `seen` breaks cycles through a constructor that news up its
-  // own class.
-  errorConstructor(node, seen = new Set()) {
+  // model can't see: a built-in error, or a subclass whose source-visible
+  // `extends` heritage is itself one of these. The whole construction path is
+  // positive-checked: arguments at the `new` site, constructor parameter
+  // defaults and parameter properties, `super(...)` arguments, writes to the
+  // fresh instance, field initializers, and the inherited constructors and
+  // initializers they reach. `seen` is defensive against heritage cycles.
+  errorConstructor(node, seen = new Set(), instance = undefined) {
     const callee = unwrap(node.expression);
     if (this.builtinError(callee)) return true;
     const declaration = ts.isIdentifier(callee) ? this.symbol(callee)?.valueDeclaration : undefined;
     if (!declaration || !ts.isClassDeclaration(declaration) || seen.has(declaration)) return false;
+    // An ambient or outside declaration says what the class claims, not what its
+    // constructor or prototype does at runtime.
+    if (declaration.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.DeclareKeyword)) return false;
+    if (this.hasDecorator(declaration)) return false;
+    this.t.checkFile(declaration.getSourceFile());
+    this.t.checkDeclaration(declaration);
+    const constructed = instance ?? declaration;
     const checking = new Set(seen).add(declaration);
-    const pure = arg => !arg
-      || (this.isPrimitiveType(this.typeOf(arg)) && !this.scanThrownArg(arg, checking));
+    const constants = new Map();
+    const pure = arg => !arg || !this.errorExpressionProblem(arg, constants);
+    const argumentsOk = (node.arguments ?? []).every(pure);
     const heritage = declaration.heritageClauses
       ?.filter(clause => clause.token === ts.SyntaxKind.ExtendsKeyword)
       .flatMap(clause => [...clause.types]) ?? [];
     const parentOk = heritage.every(parent =>
       this.builtinError(unwrap(parent.expression))
       || (ts.isIdentifier(unwrap(parent.expression))
-        && this.errorConstructor({ expression: parent.expression }, checking)));
-    return parentOk && declaration.members.every(member => {
+        && this.errorConstructor({ expression: parent.expression }, checking, constructed)));
+    return argumentsOk && parentOk && declaration.members.every(member => {
       if (ts.isConstructorDeclaration(member)) {
-        // Only `super(...)` statements, over primitive arguments.
-        return member.parameters.every(param => pure(param.initializer))
+        return member.parameters.every(param => ts.isIdentifier(param.name) && pure(param.initializer) && this.ownParameterWrite(param, constructed))
           && (member.body?.statements ?? []).every(statement => {
             const call = ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
               && statement.expression.expression.kind === ts.SyntaxKind.SuperKeyword ? statement.expression : null;
-            return Boolean(call) && call.arguments.every(pure);
+            return Boolean(call) && call.arguments.every(pure)
+              || this.ownErrorWrite(statement, constructed, pure)
+              || this.ownPrototypeReset(statement, declaration);
           });
       }
-      if (ts.isPropertyDeclaration(member)) {
-        return !member.initializer
-          || (this.isPrimitiveType(this.typeOf(member.initializer)) && !this.scanThrownArg(member.initializer, checking));
-      }
+      // A computed member name is evaluated when the class is defined. That
+      // expression is outside the constructor initialization the model checks.
+      if ((ts.isPropertyDeclaration(member) || ts.isMethodDeclaration(member)
+        || ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member))
+        && member.name && ts.isComputedPropertyName(member.name)) return false;
+      if (ts.isPropertyDeclaration(member)) return !member.initializer || pure(member.initializer);
       // A static block runs at class definition; methods and accessors don't
-      // run on construction.
+      // run on construction. An instance accessor can run or throw through
+      // `this.x = ...`, which `ownErrorWrite` rejects by looking for it.
       return !ts.isClassStaticBlockDeclaration(member);
     });
   }
@@ -2765,6 +2982,9 @@ export class Scope {
       ts.SyntaxKind.PercentToken, ts.SyntaxKind.AsteriskAsteriskToken, ts.SyntaxKind.LessThanToken,
       ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.GreaterThanEqualsToken,
       ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken,
+      ts.SyntaxKind.AmpersandToken, ts.SyntaxKind.BarToken, ts.SyntaxKind.CaretToken,
+      ts.SyntaxKind.LessThanLessThanToken, ts.SyntaxKind.GreaterThanGreaterThanToken,
+      ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken,
     ]);
     return operators.has(node.operatorToken.kind) ? [node.left, node.right] : [];
   }
@@ -2774,6 +2994,13 @@ export class Scope {
   // a call that isn't a built-in pure one, or a coercion on a non-primitive
   // operand. Returns `{kind, node}` or null.
   scanThrownArg(node, seen = new Set()) {
+    if (ts.isComputedPropertyName(node) && !this.isPrimitiveType(this.scanTypeOf(node.expression))) {
+      return { kind: "non-primitive value", node: node.expression };
+    }
+    if (ts.isClassExpression(node) || ts.isTaggedTemplateExpression(node)
+      || (ts.isBinaryExpression(node) && [ts.SyntaxKind.InKeyword, ts.SyntaxKind.InstanceOfKeyword].includes(node.operatorToken.kind))) {
+      return { kind: "call", node };
+    }
     const write = writeTarget(node);
     if (write && !this.isBuiltinReceiver(node, write)) return { kind: "write", node };
     if (ts.isCallExpression(node) && !this.pureCall(node)) return { kind: "call", node };
@@ -2789,12 +3016,12 @@ export class Scope {
       if ((node.arguments ?? []).some((arg, index) => {
         let inner = arg;
         while (ts.isParenthesizedExpression(inner) || ts.isSatisfiesExpression(inner) || ts.isAsExpression(inner)) inner = inner.expression;
-        return !this.isPrimitiveType(this.typeOf(arg)) && !this.dataLiteral(inner)
+        return !this.isPrimitiveType(this.scanTypeOf(arg)) && !this.dataLiteral(inner)
           && !(index === 0 && aggregate && !ts.isArrayLiteralExpression(inner)
-            && this.checker.isArrayType(this.typeOf(arg)));
+            && this.checker.isArrayType(this.scanTypeOf(arg)));
       })) return { kind: "non-primitive value", node };
     }
-    if (this.coerces(node).some(operand => !this.isPrimitiveType(this.typeOf(operand)))) return { kind: "non-primitive value", node };
+    if (this.coerces(node).some(operand => !this.isPrimitiveType(this.scanTypeOf(operand)))) return { kind: "non-primitive value", node };
     let bad = null;
     ts.forEachChild(node, child => bad ??= this.scanThrownArg(child, seen));
     return bad;
@@ -2808,13 +3035,14 @@ export class Scope {
   // return, and the model doesn't see it.
   pureCall(node) {
     const primitive = type => this.isPrimitiveType(type);
-    if (!node.arguments.every(arg => primitive(this.typeOf(arg)))) return false;
+    if (!node.arguments.every(arg => primitive(this.scanTypeOf(arg)))) return false;
     const callee = unwrap(node.expression);
-    if (ts.isIdentifier(callee)) return ["String", "Number", "Boolean", "BigInt", "Symbol"].includes(callee.text);
+    if (ts.isIdentifier(callee)) return ["String", "Number", "Boolean", "BigInt", "Symbol"].includes(callee.text) && !this.isLocal(callee);
     if (!ts.isPropertyAccessExpression(callee)) return false;
     const receiver = unwrap(callee.expression);
-    if (ts.isIdentifier(receiver) && (receiver.text === "Math" || (receiver.text === "JSON" && callee.name.text === "stringify"))) return true;
-    return primitive(this.typeOf(receiver));
+    if (ts.isIdentifier(receiver) && !this.isLocal(receiver)
+      && (receiver.text === "Math" || (receiver.text === "JSON" && callee.name.text === "stringify"))) return true;
+    return primitive(this.scanTypeOf(receiver));
   }
 
   // In `async` code a thrown error is an outcome: the promise rejects with it, and a `catch`
@@ -4787,6 +5015,14 @@ export class Scope {
         case "isFinite": return test("isFinite");
         case "isNaN": case "Number.isNaN": return test("isNaN");
         case "Boolean": return `(decide (¬¬(${this.condition(args[0], env, lines)})))`;
+        case "BigInt":
+          // A safe-integer `number` is exactly the integer `BigInt` converts it to.
+          // In doubles mode a non-integer argument throws instead, so there is no
+          // exact total conversion there.
+          if (!this.t.doubles && this.isNumber(args[0]) && !this.nullable(this.typeOf(args[0]))) {
+            return `(${this.valueOf(args[0], env, lines)})`;
+          }
+          break;
         case "Number":
           if (this.nullable(this.typeOf(args[0]))) break;
           if (this.isNumber(args[0])) return this.expression(args[0], env, lines);

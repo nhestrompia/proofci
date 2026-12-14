@@ -251,7 +251,7 @@ export const HINTS = [
   // errors
   [/only `throw new SomeError|only `throw new Error\(message\)`/, "throw `new Error(message)` or another built-in error class"],
   [/a [\w -]+ inside a thrown error's arguments/, "compute the message first (`const m = f(xs)`), then `throw new Error(m)`"],
-  [/a subclass whose constructor is just `super/, "throw a built-in error (`new Error(m)`, `new RangeError(m)`), or give the class a constructor that only calls `super(...)`"],
+  [/a subclass whose constructor only initializes the error instance/, "throw a built-in error (`new Error(m)`, `new RangeError(m)`), or limit the constructor to primitive initialization of the error instance"],
   [/an error with options/, "drop the second argument (`new Error(message)`)"],
   [/the message of a thrown error must be a string/, "pass a string (`new Error(`bad ${x}`)`)"],
   [/`finally` that returns, jumps or assigns/, "keep `return`, `break` and assignments to outer variables out of `finally`"],
@@ -529,7 +529,7 @@ const FIXED_STRING_CODES = [
   [/a write inside a thrown error's arguments/, "throw-argument-write"],
   [/a call inside a thrown error's arguments/, "throw-argument-call"],
   [/a non-primitive value inside a thrown error's arguments/, "throw-argument-coercion"],
-  [/a subclass whose constructor is just `super/, "throw-error-class"],
+  [/a subclass whose constructor only initializes the error instance/, "throw-error-class"],
   // Effect (`effect` package, phase 1). Codes name the refused family; members
   // phase 2 may still support keep them.
   [/asks for the service .*`effects` doesn't list|asks for a service `effects` doesn't list/, "effect-service-undeclared"],
