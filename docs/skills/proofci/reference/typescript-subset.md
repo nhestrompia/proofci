@@ -27,9 +27,12 @@ Design around them when a guarantee must reach `verified`.
   forwards `super(...)` over primitive arguments and initializes the fresh
   instance. `this.x = primitive` and `Object.setPrototypeOf(this, C.prototype)`
   are accepted when no accessor can answer the write. Constructor parameter
-  properties follow the same rule. Accessors, computed members, impure values,
-  module-state writes and calls are refused, and `AggregateError`'s first
-  argument must be an array literal or an array.
+  properties follow the same rule. Accessors, computed members, decorators,
+  destructured constructor parameters, object or array reads, spreads, impure
+  values, module-state writes and calls are refused; initialization expressions
+  also cannot use class expressions, tagged templates, `in` or `instanceof`,
+  which can run user code. `AggregateError`'s first argument must be an array
+  literal or an array.
 - `??`, `?.`, `||`, `&&`; `===`/`!==`/`==`/`!=` null/undefined narrowing,
   including a check and its narrowed use in one `&&`/`||`/ternary condition
   (`min !== undefined && v < min`, `a != null && b != null ? a + b : 0`,

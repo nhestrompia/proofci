@@ -354,7 +354,9 @@ and the report says so.
 A thrown error subclass with source in the package can initialize its fresh instance after `super(...)`: primitive
 `this.x = ...` writes and `Object.setPrototypeOf(this, C.prototype)` are accepted when no
 accessor can answer the write. Constructor parameter properties follow the same rule. Accessors,
-computed members, module-state writes, impure values and calls stay refused. In `async` code a
+computed members, decorators, destructured constructor parameters, object or array reads, spreads,
+module-state writes, impure values and calls stay refused; initialization expressions also cannot use
+class expressions, tagged templates, `in` or `instanceof`, which can run user code. In `async` code a
 thrown subclass stays refused because the rejection value is visible there.
 
 `??` and `?.` work on values that may be `null` or `undefined`. `||` and `&&` work on any operand, such as `daysInMonth[month] || 28`. An interface with an
