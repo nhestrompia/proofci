@@ -155,7 +155,7 @@ def _run(repo: Path, work: Path, vendor=None, judge=False, show=False, as_json=F
             _fresh_dir(work / name)
         try:
             if manifest.language == "typescript":
-                ex = typescript.extract(repo, manifest.crate, work / "translate", functions, assumes=manifest.assumes, effects=manifest.effects,
+                ex = typescript.extract(repo, manifest.crate, work / "translate", functions, policy_checkout=repo, assumes=manifest.assumes, effects=manifest.effects,
                                    vendor_dir=vendor)
                 for function, reason in ex.failures.items():
                     say(f"unsupported: {function}: {reason}")
