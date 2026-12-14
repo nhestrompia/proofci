@@ -103,6 +103,50 @@
       },
       "lockfile": null,
       "sample_size": 32
+    },
+    {
+      "id": "upstream-typebox-validation",
+      "label": "TypeBox validation schema upstream",
+      "kind": "upstream",
+      "category": "validation",
+      "adoption": "none",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/sinclairzx81/typebox.git",
+        "revision": "e0ec98c9dbbf6f6b8777f121a2da38f2d09cf2ed",
+        "package": ".",
+        "exclude": [],
+        "license": "MIT",
+        "provenance": "0.34.41 tag commit; schema validation and type construction package"
+      },
+      "lockfile": {
+        "path": "package-lock.json",
+        "manager": "npm",
+        "scripts": "disabled"
+      },
+      "sample_size": 32
+    },
+    {
+      "id": "upstream-elysia-backend",
+      "label": "Elysia backend framework upstream",
+      "kind": "upstream",
+      "category": "backend",
+      "adoption": "none",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/elysiajs/elysia.git",
+        "revision": "e212071ad4197cadcb9d95027ba8b9d1dea9dd20",
+        "package": ".",
+        "exclude": ["^build\\.ts$"],
+        "license": "MIT",
+        "provenance": "1.4.32 tag commit; the root build script is excluded from the runtime denominator"
+      },
+      "lockfile": {
+        "path": "bun.lock",
+        "manager": "bun",
+        "scripts": "disabled"
+      },
+      "sample_size": 32
     }
   ]
 }

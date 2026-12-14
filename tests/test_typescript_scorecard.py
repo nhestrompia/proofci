@@ -314,6 +314,8 @@ def minimal_lock():
     source = {"type": "proofci-example", "revision": "0123456789abcdef0123456789abcdef01234567",
               "path": "examples/fixture", "package": ".", "exclude": []}
     lock = {"version": 1, "seed": "seed", "sample_size": 1,
+            "batch_size": 8, "bridge_timeout": 120, "bridge_budget": 900,
+            "bridge_jobs": 4, "node_cases": None, "node_timeout": 300, "host_timeout": 7200,
             "proofci": {"revision": "proofrev", "image": "image", "image_digest": "digest"},
             "workloads": [{"id": "fixture", "label": "Fixture", "kind": "overlay-fixture", "adoption": "overlay",
                            "source": source, "lockfile": {}, "sample_size": 1,
@@ -453,8 +455,8 @@ class ScorecardEvidenceValidationTest(unittest.TestCase):
     def test_lock_digest_migration_must_be_explicit_and_match_settings(self):
         lock = minimal_lock()
         document = minimal_document(lock)
-        settings = {"seed": lock["seed"], "sample_size": lock["sample_size"],
-                    "proofci": lock["proofci"]}
+        settings = {field: lock.get(field) for field in scorecard.MEASUREMENT_SETTING_FIELDS}
+        settings["proofci"] = lock["proofci"]
         migration = {"reason": "digest coverage correction", "previous_algorithm": "workloads",
                      "current_algorithm": "full lock", "raw_evidence_reuse": "settings unchanged",
                      "legacy_workloads_sha256": scorecard.legacy_workloads_sha256(lock),
@@ -540,10 +542,95 @@ class ScorecardEvidenceValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "payload hash mismatch"):
             scorecard.validate_evidence_matches_lock(mutated, document)
         migration = document["metadata"]["lock_digest_migration"]
-        self.assertEqual(migration["legacy_workloads_sha256"], scorecard.legacy_workloads_sha256(lock))
-        self.assertEqual(migration["canonical_lock_sha256"], lock["lock_sha256"])
+        extension = migration["corpus_extension"]
+        added_ids = extension["added_workload_ids"]
+        self.assertEqual(added_ids, ["upstream-typebox-validation", "upstream-elysia-backend"])
+        self.assertEqual([workload["id"] for workload in lock["workloads"][-len(added_ids):]], added_ids)
+        historical_payload = scorecard.lock_payload_excluding_workloads(lock, added_ids)
+        historical_sha256 = scorecard.sha256_bytes(scorecard.stable_json(historical_payload).encode())
+        self.assertEqual(extension["historical_lock_sha256"], historical_sha256)
+        self.assertEqual(migration["legacy_workloads_sha256"],
+                         scorecard.workloads_sha256(historical_payload["workloads"]))
+        self.assertEqual(migration["canonical_lock_sha256"], historical_sha256)
         self.assertEqual(migration["measurement_settings"]["node_cases"], lock["node_cases"])
         self.assertIn("not reclassified", migration["raw_evidence_reuse"])
+        by_id = {workload["id"]: workload for workload in document["workloads"]}
+        locked_by_id = {workload["id"]: workload for workload in lock["workloads"]}
+        historical_row_hashes = {
+            "upstream-uniswap-liquidity-launcher": "ec345f5ffb68d44919506e036dfcb33d100228086295f3c4e4911f8c822a60e8",
+            "upstream-remeda": "b82eafa221b1789e4df0d7742091b1cdbc0c47795b1a87d4ccf211b881cc7035",
+            "overlay-uniswap-sdk": "862e2e2fc28028dc82599578d1a461f16de133479863f2b56b643cf3fce64524",
+            "overlay-remeda-purry": "0f6efa47a20fe33d5b57a8109bf5d5be1d0915bcc6db06f53749be9b921f54f6",
+            "synthetic-ledger-control": "f219e4134910e34d3698b8cd5d8056db604aacbc113d82e50ec1766b3e317b9a",
+        }
+        historical_inventory_hashes = {
+            "upstream-uniswap-liquidity-launcher": "9f901b23da6cdfca7aae6f218ed4601ca5dd36b27a19c05467b45cee104cfeac",
+            "upstream-remeda": "b0e3bed663db55fc38ecaecd5567d249ca17b72da119f0e1e1014bacd448a4ef",
+            "overlay-uniswap-sdk": "b7f2a5c8252d6f2ecb178d84522703be36f497e127ccd83f6311c030e6f95c85",
+            "overlay-remeda-purry": "79b6fb1f47e0f5b037f42ab73b822dc9128b69c45f62087b30765e9223f6fd61",
+            "synthetic-ledger-control": "ed936650c9b71c5ca1836e97c29e6c3a90b2d5b314b0b378cfc21b88f3096893",
+        }
+        historical_raw_result_hashes = {
+            "upstream-uniswap-liquidity-launcher": "f6283a29a2c19c76721216454e95c64e64a720d3e5bd164b1c260f22a92bb818",
+            "upstream-remeda": "113e0278a84ee78f6edf95932e58d35e61805909e99b86a70378e197b123749d",
+            "overlay-uniswap-sdk": "068f8ac1adb6c2b61fdb29d054c9b155af5d1facd47568ed19456592404bd99c",
+            "overlay-remeda-purry": "ec44fc2b7187fec9b2ca2a32265a9f38530849d4ff41d6ff0a7f98fc8b362216",
+            "synthetic-ledger-control": "3b56536e2bab8a0020f4f60ace6226f29d82538796beb59dc08da83f4113dd42",
+        }
+        for workload_id, expected in historical_row_hashes.items():
+            rows_digest = scorecard.sha256_bytes(scorecard.stable_json(by_id[workload_id]["rows"]).encode())
+            inventory_digest = scorecard.sha256_bytes(scorecard.stable_json(locked_by_id[workload_id]["inventory"]).encode())
+            raw_result = {key: value for key, value in by_id[workload_id].items()
+                          if key not in ("score", "latency")}
+            raw_digest = scorecard.sha256_bytes(scorecard.stable_json(raw_result).encode())
+            self.assertEqual(rows_digest, expected, workload_id)
+            self.assertEqual(inventory_digest, historical_inventory_hashes[workload_id], workload_id)
+            self.assertEqual(raw_digest, historical_raw_result_hashes[workload_id], workload_id)
+        self.assertEqual({workload_id: locked_by_id[workload_id]["inventory"]["denominator"]
+                          for workload_id in historical_row_hashes}, {
+            "upstream-uniswap-liquidity-launcher": 105,
+            "upstream-remeda": 163,
+            "overlay-uniswap-sdk": 3,
+            "overlay-remeda-purry": 3,
+            "synthetic-ledger-control": 3,
+        })
+        self.assertEqual(locked_by_id["upstream-typebox-validation"]["category"], "validation")
+        self.assertEqual(locked_by_id["upstream-typebox-validation"]["inventory"]["denominator"], 494)
+        self.assertEqual(locked_by_id["upstream-typebox-validation"]["source"]["revision"],
+                         "e0ec98c9dbbf6f6b8777f121a2da38f2d09cf2ed")
+        self.assertEqual(locked_by_id["upstream-typebox-validation"]["lockfile"]["sha256"],
+                         "7b9fbdf4ad124b549692c4244dce21483ddcd42f4080386cb04106e9ea173e4b")
+        self.assertEqual(locked_by_id["upstream-elysia-backend"]["category"], "backend")
+        self.assertEqual(locked_by_id["upstream-elysia-backend"]["inventory"]["denominator"], 129)
+        self.assertEqual(locked_by_id["upstream-elysia-backend"]["source"]["revision"],
+                         "e212071ad4197cadcb9d95027ba8b9d1dea9dd20")
+        self.assertEqual(locked_by_id["upstream-elysia-backend"]["lockfile"]["sha256"],
+                         "1e9ef9725947f7bd596aff14a34d388cfd938e052e03c3a9490b7596407acaff")
+        for workload_id in added_ids:
+            result = by_id[workload_id]
+            locked = locked_by_id[workload_id]
+            self.assertEqual(len(result["rows"]), 32, workload_id)
+            self.assertEqual(len(locked["sample"]), 32, workload_id)
+            self.assertEqual(result["dependencies"]["state"], "installed", workload_id)
+            self.assertEqual(result["dependencies"]["scripts"], "disabled", workload_id)
+            self.assertEqual(result["container"]["exit_code"], 0, workload_id)
+            self.assertTrue(all(check["passed"] for check in result["drift_checks"]), workload_id)
+            singleton_batches = {tuple(batch.get("targets") or [])
+                                 for batch in result.get("batches", [])
+                                 if len(batch.get("targets") or []) == 1}
+            self.assertEqual(singleton_batches, {(target,) for target in locked["sample"]}, workload_id)
+            stages = result["score"]["stages"]
+            self.assertEqual(stages["translated"]["yes"], 0, workload_id)
+            self.assertEqual(stages["translated"]["states"]["no"], 32, workload_id)
+            self.assertTrue(all(row["stages"]["translated"].get("reason") for row in result["rows"]), workload_id)
+            self.assertTrue(result["score"]["refusal_reasons"], workload_id)
+            for stage in ("compiled", "bridge_proved", "node_compared"):
+                self.assertEqual(stages[stage]["yes"], 0, workload_id)
+                self.assertEqual(stages[stage]["states"]["skipped"], 32, workload_id)
+                self.assertEqual(stages[stage]["states"]["no"], 0, workload_id)
+                self.assertEqual(stages[stage]["states"]["timeout"], 0, workload_id)
+                self.assertEqual(stages[stage]["states"]["unavailable"], 0, workload_id)
+            self.assertEqual(stages["protected_required"]["states"]["unadopted"], 32, workload_id)
         for workload in document["workloads"]:
             for row in workload["rows"]:
                 node = row["stages"]["node_compared"]
@@ -577,6 +664,10 @@ class ScorecardEvidenceValidationTest(unittest.TestCase):
         self.assertEqual(uniswap_accounting["infrastructure"], {
             "rows": 1, "functions": ["src/addresses.ts::selectTokenFactory"]})
         markdown = evidence_path.with_suffix(".md").read_text()
+        self.assertIn("## First and downstream blockers", markdown)
+        self.assertIn("## Unmeasured stages and uncovered functions", markdown)
+        self.assertIn("upstream-typebox-validation: translated 32/32", markdown)
+        self.assertIn("upstream-elysia-backend: translated 32/32", markdown)
         self.assertIn("979/1200 inputs measured (81.6%)", markdown)
         self.assertIn("979/979 comparable inputs matched (100.0%)", markdown)
         self.assertIn("`src/divide.ts::divide`: 221/400 generated inputs excluded", markdown)
@@ -711,6 +802,241 @@ class ScorecardMeasurementAttributionTest(unittest.TestCase):
             self.assertTrue(json_path.is_file())
 
 
+class ScorecardCorpusExpansionTest(unittest.TestCase):
+    def add_migration(self, lock, document):
+        settings = {field: lock.get(field) for field in scorecard.MEASUREMENT_SETTING_FIELDS}
+        settings["proofci"] = lock["proofci"]
+        document["metadata"]["lock_digest_migration"] = {
+            "reason": "test migration", "previous_algorithm": "workloads",
+            "current_algorithm": "full lock", "raw_evidence_reuse": "test reuse",
+            "legacy_workloads_sha256": scorecard.legacy_workloads_sha256(lock),
+            "canonical_lock_sha256": lock["lock_sha256"],
+            "measurement_settings": settings}
+
+    def expanded_fixture(self):
+        lock = minimal_lock()
+        document = minimal_document(lock)
+        self.add_migration(lock, document)
+        added_lock_workload = json.loads(json.dumps(lock["workloads"][0]))
+        added_lock_workload.update({"id": "added-validation", "label": "Added validation",
+                                    "category": "validation"})
+        extended = json.loads(json.dumps(lock))
+        extended["workloads"].append(added_lock_workload)
+        extended["lock_sha256"] = scorecard.lock_payload_sha256(extended)
+        added_result = json.loads(json.dumps(document["workloads"][0]))
+        added_result.update({"id": "added-validation", "label": "Added validation",
+                             "category": "validation"})
+        expanded_document = json.loads(json.dumps(document))
+        expanded_document["workloads"].append(added_result)
+        expanded_document["metadata"]["lock_sha256"] = extended["lock_sha256"]
+        extension = {
+            "reason": "add a validation workload",
+            "added_at": "2026-01-01T00:00:00Z",
+            "added_workload_ids": ["added-validation"],
+            "historical_lock_sha256": lock["lock_sha256"],
+            "historical_rows": "historical rows reused"}
+        expanded_document["metadata"]["lock_digest_migration"]["corpus_extension"] = extension
+        return lock, document, extended, expanded_document
+
+    def test_append_only_extension_validates_the_unchanged_historical_subset(self):
+        lock, document, extended, expanded_document = self.expanded_fixture()
+        scorecard.validate_evidence_matches_lock(lock, document)
+        scorecard.validate_evidence_matches_lock(extended, expanded_document)
+
+    def test_extension_rejects_historical_denominator_or_row_lock_drift(self):
+        _, _, extended, expanded_document = self.expanded_fixture()
+        mutated = json.loads(json.dumps(extended))
+        mutated["workloads"][0]["inventory"]["denominator"] += 1
+        mutated["lock_sha256"] = scorecard.lock_payload_sha256(mutated)
+        with self.assertRaisesRegex(ValueError, "historical subset|canonical hash|legacy workload"):
+            scorecard.validate_evidence_matches_lock(mutated, expanded_document)
+
+    def test_extension_must_be_disclosed_when_the_lock_grows(self):
+        _, _, extended, expanded_document = self.expanded_fixture()
+        undocumented = json.loads(json.dumps(expanded_document))
+        del undocumented["metadata"]["lock_digest_migration"]["corpus_extension"]
+        with self.assertRaisesRegex(ValueError, "canonical hash"):
+            scorecard.validate_evidence_matches_lock(extended, undocumented)
+
+    def test_extension_requires_append_only_locked_order(self):
+        _, _, extended, expanded_document = self.expanded_fixture()
+        reordered = json.loads(json.dumps(extended))
+        reordered["workloads"] = [reordered["workloads"][1], reordered["workloads"][0]]
+        reordered["lock_sha256"] = scorecard.lock_payload_sha256(reordered)
+        with self.assertRaisesRegex(ValueError, "append-only"):
+            scorecard.validate_evidence_matches_lock(reordered, expanded_document)
+
+    def test_expansion_config_accepts_null_historical_lockfile_and_rejects_input_drift(self):
+        lock = minimal_lock()
+        historical = lock["workloads"][0]
+        config = {"version": 1, "seed": lock["seed"], "sample_size": lock["sample_size"],
+                  "proofci": lock["proofci"],
+                  "workloads": [{"id": historical["id"], "label": historical["label"],
+                                 "kind": historical["kind"], "adoption": historical["adoption"],
+                                 "source": historical["source"], "lockfile": None,
+                                 "sample_size": historical["sample_size"]}]}
+        for field in scorecard.MEASUREMENT_SETTING_FIELDS:
+            if field not in config:
+                config[field] = lock.get(field)
+        scorecard.expansion_config_matches_lock(config, lock)
+        drifted = json.loads(json.dumps(config))
+        drifted["workloads"][0]["source"]["exclude"] = ["^src/internal/"]
+        with self.assertRaisesRegex(ValueError, "historical workload"):
+            scorecard.expansion_config_matches_lock(drifted, lock)
+        drifted = json.loads(json.dumps(config))
+        drifted["sample_size"] += 1
+        with self.assertRaisesRegex(ValueError, "sample_size"):
+            scorecard.expansion_config_matches_lock(drifted, lock)
+        omitted = json.loads(json.dumps(config))
+        del omitted["workloads"][0]["source"]
+        with self.assertRaisesRegex(ValueError, "omits historical workload"):
+            scorecard.expansion_config_matches_lock(omitted, lock)
+
+    def test_expansion_config_requires_historical_workloads_and_distinct_ids(self):
+        lock = minimal_lock()
+        historical = lock["workloads"][0]
+        config = {"version": 1, "seed": lock["seed"], "sample_size": lock["sample_size"],
+                  "batch_size": lock["batch_size"], "bridge_timeout": lock["bridge_timeout"],
+                  "bridge_budget": lock["bridge_budget"], "bridge_jobs": lock["bridge_jobs"],
+                  "node_cases": lock["node_cases"], "node_timeout": lock["node_timeout"],
+                  "host_timeout": lock["host_timeout"], "proofci": lock["proofci"],
+                  "workloads": []}
+        with self.assertRaisesRegex(ValueError, "omits historical workload"):
+            scorecard.expansion_config_matches_lock(config, lock)
+        entry = {"id": historical["id"], "label": historical["label"],
+                 "kind": historical["kind"], "adoption": historical["adoption"],
+                 "source": historical["source"], "lockfile": None,
+                 "sample_size": historical["sample_size"]}
+        config["workloads"] = [entry, json.loads(json.dumps(entry))]
+        with self.assertRaisesRegex(ValueError, "repeats workload"):
+            scorecard.expansion_config_matches_lock(config, lock)
+
+    def test_duplicate_expansion_refuses_before_freezing_or_measuring(self):
+        lock = minimal_lock()
+        config = {"version": 1, "seed": lock["seed"], "sample_size": lock["sample_size"],
+                  "batch_size": lock["batch_size"], "bridge_timeout": lock["bridge_timeout"],
+                  "bridge_budget": lock["bridge_budget"], "bridge_jobs": lock["bridge_jobs"],
+                  "node_cases": lock["node_cases"], "node_timeout": lock["node_timeout"],
+                  "host_timeout": lock["host_timeout"], "proofci": lock["proofci"],
+                  "workloads": lock["workloads"]}
+        with mock.patch.object(scorecard, "freeze_workloads") as freeze, \
+                mock.patch.object(scorecard, "measure_locked_workload") as measure:
+            with self.assertRaisesRegex(ValueError, "adds no workloads"):
+                scorecard.freeze_corpus_extension(config, lock, ROOT)
+        freeze.assert_not_called()
+        measure.assert_not_called()
+
+    def test_expand_freezes_sample_before_measurement_and_preserves_historical_rows(self):
+        lock = minimal_lock()
+        document = minimal_document(lock)
+        self.add_migration(lock, document)
+        original_rows = json.loads(json.dumps(document["workloads"][0]["rows"]))
+        added_lock_workload = json.loads(json.dumps(lock["workloads"][0]))
+        added_lock_workload.update({"id": "added-validation", "label": "Added validation",
+                                    "category": "validation"})
+        events = []
+
+        def fake_freeze(config, old_lock, repo_root):
+            events.append("freeze")
+            extended = json.loads(json.dumps(old_lock))
+            extended["workloads"].append(added_lock_workload)
+            extended["lock_sha256"] = scorecard.lock_payload_sha256(extended)
+            return extended, ["added-validation"]
+
+        def fake_measure(extended_lock, workload, work_dir, repo_root, skip_protection=False):
+            events.append("measure")
+            self.assertEqual(workload["id"], "added-validation")
+            result = json.loads(json.dumps(document["workloads"][0]))
+            result.update({"id": "added-validation", "label": "Added validation",
+                           "category": "validation"})
+            return result
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock_path = root / "scorecard.lock.json"
+            evidence_path = root / "typescript-scorecard.json"
+            config_path = root / "scorecard.config.json"
+            lock_path.write_text(json.dumps(lock))
+            evidence_path.write_text(json.dumps(document))
+            config_path.write_text(json.dumps({"workloads": []}))
+            evidence_path.with_suffix(".md").write_text("stale\n")
+            with mock.patch.object(scorecard, "freeze_corpus_extension", side_effect=fake_freeze), \
+                    mock.patch.object(scorecard, "measure_locked_workload", side_effect=fake_measure):
+                scorecard.expand_scorecard(config_path, lock_path, evidence_path, root / "work", root,
+                                           "add validation evidence")
+            self.assertEqual(events, ["freeze", "measure"])
+            final_lock = json.loads(lock_path.read_text())
+            final_document = json.loads(evidence_path.read_text())
+            self.assertEqual([item["id"] for item in final_lock["workloads"]],
+                             ["fixture", "added-validation"])
+            self.assertEqual(final_document["workloads"][0]["rows"], original_rows)
+            extension = final_document["metadata"]["lock_digest_migration"]["corpus_extension"]
+            self.assertEqual(extension["added_workload_ids"], ["added-validation"])
+            self.assertEqual(extension["historical_lock_sha256"], lock["lock_sha256"])
+            scorecard.validate_evidence_matches_lock(final_lock, final_document)
+            markdown = evidence_path.with_suffix(".md").read_text()
+            self.assertIn("Unmeasured stages and uncovered functions", markdown)
+            self.assertIn("First and downstream blockers", markdown)
+
+    def test_second_expansion_rebinds_the_historical_digest_to_the_prior_lock(self):
+        lock, document, extended, expanded_document = self.expanded_fixture()
+        second_lock_workload = json.loads(json.dumps(extended["workloads"][0]))
+        second_lock_workload.update({"id": "added-backend", "label": "Added backend",
+                                     "category": "backend"})
+        events = []
+
+        def fake_freeze(config, old_lock, repo_root):
+            events.append("freeze")
+            self.assertEqual(old_lock, extended)
+            final = json.loads(json.dumps(old_lock))
+            final["workloads"].append(second_lock_workload)
+            final["lock_sha256"] = scorecard.lock_payload_sha256(final)
+            return final, ["added-backend"]
+
+        def fake_measure(extended_lock, workload, work_dir, repo_root, skip_protection=False):
+            events.append("measure")
+            self.assertEqual(workload["id"], "added-backend")
+            result = json.loads(json.dumps(expanded_document["workloads"][0]))
+            result.update({"id": "added-backend", "label": "Added backend",
+                           "category": "backend"})
+            return result
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock_path = root / "scorecard.lock.json"
+            evidence_path = root / "typescript-scorecard.json"
+            config_path = root / "scorecard.config.json"
+            lock_path.write_text(json.dumps(extended))
+            evidence_path.write_text(json.dumps(expanded_document))
+            config_path.write_text(json.dumps({"workloads": []}))
+            with mock.patch.object(scorecard, "freeze_corpus_extension", side_effect=fake_freeze),                     mock.patch.object(scorecard, "measure_locked_workload", side_effect=fake_measure):
+                scorecard.expand_scorecard(config_path, lock_path, evidence_path, root / "work", root,
+                                           "add backend evidence")
+            final_document = json.loads(evidence_path.read_text())
+            migration = final_document["metadata"]["lock_digest_migration"]
+            self.assertEqual(migration["canonical_lock_sha256"], extended["lock_sha256"])
+            self.assertEqual(migration["corpus_extension"]["historical_lock_sha256"], extended["lock_sha256"])
+            self.assertEqual(migration["corpus_extension"]["added_workload_ids"], ["added-backend"])
+            self.assertEqual(events, ["freeze", "measure"])
+
+    def test_first_and_downstream_blockers_are_reported_separately(self):
+        blocked = row("src/a.ts::blocked", translated="no")
+        blocked["stages"]["translated"]["reason"] = "src/a.ts:1:1: `Proxy` is not supported yet"
+        downstream = row("src/a.ts::downstream", translated="yes", compiled="yes", bridge="no", node="skipped")
+        downstream["stages"]["bridge_proved"]["reason"] = "the bridge theorem did not check: STUCK"
+        downstream["stages"]["node_compared"]["reason"] = "every generated input left the model or was skipped"
+        first = scorecard.first_blockers([blocked, downstream])
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0]["state"], "no")
+        self.assertIn("`_` is not supported yet", first[0]["reason"])
+        bridge = scorecard.downstream_blockers([blocked, downstream], "bridge_proved")
+        self.assertEqual(len(bridge), 1)
+        self.assertEqual(bridge[0]["state"], "no")
+        node = scorecard.downstream_blockers([blocked, downstream], "node_compared")
+        self.assertEqual(len(node), 1)
+        self.assertEqual(node[0]["state"], "skipped")
+
+
 class ScorecardScratchTest(unittest.TestCase):
     def test_scratch_is_fresh_child_and_preserves_parent_contents_and_symlinks(self):
         with tempfile.TemporaryDirectory() as parent, tempfile.TemporaryDirectory() as outside:
@@ -749,7 +1075,8 @@ class ScorecardScratchTest(unittest.TestCase):
 class ScorecardCiCostTest(unittest.TestCase):
     def test_default_pr_ci_does_not_run_the_scorecard(self):
         workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-        forbidden = ("scorecard.py run", "scorecard.py freeze", "survey/run.mjs", "survey/blockers.mjs")
+        forbidden = ("scorecard.py run", "scorecard.py freeze", "scorecard.py expand",
+                     "scorecard.py protect", "survey/run.mjs", "survey/blockers.mjs")
         for command in forbidden:
             self.assertNotIn(command, workflow)
 

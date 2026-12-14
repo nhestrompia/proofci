@@ -763,44 +763,50 @@ def measure_in_container(script, image, checkout, package, vendor, work, targets
     return result
 
 
-def freeze(config_path, lock_path, repo_root):
-    config = json.loads(Path(config_path).read_text())
+def freeze_workload(workload, config, repo_root, cache, temp):
+    """Freeze one workload's immutable source, inventory and sample before classification."""
     node_script = ROOT / "typescript" / "survey" / "inventory.mjs"
-    frozen = dict(config)
-    frozen["version"] = 1
-    frozen["created_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    frozen_workloads = []
+    item = dict(workload)
+    source = dict(item["source"])
+    source["id"] = item["id"]
+    if source["type"] == "git":
+        materialize_git(source, cache, temp / item["id"])
+        source_root = temp / item["id"]
+    elif source["type"] == "proofci-example":
+        materialize_example(repo_root, source["revision"], source["path"], temp / item["id"])
+        source_root = temp / item["id"]
+    else:
+        raise ValueError(source["type"])
+    package_root = source_root / source.get("package", ".")
+    inv = inventory(node_script, package_root, source.get("exclude", []))
+    sample = select_sample(inv["targets"], int(item.get("sample_size") or config["sample_size"]), config["seed"] + "\0" + item["id"])
+    lock = dict(item.get("lockfile") or {})
+    if lock.get("path") and (source_root / lock["path"]).is_file():
+        lock["sha256"] = sha256_file(source_root / lock["path"])
+    item["inventory"] = {"denominator": inv["denominator"], "sha256": inv["sha256"], "files": len(inv["files"])}
+    item["package_tree_sha256"] = sha256_tree(package_root)
+    item["selection_seed"] = config["seed"] + "\0" + item["id"]
+    item["sample"] = sample
+    item["sample_coverage"] = len(sample) / inv["denominator"] if inv["denominator"] else None
+    item["lockfile"] = lock
+    return item
+
+
+def freeze_workloads(workloads, config, repo_root):
     cache = repo_root / ".scratch" / "scorecard-repos"
     temp = Path(tempfile.mkdtemp(prefix="proofci-scorecard-freeze-"))
     try:
-        for workload in config["workloads"]:
-            item = dict(workload)
-            source = dict(item["source"])
-            source["id"] = item["id"]
-            if source["type"] == "git":
-                materialize_git(source, cache, temp / item["id"])
-                source_root = temp / item["id"]
-            elif source["type"] == "proofci-example":
-                materialize_example(repo_root, source["revision"], source["path"], temp / item["id"])
-                source_root = temp / item["id"]
-            else:
-                raise ValueError(source["type"])
-            package_root = source_root / source.get("package", ".")
-            inv = inventory(node_script, package_root, source.get("exclude", []))
-            sample = select_sample(inv["targets"], int(item.get("sample_size") or config["sample_size"]), config["seed"] + "\0" + item["id"])
-            lock = dict(item.get("lockfile") or {})
-            if lock.get("path") and (source_root / lock["path"]).is_file():
-                lock["sha256"] = sha256_file(source_root / lock["path"])
-            item["inventory"] = {"denominator": inv["denominator"], "sha256": inv["sha256"], "files": len(inv["files"])}
-            item["package_tree_sha256"] = sha256_tree(package_root)
-            item["selection_seed"] = config["seed"] + "\0" + item["id"]
-            item["sample"] = sample
-            item["sample_coverage"] = len(sample) / inv["denominator"] if inv["denominator"] else None
-            item["lockfile"] = lock
-            frozen_workloads.append(item)
+        return [freeze_workload(workload, config, repo_root, cache, temp) for workload in workloads]
     finally:
         shutil.rmtree(temp, ignore_errors=True)
-    frozen["workloads"] = frozen_workloads
+
+
+def freeze(config_path, lock_path, repo_root):
+    config = json.loads(Path(config_path).read_text())
+    frozen = dict(config)
+    frozen["version"] = 1
+    frozen["created_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    frozen["workloads"] = freeze_workloads(config["workloads"], config, repo_root)
     frozen["lock_sha256"] = lock_payload_sha256(frozen)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(lock_path, json.dumps(frozen, indent=2) + "\n")
@@ -960,6 +966,63 @@ def summarize_latency(workload_results):
     return {"bridge_proved_per_function": latency_summary(bridge_values)}
 
 
+def markdown_cell(text):
+    return str(text).replace("\n", " ").replace("|", "\\|")
+
+
+def normalized_stage_reason(stage_cell):
+    return normalize_reason(stage_cell.get("reason", ""))
+
+
+def reason_counter_entries(counter):
+    return [{"state": state, "reason": reason, "count": count}
+            for (state, reason), count in counter.most_common()]
+
+
+def first_blockers(rows):
+    """First causal blocker before the independent downstream bridge/Node stages."""
+    counts = Counter()
+    for row in rows:
+        translated = row["stages"]["translated"]
+        compiled = row["stages"]["compiled"]
+        if translated.get("state") != YES:
+            counts[(translated.get("state"), normalized_stage_reason(translated))] += 1
+        elif compiled.get("state") != YES:
+            counts[(compiled.get("state"), normalized_stage_reason(compiled))] += 1
+    return reason_counter_entries(counts)
+
+
+def downstream_blockers(rows, stage):
+    """Bridge or Node blockers measured after a successful translation and compile."""
+    counts = Counter()
+    for row in rows:
+        if row["stages"]["compiled"].get("state") != YES:
+            continue
+        value = row["stages"][stage]
+        if value.get("state") != YES:
+            counts[(value.get("state"), normalized_stage_reason(value))] += 1
+    return reason_counter_entries(counts)
+
+
+def format_blockers(entries):
+    if not entries:
+        return "none"
+    return "; ".join(markdown_cell(f"{entry['count']}× {entry['state']}: {entry['reason']}")
+                     for entry in entries[:6])
+
+
+def inventory_exclusion_sentence(workloads):
+    notes = []
+    for workload in workloads:
+        exclusions = ((workload.get("source") or {}).get("exclude") or [])
+        if exclusions:
+            patterns = ", ".join(f"`{pattern}`" for pattern in exclusions)
+            notes.append(f"`{workload['id']}` also excludes {patterns}")
+    if not notes:
+        return "No workload has an additional exclusion."
+    return "; ".join(notes) + "."
+
+
 def markdown_report(document):
     lines = []
     meta = document["metadata"]
@@ -975,11 +1038,20 @@ def markdown_report(document):
                   "",
                   f"- Legacy workload-only digest: `{migration.get('legacy_workloads_sha256')}`",
                   f"- Canonical full-lock digest: `{migration.get('canonical_lock_sha256')}`",
-                  f"- Migration reason: {migration.get('reason')}", ""]
+                  f"- Migration reason: {migration.get('reason')}"]
+        extension = migration.get("corpus_extension")
+        if isinstance(extension, dict):
+            added = ", ".join(f"`{item}`" for item in extension.get("added_workload_ids") or [])
+            lines += [f"- Corpus extension: {extension.get('reason')}",
+                      f"- Added workloads: {added}",
+                      f"- Historical lock digest preserved: `{extension.get('historical_lock_sha256')}`",
+                      "- The canonical digest above is the unchanged historical subset. The top-level `lock_sha256` covers the extended append-only lock."]
+        lines.append("")
+    exclusion_note = inventory_exclusion_sentence(document["workloads"])
     lines += ["## Denominator and selection", "",
-              "The denominator is a deliberately scoped syntactic inventory: exported non-type function declarations, plus variables initialized directly by a function or arrow, in production `.ts` files below the selected package. It is **not** a claim to inventory the package's whole public API. Test, documentation, example, script, fixture/mock/story, generated, benchmark, declaration, dependency-vendored and build-output files or directories are excluded; so are `.mts`/`.cts`/`.tsx` files, methods, type-only exports, callables created by wrappers or other expressions, re-exports whose implementation lives in another module, and every symlinked file or directory. For `upstream-remeda`, `src/internal/` is also excluded; those helpers can still be translated as callees. The sample is a deterministic hash ordering keyed by the frozen seed and workload id, written to `scorecard.lock.json` before any upstream classification ran.", "",
-              "| Workload | Evidence class | Denominator | Frozen sample | Attempted | Translated | Compiled | Bridge proved | Node compared | Existing required guarantee |",
-              "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+              "The denominator is a deliberately scoped syntactic inventory: exported non-type function declarations, plus variables initialized directly by a function or arrow, in production `.ts` files below the selected package. It is **not** a claim to inventory the package's whole public API. Test, documentation, example, script, fixture/mock/story, generated, benchmark, declaration, dependency-vendored and build-output files or directories are excluded; so are `.mts`/`.cts`/`.tsx` files, methods, type-only exports, callables created by wrappers or other expressions, re-exports whose implementation lives in another module, and every symlinked file or directory. " + exclusion_note + " Excluded files can still be translated as callees when production code imports them. The sample is a deterministic hash ordering keyed by the frozen seed and workload id, written to `scorecard.lock.json` before any upstream classification ran.", "",
+              "| Workload | Evidence class | Category | Denominator | Frozen sample | Attempted | Translated | Compiled | Bridge proved | Node compared | Existing required guarantee |",
+              "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for w in document["workloads"]:
         s = w["score"]
         def fmt(stage):
@@ -1019,11 +1091,42 @@ def markdown_report(document):
             if extras:
                 label += "<br>" + ", ".join(extras)
             return label
-        lines.append("| {id} | {kind} | {den} | {sample}/{den} ({cov:.1f}%) | {attempted} | {translated} | {compiled} | {bridge} | {node} | {protected} |".format(
-            id=w["id"], kind=w["kind"], den=w["inventory"]["denominator"], sample=s["denominator"],
+        lines.append("| {id} | {kind} | {category} | {den} | {sample}/{den} ({cov:.1f}%) | {attempted} | {translated} | {compiled} | {bridge} | {node} | {protected} |".format(
+            id=w["id"], kind=w["kind"], category=w.get("category") or "not labelled",
+            den=w["inventory"]["denominator"], sample=s["denominator"],
             cov=100 * w["sample_coverage"], attempted=fmt("attempted"), translated=fmt("translated"),
             compiled=fmt("compiled"), bridge=fmt("bridge_proved"), node=fmt("node_compared"), protected=fmt("protected_required")))
-    lines += ["", "## Node input coverage and exclusions", "",
+    lines += ["", "## First and downstream blockers", "",
+              "The first blocker is the first causal stage, translation or Lean compile, that did not reach `yes`. Bridge and Node comparison are independent downstream stages, so their rows count only functions whose Lean compilation succeeded. Cascaded skips are not called downstream blockers; they are listed as unmeasured in the coverage-gap details below.", "",
+              "| Workload | First blocker | Bridge after compile | Node after compile |",
+              "|---|---|---|---|"]
+    for w in document["workloads"]:
+        rows = w.get("rows") or []
+        lines.append(f"| {w['id']} | {format_blockers(first_blockers(rows))} | "
+                     f"{format_blockers(downstream_blockers(rows, 'bridge_proved'))} | "
+                     f"{format_blockers(downstream_blockers(rows, 'node_compared'))} |")
+    lines += ["", "## Unmeasured stages and uncovered functions", "",
+              "`no` is a measured negative result. `skipped`, `timeout`, `unavailable` and `unadopted` are unmeasured or not-applicable states, not negative evidence. A function is uncovered for a stage here when that stage did not reach `yes`; because cells are independent, one function can appear in more than one downstream list.", ""]
+    for w in document["workloads"]:
+        rows = w.get("rows") or []
+        denominator = len(rows)
+        summaries = []
+        stage_entries = {}
+        for stage in ("translated", "compiled", "bridge_proved", "node_compared", "protected_required"):
+            entries = [{"function": row["function"], "state": row["stages"][stage]["state"]}
+                       for row in rows if row["stages"][stage]["state"] != YES]
+            stage_entries[stage] = entries
+            summaries.append(f"{stage} {len(entries)}/{denominator}")
+        lines += [f"<details><summary>{w['id']}: " + "; ".join(summaries) + "</summary>", ""]
+        for stage, entries in stage_entries.items():
+            states = Counter(entry["state"] for entry in entries)
+            state_detail = ", ".join(f"`{state}` {count}" for state, count in sorted(states.items())) or "none"
+            unmeasured = sum(states.get(state, 0) for state in (SKIPPED, TIMEOUT, UNAVAILABLE, UNADOPTED))
+            functions = ", ".join(f"`{entry['function']}` ({entry['state']})" for entry in entries) or "none"
+            lines.append(f"- `{stage}`: {len(entries)}/{denominator} did not reach `yes` ({state_detail}); "
+                         f"unmeasured/not-applicable {unmeasured}, measured negative {states.get(NO, 0)}. Functions: {functions}")
+        lines += ["", "</details>", ""]
+    lines += ["## Node input coverage and exclusions", "",
               "These totals are summed from the pinned per-function `cases` across every row, including a row whose generated inputs were wholly excluded. Rows without recorded counts contribute no inputs. `failed` means the model could not evaluate the case. The counts do not distinguish safe-integer limits from other causes, such as an unrepresentable input or division by zero. `skipped` means the Node outcome was unmodelled. Neither kind is an agreement or a disagreement.", "",
               "| Workload | Rows with input counts | Inputs counted | Measured coverage | Agree | Differ | Failed/model limit | Skipped/unmodelled | Excluded |",
               "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
@@ -1142,8 +1245,20 @@ def validate_lock_payload(lock):
         raise ValueError(f"scorecard lock payload hash mismatch: recorded {recorded}, computed {actual}")
 
 
+def workloads_sha256(workloads):
+    return sha256_bytes(stable_json(workloads).encode())
+
+
 def legacy_workloads_sha256(lock):
-    return sha256_bytes(stable_json(lock.get("workloads") or []).encode())
+    return workloads_sha256(lock.get("workloads") or [])
+
+
+def lock_payload_excluding_workloads(lock, workload_ids):
+    payload = lock_payload(lock)
+    dropped = set(workload_ids)
+    payload["workloads"] = [workload for workload in payload.get("workloads") or []
+                            if workload.get("id") not in dropped]
+    return payload
 
 
 def validate_lock_digest_migration(lock, metadata, errors):
@@ -1156,9 +1271,43 @@ def validate_lock_digest_migration(lock, metadata, errors):
     for field in ("reason", "previous_algorithm", "current_algorithm", "raw_evidence_reuse"):
         if not isinstance(migration.get(field), str) or not migration[field].strip():
             errors.append(f"lock digest migration does not disclose {field}")
-    if migration.get("legacy_workloads_sha256") != legacy_workloads_sha256(lock):
+
+    extension = migration.get("corpus_extension")
+    if extension is None:
+        historical_workloads = lock.get("workloads") or []
+        historical_lock_sha256 = lock.get("lock_sha256")
+    else:
+        if not isinstance(extension, dict):
+            errors.append("lock digest migration corpus extension is not an object")
+            return
+        if not isinstance(extension.get("reason"), str) or not extension["reason"].strip():
+            errors.append("lock digest migration corpus extension does not disclose reason")
+        added_ids = extension.get("added_workload_ids")
+        if (not isinstance(added_ids, list) or not added_ids
+                or any(not isinstance(item, str) or not item for item in added_ids)
+                or len(set(added_ids)) != len(added_ids)):
+            errors.append("lock digest migration corpus extension does not disclose distinct added workload ids")
+            return
+        locked_ids = [workload.get("id") for workload in lock.get("workloads") or []]
+        missing = [item for item in added_ids if item not in locked_ids]
+        if missing:
+            errors.append("lock digest migration corpus extension names workloads absent from the lock: " + ", ".join(missing))
+            return
+        if locked_ids[-len(added_ids):] != added_ids:
+            errors.append("lock digest migration corpus extension is not append-only in the locked workload order")
+            return
+        historical_payload = lock_payload_excluding_workloads(lock, added_ids)
+        historical_workloads = historical_payload.get("workloads") or []
+        if not historical_workloads:
+            errors.append("lock digest migration corpus extension leaves no historical workloads")
+            return
+        historical_lock_sha256 = sha256_bytes(stable_json(historical_payload).encode())
+        if extension.get("historical_lock_sha256") != historical_lock_sha256:
+            errors.append("lock digest migration corpus extension historical lock hash does not match the unchanged historical subset")
+
+    if migration.get("legacy_workloads_sha256") != workloads_sha256(historical_workloads):
         errors.append("lock digest migration legacy workload hash does not match the locked workloads")
-    if migration.get("canonical_lock_sha256") != lock.get("lock_sha256"):
+    if migration.get("canonical_lock_sha256") != historical_lock_sha256:
         errors.append("lock digest migration canonical hash does not match the checked-in lock")
     settings = migration.get("measurement_settings")
     if not isinstance(settings, dict):
@@ -1228,7 +1377,7 @@ def validate_evidence_matches_lock(lock, document):
         if workload.get("id") != result.get("id"):
             continue
         prefix = f"workload {workload['id']}"
-        for field in ("label", "kind", "source", "inventory", "sample", "sample_coverage",
+        for field in ("label", "kind", "category", "source", "inventory", "sample", "sample_coverage",
                       "package_tree_sha256", "lockfile"):
             if result.get(field) != workload.get(field):
                 errors.append(f"{prefix} {field} does not match the lock")
@@ -1344,67 +1493,192 @@ def protect_existing_evidence(lock_path, evidence_path, work_dir, repo_root):
     with temporary_scratch(work_dir, "protect") as scratch:
         return _protect_existing_evidence_in_scratch(lock_path, evidence_path, scratch, repo_root)
 
+def measure_locked_workload(lock, workload_input, work_dir, repo_root, skip_protection=False):
+    """Measure one already frozen workload without changing its selection or raw inputs."""
+    workload = copy.deepcopy(workload_input)
+    node_script = ROOT / "typescript" / "survey" / "inventory.mjs"
+    script = ROOT / "typescript" / "survey" / "scorecard.py"
+    image = lock["proofci"]["image"]
+    source = workload["source"]
+    source_dir = work_dir / "sources" / workload["id"]
+    if source["type"] == "git":
+        materialize_git({**source, "id": workload["id"]}, repo_root / ".scratch" / "scorecard-repos", source_dir)
+    else:
+        materialize_example(repo_root, source["revision"], source["path"], source_dir)
+    package_root = source_dir / source.get("package", ".")
+    # Frozen seeds are stored explicitly so selection is auditable even if the config format changes.
+    workload["selection_seed"] = workload.get("selection_seed") or lock["seed"] + "\0" + workload["id"]
+    drift_checks = validate_drift(workload, source_dir, package_root, node_script)
+    failed = [check for check in drift_checks if not check["passed"]]
+    if failed:
+        raise RuntimeError(f"generated-input drift in {workload['id']}: " + "; ".join(c["name"] for c in failed))
+
+    vendor = work_dir / "vendor" / workload["id"]
+    install_dir = work_dir / "install" / workload["id"]
+    dep = install_locked(source_dir, workload.get("lockfile") or {}, install_dir, vendor)
+    use_vendor = vendor if dep.get("state") == "installed" else None
+    if dep.get("state") in ("failed", "unavailable", "unsupported"):
+        reason = f"locked dependency installation did not complete ({dep.get('state')}): {dep.get('reason', 'no reason recorded')}"
+        rows = []
+        for target in workload["sample"]:
+            item = initial_row(target)
+            item["stages"]["translated"] = cell(UNAVAILABLE, reason)
+            for stage in ("compiled", "bridge_proved", "node_compared"):
+                item["stages"][stage] = cell(SKIPPED, "locked dependency installation did not complete")
+            rows.append(item)
+        measurement = {"rows": rows, "batches": [], "container": None}
+    else:
+        measurement = measure_in_container(
+            script, image, source_dir, source.get("package", "."), use_vendor,
+            work_dir / "measure" / workload["id"], workload["sample"],
+            {"batch_size": lock.get("batch_size", 8), "bridge_timeout": lock.get("bridge_timeout", 120),
+             "bridge_budget": lock.get("bridge_budget", 900), "node_timeout": lock.get("node_timeout", 300),
+             "bridge_jobs": lock.get("bridge_jobs", 4), "node_cases": lock.get("node_cases"),
+             "host_timeout": lock.get("host_timeout", 7200)})
+    rows = measurement["rows"]
+    protection = None
+    if workload["kind"] != "upstream" and not skip_protection:
+        protection = protect_with_existing_example(repo_root, source_dir, image,
+                                                   work_dir / "protection" / workload["id"])
+    protection_summary = apply_protection(rows, protection, workload["kind"])
+    score = score_rows(rows, measurement.get("batches", []))
+    result = {"id": workload["id"], "label": workload.get("label"), "kind": workload["kind"],
+              "source": source, "inventory": workload["inventory"], "sample": workload["sample"],
+              "sample_coverage": workload["sample_coverage"], "package_tree_sha256": workload["package_tree_sha256"],
+              "lockfile": workload.get("lockfile"), "dependencies": dep, "drift_checks": drift_checks,
+              "rows": rows, "batches": measurement.get("batches", []), "container": measurement.get("container"),
+              "protection": protection_summary, "protection_report": protection,
+              "score": score, "latency": percentile_stage_rows(rows, measurement.get("batches", []))}
+    if workload.get("category") is not None:
+        result["category"] = workload.get("category")
+    return result
+
+
+FROZEN_WORKLOAD_FIELDS = {"inventory", "package_tree_sha256", "selection_seed", "sample", "sample_coverage"}
+
+
+def expansion_config_matches_lock(config, lock):
+    """The append-only expansion must not retune the measurement the old rows used."""
+    sentinel = object()
+    for field in ("version", *MEASUREMENT_SETTING_FIELDS, "proofci"):
+        if config.get(field, sentinel) != lock.get(field, sentinel):
+            raise ValueError(f"expansion config changes measurement setting {field}")
+    locked = {workload.get("id"): workload for workload in lock.get("workloads") or []}
+    configured = [workload.get("id") for workload in config.get("workloads") or []]
+    if len(set(configured)) != len(configured):
+        repeated = next(item for item in configured if configured.count(item) > 1)
+        raise ValueError(f"expansion config repeats workload {repeated}")
+    missing_historical = [workload_id for workload_id in locked if workload_id not in configured]
+    if missing_historical:
+        raise ValueError(f"expansion config omits historical workload {missing_historical[0]}")
+    for workload in config.get("workloads") or []:
+        existing = locked.get(workload.get("id"))
+        if existing is None:
+            continue
+        for key, value in workload.items():
+            expected = value
+            actual = existing.get(key, sentinel)
+            if key == "lockfile":
+                expected = copy.deepcopy(value or {})
+                actual = copy.deepcopy(actual or {})
+                if isinstance(actual, dict):
+                    actual.pop("sha256", None)
+            if actual != expected:
+                raise ValueError(f"expansion config changes historical workload {workload.get('id')} field {key}")
+        missing = sorted(key for key in existing
+                         if key not in workload and key not in FROZEN_WORKLOAD_FIELDS)
+        if missing:
+            raise ValueError(f"expansion config omits historical workload {workload.get('id')} field {missing[0]}")
+
+
+def freeze_corpus_extension(config, lock, repo_root):
+    """Freeze only newly configured workloads, leaving every historical lock entry unchanged."""
+    expansion_config_matches_lock(config, lock)
+    locked_ids = {workload.get("id") for workload in lock.get("workloads") or []}
+    new_specs = []
+    for workload in config.get("workloads") or []:
+        workload_id = workload.get("id")
+        if workload_id in locked_ids:
+            continue
+        if workload_id in {item.get("id") for item in new_specs}:
+            raise ValueError(f"expansion config repeats workload {workload_id}")
+        new_specs.append(workload)
+    if not new_specs:
+        raise ValueError("expansion config adds no workloads")
+    frozen_new = freeze_workloads(new_specs, config, repo_root)
+    extended = copy.deepcopy(lock)
+    extended["workloads"] = copy.deepcopy(lock.get("workloads") or []) + frozen_new
+    extended["lock_sha256"] = lock_payload_sha256(extended)
+    return extended, [workload["id"] for workload in frozen_new]
+
+
+def _expand_scorecard_in_scratch(config_path, lock_path, evidence_path, work_dir, repo_root,
+                                 reason, skip_protection=False):
+    config = json.loads(Path(config_path).read_text())
+    old_lock = json.loads(Path(lock_path).read_text())
+    old_document = json.loads(Path(evidence_path).read_text())
+    validate_evidence_matches_lock(old_lock, old_document)
+    extended_lock, added_ids = freeze_corpus_extension(config, old_lock, repo_root)
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    document = copy.deepcopy(old_document)
+    historical_rows = {result["id"]: copy.deepcopy(result.get("rows")) for result in document.get("workloads") or []}
+    metadata = document.setdefault("metadata", {})
+    migration = copy.deepcopy(metadata.get("lock_digest_migration") or {})
+    if migration:
+        historical_payload = lock_payload_excluding_workloads(extended_lock, added_ids)
+        migration["legacy_workloads_sha256"] = workloads_sha256(historical_payload.get("workloads") or [])
+        migration["canonical_lock_sha256"] = sha256_bytes(stable_json(historical_payload).encode())
+        migration["corpus_extension"] = {
+            "reason": reason,
+            "added_at": now,
+            "added_workload_ids": added_ids,
+            "historical_lock_sha256": old_lock.get("lock_sha256"),
+            "historical_rows": "existing raw rows are reused without reclassification; added workloads were measured only after their samples were frozen",
+        }
+        metadata["lock_digest_migration"] = migration
+    metadata["generated_at"] = now
+    metadata["lock_sha256"] = extended_lock["lock_sha256"]
+    metadata["host"] = {"platform": platform.platform(), "machine": platform.machine(),
+                        "python": platform.python_version()}
+
+    work_dir = Path(work_dir)
+    (work_dir / "sources").mkdir(parents=True)
+    for workload_id in added_ids:
+        workload = next(item for item in extended_lock["workloads"] if item["id"] == workload_id)
+        document["workloads"].append(measure_locked_workload(
+            extended_lock, workload, work_dir, repo_root, skip_protection=skip_protection))
+
+    refresh_derived_evidence(document)
+    for result in document["workloads"][:len(historical_rows)]:
+        if result["id"] in historical_rows and result.get("rows") != historical_rows[result["id"]]:
+            raise RuntimeError(f"historical rows changed while expanding {result['id']}")
+    validate_evidence_matches_lock(extended_lock, document)
+
+    lock_path = Path(lock_path)
+    evidence_path = Path(evidence_path)
+    atomic_write_text(lock_path, json.dumps(extended_lock, indent=2) + "\n")
+    atomic_write_text(evidence_path, json.dumps(document, indent=2) + "\n")
+    atomic_write_text(evidence_path.with_suffix(".md"), markdown_report(document))
+    return document
+
+
+def expand_scorecard(config_path, lock_path, evidence_path, work_dir, repo_root,
+                     reason, skip_protection=False):
+    with temporary_scratch(work_dir, "expand") as scratch:
+        return _expand_scorecard_in_scratch(config_path, lock_path, evidence_path, scratch, repo_root,
+                                            reason, skip_protection=skip_protection)
+
+
 def _run_scorecard_in_scratch(lock_path, work_dir, out_dir, repo_root, skip_protection=False):
     lock = json.loads(Path(lock_path).read_text())
     validate_lock_payload(lock)
-    node_script = ROOT / "typescript" / "survey" / "inventory.mjs"
-    script = ROOT / "typescript" / "survey" / "scorecard.py"
     work_dir = Path(work_dir)
     (work_dir / "sources").mkdir(parents=True)
     image = lock["proofci"]["image"]
-    workload_results = []
-    for workload in lock["workloads"]:
-        source = workload["source"]
-        source_dir = work_dir / "sources" / workload["id"]
-        if source["type"] == "git":
-            materialize_git({**source, "id": workload["id"]}, repo_root / ".scratch" / "scorecard-repos", source_dir)
-        else:
-            materialize_example(repo_root, source["revision"], source["path"], source_dir)
-        package_root = source_dir / source.get("package", ".")
-        # Frozen seeds are stored explicitly so selection is auditable even if the config format changes.
-        workload["selection_seed"] = workload.get("selection_seed") or lock["seed"] + "\0" + workload["id"]
-        drift_checks = validate_drift(workload, source_dir, package_root, node_script)
-        failed = [check for check in drift_checks if not check["passed"]]
-        if failed:
-            raise RuntimeError(f"generated-input drift in {workload['id']}: " + "; ".join(c["name"] for c in failed))
-
-        vendor = work_dir / "vendor" / workload["id"]
-        install_dir = work_dir / "install" / workload["id"]
-        dep = install_locked(source_dir, workload.get("lockfile") or {}, install_dir, vendor)
-        use_vendor = vendor if dep.get("state") == "installed" else None
-        if dep.get("state") in ("failed", "unavailable", "unsupported"):
-            reason = f"locked dependency installation did not complete ({dep.get('state')}): {dep.get('reason', 'no reason recorded')}"
-            rows = []
-            for target in workload["sample"]:
-                item = initial_row(target)
-                item["stages"]["translated"] = cell(UNAVAILABLE, reason)
-                for stage in ("compiled", "bridge_proved", "node_compared"):
-                    item["stages"][stage] = cell(SKIPPED, "locked dependency installation did not complete")
-                rows.append(item)
-            measurement = {"rows": rows, "batches": [], "container": None}
-        else:
-            measurement = measure_in_container(
-                script, image, source_dir, source.get("package", "."), use_vendor,
-                work_dir / "measure" / workload["id"], workload["sample"],
-                {"batch_size": lock.get("batch_size", 8), "bridge_timeout": lock.get("bridge_timeout", 120),
-                 "bridge_budget": lock.get("bridge_budget", 900), "node_timeout": lock.get("node_timeout", 300),
-                 "bridge_jobs": lock.get("bridge_jobs", 4), "node_cases": lock.get("node_cases"),
-                 "host_timeout": lock.get("host_timeout", 7200)})
-        rows = measurement["rows"]
-        protection = None
-        if workload["kind"] != "upstream" and not skip_protection:
-            protection = protect_with_existing_example(repo_root, source_dir, image,
-                                                       work_dir / "protection" / workload["id"])
-        protection_summary = apply_protection(rows, protection, workload["kind"])
-        score = score_rows(rows, measurement.get("batches", []))
-        result = {"id": workload["id"], "label": workload.get("label"), "kind": workload["kind"],
-                  "source": source, "inventory": workload["inventory"], "sample": workload["sample"],
-                  "sample_coverage": workload["sample_coverage"], "package_tree_sha256": workload["package_tree_sha256"],
-                  "lockfile": workload.get("lockfile"), "dependencies": dep, "drift_checks": drift_checks,
-                  "rows": rows, "batches": measurement.get("batches", []), "container": measurement.get("container"),
-                  "protection": protection_summary, "protection_report": protection,
-                  "score": score, "latency": percentile_stage_rows(rows, measurement.get("batches", []))}
-        workload_results.append(result)
+    workload_results = [measure_locked_workload(lock, workload, work_dir, repo_root,
+                                                skip_protection=skip_protection)
+                        for workload in lock["workloads"]]
 
     image_digest = lock["proofci"].get("image_digest")
     document = {"schema": 1, "metadata": {
@@ -1444,6 +1718,14 @@ def main(argv=None):
     r.add_argument("--out-dir", type=Path, required=True)
     r.add_argument("--repo-root", type=Path, default=Path("."))
     r.add_argument("--skip-protection", action="store_true")
+    ex = sub.add_parser("expand")
+    ex.add_argument("--config", type=Path, required=True)
+    ex.add_argument("--lock", type=Path, required=True)
+    ex.add_argument("--evidence", type=Path, required=True)
+    ex.add_argument("--work-dir", type=Path, required=True)
+    ex.add_argument("--repo-root", type=Path, default=Path("."))
+    ex.add_argument("--reason", required=True)
+    ex.add_argument("--skip-protection", action="store_true")
     pr = sub.add_parser("protect")
     pr.add_argument("--lock", type=Path, required=True)
     pr.add_argument("--evidence", type=Path, required=True)
@@ -1467,6 +1749,10 @@ def main(argv=None):
         _, json_path, md_path = run_scorecard(args.lock, args.work_dir, args.out_dir, args.repo_root.resolve(),
                                               skip_protection=args.skip_protection)
         print(json.dumps({"json": str(json_path), "markdown": str(md_path)}))
+        return 0
+    if args.command == "expand":
+        expand_scorecard(args.config, args.lock, args.evidence, args.work_dir, args.repo_root.resolve(),
+                         args.reason, skip_protection=args.skip_protection)
         return 0
     if args.command == "protect":
         protect_existing_evidence(args.lock, args.evidence, args.work_dir, args.repo_root.resolve())
