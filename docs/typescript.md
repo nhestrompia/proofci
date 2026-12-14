@@ -351,13 +351,18 @@ and the report says so.
 | Strings | `length`, `[i]`, `slice`, `startsWith`, `includes`, `split`, `trim`, `replace` with a string, the regular expressions above, templates, ASCII case changes |
 | Numbers | `+ - * / %` (`/` only where the quotient is whole), comparisons, `Math.floor/ceil/trunc(a / b)`, `Math.abs/min/max` |
 
-A thrown error subclass with source in the package can initialize its fresh instance after `super(...)`: primitive
-`this.x = ...` writes and `Object.setPrototypeOf(this, C.prototype)` are accepted when no
-accessor can answer the write. Constructor parameter properties follow the same rule. Accessors,
-computed members, decorators, destructured constructor parameters, object or array reads, spreads,
-module-state writes, impure values and calls stay refused; initialization expressions also cannot use
-class expressions, tagged templates, `in` or `instanceof`, which can run user code. In `async` code a
-thrown subclass stays refused because the rejection value is visible there.
+A thrown error subclass with source in the package can initialize its fresh instance after `super(...)`.
+The whole construction path is checked positively: arguments at the `new` site, constructor parameter
+defaults, `super(...)` arguments, field initializers and constructor-write values must be primitive
+expressions built from literals, simply bound primitive parameters or `const` values initialized by the
+same rule, template substitutions, primitive arithmetic/comparison/boolean or conditional composition,
+assertions whose operands pass independently, and unshadowed primitive conversions such as `String` and
+safe-integer `BigInt`. `this.x = ...` writes and `Object.setPrototypeOf(this, C.prototype)` are accepted
+when no accessor can answer the write. Constructor parameter properties follow the same rule. Property or
+element reads, object and array values, spreads, arbitrary calls, writes, computed members, decorators,
+destructured constructor parameters, nested constructor objects, class expressions, tagged templates,
+`in` and `instanceof` stay refused. Inherited constructors and initializers are checked the same way.
+In `async` code a thrown subclass stays refused because the rejection value is visible there.
 
 `??` and `?.` work on values that may be `null` or `undefined`. `||` and `&&` work on any operand, such as `daysInMonth[month] || 28`. An interface with an
 index signature (`[key: string]: T`) next to named fields keeps its named fields; the members the

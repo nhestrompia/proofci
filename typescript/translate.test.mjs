@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { Effect, Schema } from "effect";
 import { differential } from "./differential.mjs";
-import { translate } from "./translate.mjs";
+import { Scope, translate } from "./translate.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "translate-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -311,6 +311,16 @@ test("only what can be modelled can be thrown", () => {
   emits('class E extends Error { code = 1; constructor(a: number) { super("e"); } } export function f(a: number) { throw new E(a); }', "panic");
   emits('class E extends Error { readonly code: string; constructor(code: string, message: string) { super(message); this.name = "E"; this.code = code; Object.setPrototypeOf(this, E.prototype); } } export function f(a: number) { throw new E("bad", "no"); }', "panic");
   emits('class E extends Error { constructor(message: string) { super(message); this.name = "E"; } } export function f(a: number) { throw new E("no"); }', "panic");
+  {
+    const positive = run('import { denominator } from "./b.ts"; class E extends Error { constructor(m: string) { super(m); this.name = "E"; } } export function f(name: string): void { throw new E(`${name} must be between 0 and ${denominator}`); }',
+      { "b.ts": "export const denominator = 10000;" });
+    assert.deepEqual(positive.failures, {}, positive.source);
+    assert.ok(positive.source.includes("panic"), positive.source);
+  }
+  emits('class B extends Error { code = 1; } class E extends B {} export function f(a: number) { throw new E(); }', "panic");
+  emits('class E extends Error { constructor(m: string) { super(m); this.name = String((m === "" ? "E" : m) as string); } } export function f(a: number) { throw new E("no"); }', "panic");
+  emits('class E extends Error { constructor() { super(); this.name = String(BigInt(1)); } } export function f(a: number) { throw new E(); }', "panic");
+  emits('const denominator = 10000; const half = denominator / 2; class E extends Error { constructor(m: string) { super(`${m}/${half}`); } } export function f(a: number) { throw new E("no"); }', "panic");
   rejects('class E extends Error { set code(v: string) {} constructor(m: string) { super(m); this.code = "x"; } } export function f(a: number) { throw new E("x"); }', /subclass whose constructor/);
   rejects('class E extends Error { get code(): string { return "x"; } constructor(m: string) { super(m); this.code = "x"; } } export function f(a: number) { throw new E("x"); }', /subclass whose constructor|TypeScript error/);
   rejects('class B extends Error { set code(v: string) {} } class E extends B { constructor(m: string) { super(m); this.code = "x"; } } export function f(a: number) { throw new E("x"); }', /subclass whose constructor/);
@@ -328,6 +338,15 @@ test("only what can be modelled can be thrown", () => {
   rejects('let n = 0; class E extends Error { readonly code: string; constructor(m: string) { super(m); this.code = `${n++}`; } } export function f(a: number) { throw new E("x"); }', /subclass whose constructor/);
   rejects('let calls = 0; const o = { get x(): string { calls++; return "x"; } }; class E extends Error { constructor(m: string) { super(m); this.name = o.x; } } export function f(a: number) { throw new E("x"); }', /subclass whose constructor/);
   rejects('let calls = 0; const o = { get x(): string { calls++; return "x"; } }; class E extends Error { constructor() { super(o.x); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
+  rejects('let calls = 0; const o = { get msg(): string { calls++; return "m"; } }; class E extends Error { constructor(m: string) { super(m); this.name = "E"; } } export function f(a: number): void { throw new E(o.msg); }', /subclass whose constructor/);
+  rejects('let calls = 0; const o = { get msg(): string { calls++; return "m"; } }; class B extends Error { constructor(m: string) { super(m); this.name = "B"; } } class E extends B {} export function f(a: number): void { throw new E(o.msg); }', /subclass whose constructor/);
+  rejects('let calls = 0; const o = { toString() { calls++; return "x"; } }; class E extends Error { constructor() { super(); this.name = String(true ? o as unknown as string : "x"); } } export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
+  rejects('let calls = 0; const o = { toString() { calls++; return "x"; } }; class B extends Error { constructor() { super(); this.name = String(true ? o as unknown as string : "x"); } } class E extends B {} export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
+  rejects('let calls = 0; const o = { toString() { calls++; return "x"; } }; const x = true ? o as unknown as string : "x"; class E extends Error { constructor() { super(); this.name = String(x); } } export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
+  rejects('let calls = 0; const o = { valueOf() { calls++; return 1; } }; class E extends Error { constructor() { super(); this.name = String((o as unknown as number) + 1); } } export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
+  rejects('let calls = 0; const o = { valueOf() { calls++; return 1; } }; class B extends Error { constructor() { super(); this.name = String((o as unknown as number) + 1); } } class E extends B {} export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
+  rejects('let calls = 0; const o = { get msg(): string { calls++; return "m"; } }; class E extends Error { constructor(m: string = o.msg) { super(m); } } export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
+  rejects('let calls = 0; const o = { get msg(): string { calls++; return "m"; } }; class B extends Error { constructor(m: string = o.msg) { super(m); } } class E extends B {} export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
   rejects('let n = 0; class E extends Error { constructor({ x = n++ }: { x?: number }) { super(); this.name = "x"; } } export function f(a: number): void { throw new E({}); }', /subclass whose constructor/);
   rejects('let n = 0; class B extends Error { constructor({ x = n++ }: { x?: number }) { super(); } } class E extends B {} export function f(a: number): void { throw new E({}); }', /subclass whose constructor/);
   rejects('let n = 0; class E extends Error { constructor({ x }: { x?: number }) { super(); this.name = "x"; } } export function f(a: number): void { throw new E({}); }', /subclass whose constructor/);
@@ -337,6 +356,8 @@ test("only what can be modelled can be thrown", () => {
   rejects('let n = 0; const xs = [1]; Object.defineProperty(xs, "0", { get() { n++; return 4; } }); class E extends Error { constructor() { super(); this.name = String(xs[0]); } } export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
   rejects('let n = 0; const xs = [1]; Object.defineProperty(xs, "0", { get() { n++; return 4; } }); class B extends Error { constructor() { super(); this.name = String(xs[0]); } } class E extends B {} export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
   rejects('let n = 0; const xs = [1]; Object.defineProperty(xs, "0", { get() { n++; return 4; } }); class E extends Error { msg = String(xs[0]); constructor() { super(); } } export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
+  rejects('let n = 0; const xs = [1]; Object.defineProperty(xs, "0", { get() { n++; return 4; } }); class B extends Error { msg = String(xs[0]); constructor() { super(); } } class E extends B {} export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
+  rejects('let n = 0; const xs = [1]; Object.defineProperty(xs, "0", { get() { n++; return 4; } }); class E extends Error { static msg = String(xs[0]); constructor() { super(); } } export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
   rejects('let n = 0; const xs: [string] = ["x"]; Object.defineProperty(xs, "0", { get() { n++; return "x"; } }); class E extends Error { constructor() { super(...xs); } } export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
   rejects('let n = 0; const xs: [string] = ["x"]; Object.defineProperty(xs, "0", { get() { n++; return "x"; } }); class E extends Error { constructor() { super("x"); this.name = String(...xs); } } export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
   rejects('let n = 0; class C { static [Symbol.hasInstance](x: unknown) { n++; return false; } } class E extends Error { constructor() { super(); this.name = String({} instanceof C); } } export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
@@ -350,7 +371,7 @@ test("only what can be modelled can be thrown", () => {
   rejects('declare class B extends Error {} class E extends B {} export function f(a: number): void { throw new E(); }', /subclass whose constructor/);
   rejects('import { B } from "./b"; class E extends B {} export function f(a: number): void { throw new E(); }', /outside the translated package|subclass whose constructor/,
     { "b.d.ts": "export declare class B extends Error {}" });
-  rejects('class E extends Error { constructor(o: { x: number }) { super("e"); } } export function f(o: { x: number }) { throw new E(o); }', /non-primitive value inside a thrown/);
+  rejects('class E extends Error { constructor(o: { x: number }) { super("e"); } } export function f(o: { x: number }) { throw new E(o); }', /subclass whose constructor/);
   rejects('let n = 0; class E extends Error { constructor() { super("e"); n++; } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
   rejects('declare function g(): void; class E extends Error { constructor() { super("e"); g(); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
   rejects('class E extends Error { constructor() { const m = "e"; super(m); } } export function f(a: number) { throw new E(); }', /subclass whose constructor/);
@@ -374,6 +395,17 @@ test("only what can be modelled can be thrown", () => {
   rejects('declare const it: Iterable<Error>; export function f(a: number) { throw new AggregateError([...it], "bad"); }', /non-primitive value inside a thrown/);
   rejects('declare const it: Iterable<number>; export function f(a: number) { throw new AggregateError(it, "bad"); }', /non-primitive value inside a thrown/);
   rejects('declare class Foo { constructor(o: { x: number }); } export function f(o: { x: number }) { throw new Error(String(new Foo(o))); }', /call inside a thrown/);
+});
+
+test("error initialization checks shared constants once and refuses cycles", t => {
+  const binding = t.mock.method(Scope.prototype, "errorPrimitiveBinding");
+  const levels = 9;
+  const chain = Array.from({ length: levels }, (_, i) => `const x${i + 1} = x${i} + x${i};`).join("\n");
+  const throwing = `class E extends Error { constructor() { super(); this.name = String(x${levels}); } }
+    export function f(): void { throw new E(); }`;
+  emits(`const x0 = 1; ${chain} ${throwing}`, "panic");
+  assert.ok(binding.mock.callCount() <= 2 * levels + 1);
+  rejects(`const x0: number = x${levels}; ${chain} ${throwing}`, /subclass whose constructor|TypeScript error/);
 });
 
 test("writes that could reach shared state are rejected", () => {

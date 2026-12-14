@@ -18,21 +18,28 @@ Design around them when a guarantee must reach `verified`.
   `Record<string, V>` as a dynamic-key record (`r[k]`, `k in r`, `Object.keys`).
   ⚠ bridge: record parameters often STUCK — pass the plain fields instead.
 - `if`/early return, `switch`, `for`, `for...of`, `while`, `break`, `continue`,
-  `throw`, `try`/`catch`. `throw new SomeError(...)` accepts a message built
-  from templates, arithmetic and built-in pure calls (`String`, `Math`,
-  `JSON.stringify`, string/number methods) — since the thrown value isn't
-  modelled. Calls the model can't see (project or outside functions, object
-  arguments that can run `toString`/`toJSON`) stay refused. The thrown class
-  must be a built-in error or a subclass whose whole source-visible `extends` chain only
-  forwards `super(...)` over primitive arguments and initializes the fresh
-  instance. `this.x = primitive` and `Object.setPrototypeOf(this, C.prototype)`
-  are accepted when no accessor can answer the write. Constructor parameter
-  properties follow the same rule. Accessors, computed members, decorators,
-  destructured constructor parameters, object or array reads, spreads, impure
-  values, module-state writes and calls are refused; initialization expressions
-  also cannot use class expressions, tagged templates, `in` or `instanceof`,
-  which can run user code. `AggregateError`'s first argument must be an array
-  literal or an array.
+  `throw`, `try`/`catch`. For a built-in error, `throw new Error(...)` accepts a
+  message built from templates, arithmetic and built-in pure calls (`String`,
+  `Math`, `JSON.stringify`, string/number methods) — since the thrown value
+  isn't modelled. Calls the model can't see (project or outside functions,
+  object arguments that can run `toString`/`toJSON`) stay refused.
+  `AggregateError`'s first argument must be an array literal or an array.
+  The thrown class can also be a subclass whose whole source-visible `extends`
+  chain only initializes fresh error instances. Every expression on that
+  construction path — the arguments at the `new` site, constructor parameter
+  defaults, `super(...)` arguments, field initializers and the right sides of
+  constructor writes — must pass one positive primitive grammar: literals,
+  simply bound primitive parameters or `const` values initialized by the same
+  grammar, template substitutions, primitive arithmetic/comparison/boolean or
+  conditional composition, assertions whose operands pass independently, and
+  unshadowed primitive conversions such as `String` and safe-integer `BigInt`.
+  `this.x = primitive` and `Object.setPrototypeOf(this, C.prototype)` are
+  accepted when no accessor can answer the write; constructor parameter
+  properties follow the same rule. Property or element reads, object and array
+  values, spreads, arbitrary calls, writes, computed members, decorators,
+  destructured constructor parameters, nested constructor objects, class
+  expressions, tagged templates, `in` and `instanceof` stay refused. Inherited
+  constructors and initializers are checked the same way.
 - `??`, `?.`, `||`, `&&`; `===`/`!==`/`==`/`!=` null/undefined narrowing,
   including a check and its narrowed use in one `&&`/`||`/ternary condition
   (`min !== undefined && v < min`, `a != null && b != null ? a + b : 0`,
