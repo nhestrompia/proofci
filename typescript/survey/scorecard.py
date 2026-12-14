@@ -415,22 +415,6 @@ def measure_in_image(spec):
             batches_out.append(batch_record)
             continue
         except Unsupported as error:
-            # A batch can die on a type or file only one target reaches. That must not
-            # contaminate its neighbours: retry singly so every named function gets its
-            # own verdict. A singleton failure is the function's own refusal.
-            if len(batch) > 1:
-                batch_record["translation"] = {"state": "split", "reason": str(error),
-                                               "seconds": round(time.monotonic() - started, 3)}
-                batches_out.append(batch_record)
-                for target in batch:
-                    safe = sha256_bytes(target.encode())[:12]
-                    child_spec = dict(spec, targets=[target], work=str(batch_work / f"single-{safe}"))
-                    child = measure_in_image(child_spec)
-                    rows[target] = child["rows"][0]
-                    for child_batch in child["batches"]:
-                        child_batch["split_from_batch"] = batch_number
-                        batches_out.append(child_batch)
-                continue
             extraction_failure_rows(rows, batch, NO, str(error))
             batch_record["translation"] = {"state": NO, "reason": str(error),
                                            "seconds": round(time.monotonic() - started, 3)}

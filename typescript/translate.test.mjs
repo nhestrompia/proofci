@@ -23,6 +23,16 @@ function run(source, extra = {}, target = "f") {
   return translate({ root, module: "M", targets: [`a.ts::${target}`] });
 }
 
+function runBatch(files, targets, options = {}) {
+  const root = join(dir, `p${count++}`);
+  mkdirSync(root);
+  for (const [path, text] of files) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  return translate({ root, module: "M", targets, requireTypes: true, ...options });
+}
+
 const failure = (source, extra, target) => {
   const result = run(source, extra, target);
   return result.failures[`a.ts::${target ?? "f"}`] ?? result.fatal;
@@ -1140,6 +1150,189 @@ interface Bag { count: number; [key: string]: number }\n`;
   rejects(`${types}export function f(b: Bag, k: string): number { return b[k]; }`, /only supported on arrays/);
   rejects(`${types}export function f(b: Bag): Bag { return { ...b, count: 1 }; }`, /spreading a value with an index signature/);
   rejects(`${types}export function f(b: Bag): number { return Object.keys(b).length; }`, /Object|not supported|unsupported|call/);
+});
+
+test("an unsupported signature type refuses only its own target", () => {
+  const files = [
+    ["src/good.ts", "export function good(x: number): number { return x + 1; }\n"],
+    ["src/bad.ts", "export function bad(x: symbol): number { return 1; }\n"],
+  ];
+  const forward = runBatch(files, ["src/good.ts::good", "src/bad.ts::bad"]);
+  assert.equal(forward.fatal, null);
+  assert.deepEqual(Object.keys(forward.failures), ["src/bad.ts::bad"]);
+  assert.match(forward.failures["src/bad.ts::bad"], /type `symbol` is not supported/);
+  assert.equal(forward.names["src/good.ts::good"], "src.good.good");
+  assert.equal(forward.names["src/bad.ts::bad"], "src.bad.bad");
+  assert.match(forward.source, /def src\.good\.good \(x : Js\.Num\) : Result Js\.Num/);
+  assert.match(forward.source, /axiom src\.bad\.bad \(x : Js\.Handle\) : Result Js\.Num/);
+
+  const reverse = runBatch(files, ["src/bad.ts::bad", "src/good.ts::good"]);
+  assert.equal(reverse.fatal, null);
+  assert.deepEqual(reverse.failures, forward.failures);
+  assert.equal(reverse.names["src/good.ts::good"], forward.names["src/good.ts::good"]);
+  assert.equal(reverse.names["src/bad.ts::bad"], forward.names["src/bad.ts::bad"]);
+});
+
+test("a failed target with a writable signature keeps that exact stub type", () => {
+  const result = runBatch([
+    ["src/good.ts", "export function good(x: number): number { return x + 1; }\n"],
+    ["src/bad.ts", "export function bad(x: number): number { return eval(\"1\"); }\n"],
+  ], ["src/good.ts::good", "src/bad.ts::bad"]);
+  assert.equal(result.fatal, null);
+  assert.deepEqual(Object.keys(result.failures), ["src/bad.ts::bad"]);
+  assert.match(result.failures["src/bad.ts::bad"], /eval|no source in the package/);
+  assert.match(result.source, /axiom src\.bad\.bad \(x : Js\.Num\) : Result Js\.Num/);
+  assert.doesNotMatch(result.source, /Js\.Handle|ProofciAsync/);
+});
+
+test("an unsupported generic argument erases the stub type without caching a weakened outer type", () => {
+  const result = runBatch([
+    ["src/calls.ts", "export type Abi = readonly [{ readonly type: \"event\"; readonly name: \"Approval\" }]\n"
+      + "export interface Call<TAbi> { address: string; abi: TAbi; functionName: string }\n"
+      + "export function bad(token: string): Call<Abi> {\n"
+      + "  return { address: token, abi: [{ type: \"event\", name: \"Approval\" }] as const, functionName: \"x\" };\n"
+      + "}\n"],
+    ["src/good.ts", "export function good(x: number): number { return x + 1; }\n"],
+  ], ["src/good.ts::good", "src/calls.ts::bad"]);
+  assert.equal(result.fatal, null);
+  assert.deepEqual(Object.keys(result.failures), ["src/calls.ts::bad"]);
+  assert.match(result.source, /axiom src\.calls\.bad \(token : Js\.Str\) : Result Js\.Handle/);
+  assert.doesNotMatch(result.source, /structure src\.calls\.Call/);
+  assert.match(result.source, /def src\.good\.good/);
+});
+
+test("an unsupported shared dependency is not trusted, and a supported one is not poisoned", () => {
+  const result = runBatch([
+    ["src/dep.ts", "export function unsupportedDep(x: number): number { return eval(\"1\"); }\n"
+      + "export function supportedDep(x: number): number { return x + 1; }\n"],
+    ["src/use.ts", "import { supportedDep, unsupportedDep } from \"./dep\";\n"
+      + "export function usesUnsupported(x: number): number { return unsupportedDep(x); }\n"
+      + "export function usesSupported(x: number): number { return supportedDep(x); }\n"],
+  ], ["src/use.ts::usesUnsupported", "src/use.ts::usesSupported"]);
+  assert.equal(result.fatal, null);
+  assert.deepEqual(Object.keys(result.failures), ["src/use.ts::usesUnsupported"]);
+  assert.match(result.failures["src/use.ts::usesUnsupported"], /src\/dep\.ts:1:.*no source in the package/);
+  assert.equal(result.names["src/use.ts::usesSupported"], "src.use.usesSupported");
+  assert.match(result.source, /def src\.dep\.supportedDep/);
+  assert.match(result.source, /def src\.use\.usesSupported/);
+});
+
+test("a failed async target does not make a later synchronous target trust opaque handles", () => {
+  const files = [[
+    "src/a.ts",
+    "export class Foo { x: number }\n"
+      + "export async function bad(x: number): Promise<number> { return eval(\"1\"); }\n"
+      + "export function good(f: Foo): Foo { return f; }\n",
+  ]];
+  const solo = runBatch(files, ["src/a.ts::good"]);
+  assert.match(solo.failures["src/a.ts::good"], /classes have no translation yet outside `async` code/);
+
+  for (const targets of [["src/a.ts::bad", "src/a.ts::good"], ["src/a.ts::good", "src/a.ts::bad"]]) {
+    const result = runBatch(files, targets);
+    assert.equal(result.fatal, null);
+    assert.deepEqual(Object.keys(result.failures).sort(), ["src/a.ts::bad", "src/a.ts::good"]);
+    assert.equal(result.failures["src/a.ts::good"], solo.failures["src/a.ts::good"]);
+    assert.doesNotMatch(result.source, /def src\.a\.good/);
+  }
+});
+
+test("an erased stub type is not cached or trusted when a later target names the same type", () => {
+  const result = runBatch([
+    ["src/types.ts", "export type Bag = { n: number; x: symbol }\n"],
+    ["src/bad.ts", "import { Bag } from \"./types\";\nexport function bad(b: Bag): number { return 1; }\n"],
+    ["src/use.ts", "import { Bag } from \"./types\";\nexport function use(b: Bag): number { return b.n + 1; }\n"],
+  ], ["src/bad.ts::bad", "src/use.ts::use"]);
+  assert.equal(result.fatal, null);
+  assert.deepEqual(Object.keys(result.failures), ["src/bad.ts::bad", "src/use.ts::use"]);
+  assert.match(result.failures["src/use.ts::use"], /src\/types\.ts:1: the type `symbol` is not supported/);
+  assert.doesNotMatch(result.source, /structure src\.types\.Bag/);
+  assert.match(result.source, /axiom src\.bad\.bad \(b : Js\.Handle\)/);
+  assert.match(result.source, /axiom src\.use\.use/);
+  assert.doesNotMatch(result.source, /def src\.use\.use/);
+});
+
+test("an erased stub type cannot make an assumed dependency's unsupported result trusted", () => {
+  const result = runBatch([
+    ["node_modules/bagger/package.json", "{\"name\":\"bagger\",\"types\":\"index.d.ts\"}"],
+    ["node_modules/bagger/index.d.ts", "export interface Bag { n: number; x: symbol }\nexport function makeBag(n: number): Bag;\n"],
+    ["src/bad.ts", "import type { Bag } from \"bagger\";\nexport function bad(b: Bag): number { return 1; }\n"],
+    ["src/good.ts", "import { makeBag } from \"bagger\";\nexport function good(x: number): number { return makeBag(x).n + 1; }\n"],
+  ], ["src/bad.ts::bad", "src/good.ts::good"], {
+    assumes: [{ call: "bagger::makeBag", signature: "(n: number): Bag" }],
+  });
+  assert.equal(result.fatal, null);
+  assert.deepEqual(Object.keys(result.failures), ["src/bad.ts::bad", "src/good.ts::good"]);
+  assert.match(result.failures["src/good.ts::good"], /node_modules\/bagger\/index\.d\.ts:1: the type `symbol` is not supported/);
+  assert.doesNotMatch(result.source, /structure Proofci\.Package\.bagger\.index\.Bag/);
+  assert.doesNotMatch(result.source, /def src\.good\.good|Proofci\.Assumed\.bagger\.makeBag/);
+});
+
+
+test("an erased stub type does not cache async-only weakening for synchronous targets", () => {
+  const cases = [
+    ["a handle field", "export type Bag = { n: number; c: Foo }\nexport class Foo { x: number }\n"],
+    ["an empty record", "export type Bag = {}\n"],
+    ["recursion through an inline object", "export type Bag = { n: number; inner: { next: Bag | null } }\n"],
+  ];
+  for (const [label, types] of cases) {
+    const files = [["src/a.ts", types
+      + "export function bad(b: Bag): number { return 1; }\n"
+      + "export function use(b: Bag): number { return 1; }\n"]];
+    const solo = runBatch(files, ["src/a.ts::use"]);
+    assert.match(solo.failures["src/a.ts::use"], /not supported/, label);
+
+    const result = runBatch(files, ["src/a.ts::bad", "src/a.ts::use"]);
+    assert.equal(result.fatal, null, label);
+    assert.equal(result.failures["src/a.ts::use"], solo.failures["src/a.ts::use"], label);
+    assert.equal(result.failures["src/a.ts::bad"], solo.failures["src/a.ts::use"], label);
+    assert.doesNotMatch(result.source, /structure src\.a\.Bag/, label);
+    assert.doesNotMatch(result.source, /def src\.a\.use/, label);
+  }
+});
+
+test("targets sharing an unsupported dependency each refuse it, while targets sharing a supported one survive", () => {
+  const result = runBatch([
+    ["src/dep.ts", "export function badDep(x: number): number { return eval(\"1\"); }\n"
+      + "export function goodDep(x: number): number { return x + 1; }\n"],
+    ["src/use.ts", "import { badDep, goodDep } from \"./dep\";\n"
+      + "export function badUserA(x: number): number { return badDep(x); }\n"
+      + "export function badUserB(x: number): number { return badDep(x) + 1; }\n"
+      + "export function goodUserA(x: number): number { return goodDep(x); }\n"
+      + "export function goodUserB(x: number): number { return goodDep(x) + 1; }\n"],
+  ], ["src/use.ts::badUserA", "src/use.ts::badUserB", "src/use.ts::goodUserA", "src/use.ts::goodUserB"]);
+  assert.equal(result.fatal, null);
+  assert.deepEqual(Object.keys(result.failures), ["src/use.ts::badUserA", "src/use.ts::badUserB"]);
+  assert.match(result.failures["src/use.ts::badUserA"], /src\/dep\.ts:1:.*no source in the package/);
+  assert.match(result.failures["src/use.ts::badUserB"], /src\/dep\.ts:1:.*no source in the package/);
+  assert.equal((result.source.match(/def src\.dep\.goodDep/g) ?? []).length, 1);
+  assert.doesNotMatch(result.source, /def src\.dep\.badDep/);
+  assert.match(result.source, /def src\.use\.goodUserA/);
+  assert.match(result.source, /def src\.use\.goodUserB/);
+  assert.match(result.source, /axiom src\.use\.badUserA/);
+  assert.match(result.source, /axiom src\.use\.badUserB/);
+});
+
+test("an erased stub type rolls back the partial shapes its exact translation emitted", () => {
+  const result = runBatch([
+    ["src/bad.ts", "type Bad = { kind: \"a\"; okay: { n: number } } | { other: number }\n"
+      + "export function bad(x: Bad): number { return 1; }\n"],
+    ["src/good.ts", "export function good(x: number): number { return x + 1; }\n"],
+  ], ["src/bad.ts::bad", "src/good.ts::good"]);
+  assert.equal(result.fatal, null);
+  assert.deepEqual(Object.keys(result.failures), ["src/bad.ts::bad"]);
+  assert.match(result.failures["src/bad.ts::bad"], /union members need a string `kind` field/);
+  assert.match(result.source, /axiom src\.bad\.bad \(x : Js\.Handle\) : Result Js\.Num/);
+  assert.doesNotMatch(result.source, /structure Proofci\.Inline|inductive src\.bad\.Bad|structure src\.bad\.Bad/);
+  assert.match(result.source, /def src\.good\.good/);
+});
+
+test("a package-level target error is still global instead of per-target isolation", () => {
+  const root = join(dir, `p${count++}`);
+  mkdirSync(root);
+  writeFileSync(join(root, "good.ts"), "export function good(x: number): number { return x + 1; }\n");
+  assert.throws(
+    () => translate({ root, module: "M", targets: ["missing.ts::bad", "good.ts::good"], requireTypes: true }),
+    /missing\.ts does not exist/);
 });
 
 // ---------------------------------------------------------------------------------------- async

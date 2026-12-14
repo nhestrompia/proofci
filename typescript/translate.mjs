@@ -254,6 +254,7 @@ export class Translator {
     this.constsBy = new Map();   // declaration -> exported module-level tables it reads after an `await`, which nothing in the program changes
     this.typeTexts = new Set();  // the entries of `order` that declare types
     this.usesWorld = false;      // some async function was translated
+    this.strictTypes = false;
     this.taggedErrors = new Map(); // `TaggedError` class declaration -> { lean, tag, ctor, fields }
     this.failures = new Map();     // `_tag` -> the `TaggedError` entry
     this.hazardsOf = null;
@@ -268,6 +269,67 @@ export class Translator {
     const error = new Unsupported(withHint(`${relative(this.root, file.fileName)}:${line + 1}: ${message}`, { node, checker: this.checker, program: this.program }));
     if (process.env.TRANSLATE_TRACE) console.error(error.stack);
     return error;
+  }
+
+  typeState() {
+    return {
+      order: this.order.length, types: new Map(this.types), dblTypes: new Map(this.dblTypes),
+      typeOwners: new Map(this.typeOwners), modeSpecificTypes: new Set(this.modeSpecificTypes),
+      leanNames: new Set(this.leanNames), anonymous: new Map(this.anonymous),
+      taggedErrors: new Map(this.taggedErrors), failures: new Map(this.failures),
+      typeTexts: new Set(this.typeTexts), shaped: [...this.shaped], packages: new Map(this.packages),
+      serviceTypes: new Map(this.serviceTypes), serviceEntries: new Map(this.serviceEntries),
+      effectOps: new Map(this.effectOps), cutFields: new Set(this.cutFields), declaring: [...this.declaring],
+      current: [...this.current], usesHandles: this.usesHandles, usesWorld: this.usesWorld,
+      cutHit: this.cutHit, paramHit: this.paramHit,
+      nesting: this.nesting && new Map(this.nesting), generic: this.generic && new Map(this.generic),
+      wrapped: this.wrapped && new Map(this.wrapped), dictsOpen: this.dictsOpen && new Set(this.dictsOpen),
+    };
+  }
+
+  restoreTypeState(snapshot) {
+    this.order.length = snapshot.order;
+    this.types = snapshot.types;
+    this.dblTypes = snapshot.dblTypes;
+    this.typeOwners = snapshot.typeOwners;
+    this.modeSpecificTypes = snapshot.modeSpecificTypes;
+    this.leanNames = snapshot.leanNames;
+    this.anonymous = snapshot.anonymous;
+    this.taggedErrors = snapshot.taggedErrors;
+    this.failures = snapshot.failures;
+    this.typeTexts = snapshot.typeTexts;
+    this.shaped = snapshot.shaped;
+    this.packages = snapshot.packages;
+    this.serviceTypes = snapshot.serviceTypes;
+    this.serviceEntries = snapshot.serviceEntries;
+    this.effectOps = snapshot.effectOps;
+    this.cutFields = snapshot.cutFields;
+    this.declaring = snapshot.declaring;
+    this.current = snapshot.current;
+    this.usesHandles = snapshot.usesHandles;
+    this.usesWorld = snapshot.usesWorld;
+    this.cutHit = snapshot.cutHit;
+    this.paramHit = snapshot.paramHit;
+    this.nesting = snapshot.nesting;
+    this.generic = snapshot.generic;
+    this.wrapped = snapshot.wrapped;
+    this.dictsOpen = snapshot.dictsOpen;
+  }
+
+  stubType(type, node) {
+    const snapshot = this.typeState();
+    const outer = this.strictTypes;
+    this.strictTypes = true;
+    try {
+      return this.type(type, node);
+    } catch (error) {
+      if (!(error instanceof Unsupported)) throw error;
+      this.restoreTypeState(snapshot);
+      this.usesHandles = true;
+      return "Js.Handle";
+    } finally {
+      this.strictTypes = outer;
+    }
   }
 
   // `-- src:<file>:<line>` — a Lean comment pinning the emitted lines to the
@@ -879,6 +941,7 @@ export class Translator {
   // A description of a type, for generating and reading values of it.
   // Handles belong to async code, which has no bridge to Core to carry them through.
   handlesAllowed() {
+    if (this.strictTypes) return false;
     return !this.current.length || this.current.some(d => this.isAsync(this.bodyOf(d)) || this.functions.get(d)?.effect);
   }
 
@@ -1905,8 +1968,17 @@ export class Translator {
     const returned = effFn
       ? this.checker.getTypeAtLocation(declaration.name).getCallSignatures()[0].getReturnType()
       : this.checker.getReturnTypeOfSignature(signature);
-    const effT = !isAsync && this.effectOf(returned, over ?? fn);
-    const result = this.type(isAsync ? this.promised(returned, over ?? fn) : effT ? effT.a : returned, over ?? fn);
+    const resultSnapshot = this.typeState();
+    let result, effT;
+    try {
+      effT = !isAsync && this.effectOf(returned, over ?? fn);
+      result = this.stubType(isAsync ? this.promised(returned, over ?? fn) : effT ? effT.a : returned, over ?? fn);
+    } catch (error) {
+      if (!(error instanceof Unsupported)) throw error;
+      this.restoreTypeState(resultSnapshot);
+      this.usesHandles = true;
+      result = "Js.Handle";
+    }
     if (isAsync || effT) this.usesWorld = true;
     const lean = this.leanName(declaration, declaration.name.text);
     this.order.push(`axiom ${lean} ${params.join(" ")} : ${isAsync || effT ? "Proofci.Effects.Eff" : "Result"} ${result}`);
@@ -2014,7 +2086,7 @@ class Stub {
 
   parameter(p, index) {
     const type = this.checker.getTypeAtLocation(p);
-    const lean = this.t.type(type, p);
+    const lean = this.t.stubType(type, p);
     if (p.initializer) return `(${ts.isIdentifier(p.name) ? `${p.name.text}_arg` : `arg${index}`} : (Option ${lean}))`;
     return `(${ts.isIdentifier(p.name) ? local(p.name.text) : `arg${index}`} : ${lean})`;
   }
@@ -6440,17 +6512,14 @@ export function translate({ root, module, targets, paths, repository, policyRoot
   const effectsUsed = {};
   const argumentsRelied = {};
   const constantsRelied = {};
-  let fatal = null;
+  const copySets = map => new Map([...map].map(([key, values]) => [key, new Set(values)]));
   for (const target of targets) {
     const snapshot = {
-      order: translator.order.length, types: new Map(translator.types), dblTypes: new Map(translator.dblTypes),
+      ...translator.typeState(),
       functions: new Map(translator.functions), constants: new Map(translator.constants),
-      serviceTypes: new Map(translator.serviceTypes), serviceEntries: new Map(translator.serviceEntries),
-      assumed: new Map(translator.assumed), effectOps: new Map(translator.effectOps), anonymous: new Map(translator.anonymous),
-      typeOwners: new Map(translator.typeOwners), modeSpecificTypes: new Set(translator.modeSpecificTypes),
-      dblConstants: new Map(translator.dblConstants), leanNames: new Set(translator.leanNames),
-      taggedErrors: new Map(translator.taggedErrors), failures: new Map(translator.failures),
-      typeTexts: new Set(translator.typeTexts), shaped: [...translator.shaped], usesWorld: translator.usesWorld,
+      assumed: new Map(translator.assumed), dblConstants: new Map(translator.dblConstants),
+      assumedBy: copySets(translator.assumedBy), effectsBy: copySets(translator.effectsBy),
+      argsBy: copySets(translator.argsBy), constsBy: copySets(translator.constsBy),
       purryInfo: new Map(translator.purryInfo), overloadNames: new Map(translator.overloadNames),
     };
     let declaration;
@@ -6475,36 +6544,31 @@ export function translate({ root, module, targets, paths, repository, policyRoot
     } catch (error) {
       if (!(error instanceof Unsupported)) throw error;
       failures[target] = withHint(error.message);
-      translator.order.length = snapshot.order;
-      translator.types = snapshot.types;
-      translator.dblTypes = snapshot.dblTypes;
+      translator.restoreTypeState(snapshot);
       translator.doubles = false;
       translator.functions = snapshot.functions;
       translator.assumed = snapshot.assumed;
       translator.constants = snapshot.constants;
-      translator.typeOwners = snapshot.typeOwners;
-      translator.modeSpecificTypes = snapshot.modeSpecificTypes;
       translator.dblConstants = snapshot.dblConstants;
-      translator.leanNames = snapshot.leanNames;
-      translator.effectOps = snapshot.effectOps;
-      translator.anonymous = snapshot.anonymous;
-      translator.taggedErrors = snapshot.taggedErrors;
-      translator.failures = snapshot.failures;
-      translator.serviceTypes = snapshot.serviceTypes;
-      translator.serviceEntries = snapshot.serviceEntries;
-      translator.typeTexts = snapshot.typeTexts;
-      translator.shaped = snapshot.shaped;
-      translator.usesWorld = snapshot.usesWorld;
+      translator.assumedBy = snapshot.assumedBy;
+      translator.effectsBy = snapshot.effectsBy;
+      translator.argsBy = snapshot.argsBy;
+      translator.constsBy = snapshot.constsBy;
       translator.purryInfo = snapshot.purryInfo;
       translator.overloadNames = snapshot.overloadNames;
       // The stub keeps the contract elaborating when another function fails.
       // A probe (stubs: false) lists refusals instead, so a stub that can't be
       // written is no reason to hide the failure behind a fatal.
       if (stubs) try {
-        if (declaration) names[target] = translator.stub(declaration);
+        const stubState = translator.typeState();
+        try {
+          if (declaration) names[target] = translator.stub(declaration);
+        } catch (stubError) {
+          translator.restoreTypeState(stubState);
+          throw stubError;
+        }
       } catch (stubError) {
         if (!(stubError instanceof Unsupported)) throw stubError;
-        fatal = withHint(stubError.message);
       }
     }
   }
@@ -6553,7 +6617,7 @@ export function translate({ root, module, targets, paths, repository, policyRoot
   const effectList = [...translator.effectOps.values()].map(({ id, key, kind, narrowed, lean, params, returns, settled }) => ({ id, call: key, kind, ...(narrowed ? { narrowed } : {}), lean, params, returns, ...(settled ? { settled } : {}) }));
   // The `service:` entries the translation used — the Node stand-ins provide each tag.
   const serviceList = [...translator.serviceEntries.entries()].map(([tag, entry]) => ({ id: entry.id, service: entry.service, tag, handle: serviceHandle(entry.id) }));
-  return { module, source: `${[...header, ...order.flatMap(d => [d, ""])].join("\n")}\n`, failures, names, fatal, signatures, assumed, effects: effectsUsed, argumentsRelied, constantsRelied, effectList, serviceList, packages, records,
+  return { module, source: `${[...header, ...order.flatMap(d => [d, ""])].join("\n")}\n`, failures, names, fatal: null, signatures, assumed, effects: effectsUsed, argumentsRelied, constantsRelied, effectList, serviceList, packages, records,
     files: reached.map(f => local(f.fileName)),
     imports: Object.fromEntries(reached.map(f => [local(f.fileName), imports(f, translator.program)])) };
 }

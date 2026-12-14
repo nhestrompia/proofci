@@ -765,6 +765,39 @@ class ScorecardMeasurementAttributionTest(unittest.TestCase):
         self.assertNotIn("one batch member broke the shared compile",
                          rows["src/good1.ts::good1"]["stages"]["compiled"].get("reason", ""))
 
+    def test_batch_translation_failures_stay_global_and_do_not_retry(self):
+        from proofci import typescript
+        from proofci.extract import InfrastructureFailure, Unsupported
+
+        def measure_with(error):
+            targets = ["src/good.ts::good", "src/other.ts::other"]
+            calls = []
+
+            def raising_extract(checkout, package, work, functions, vendor_dir=None):
+                calls.append(list(functions))
+                raise error
+
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(typescript, "extract", side_effect=raising_extract):
+                result = scorecard.measure_in_image({
+                    "checkout": tmp, "package": ".", "work": str(Path(tmp) / "work"),
+                    "targets": targets, "batch_size": 2, "bridge_jobs": 1})
+            return result, calls
+
+        result, calls = measure_with(Unsupported("the package cannot be translated as written"))
+        self.assertEqual(calls, [["src/good.ts::good", "src/other.ts::other"]])
+        self.assertEqual(result["batches"][0]["translation"]["state"], "no")
+        for row in result["rows"]:
+            self.assertEqual(row["stages"]["translated"]["state"], "no")
+            self.assertEqual(row["stages"]["translated"]["reason"], "the package cannot be translated as written")
+            self.assertEqual(row["stages"]["compiled"]["state"], "skipped")
+
+        result, calls = measure_with(InfrastructureFailure("the TypeScript translator did not start: no CPU lane was available"))
+        self.assertEqual(calls, [["src/good.ts::good", "src/other.ts::other"]])
+        self.assertEqual(result["batches"][0]["translation"]["state"], "unavailable")
+        for row in result["rows"]:
+            self.assertEqual(row["stages"]["translated"]["state"], "unavailable")
+            self.assertIn("did not start", row["stages"]["translated"]["reason"])
+
     def test_failed_locked_install_is_unavailable_and_never_measured_as_product_refusal(self):
         lock = {
             "seed": "seed", "proofci": {"revision": "proofrev", "image": "image", "image_digest": "digest"},
