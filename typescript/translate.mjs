@@ -317,13 +317,15 @@ export class Translator {
   }
 
   stubType(type, node) {
+    // A protected contract type-checks against every stub, even for refused
+    // targets. Only standalone analysis can use an erased signature.
     const snapshot = this.typeState();
     const outer = this.strictTypes;
     this.strictTypes = true;
     try {
       return this.type(type, node);
     } catch (error) {
-      if (!(error instanceof Unsupported)) throw error;
+      if (!(error instanceof Unsupported) || this.contractStubs) throw error;
       this.restoreTypeState(snapshot);
       this.usesHandles = true;
       return "Js.Handle";
@@ -1974,7 +1976,7 @@ export class Translator {
       effT = !isAsync && this.effectOf(returned, over ?? fn);
       result = this.stubType(isAsync ? this.promised(returned, over ?? fn) : effT ? effT.a : returned, over ?? fn);
     } catch (error) {
-      if (!(error instanceof Unsupported)) throw error;
+      if (!(error instanceof Unsupported) || this.contractStubs) throw error;
       this.restoreTypeState(resultSnapshot);
       this.usesHandles = true;
       result = "Js.Handle";
@@ -6501,10 +6503,12 @@ export function findDeclaration(translator, target) {
   throw new Unsupported(`\`${functionName}\` is not a top-level function in ${path}`);
 }
 
-export function translate({ root, module, targets, paths, repository, policyRoot, requireTypes, assumes, effects, stubs = true }) {
+export function translate({ root, module, targets, paths, repository, policyRoot, requireTypes, assumes, effects, stubs = true, contractStubs = false }) {
   const resolved = policyRoot ? protectedPaths(policyRoot, repository) : paths;
   const translator = new Translator(root, targets, resolved, repository, assumes, effects);
   translator.requireTypes = Boolean(requireTypes);
+  translator.contractStubs = contractStubs;
+  let fatal = null;
   const failures = {};
   const names = {};
   const signatures = {};
@@ -6556,19 +6560,15 @@ export function translate({ root, module, targets, paths, repository, policyRoot
       translator.constsBy = snapshot.constsBy;
       translator.purryInfo = snapshot.purryInfo;
       translator.overloadNames = snapshot.overloadNames;
-      // The stub keeps the contract elaborating when another function fails.
-      // A probe (stubs: false) lists refusals instead, so a stub that can't be
-      // written is no reason to hide the failure behind a fatal.
-      if (stubs) try {
+      if (stubs && declaration) {
         const stubState = translator.typeState();
         try {
-          if (declaration) names[target] = translator.stub(declaration);
+          names[target] = translator.stub(declaration);
         } catch (stubError) {
+          if (!(stubError instanceof Unsupported)) throw stubError;
           translator.restoreTypeState(stubState);
-          throw stubError;
+          if (contractStubs) fatal ??= withHint(stubError.message);
         }
-      } catch (stubError) {
-        if (!(stubError instanceof Unsupported)) throw stubError;
       }
     }
   }
@@ -6617,7 +6617,7 @@ export function translate({ root, module, targets, paths, repository, policyRoot
   const effectList = [...translator.effectOps.values()].map(({ id, key, kind, narrowed, lean, params, returns, settled }) => ({ id, call: key, kind, ...(narrowed ? { narrowed } : {}), lean, params, returns, ...(settled ? { settled } : {}) }));
   // The `service:` entries the translation used — the Node stand-ins provide each tag.
   const serviceList = [...translator.serviceEntries.entries()].map(([tag, entry]) => ({ id: entry.id, service: entry.service, tag, handle: serviceHandle(entry.id) }));
-  return { module, source: `${[...header, ...order.flatMap(d => [d, ""])].join("\n")}\n`, failures, names, fatal: null, signatures, assumed, effects: effectsUsed, argumentsRelied, constantsRelied, effectList, serviceList, packages, records,
+  return { module, source: `${[...header, ...order.flatMap(d => [d, ""])].join("\n")}\n`, failures, names, fatal, signatures, assumed, effects: effectsUsed, argumentsRelied, constantsRelied, effectList, serviceList, packages, records,
     files: reached.map(f => local(f.fileName)),
     imports: Object.fromEntries(reached.map(f => [local(f.fileName), imports(f, translator.program)])) };
 }

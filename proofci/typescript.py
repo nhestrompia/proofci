@@ -480,7 +480,10 @@ def extract(checkout: Path, package_rel: str, work: Path, functions, policy_chec
     out.mkdir()
     config = out / "config.json"
     policy = Path(policy_checkout or checkout)
+    # A policy checkout means the caller will elaborate protected statements.
+    # A fabricated stub type would mislabel unrelated guarantees as stale.
     config.write_text(json.dumps({"root": str(root), "module": module, "out": str(out), "targets": list(functions),
+                                  "contractStubs": policy_checkout is not None,
                                   "repository": str(checkout), "policyRoot": str(policy), "requireTypes": True,
                                   "assumes": [{"call": call, "signature": signature} for call, signature in assumes],
                                   "effects": [e.entry() for e in effects]}))

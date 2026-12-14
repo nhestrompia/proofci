@@ -1173,6 +1173,21 @@ test("an unsupported signature type refuses only its own target", () => {
   assert.equal(reverse.names["src/bad.ts::bad"], forward.names["src/bad.ts::bad"]);
 });
 
+test("protected contracts never see erased parameters or results from failed targets", () => {
+  for (const bad of [
+    "export function bad(amount): number { return amount; }",
+    "export function bad(amount: number): any { return amount; }",
+  ]) {
+    const files = [["a.ts", bad + " export function good(x: number): number { return x; }"]];
+    const targets = ["a.ts::bad", "a.ts::good"];
+    const result = runBatch(files, targets, { contractStubs: true });
+    assert.match(result.fatal, /the type `any`/);
+    assert.doesNotMatch(result.source, /Js\.Handle/);
+    assert.deepEqual(Object.keys(result.failures), ["a.ts::bad"]);
+    assert.equal(runBatch(files, targets).fatal, null);
+  }
+});
+
 test("a failed target with a writable signature keeps that exact stub type", () => {
   const result = runBatch([
     ["src/good.ts", "export function good(x: number): number { return x + 1; }\n"],
@@ -1281,7 +1296,11 @@ test("an erased stub type does not cache async-only weakening for synchronous ta
     const solo = runBatch(files, ["src/a.ts::use"]);
     assert.match(solo.failures["src/a.ts::use"], /not supported/, label);
 
-    const result = runBatch(files, ["src/a.ts::bad", "src/a.ts::use"]);
+    const targets = ["src/a.ts::bad", "src/a.ts::use"];
+    const contract = runBatch(files, targets, { contractStubs: true });
+    assert.ok(contract.fatal, label);
+    assert.equal(contract.failures["src/a.ts::use"], solo.failures["src/a.ts::use"], label);
+    const result = runBatch(files, targets);
     assert.equal(result.fatal, null, label);
     assert.equal(result.failures["src/a.ts::use"], solo.failures["src/a.ts::use"], label);
     assert.equal(result.failures["src/a.ts::bad"], solo.failures["src/a.ts::use"], label);
