@@ -765,7 +765,7 @@ class ScorecardMeasurementAttributionTest(unittest.TestCase):
         self.assertNotIn("one batch member broke the shared compile",
                          rows["src/good1.ts::good1"]["stages"]["compiled"].get("reason", ""))
 
-    def test_batch_translation_failures_stay_global_and_do_not_retry(self):
+    def test_legacy_batch_refusals_split_but_infrastructure_failures_do_not(self):
         from proofci import typescript
         from proofci.extract import InfrastructureFailure, Unsupported
 
@@ -775,6 +775,8 @@ class ScorecardMeasurementAttributionTest(unittest.TestCase):
 
             def raising_extract(checkout, package, work, functions, vendor_dir=None):
                 calls.append(list(functions))
+                if isinstance(error, Unsupported) and len(functions) == 1:
+                    raise Unsupported(f"refusal for {functions[0]}")
                 raise error
 
             with tempfile.TemporaryDirectory() as tmp, mock.patch.object(typescript, "extract", side_effect=raising_extract):
@@ -783,12 +785,15 @@ class ScorecardMeasurementAttributionTest(unittest.TestCase):
                     "targets": targets, "batch_size": 2, "bridge_jobs": 1})
             return result, calls
 
-        result, calls = measure_with(Unsupported("the package cannot be translated as written"))
-        self.assertEqual(calls, [["src/good.ts::good", "src/other.ts::other"]])
-        self.assertEqual(result["batches"][0]["translation"]["state"], "no")
+        # The scorecard runs the translator in the locked image. Older versions
+        # can turn one unsupported signature into a batch-wide exception.
+        result, calls = measure_with(Unsupported("unsupported signature"))
+        targets = ["src/good.ts::good", "src/other.ts::other"]
+        self.assertEqual(calls, [targets, [targets[0]], [targets[1]]])
+        self.assertEqual(result["batches"][0]["translation"]["state"], "split")
         for row in result["rows"]:
             self.assertEqual(row["stages"]["translated"]["state"], "no")
-            self.assertEqual(row["stages"]["translated"]["reason"], "the package cannot be translated as written")
+            self.assertEqual(row["stages"]["translated"]["reason"], f"refusal for {row['function']}")
             self.assertEqual(row["stages"]["compiled"]["state"], "skipped")
 
         result, calls = measure_with(InfrastructureFailure("the TypeScript translator did not start: no CPU lane was available"))
