@@ -232,8 +232,140 @@
       ],
       "sample_coverage": 1.0,
       "selection_seed": "proofci-typescript-scorecard-v1\u0000synthetic-ledger-control"
+    },
+    {
+      "id": "upstream-typebox-validation",
+      "label": "TypeBox validation schema upstream",
+      "kind": "upstream",
+      "category": "validation",
+      "adoption": "none",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/sinclairzx81/typebox.git",
+        "revision": "e0ec98c9dbbf6f6b8777f121a2da38f2d09cf2ed",
+        "package": ".",
+        "exclude": [],
+        "license": "MIT",
+        "provenance": "0.34.41 tag commit; schema validation and type construction package"
+      },
+      "lockfile": {
+        "path": "package-lock.json",
+        "manager": "npm",
+        "scripts": "disabled",
+        "sha256": "7b9fbdf4ad124b549692c4244dce21483ddcd42f4080386cb04106e9ea173e4b"
+      },
+      "sample_size": 32,
+      "inventory": {
+        "denominator": 494,
+        "sha256": "050cb80bbb9d9443fc078ed26da443dc5bd4dd1c93c40c022ec5698aaf8c1e0e",
+        "files": 265
+      },
+      "package_tree_sha256": "8749245779a83d9c902031a5b9d7e0901ff0bf56f582d20b49dbb9585e080346",
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000upstream-typebox-validation",
+      "sample": [
+        "src/parser/runtime/types.ts::String",
+        "src/syntax/mapping.ts::KeywordBigIntMapping",
+        "src/syntax/mapping.ts::KeywordBooleanMapping",
+        "src/syntax/mapping.ts::LiteralBooleanMapping",
+        "src/syntax/mapping.ts::OptionalMapping",
+        "src/syntax/parser.ts::Constructor",
+        "src/syntax/parser.ts::GenericArgumentsList",
+        "src/syntax/parser.ts::Mapped",
+        "src/syntax/parser.ts::Parameter",
+        "src/syntax/parser.ts::ParameterList_0",
+        "src/syntax/parser.ts::Record",
+        "src/syntax/parser.ts::Uppercase",
+        "src/type/bigint/bigint.ts::BigInt",
+        "src/type/guard/kind.ts::IsLiteral",
+        "src/type/guard/type.ts::IsArgument",
+        "src/type/guard/type.ts::IsComputed",
+        "src/type/guard/type.ts::IsInteger",
+        "src/type/guard/type.ts::IsProperties",
+        "src/type/keyof/keyof-property-keys.ts::KeyOfPropertyKeys",
+        "src/type/recursive/recursive.ts::Recursive",
+        "src/type/registry/format.ts::Delete",
+        "src/type/registry/format.ts::Has",
+        "src/type/sets/set.ts::SetIntersectMany",
+        "src/type/sets/set.ts::SetIsSubset",
+        "src/type/sets/set.ts::SetUnionMany",
+        "src/value/delta/delta.ts::Patch",
+        "src/value/guard/guard.ts::IsAsyncIterator",
+        "src/value/guard/guard.ts::IsInstanceObject",
+        "src/value/guard/guard.ts::IsInt32Array",
+        "src/value/guard/guard.ts::IsObject",
+        "src/value/guard/guard.ts::IsString",
+        "src/value/guard/guard.ts::IsUint16Array"
+      ],
+      "sample_coverage": 0.06477732793522267
+    },
+    {
+      "id": "upstream-elysia-backend",
+      "label": "Elysia backend framework upstream",
+      "kind": "upstream",
+      "category": "backend",
+      "adoption": "none",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/elysiajs/elysia.git",
+        "revision": "e212071ad4197cadcb9d95027ba8b9d1dea9dd20",
+        "package": ".",
+        "exclude": [
+          "^build\\.ts$"
+        ],
+        "license": "MIT",
+        "provenance": "1.4.32 tag commit; the root build script is excluded from the runtime denominator"
+      },
+      "lockfile": {
+        "path": "bun.lock",
+        "manager": "bun",
+        "scripts": "disabled",
+        "sha256": "1e9ef9725947f7bd596aff14a34d388cfd938e052e03c3a9490b7596407acaff"
+      },
+      "sample_size": 32,
+      "inventory": {
+        "denominator": 129,
+        "sha256": "a4dbc098f81f04bfb4efba00fb4f5f8020288e73bd2fdbf21c48fc0562bb84ad",
+        "files": 40
+      },
+      "package_tree_sha256": "c15ecff585d355b1a25f75f37824b4c95675eea051057ba6b221311d5a02de6a",
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000upstream-elysia-backend",
+      "sample": [
+        "src/adapter/bun/handler.ts::createStaticHandler",
+        "src/adapter/utils.ts::handleSet",
+        "src/adapter/utils.ts::mergeStatus",
+        "src/adapter/utils.ts::tee",
+        "src/adapter/web-standard/handler.ts::mapResponse",
+        "src/compose.ts::createHoc",
+        "src/schema.ts::getCookieValidator",
+        "src/schema.ts::getSchemaValidator",
+        "src/schema.ts::hasElysiaMeta",
+        "src/schema.ts::hasRef",
+        "src/schema.ts::mergeObjectSchemas",
+        "src/schema.ts::resolveSchema",
+        "src/sucrose.ts::bracketPairRange",
+        "src/sucrose.ts::bracketPairRangeReverse",
+        "src/sucrose.ts::findAlias",
+        "src/sucrose.ts::findParameterReference",
+        "src/sucrose.ts::isContextPassToFunction",
+        "src/sucrose.ts::mergeInference",
+        "src/sucrose.ts::sucrose",
+        "src/type-system/format.ts::parseDateTimeEmptySpace",
+        "src/type-system/utils.ts::compile",
+        "src/type-system/utils.ts::validateFile",
+        "src/universal/utils.ts::isCloudflareWorker",
+        "src/utils.ts::filterGlobalHook",
+        "src/utils.ts::form",
+        "src/utils.ts::injectChecksum",
+        "src/utils.ts::isSafeObjectKey",
+        "src/utils.ts::localHookToLifeCycleStore",
+        "src/utils.ts::mergeDeep",
+        "src/utils.ts::promoteEvent",
+        "src/utils.ts::safeAssign",
+        "src/ws/index.ts::createWSMessageParser"
+      ],
+      "sample_coverage": 0.24806201550387597
     }
   ],
   "created_at": "2026-12-08T00:30:46Z",
-  "lock_sha256": "ef440424dfc8fd9de899152bfe07000d69b46d085081db4590ea4fd7892e22f1"
+  "lock_sha256": "a9cf2f41a666531e9436b60ab3fcbdffefaf670db13d00765bd57228f2cce90d"
 }

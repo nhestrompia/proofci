@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "metadata": {
-    "generated_at": "2026-12-08T00:40:56Z",
+    "generated_at": "2026-12-13T21:27:00Z",
     "proofci_revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
     "image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7",
     "image_digest": "sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7",
@@ -12,7 +12,7 @@
     },
     "historical_numbers": "82/1457 is historical only and is not comparable with this denominator or stage accounting",
     "protection_measured_at": "2026-12-08T00:52:29Z",
-    "lock_sha256": "ef440424dfc8fd9de899152bfe07000d69b46d085081db4590ea4fd7892e22f1",
+    "lock_sha256": "a9cf2f41a666531e9436b60ab3fcbdffefaf670db13d00765bd57228f2cce90d",
     "lock_digest_migration": {
       "reason": "correct lock digest coverage from the workload list alone to the canonical full lock so measurement-setting drift invalidates evidence reuse",
       "migrated_at": "2026-12-08T02:22:23Z",
@@ -36,6 +36,16 @@
           "image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7",
           "image_digest": "sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7"
         }
+      },
+      "corpus_extension": {
+        "reason": "add validation and backend upstream workloads without rerunning historical rows",
+        "added_at": "2026-12-13T21:27:00Z",
+        "added_workload_ids": [
+          "upstream-typebox-validation",
+          "upstream-elysia-backend"
+        ],
+        "historical_lock_sha256": "ef440424dfc8fd9de899152bfe07000d69b46d085081db4590ea4fd7892e22f1",
+        "historical_rows": "existing raw rows are reused without reclassification; added workloads were measured only after their samples were frozen"
       }
     }
   },
@@ -5333,6 +5343,3387 @@
           "max": 7.267
         }
       }
+    },
+    {
+      "id": "upstream-typebox-validation",
+      "label": "TypeBox validation schema upstream",
+      "kind": "upstream",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/sinclairzx81/typebox.git",
+        "revision": "e0ec98c9dbbf6f6b8777f121a2da38f2d09cf2ed",
+        "package": ".",
+        "exclude": [],
+        "license": "MIT",
+        "provenance": "0.34.41 tag commit; schema validation and type construction package"
+      },
+      "inventory": {
+        "denominator": 494,
+        "sha256": "050cb80bbb9d9443fc078ed26da443dc5bd4dd1c93c40c022ec5698aaf8c1e0e",
+        "files": 265
+      },
+      "sample": [
+        "src/parser/runtime/types.ts::String",
+        "src/syntax/mapping.ts::KeywordBigIntMapping",
+        "src/syntax/mapping.ts::KeywordBooleanMapping",
+        "src/syntax/mapping.ts::LiteralBooleanMapping",
+        "src/syntax/mapping.ts::OptionalMapping",
+        "src/syntax/parser.ts::Constructor",
+        "src/syntax/parser.ts::GenericArgumentsList",
+        "src/syntax/parser.ts::Mapped",
+        "src/syntax/parser.ts::Parameter",
+        "src/syntax/parser.ts::ParameterList_0",
+        "src/syntax/parser.ts::Record",
+        "src/syntax/parser.ts::Uppercase",
+        "src/type/bigint/bigint.ts::BigInt",
+        "src/type/guard/kind.ts::IsLiteral",
+        "src/type/guard/type.ts::IsArgument",
+        "src/type/guard/type.ts::IsComputed",
+        "src/type/guard/type.ts::IsInteger",
+        "src/type/guard/type.ts::IsProperties",
+        "src/type/keyof/keyof-property-keys.ts::KeyOfPropertyKeys",
+        "src/type/recursive/recursive.ts::Recursive",
+        "src/type/registry/format.ts::Delete",
+        "src/type/registry/format.ts::Has",
+        "src/type/sets/set.ts::SetIntersectMany",
+        "src/type/sets/set.ts::SetIsSubset",
+        "src/type/sets/set.ts::SetUnionMany",
+        "src/value/delta/delta.ts::Patch",
+        "src/value/guard/guard.ts::IsAsyncIterator",
+        "src/value/guard/guard.ts::IsInstanceObject",
+        "src/value/guard/guard.ts::IsInt32Array",
+        "src/value/guard/guard.ts::IsObject",
+        "src/value/guard/guard.ts::IsString",
+        "src/value/guard/guard.ts::IsUint16Array"
+      ],
+      "sample_coverage": 0.06477732793522267,
+      "package_tree_sha256": "8749245779a83d9c902031a5b9d7e0901ff0bf56f582d20b49dbb9585e080346",
+      "lockfile": {
+        "path": "package-lock.json",
+        "manager": "npm",
+        "scripts": "disabled",
+        "sha256": "7b9fbdf4ad124b549692c4244dce21483ddcd42f4080386cb04106e9ea173e4b"
+      },
+      "dependencies": {
+        "state": "installed",
+        "manager": "npm",
+        "installer_version": "11.17.0",
+        "scripts": "disabled",
+        "lockfile": "package-lock.json",
+        "lockfile_sha256": "7b9fbdf4ad124b549692c4244dce21483ddcd42f4080386cb04106e9ea173e4b",
+        "modules": [
+          "."
+        ],
+        "seconds": 2.067,
+        "isolation": "private copied checkout; no lifecycle scripts"
+      },
+      "drift_checks": [
+        {
+          "name": "inventory denominator unchanged",
+          "passed": true,
+          "detail": "frozen 494, now 494"
+        },
+        {
+          "name": "inventory hash unchanged",
+          "passed": true,
+          "detail": "050cb80bbb9d9443fc078ed26da443dc5bd4dd1c93c40c022ec5698aaf8c1e0e"
+        },
+        {
+          "name": "sample selection unchanged",
+          "passed": true,
+          "detail": "32 deterministic targets"
+        },
+        {
+          "name": "package tree hash unchanged",
+          "passed": true,
+          "detail": "8749245779a83d9c902031a5b9d7e0901ff0bf56f582d20b49dbb9585e080346"
+        },
+        {
+          "name": "dependency lockfile unchanged",
+          "passed": true,
+          "detail": "7b9fbdf4ad124b549692c4244dce21483ddcd42f4080386cb04106e9ea173e4b"
+        },
+        {
+          "name": "upstream has no adoption manifest",
+          "passed": true,
+          "detail": "proofci manifest absent"
+        }
+      ],
+      "rows": [
+        {
+          "function": "src/parser/runtime/types.ts::String",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/parser/runtime/types.ts:144: the type `ReturnType<Mapping>` is not supported yet\nHow to fix: write the fields out as an interface (`?:` for optional ones) instead of the utility type"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/syntax/mapping.ts::KeywordBigIntMapping",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/syntax/mapping.ts:224: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/syntax/mapping.ts::KeywordBooleanMapping",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/syntax/mapping.ts:184: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/syntax/mapping.ts::LiteralBooleanMapping",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/syntax/mapping.ts:314: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/syntax/mapping.ts::OptionalMapping",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/syntax/mapping.ts:571: the type `[unknown] | []` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/syntax/parser.ts::Constructor",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/syntax/parser.ts::GenericArgumentsList",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/syntax/parser.ts::Mapped",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/syntax/parser.ts::Parameter",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/syntax/parser.ts::ParameterList_0",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/syntax/parser.ts::Record",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/syntax/parser.ts::Uppercase",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type/bigint/bigint.ts::BigInt",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "the name `$schema` has no Lean spelling yet\nHow to fix: rename it with ASCII letters, digits and `_`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type/guard/kind.ts::IsLiteral",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/guard/kind.ts:162: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type/guard/type.ts::IsArgument",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/guard/type.ts:178: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type/guard/type.ts::IsComputed",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/guard/type.ts:234: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type/guard/type.ts::IsInteger",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/guard/type.ts:294: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type/guard/type.ts::IsProperties",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/guard/type.ts:307: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type/keyof/keyof-property-keys.ts::KeyOfPropertyKeys",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type/recursive/recursive.ts::Recursive",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/recursive/recursive.ts:58: empty records are not supported\nHow to fix: call a module-level function by name inside an inline callback (`xs.map(x => g(x))`); function values and function types have no translation yet"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type/registry/format.ts::Delete",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/registry/format.ts:41: add a return type of `boolean`: functions a guarantee reaches must write out their types",
+              "hint": "write them into the function's signature"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type/registry/format.ts::Has",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/registry/format.ts:45: add a return type of `boolean`: functions a guarantee reaches must write out their types",
+              "hint": "write them into the function's signature"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type/sets/set.ts::SetIntersectMany",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/sets/set.ts:141: the type `[...T]` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type/sets/set.ts::SetIsSubset",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/sets/set.ts:57: the type `[...T]` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type/sets/set.ts::SetUnionMany",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type/sets/set.ts:161: the type `[...T]` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/value/delta/delta.ts::Patch",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/value/delta/delta.ts:190: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/value/guard/guard.ts::IsAsyncIterator",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/value/guard/guard.ts:52: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/value/guard/guard.ts::IsInstanceObject",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/value/guard/guard.ts:67: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/value/guard/guard.ts::IsInt32Array",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/value/guard/guard.ts:118: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/value/guard/guard.ts::IsObject",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/value/guard/guard.ts:152: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/value/guard/guard.ts::IsString",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/value/guard/guard.ts:184: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/value/guard/guard.ts::IsUint16Array",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/value/guard/guard.ts:114: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        }
+      ],
+      "batches": [
+        {
+          "batch": 1,
+          "targets": [
+            "src/parser/runtime/types.ts::String",
+            "src/syntax/mapping.ts::KeywordBigIntMapping",
+            "src/syntax/mapping.ts::KeywordBooleanMapping",
+            "src/syntax/mapping.ts::LiteralBooleanMapping",
+            "src/syntax/mapping.ts::OptionalMapping",
+            "src/syntax/parser.ts::Constructor",
+            "src/syntax/parser.ts::GenericArgumentsList",
+            "src/syntax/parser.ts::Mapped"
+          ],
+          "translation": {
+            "state": "split",
+            "reason": "src/type/schema/schema.ts:52: a type that recurs through an inline object type is not supported yet\nHow to fix: declare the inline object as a named `interface`, so the types that hold each other are all declared (`interface Node { kids: Edge[] } interface Edge { to: Node }`)",
+            "seconds": 8.639
+          }
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/parser/runtime/types.ts::String"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/parser/runtime/types.ts:144: the type `ReturnType<Mapping>` is not supported yet\nHow to fix: write the fields out as an interface (`?:` for optional ones) instead of the utility type",
+            "seconds": 2.647
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/syntax/mapping.ts::KeywordBigIntMapping"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/syntax/mapping.ts:224: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.92
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/syntax/mapping.ts::KeywordBooleanMapping"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/syntax/mapping.ts:184: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.798
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/syntax/mapping.ts::LiteralBooleanMapping"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/syntax/mapping.ts:314: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 2.399
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/syntax/mapping.ts::OptionalMapping"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/syntax/mapping.ts:571: the type `[unknown] | []` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple",
+            "seconds": 2.32
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/syntax/parser.ts::Constructor"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.857
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/syntax/parser.ts::GenericArgumentsList"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 2.337
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/syntax/parser.ts::Mapped"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 2.178
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 2,
+          "targets": [
+            "src/syntax/parser.ts::Parameter",
+            "src/syntax/parser.ts::ParameterList_0",
+            "src/syntax/parser.ts::Record",
+            "src/syntax/parser.ts::Uppercase",
+            "src/type/bigint/bigint.ts::BigInt",
+            "src/type/guard/kind.ts::IsLiteral",
+            "src/type/guard/type.ts::IsArgument",
+            "src/type/guard/type.ts::IsComputed"
+          ],
+          "translation": {
+            "state": "split",
+            "reason": "src/type/guard/type.ts:234: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 2.548
+          }
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/syntax/parser.ts::Parameter"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 2.169
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/syntax/parser.ts::ParameterList_0"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 2.644
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/syntax/parser.ts::Record"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 2.32
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/syntax/parser.ts::Uppercase"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 2.299
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type/bigint/bigint.ts::BigInt"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "the name `$schema` has no Lean spelling yet\nHow to fix: rename it with ASCII letters, digits and `_`",
+            "seconds": 2.256
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type/guard/kind.ts::IsLiteral"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/guard/kind.ts:162: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.839
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type/guard/type.ts::IsArgument"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/guard/type.ts:178: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.752
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type/guard/type.ts::IsComputed"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/guard/type.ts:234: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.779
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 3,
+          "targets": [
+            "src/type/guard/type.ts::IsInteger",
+            "src/type/guard/type.ts::IsProperties",
+            "src/type/keyof/keyof-property-keys.ts::KeyOfPropertyKeys",
+            "src/type/recursive/recursive.ts::Recursive",
+            "src/type/registry/format.ts::Delete",
+            "src/type/registry/format.ts::Has",
+            "src/type/sets/set.ts::SetIntersectMany",
+            "src/type/sets/set.ts::SetIsSubset"
+          ],
+          "translation": {
+            "state": "split",
+            "reason": "src/type/sets/set.ts:57: the type `[...T]` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple",
+            "seconds": 1.608
+          }
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type/guard/type.ts::IsInteger"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/guard/type.ts:294: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 2.328
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type/guard/type.ts::IsProperties"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/guard/type.ts:307: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.52
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type/keyof/keyof-property-keys.ts::KeyOfPropertyKeys"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/schema/schema.ts:56: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.456
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type/recursive/recursive.ts::Recursive"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/recursive/recursive.ts:58: empty records are not supported\nHow to fix: call a module-level function by name inside an inline callback (`xs.map(x => g(x))`); function values and function types have no translation yet",
+            "seconds": 1.841
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type/registry/format.ts::Delete"
+          ],
+          "translation_seconds": 2.902,
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type/registry/format.ts::Has"
+          ],
+          "translation_seconds": 3.04,
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type/sets/set.ts::SetIntersectMany"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/sets/set.ts:141: the type `[...T]` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple",
+            "seconds": 3.14
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type/sets/set.ts::SetIsSubset"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/sets/set.ts:57: the type `[...T]` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple",
+            "seconds": 2.571
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 4,
+          "targets": [
+            "src/type/sets/set.ts::SetUnionMany",
+            "src/value/delta/delta.ts::Patch",
+            "src/value/guard/guard.ts::IsAsyncIterator",
+            "src/value/guard/guard.ts::IsInstanceObject",
+            "src/value/guard/guard.ts::IsInt32Array",
+            "src/value/guard/guard.ts::IsObject",
+            "src/value/guard/guard.ts::IsString",
+            "src/value/guard/guard.ts::IsUint16Array"
+          ],
+          "translation": {
+            "state": "split",
+            "reason": "src/value/guard/guard.ts:114: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 2.93
+          }
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type/sets/set.ts::SetUnionMany"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type/sets/set.ts:161: the type `[...T]` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple",
+            "seconds": 1.561
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/value/delta/delta.ts::Patch"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/value/delta/delta.ts:190: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 3.061
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/value/guard/guard.ts::IsAsyncIterator"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/value/guard/guard.ts:52: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 3.556
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/value/guard/guard.ts::IsInstanceObject"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/value/guard/guard.ts:67: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.823
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/value/guard/guard.ts::IsInt32Array"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/value/guard/guard.ts:118: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.65
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/value/guard/guard.ts::IsObject"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/value/guard/guard.ts:152: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.352
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/value/guard/guard.ts::IsString"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/value/guard/guard.ts:184: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.506
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/value/guard/guard.ts::IsUint16Array"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/value/guard/guard.ts:114: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 2.003
+          },
+          "split_from_batch": 4
+        }
+      ],
+      "container": {
+        "exit_code": 0,
+        "wall_seconds": 86.836,
+        "stderr_tail": ""
+      },
+      "protection": {
+        "state": "unadopted",
+        "reason": "no ProofCI adoption exists upstream"
+      },
+      "protection_report": null,
+      "score": {
+        "denominator": 32,
+        "stages": {
+          "attempted": {
+            "yes": 32,
+            "denominator": 32,
+            "states": {
+              "yes": 32,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "translated": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 32,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0
+          },
+          "compiled": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0
+          },
+          "bridge_proved": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0
+          },
+          "node_compared": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0,
+            "comparison_coverage": {
+              "rows": 0,
+              "denominator": 32,
+              "fraction": 0.0
+            },
+            "comparison_parity": {
+              "matched": 0,
+              "differed": 0,
+              "denominator": 0,
+              "fraction": null
+            },
+            "input_accounting": {
+              "totals": {
+                "agree": 0,
+                "differ": 0,
+                "failed": 0,
+                "skipped": 0,
+                "total": 0
+              },
+              "measured_coverage": {
+                "measured": 0,
+                "counted_inputs": 0,
+                "fraction": null,
+                "rows_with_counts": 0,
+                "rows_without_counts": 32,
+                "rows_with_invalid_counts": 0
+              },
+              "exclusions": {
+                "total": 0,
+                "by_cause": [
+                  {
+                    "kind": "failed",
+                    "cause": "model could not evaluate the case",
+                    "count": 0
+                  },
+                  {
+                    "kind": "skipped",
+                    "cause": "Node outcome was unmodelled",
+                    "count": 0
+                  }
+                ],
+                "per_function": []
+              },
+              "infrastructure": {
+                "rows": 0,
+                "functions": []
+              }
+            }
+          },
+          "protected_required": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 32
+            },
+            "fraction": 0.0
+          }
+        },
+        "refusal_reasons": [
+          {
+            "reason": "src/type/schema/schema.ts:N: the type `_` is not supported yet",
+            "count": 8
+          },
+          {
+            "reason": "src/value/guard/guard.ts:N: the type `_` is not supported yet",
+            "count": 6
+          },
+          {
+            "reason": "src/syntax/mapping.ts:N: the type `_` is not supported yet",
+            "count": 4
+          },
+          {
+            "reason": "src/type/guard/type.ts:N: the type `_` is not supported yet",
+            "count": 4
+          },
+          {
+            "reason": "src/type/sets/set.ts:N: the type `_` is not supported yet",
+            "count": 3
+          },
+          {
+            "reason": "src/type/registry/format.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+            "count": 2
+          },
+          {
+            "reason": "src/parser/runtime/types.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "the name `_` has no Lean spelling yet",
+            "count": 1
+          },
+          {
+            "reason": "src/type/guard/kind.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/type/recursive/recursive.ts:N: empty records are not supported",
+            "count": 1
+          },
+          {
+            "reason": "src/value/delta/delta.ts:N: the type `_` is not supported yet",
+            "count": 1
+          }
+        ]
+      },
+      "latency": {
+        "bridge_proved_per_function": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        },
+        "translation_batch_wall": {
+          "n": 36,
+          "median": 2.217,
+          "p90": 3.061,
+          "max": 8.639
+        },
+        "compile_batch_wall": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        },
+        "bridge_batch_wall": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        },
+        "node_batch_wall": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        }
+      },
+      "category": "validation"
+    },
+    {
+      "id": "upstream-elysia-backend",
+      "label": "Elysia backend framework upstream",
+      "kind": "upstream",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/elysiajs/elysia.git",
+        "revision": "e212071ad4197cadcb9d95027ba8b9d1dea9dd20",
+        "package": ".",
+        "exclude": [
+          "^build\\.ts$"
+        ],
+        "license": "MIT",
+        "provenance": "1.4.32 tag commit; the root build script is excluded from the runtime denominator"
+      },
+      "inventory": {
+        "denominator": 129,
+        "sha256": "a4dbc098f81f04bfb4efba00fb4f5f8020288e73bd2fdbf21c48fc0562bb84ad",
+        "files": 40
+      },
+      "sample": [
+        "src/adapter/bun/handler.ts::createStaticHandler",
+        "src/adapter/utils.ts::handleSet",
+        "src/adapter/utils.ts::mergeStatus",
+        "src/adapter/utils.ts::tee",
+        "src/adapter/web-standard/handler.ts::mapResponse",
+        "src/compose.ts::createHoc",
+        "src/schema.ts::getCookieValidator",
+        "src/schema.ts::getSchemaValidator",
+        "src/schema.ts::hasElysiaMeta",
+        "src/schema.ts::hasRef",
+        "src/schema.ts::mergeObjectSchemas",
+        "src/schema.ts::resolveSchema",
+        "src/sucrose.ts::bracketPairRange",
+        "src/sucrose.ts::bracketPairRangeReverse",
+        "src/sucrose.ts::findAlias",
+        "src/sucrose.ts::findParameterReference",
+        "src/sucrose.ts::isContextPassToFunction",
+        "src/sucrose.ts::mergeInference",
+        "src/sucrose.ts::sucrose",
+        "src/type-system/format.ts::parseDateTimeEmptySpace",
+        "src/type-system/utils.ts::compile",
+        "src/type-system/utils.ts::validateFile",
+        "src/universal/utils.ts::isCloudflareWorker",
+        "src/utils.ts::filterGlobalHook",
+        "src/utils.ts::form",
+        "src/utils.ts::injectChecksum",
+        "src/utils.ts::isSafeObjectKey",
+        "src/utils.ts::localHookToLifeCycleStore",
+        "src/utils.ts::mergeDeep",
+        "src/utils.ts::promoteEvent",
+        "src/utils.ts::safeAssign",
+        "src/ws/index.ts::createWSMessageParser"
+      ],
+      "sample_coverage": 0.24806201550387597,
+      "package_tree_sha256": "c15ecff585d355b1a25f75f37824b4c95675eea051057ba6b221311d5a02de6a",
+      "lockfile": {
+        "path": "bun.lock",
+        "manager": "bun",
+        "scripts": "disabled",
+        "sha256": "1e9ef9725947f7bd596aff14a34d388cfd938e052e03c3a9490b7596407acaff"
+      },
+      "dependencies": {
+        "state": "installed",
+        "manager": "bun",
+        "installer_version": "1.3.14",
+        "scripts": "disabled",
+        "lockfile": "bun.lock",
+        "lockfile_sha256": "1e9ef9725947f7bd596aff14a34d388cfd938e052e03c3a9490b7596407acaff",
+        "modules": [
+          "."
+        ],
+        "seconds": 0.947,
+        "isolation": "private copied checkout; no lifecycle scripts"
+      },
+      "drift_checks": [
+        {
+          "name": "inventory denominator unchanged",
+          "passed": true,
+          "detail": "frozen 129, now 129"
+        },
+        {
+          "name": "inventory hash unchanged",
+          "passed": true,
+          "detail": "a4dbc098f81f04bfb4efba00fb4f5f8020288e73bd2fdbf21c48fc0562bb84ad"
+        },
+        {
+          "name": "sample selection unchanged",
+          "passed": true,
+          "detail": "32 deterministic targets"
+        },
+        {
+          "name": "package tree hash unchanged",
+          "passed": true,
+          "detail": "c15ecff585d355b1a25f75f37824b4c95675eea051057ba6b221311d5a02de6a"
+        },
+        {
+          "name": "dependency lockfile unchanged",
+          "passed": true,
+          "detail": "1e9ef9725947f7bd596aff14a34d388cfd938e052e03c3a9490b7596407acaff"
+        },
+        {
+          "name": "upstream has no adoption manifest",
+          "passed": true,
+          "detail": "proofci manifest absent"
+        }
+      ],
+      "rows": [
+        {
+          "function": "src/adapter/bun/handler.ts::createStaticHandler",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/adapter/bun/handler.ts:535: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/adapter/utils.ts::handleSet",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:2496: this type is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/adapter/utils.ts::mergeStatus",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/adapter/utils.ts:488: the type `number | \"Continue\" | \"Switching Protocols\" | \"Processing\" | \"Early Hints\" | \"OK\" | \"Created\" | \"Accepted\" | \"Non-Authoritative Information\" | \"No Content\" | \"Reset Content\" | ... 50 more ... | \"Network Authentication Required\"` is not supported yet\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/adapter/utils.ts::tee",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/adapter/utils.ts:548: assignment inside a nested function is not supported yet",
+              "hint": "move the assignment out of the nested function: a `for...of` loop or a `forEach` callback can update an outer variable, and `reduce` can carry a running value"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/adapter/web-standard/handler.ts::mapResponse",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/adapter/web-standard/handler.ts:53: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/compose.ts::createHoc",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/compose.ts:2281: this code turns off compiler errors with a `@ts-` comment",
+              "hint": "remove the `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` comment and fix the error it hides"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/schema.ts::getCookieValidator",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/schema.ts:1956: the type `string | TSchema | StandardSchemaV1Like<unknown, unknown> | ElysiaTypeCheck<any>` is not supported yet\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/schema.ts::getSchemaValidator",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:83: union members need a string `kind` field\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/schema.ts::hasElysiaMeta",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "node_modules/@sinclair/typebox/build/esm/type/schema/anyschema.d.mts:33: union members need a string `kind` field\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/schema.ts::hasRef",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "node_modules/@sinclair/typebox/build/esm/type/schema/anyschema.d.mts:33: union members need a string `kind` field\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/schema.ts::mergeObjectSchemas",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "node_modules/@sinclair/typebox/build/esm/type/schema/schema.d.mts:27: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/schema.ts::resolveSchema",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/schema.ts:146: the type `string | TAnySchema` is not supported yet\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/sucrose.ts::bracketPairRange",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/sucrose.ts:143: the type `[number, number]` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/sucrose.ts::bracketPairRangeReverse",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/sucrose.ts:175: the type `[number, number]` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/sucrose.ts::findAlias",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/sucrose.ts:340: add `depth: number` and a return type of `string[]`: functions a guarantee reaches must write out their types",
+              "hint": "write them into the function's signature"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/sucrose.ts::findParameterReference",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/sucrose.ts:277: add a return type of `string`: functions a guarantee reaches must write out their types",
+              "hint": "write them into the function's signature"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/sucrose.ts::isContextPassToFunction",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/sucrose.ts:546: add a return type of `boolean`: functions a guarantee reaches must write out their types",
+              "hint": "write them into the function's signature"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/sucrose.ts::mergeInference",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/sucrose.ts:639: add a return type of `{ body: boolean; cookie: boolean; headers: boolean; query: boolean; set: boolean; server: boolean; url: boolean; route: boolean; path: boolean; }`: functions a guarantee reaches must write out their types",
+              "hint": "write them into the function's signature"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/sucrose.ts::sucrose",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/sucrose.ts:22: this use of a generic type has no arguments to read\nHow to fix: write the type arguments out where the generic type is used (`Page<string>`)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type-system/format.ts::parseDateTimeEmptySpace",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type-system/format.ts:140: add a return type of `string`: functions a guarantee reaches must write out their types",
+              "hint": "write them into the function's signature"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type-system/utils.ts::compile",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type-system/utils.ts:38: the type `(TypeCheck<T> & { Create(): T[\"static\"]; Error(v: unknown): asserts v is T[\"static\"]; }) | { Check: (v: unknown) => v is (T & { params: []; })[\"static\"]; CheckThrow: (v: unknown) => void; Decode: (v: unknown) => StaticDecodeIsAny<...> extends true ? unknown : (TDecodeType<...> & { ...; })[\"static\"]; Create: () => (T...` is not supported yet\nHow to fix: call a module-level function by name inside an inline callback (`xs.map(x => g(x))`); function values and function types have no translation yet"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/type-system/utils.ts::validateFile",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/type-system/types.ts:78: unions must be tagged records\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/universal/utils.ts::isCloudflareWorker",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/universal/utils.ts:6: this code turns off compiler errors with a `@ts-` comment",
+              "hint": "remove the `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` comment and fix the error it hides"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/utils.ts::filterGlobalHook",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/utils.ts:578: the type `any` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/utils.ts::form",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/utils.ts:959: this code turns off compiler errors with a `@ts-` comment\nHow to fix: remove the `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` comment and fix the error it hides"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/utils.ts::injectChecksum",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/utils.ts:439: this use of a generic type has no arguments to read\nHow to fix: write the type arguments out where the generic type is used (`Page<string>`)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/utils.ts::isSafeObjectKey",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/utils.ts:55: add a return type of `boolean`: functions a guarantee reaches must write out their types",
+              "hint": "write them into the function's signature"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/utils.ts::localHookToLifeCycleStore",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/utils.ts:885: the type `any` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/utils.ts::mergeDeep",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/utils.ts:86: the type `WeakSet<object>` is not supported yet\nHow to fix: pass the plain values the function needs (strings, numbers, an interface) instead of the library object `WeakSet`; library and DOM types are opaque outside `async` code"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/utils.ts::promoteEvent",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/utils.ts:1075: the type `Function | HookContainer` is not supported yet\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/utils.ts::safeAssign",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/utils.ts:59: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/ws/index.ts::createWSMessageParser",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/ws/index.ts:322: this use of a generic type has no arguments to read\nHow to fix: write the type arguments out where the generic type is used (`Page<string>`)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        }
+      ],
+      "batches": [
+        {
+          "batch": 1,
+          "targets": [
+            "src/adapter/bun/handler.ts::createStaticHandler",
+            "src/adapter/utils.ts::handleSet",
+            "src/adapter/utils.ts::mergeStatus",
+            "src/adapter/utils.ts::tee",
+            "src/adapter/web-standard/handler.ts::mapResponse",
+            "src/compose.ts::createHoc",
+            "src/schema.ts::getCookieValidator",
+            "src/schema.ts::getSchemaValidator"
+          ],
+          "translation": {
+            "state": "split",
+            "reason": "src/types.ts:83: union members need a string `kind` field\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`",
+            "seconds": 2.724
+          }
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/adapter/bun/handler.ts::createStaticHandler"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/adapter/bun/handler.ts:535: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.773
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/adapter/utils.ts::handleSet"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/types.ts:2496: this type is not supported yet\nHow to fix: use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`",
+            "seconds": 1.879
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/adapter/utils.ts::mergeStatus"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/adapter/utils.ts:488: the type `number | \"Continue\" | \"Switching Protocols\" | \"Processing\" | \"Early Hints\" | \"OK\" | \"Created\" | \"Accepted\" | \"Non-Authoritative Information\" | \"No Content\" | \"Reset Content\" | ... 50 more ... | \"Network Authentication Required\"` is not supported yet\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`",
+            "seconds": 1.758
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/adapter/utils.ts::tee"
+          ],
+          "translation_seconds": 1.644,
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/adapter/web-standard/handler.ts::mapResponse"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/adapter/web-standard/handler.ts:53: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 1.281
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/compose.ts::createHoc"
+          ],
+          "translation_seconds": 1.418,
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/schema.ts::getCookieValidator"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/schema.ts:1956: the type `string | TSchema | StandardSchemaV1Like<unknown, unknown> | ElysiaTypeCheck<any>` is not supported yet\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`",
+            "seconds": 1.627
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/schema.ts::getSchemaValidator"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/types.ts:83: union members need a string `kind` field\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`",
+            "seconds": 3.613
+          },
+          "split_from_batch": 1
+        },
+        {
+          "batch": 2,
+          "targets": [
+            "src/schema.ts::hasElysiaMeta",
+            "src/schema.ts::hasRef",
+            "src/schema.ts::mergeObjectSchemas",
+            "src/schema.ts::resolveSchema",
+            "src/sucrose.ts::bracketPairRange",
+            "src/sucrose.ts::bracketPairRangeReverse",
+            "src/sucrose.ts::findAlias",
+            "src/sucrose.ts::findParameterReference"
+          ],
+          "translation": {
+            "state": "split",
+            "reason": "src/sucrose.ts:175: the type `[number, number]` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple",
+            "seconds": 3.301
+          }
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/schema.ts::hasElysiaMeta"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "node_modules/@sinclair/typebox/build/esm/type/schema/anyschema.d.mts:33: union members need a string `kind` field\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`",
+            "seconds": 1.988
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/schema.ts::hasRef"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "node_modules/@sinclair/typebox/build/esm/type/schema/anyschema.d.mts:33: union members need a string `kind` field\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`",
+            "seconds": 1.789
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/schema.ts::mergeObjectSchemas"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "node_modules/@sinclair/typebox/build/esm/type/schema/schema.d.mts:27: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 3.704
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/schema.ts::resolveSchema"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/schema.ts:146: the type `string | TAnySchema` is not supported yet\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`",
+            "seconds": 5.472
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/sucrose.ts::bracketPairRange"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/sucrose.ts:143: the type `[number, number]` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple",
+            "seconds": 8.467
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/sucrose.ts::bracketPairRangeReverse"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/sucrose.ts:175: the type `[number, number]` is not supported yet\nHow to fix: use an interface with named fields instead of the tuple",
+            "seconds": 3.871
+          },
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/sucrose.ts::findAlias"
+          ],
+          "translation_seconds": 2.126,
+          "split_from_batch": 2
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/sucrose.ts::findParameterReference"
+          ],
+          "translation_seconds": 2.396,
+          "split_from_batch": 2
+        },
+        {
+          "batch": 3,
+          "targets": [
+            "src/sucrose.ts::isContextPassToFunction",
+            "src/sucrose.ts::mergeInference",
+            "src/sucrose.ts::sucrose",
+            "src/type-system/format.ts::parseDateTimeEmptySpace",
+            "src/type-system/utils.ts::compile",
+            "src/type-system/utils.ts::validateFile",
+            "src/universal/utils.ts::isCloudflareWorker",
+            "src/utils.ts::filterGlobalHook"
+          ],
+          "translation": {
+            "state": "split",
+            "reason": "src/utils.ts:578: the type `any` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 2.827
+          }
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/sucrose.ts::isContextPassToFunction"
+          ],
+          "translation_seconds": 2.165,
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/sucrose.ts::mergeInference"
+          ],
+          "translation_seconds": 2.192,
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/sucrose.ts::sucrose"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/sucrose.ts:22: this use of a generic type has no arguments to read\nHow to fix: write the type arguments out where the generic type is used (`Page<string>`)",
+            "seconds": 2.329
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type-system/format.ts::parseDateTimeEmptySpace"
+          ],
+          "translation_seconds": 2.381,
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type-system/utils.ts::compile"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type-system/utils.ts:38: the type `(TypeCheck<T> & { Create(): T[\"static\"]; Error(v: unknown): asserts v is T[\"static\"]; }) | { Check: (v: unknown) => v is (T & { params: []; })[\"static\"]; CheckThrow: (v: unknown) => void; Decode: (v: unknown) => StaticDecodeIsAny<...> extends true ? unknown : (TDecodeType<...> & { ...; })[\"static\"]; Create: () => (T...` is not supported yet\nHow to fix: call a module-level function by name inside an inline callback (`xs.map(x => g(x))`); function values and function types have no translation yet",
+            "seconds": 1.866
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/type-system/utils.ts::validateFile"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/type-system/types.ts:78: unions must be tagged records\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`",
+            "seconds": 2.666
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/universal/utils.ts::isCloudflareWorker"
+          ],
+          "translation_seconds": 1.436,
+          "split_from_batch": 3
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/utils.ts::filterGlobalHook"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/utils.ts:578: the type `any` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 2.63
+          },
+          "split_from_batch": 3
+        },
+        {
+          "batch": 4,
+          "targets": [
+            "src/utils.ts::form",
+            "src/utils.ts::injectChecksum",
+            "src/utils.ts::isSafeObjectKey",
+            "src/utils.ts::localHookToLifeCycleStore",
+            "src/utils.ts::mergeDeep",
+            "src/utils.ts::promoteEvent",
+            "src/utils.ts::safeAssign",
+            "src/ws/index.ts::createWSMessageParser"
+          ],
+          "translation": {
+            "state": "split",
+            "reason": "src/ws/index.ts:322: this use of a generic type has no arguments to read\nHow to fix: write the type arguments out where the generic type is used (`Page<string>`)",
+            "seconds": 2.678
+          }
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/utils.ts::form"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/utils.ts:959: this code turns off compiler errors with a `@ts-` comment\nHow to fix: remove the `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` comment and fix the error it hides",
+            "seconds": 1.55
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/utils.ts::injectChecksum"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/utils.ts:439: this use of a generic type has no arguments to read\nHow to fix: write the type arguments out where the generic type is used (`Page<string>`)",
+            "seconds": 1.643
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/utils.ts::isSafeObjectKey"
+          ],
+          "translation_seconds": 1.817,
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/utils.ts::localHookToLifeCycleStore"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/utils.ts:885: the type `any` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 2.184
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/utils.ts::mergeDeep"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/utils.ts:86: the type `WeakSet<object>` is not supported yet\nHow to fix: pass the plain values the function needs (strings, numbers, an interface) instead of the library object `WeakSet`; library and DOM types are opaque outside `async` code",
+            "seconds": 3.011
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/utils.ts::promoteEvent"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/utils.ts:1075: the type `Function | HookContainer` is not supported yet\nHow to fix: declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`",
+            "seconds": 1.929
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/utils.ts::safeAssign"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/utils.ts:59: the type `unknown` is not supported yet\nHow to fix: write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls",
+            "seconds": 3.449
+          },
+          "split_from_batch": 4
+        },
+        {
+          "batch": 1,
+          "targets": [
+            "src/ws/index.ts::createWSMessageParser"
+          ],
+          "translation": {
+            "state": "no",
+            "reason": "src/ws/index.ts:322: this use of a generic type has no arguments to read\nHow to fix: write the type arguments out where the generic type is used (`Page<string>`)",
+            "seconds": 3.613
+          },
+          "split_from_batch": 4
+        }
+      ],
+      "container": {
+        "exit_code": 0,
+        "wall_seconds": 93.823,
+        "stderr_tail": ""
+      },
+      "protection": {
+        "state": "unadopted",
+        "reason": "no ProofCI adoption exists upstream"
+      },
+      "protection_report": null,
+      "score": {
+        "denominator": 32,
+        "stages": {
+          "attempted": {
+            "yes": 32,
+            "denominator": 32,
+            "states": {
+              "yes": 32,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "translated": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 32,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0
+          },
+          "compiled": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0
+          },
+          "bridge_proved": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0
+          },
+          "node_compared": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0,
+            "comparison_coverage": {
+              "rows": 0,
+              "denominator": 32,
+              "fraction": 0.0
+            },
+            "comparison_parity": {
+              "matched": 0,
+              "differed": 0,
+              "denominator": 0,
+              "fraction": null
+            },
+            "input_accounting": {
+              "totals": {
+                "agree": 0,
+                "differ": 0,
+                "failed": 0,
+                "skipped": 0,
+                "total": 0
+              },
+              "measured_coverage": {
+                "measured": 0,
+                "counted_inputs": 0,
+                "fraction": null,
+                "rows_with_counts": 0,
+                "rows_without_counts": 32,
+                "rows_with_invalid_counts": 0
+              },
+              "exclusions": {
+                "total": 0,
+                "by_cause": [
+                  {
+                    "kind": "failed",
+                    "cause": "model could not evaluate the case",
+                    "count": 0
+                  },
+                  {
+                    "kind": "skipped",
+                    "cause": "Node outcome was unmodelled",
+                    "count": 0
+                  }
+                ],
+                "per_function": []
+              },
+              "infrastructure": {
+                "rows": 0,
+                "functions": []
+              }
+            }
+          },
+          "protected_required": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 32
+            },
+            "fraction": 0.0
+          }
+        },
+        "refusal_reasons": [
+          {
+            "reason": "src/utils.ts:N: the type `_` is not supported yet",
+            "count": 5
+          },
+          {
+            "reason": "src/sucrose.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+            "count": 3
+          },
+          {
+            "reason": "src/schema.ts:N: the type `_` is not supported yet",
+            "count": 2
+          },
+          {
+            "reason": "node_modules/@sinclair/typebox/build/esm/type/schema/anyschema.d.mts:N: union members need a string `_` field",
+            "count": 2
+          },
+          {
+            "reason": "src/sucrose.ts:N: the type `_` is not supported yet",
+            "count": 2
+          },
+          {
+            "reason": "src/adapter/bun/handler.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/types.ts:N: this type is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/adapter/utils.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/adapter/utils.ts:N: assignment inside a nested function is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/adapter/web-standard/handler.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/compose.ts:N: this code turns off compiler errors with a `_` comment",
+            "count": 1
+          },
+          {
+            "reason": "src/types.ts:N: union members need a string `_` field",
+            "count": 1
+          },
+          {
+            "reason": "node_modules/@sinclair/typebox/build/esm/type/schema/schema.d.mts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/sucrose.ts:N: add `_` and a return type of `_`: functions a guarantee reaches must write out their types",
+            "count": 1
+          },
+          {
+            "reason": "src/sucrose.ts:N: this use of a generic type has no arguments to read",
+            "count": 1
+          },
+          {
+            "reason": "src/type-system/format.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+            "count": 1
+          },
+          {
+            "reason": "src/type-system/utils.ts:N: the type `_` is not supported yet",
+            "count": 1
+          },
+          {
+            "reason": "src/type-system/types.ts:N: unions must be tagged records",
+            "count": 1
+          },
+          {
+            "reason": "src/universal/utils.ts:N: this code turns off compiler errors with a `_` comment",
+            "count": 1
+          },
+          {
+            "reason": "src/utils.ts:N: this code turns off compiler errors with a `_` comment",
+            "count": 1
+          },
+          {
+            "reason": "src/utils.ts:N: this use of a generic type has no arguments to read",
+            "count": 1
+          },
+          {
+            "reason": "src/utils.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+            "count": 1
+          },
+          {
+            "reason": "src/ws/index.ts:N: this use of a generic type has no arguments to read",
+            "count": 1
+          }
+        ]
+      },
+      "latency": {
+        "bridge_proved_per_function": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        },
+        "translation_batch_wall": {
+          "n": 36,
+          "median": 2.188,
+          "p90": 3.704,
+          "max": 8.467
+        },
+        "compile_batch_wall": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        },
+        "bridge_batch_wall": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        },
+        "node_batch_wall": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        }
+      },
+      "category": "backend"
     }
   ],
   "latency": {
