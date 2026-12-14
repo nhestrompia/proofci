@@ -23,10 +23,13 @@ Design around them when a guarantee must reach `verified`.
   `JSON.stringify`, string/number methods) — since the thrown value isn't
   modelled. Calls the model can't see (project or outside functions, object
   arguments that can run `toString`/`toJSON`) stay refused. The thrown class
-  must be a built-in error or a subclass whose whole `extends` chain only
-  forwards `super(...)` over primitive arguments — a constructor, parameter
-  default or field initialiser that runs code is refused, and
-  `AggregateError`'s first argument must be an array literal or an array.
+  must be a built-in error or a subclass whose whole source-visible `extends` chain only
+  forwards `super(...)` over primitive arguments and initializes the fresh
+  instance. `this.x = primitive` and `Object.setPrototypeOf(this, C.prototype)`
+  are accepted when no accessor can answer the write. Constructor parameter
+  properties follow the same rule. Accessors, computed members, impure values,
+  module-state writes and calls are refused, and `AggregateError`'s first
+  argument must be an array literal or an array.
 - `??`, `?.`, `||`, `&&`; `===`/`!==`/`==`/`!=` null/undefined narrowing,
   including a check and its narrowed use in one `&&`/`||`/ternary condition
   (`min !== undefined && v < min`, `a != null && b != null ? a + b : 0`,
@@ -41,6 +44,8 @@ Design around them when a guarantee must reach `verified`.
   `replace` (string arg), templates, `toUpperCase`/`toLowerCase` (ASCII).
 - Numbers: `+ - * / %` (`/` only where the quotient is whole, else Dbl mode),
   comparisons, `%`, `Math.floor/ceil/trunc(a / b)`, `Math.abs/min/max`.
+  `BigInt(a)` converts a non-null `number` in safe-integer mode. Double mode
+  refuses it because a fractional argument throws in JavaScript.
 - Reassignment, `+=`, `++`, `let x;` assigned before read; in-place changes to a
   value only one name can see (a fresh `[...xs]` or `{ ...o }` copy).
 - Module-level function calls, self-recursion, inline callbacks that call named
@@ -133,7 +138,7 @@ named class/interface; `other` means the reason text carries the detail.
 | `null-check` | A null check the narrowing can't place (e.g. remembered in a variable `const ok = x !== undefined && …`) | Test `x` where it's used — `if (a === null) return …; if (b === null) return …` |
 | `assignment-in-array-callback` | Assignment to an outer variable inside `every`/`some`/`map` callbacks | `const bad = !xs.every(x => …)`, a `for...of` loop, `forEach`, or `reduce` to carry the running value. |
 | `throw-argument-call`, `throw-argument-write`, `throw-argument-coercion` | Call, write or object coercion inside `throw new ...` arguments | Compute the message first (`const m = f(xs)`), then `throw new Error(m)`. |
-| `throw-error-class` | `throw new MyErr(...)` where the constructor runs code | Built-in error (`new Error(m)`, `new RangeError(m)`), or a constructor that only calls `super(...)`. |
+| `throw-error-class` | `throw new MyErr(...)` where the constructor runs unmodelled code | Built-in error (`new Error(m)`, `new RangeError(m)`), or primitive initialization of the fresh error instance. |
 | `type-any`, `type-unknown` | `any`, `unknown` | Write the real type (or `narrowed` on an `effects` entry). |
 | `type-date` | `Date` param/field | Split at the boundary: pass the `string`/`number` the pure core needs; `.toISOString()` in a thin wrapper. |
 | `module-level-mutable` | `enum` / Prisma enum import (`Type as ActivityType`) | String-literal union `type T = "a" \| "b"`, compare strings. |

@@ -2591,7 +2591,7 @@ export class Scope {
     // message still changes `xs` for the `catch` in JavaScript.
     if (!ts.isNewExpression(thrown)) throw this.t.fail(statement, "only `throw new SomeError(...)` is supported for now");
     if (!this.errorConstructor(thrown)) {
-      throw this.t.fail(thrown, "only a built-in error class, or a subclass whose constructor is just `super(...)`, can be thrown");
+      throw this.t.fail(thrown, "only a built-in error class, or a subclass whose constructor only initializes the error instance, can be thrown");
     }
     const bad = this.scanThrownArg(thrown);
     if (bad) throw this.t.fail(bad.node, `a ${bad.kind} inside a thrown error's arguments is not supported yet`);
@@ -2610,43 +2610,151 @@ export class Scope {
     return Boolean(declaration) && this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile());
   }
 
+  errorParentDeclaration(expression) {
+    const node = unwrap(expression);
+    const declaration = ts.isIdentifier(node) ? this.symbol(node)?.valueDeclaration : undefined;
+    return declaration && ts.isClassDeclaration(declaration) ? declaration : undefined;
+  }
+
+  // Whether assigning `this.<property>` reaches an accessor through the
+  // prototype chain instead of initializing data on the fresh object. The
+  // object itself is invisible in synchronous code, where a thrown value is
+  // `.panic` and a catch can't read it; a setter is user code the model
+  // doesn't see, and a getter-only accessor makes the write throw instead.
+  errorHasAccessor(declaration, property, seen = new Set()) {
+    if (property === "__proto__") return true;
+    if (seen.has(declaration)) return true;
+    seen.add(declaration);
+    const named = member => {
+      if (!member.name || ts.isComputedPropertyName(member.name)) return true;
+      return member.name.text === property;
+    };
+    const instanceMember = member => !member.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.StaticKeyword);
+    if (declaration.members.some(member => (ts.isSetAccessorDeclaration(member) || ts.isGetAccessorDeclaration(member))
+      && instanceMember(member) && named(member))) return true;
+    for (const parent of declaration.heritageClauses
+      ?.filter(clause => clause.token === ts.SyntaxKind.ExtendsKeyword)
+      .flatMap(clause => [...clause.types]) ?? []) {
+      if (this.builtinError(unwrap(parent.expression))) continue;
+      const parentDeclaration = this.errorParentDeclaration(parent.expression);
+      if (!parentDeclaration || this.errorHasAccessor(parentDeclaration, property, seen)) return true;
+    }
+    return false;
+  }
+
+  // `this.x = value` in a thrown error's constructor. The value is primitive
+  // and pure, and no accessor answers it, so the write only initializes the fresh
+  // object whose contents synchronous code never observes.
+  ownErrorWrite(statement, instance, pure) {
+    if (!ts.isExpressionStatement(statement)) return false;
+    const write = unwrap(statement.expression);
+    if (!ts.isBinaryExpression(write) || write.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return false;
+    const left = unwrap(write.left);
+    if (!ts.isPropertyAccessExpression(left) || unwrap(left.expression).kind !== ts.SyntaxKind.ThisKeyword) return false;
+    return !this.errorHasAccessor(instance, left.name.text) && pure(write.right);
+  }
+
+  // A constructor parameter property (`constructor(public x: string)`) writes
+  // `this.x` after `super(...)`, so it is an initialization on the same terms.
+  ownParameterWrite(param, instance) {
+    const property = param.modifiers?.some(modifier => [
+      ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword, ts.SyntaxKind.ReadonlyKeyword,
+    ].includes(modifier.kind));
+    if (!property) return true;
+    return ts.isIdentifier(param.name) && !this.errorHasAccessor(instance, param.name.text);
+  }
+
+  // Whether evaluating an initialization expression can read object state or
+  // `this`: a property read can be a getter, and even a data-looking property
+  // can be implemented by an accessor behind the static type. Callees are
+  // judged by `scanThrownArg` instead (`Math.abs` can be recognized there).
+  readsObjectOrThis(node) {
+    let found = false;
+    const walk = (current, parent) => {
+      if (found) return;
+      if (current.kind === ts.SyntaxKind.ThisKeyword) { found = true; return; }
+      if ((ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current))
+        && !(parent && ts.isCallExpression(parent) && unwrap(parent.expression) === current)) {
+        try {
+          const receiver = this.typeOf(current.expression);
+          const arrayElement = ts.isElementAccessExpression(current)
+            && this.checker.isArrayType(this.checker.getNonNullableType(receiver));
+          if (!this.isPrimitiveType(receiver) && !arrayElement) { found = true; return; }
+        } catch { found = true; return; }
+      }
+      ts.forEachChild(current, child => walk(child, current));
+    };
+    walk(node, undefined);
+    return found;
+  }
+
+  // `Object.setPrototypeOf(this, C.prototype)` — the downlevel-class fix — is
+  // another write only to the fresh object when `C` is the class being built.
+  ownPrototypeReset(statement, declaration) {
+    if (!ts.isExpressionStatement(statement)) return false;
+    const call = unwrap(statement.expression);
+    if (!ts.isCallExpression(call) || call.arguments.length !== 2) return false;
+    const callee = unwrap(call.expression);
+    if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "setPrototypeOf"
+      || !ts.isIdentifier(callee.expression) || callee.expression.text !== "Object" || this.isLocal(callee.expression)) return false;
+    if (unwrap(call.arguments[0]).kind !== ts.SyntaxKind.ThisKeyword) return false;
+    const prototype = unwrap(call.arguments[1]);
+    if (!ts.isPropertyAccessExpression(prototype) || prototype.name.text !== "prototype") return false;
+    const owner = unwrap(prototype.expression);
+    return ts.isIdentifier(owner) && this.symbol(owner)?.valueDeclaration === declaration;
+  }
+
   // The callee of a `new` expression is an error class that runs no code the
-  // model can't see: a built-in error, or a subclass whose `extends` heritage
-  // is itself one of these, whose constructor is only `super(...)` calls over
-  // primitive arguments, with primitive-only parameter defaults and field
-  // initialisers. `seen` breaks cycles through a constructor that news up its
-  // own class.
-  errorConstructor(node, seen = new Set()) {
+  // model can't see: a built-in error, or a subclass whose source-visible
+  // `extends` heritage is itself one of these, whose constructors only call
+  // `super(...)` over primitive arguments and initialize the fresh instance,
+  // with primitive-only parameter defaults and field initialisers. `seen`
+  // breaks cycles through a constructor that news up its own class.
+  errorConstructor(node, seen = new Set(), instance = undefined) {
     const callee = unwrap(node.expression);
     if (this.builtinError(callee)) return true;
     const declaration = ts.isIdentifier(callee) ? this.symbol(callee)?.valueDeclaration : undefined;
     if (!declaration || !ts.isClassDeclaration(declaration) || seen.has(declaration)) return false;
+    // An ambient or outside declaration says what the class claims, not what its
+    // constructor or prototype does at runtime.
+    if (declaration.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.DeclareKeyword)) return false;
+    this.t.checkFile(declaration.getSourceFile());
+    this.t.checkDeclaration(declaration);
+    const constructed = instance ?? declaration;
     const checking = new Set(seen).add(declaration);
     const pure = arg => !arg
-      || (this.isPrimitiveType(this.typeOf(arg)) && !this.scanThrownArg(arg, checking));
+      || (this.isPrimitiveType(this.typeOf(arg)) && !this.scanThrownArg(arg, checking) && !this.readsObjectOrThis(arg));
     const heritage = declaration.heritageClauses
       ?.filter(clause => clause.token === ts.SyntaxKind.ExtendsKeyword)
       .flatMap(clause => [...clause.types]) ?? [];
     const parentOk = heritage.every(parent =>
       this.builtinError(unwrap(parent.expression))
       || (ts.isIdentifier(unwrap(parent.expression))
-        && this.errorConstructor({ expression: parent.expression }, checking)));
+        && this.errorConstructor({ expression: parent.expression }, checking, constructed)));
     return parentOk && declaration.members.every(member => {
       if (ts.isConstructorDeclaration(member)) {
-        // Only `super(...)` statements, over primitive arguments.
-        return member.parameters.every(param => pure(param.initializer))
+        return member.parameters.every(param => pure(param.initializer) && this.ownParameterWrite(param, constructed))
           && (member.body?.statements ?? []).every(statement => {
             const call = ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
               && statement.expression.expression.kind === ts.SyntaxKind.SuperKeyword ? statement.expression : null;
-            return Boolean(call) && call.arguments.every(pure);
+            return Boolean(call) && call.arguments.every(pure)
+              || this.ownErrorWrite(statement, constructed, pure)
+              || this.ownPrototypeReset(statement, declaration);
           });
       }
+      // A computed member name is evaluated when the class is defined. That
+      // expression is outside the constructor initialization the model checks.
+      if ((ts.isPropertyDeclaration(member) || ts.isMethodDeclaration(member)
+        || ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member))
+        && member.name && ts.isComputedPropertyName(member.name)) return false;
       if (ts.isPropertyDeclaration(member)) {
         return !member.initializer
-          || (this.isPrimitiveType(this.typeOf(member.initializer)) && !this.scanThrownArg(member.initializer, checking));
+          || (this.isPrimitiveType(this.typeOf(member.initializer)) && !this.scanThrownArg(member.initializer, checking)
+            && !this.readsObjectOrThis(member.initializer));
       }
       // A static block runs at class definition; methods and accessors don't
-      // run on construction.
+      // run on construction. An instance accessor can run or throw through
+      // `this.x = ...`, which `ownErrorWrite` rejects by looking for it.
       return !ts.isClassStaticBlockDeclaration(member);
     });
   }
@@ -2736,10 +2844,11 @@ export class Scope {
     const primitive = type => this.isPrimitiveType(type);
     if (!node.arguments.every(arg => primitive(this.typeOf(arg)))) return false;
     const callee = unwrap(node.expression);
-    if (ts.isIdentifier(callee)) return ["String", "Number", "Boolean", "BigInt", "Symbol"].includes(callee.text);
+    if (ts.isIdentifier(callee)) return ["String", "Number", "Boolean", "BigInt", "Symbol"].includes(callee.text) && !this.isLocal(callee);
     if (!ts.isPropertyAccessExpression(callee)) return false;
     const receiver = unwrap(callee.expression);
-    if (ts.isIdentifier(receiver) && (receiver.text === "Math" || (receiver.text === "JSON" && callee.name.text === "stringify"))) return true;
+    if (ts.isIdentifier(receiver) && !this.isLocal(receiver)
+      && (receiver.text === "Math" || (receiver.text === "JSON" && callee.name.text === "stringify"))) return true;
     return primitive(this.typeOf(receiver));
   }
 
@@ -4713,6 +4822,14 @@ export class Scope {
         case "isFinite": return test("isFinite");
         case "isNaN": case "Number.isNaN": return test("isNaN");
         case "Boolean": return `(decide (¬¬(${this.condition(args[0], env, lines)})))`;
+        case "BigInt":
+          // A safe-integer `number` is exactly the integer `BigInt` converts it to.
+          // In doubles mode a non-integer argument throws instead, so there is no
+          // exact total conversion there.
+          if (!this.t.doubles && this.isNumber(args[0]) && !this.nullable(this.typeOf(args[0]))) {
+            return `(${this.valueOf(args[0], env, lines)})`;
+          }
+          break;
         case "Number":
           if (this.nullable(this.typeOf(args[0]))) break;
           if (this.isNumber(args[0])) return this.expression(args[0], env, lines);

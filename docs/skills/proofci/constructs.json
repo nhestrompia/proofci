@@ -86,6 +86,14 @@
       "source": "export function f(size: number): number { if (size <= 0) { throw new RangeError(`Invalid size: ${size.toString()}`); } return size; }"
     },
     {
+      "construct": "a user error subclass whose constructor only initializes the fresh error",
+      "source": "class E extends Error { readonly code: string; constructor(code: string, message: string) { super(message); this.name = \"E\"; this.code = code; Object.setPrototypeOf(this, E.prototype); } } export function f(a: number): number { if (a < 0) { throw new E(\"bad\", \"no\"); } return a; }"
+    },
+    {
+      "construct": "BigInt(a) from a safe-integer number",
+      "source": "export function f(a: number): bigint { return BigInt(a); }"
+    },
+    {
       "construct": "`as` to a literal union or a compatible type (checked like `x!` for nullables)",
       "source": "export function f(idx: number): number { return (idx !== -1 ? idx : 0) as 0 | 1 | 2 | 3 | 4 | 5 | 6; }"
     },
@@ -201,9 +209,9 @@
     },
     {
       "construct": "a user error class whose constructor runs code",
-      "workaround": "throw a built-in error (`new Error(m)`), or give the class a constructor that only calls `super(...)`",
+      "workaround": "throw a built-in error (`new Error(m)`), or limit the constructor to primitive initialization of the error instance",
       "source": "let n = 0; class E extends Error { constructor() { super(\"e\"); n++; } } export function f(a: number): number { throw new E(); }",
-      "reason": "a subclass whose constructor is just `super(...)`",
+      "reason": "a subclass whose constructor only initializes the error instance",
       "code": "throw-error-class"
     },
     {
