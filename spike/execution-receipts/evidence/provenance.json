@@ -1,0 +1,175 @@
+{
+  "schema": 1,
+  "benchmark_run": 47890249449,
+  "benchmark_url": "https://github.com/nhestrompia/proofci-demo/actions/runs/47890249449",
+  "base_commit": "16887987c2becb9feac05025b982c7edf8230afb",
+  "head_commit": "2ebaa3a4958822d829bc0ee096b4cc4a66f4b342",
+  "image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:a9244188c54bcf9244c52e52c6ca6316f88e602d68a29a80e66fd79959d1bc77",
+  "artifacts": {
+    "clean": "report-ts-clean-preinstalled-1 artifact 16089928743",
+    "failing": "report-ts-failing-preinstalled-1 artifact 16091217808"
+  },
+  "defect": "benchmarks/ts-real-failing/src/constants.ts changes AUCTION_TICK_DIVISOR from 100n to 99n",
+  "complete_verifier_seconds": {
+    "clean": 27.5,
+    "failing": 65.5
+  },
+  "base_files": [
+    {
+      "path": "LICENSE-Actual",
+      "sha256": "71e4b3053e4622e1f5fc5d8aa5336350de32ead39247924c596d659b89b47b6f",
+      "bytes": 1045
+    },
+    {
+      "path": "LICENSE-Uniswap",
+      "sha256": "e89988c656bb1a9cb6fd13d95afa571350497cbc868d5adf8ebc5447003b74cd",
+      "bytes": 1068
+    },
+    {
+      "path": "README.md",
+      "sha256": "ea02273a7698c382bf641c5ade8dcd9f68f5234493c902ca95b67d03fea88824",
+      "bytes": 1397
+    },
+    {
+      "path": "package.json",
+      "sha256": "f66676a233adad9062aaeb87b0cc843b46f28b819b060f74cc9559854e11afab",
+      "bytes": 63
+    },
+    {
+      "path": "proofci/Contract.lean",
+      "sha256": "14a58dfc8a427acf295684d06da79737111a7d616866955e7a2c53c8a312def7",
+      "bytes": 1555
+    },
+    {
+      "path": "proofci/Proofs.lean",
+      "sha256": "8833a76bf8c08e45bdfad1a5fdb11bfda3090cffc7540fee9c77c0ce2c98b2c3",
+      "bytes": 4466
+    },
+    {
+      "path": "proofci.yaml",
+      "sha256": "6ee5e2a92dc841373c3d86b45f42e193c17b983f05a36bf208aa4832ede33e1a",
+      "bytes": 663
+    },
+    {
+      "path": "src/config/price.ts",
+      "sha256": "fc065eca3164ed1748cda341c6427cebf51eab4efb3fe30d657d10e030e47281",
+      "bytes": 942
+    },
+    {
+      "path": "src/constants.ts",
+      "sha256": "8fc6fcc511d951479985e8666c7ef1806fcd8fd654ad0971401ce8f6809d4fc1",
+      "bytes": 246
+    },
+    {
+      "path": "src/phases.ts",
+      "sha256": "aca84393168687bd22f231de7d4a6ded233fd3c2c5efe048babf72b2f80f239c",
+      "bytes": 880
+    }
+  ],
+  "head-clean_files": [
+    {
+      "path": "LICENSE-Actual",
+      "sha256": "71e4b3053e4622e1f5fc5d8aa5336350de32ead39247924c596d659b89b47b6f",
+      "bytes": 1045
+    },
+    {
+      "path": "LICENSE-Uniswap",
+      "sha256": "e89988c656bb1a9cb6fd13d95afa571350497cbc868d5adf8ebc5447003b74cd",
+      "bytes": 1068
+    },
+    {
+      "path": "README.md",
+      "sha256": "ea02273a7698c382bf641c5ade8dcd9f68f5234493c902ca95b67d03fea88824",
+      "bytes": 1397
+    },
+    {
+      "path": "package.json",
+      "sha256": "f66676a233adad9062aaeb87b0cc843b46f28b819b060f74cc9559854e11afab",
+      "bytes": 63
+    },
+    {
+      "path": "proofci/Contract.lean",
+      "sha256": "14a58dfc8a427acf295684d06da79737111a7d616866955e7a2c53c8a312def7",
+      "bytes": 1555
+    },
+    {
+      "path": "proofci/Proofs.lean",
+      "sha256": "8833a76bf8c08e45bdfad1a5fdb11bfda3090cffc7540fee9c77c0ce2c98b2c3",
+      "bytes": 4466
+    },
+    {
+      "path": "proofci.yaml",
+      "sha256": "6ee5e2a92dc841373c3d86b45f42e193c17b983f05a36bf208aa4832ede33e1a",
+      "bytes": 663
+    },
+    {
+      "path": "src/config/price.ts",
+      "sha256": "fc065eca3164ed1748cda341c6427cebf51eab4efb3fe30d657d10e030e47281",
+      "bytes": 942
+    },
+    {
+      "path": "src/constants.ts",
+      "sha256": "8fc6fcc511d951479985e8666c7ef1806fcd8fd654ad0971401ce8f6809d4fc1",
+      "bytes": 246
+    },
+    {
+      "path": "src/phases.ts",
+      "sha256": "aca84393168687bd22f231de7d4a6ded233fd3c2c5efe048babf72b2f80f239c",
+      "bytes": 880
+    }
+  ],
+  "head-failing_files": [
+    {
+      "path": "LICENSE-Actual",
+      "sha256": "71e4b3053e4622e1f5fc5d8aa5336350de32ead39247924c596d659b89b47b6f",
+      "bytes": 1045
+    },
+    {
+      "path": "LICENSE-Uniswap",
+      "sha256": "e89988c656bb1a9cb6fd13d95afa571350497cbc868d5adf8ebc5447003b74cd",
+      "bytes": 1068
+    },
+    {
+      "path": "README.md",
+      "sha256": "ea02273a7698c382bf641c5ade8dcd9f68f5234493c902ca95b67d03fea88824",
+      "bytes": 1397
+    },
+    {
+      "path": "package.json",
+      "sha256": "f66676a233adad9062aaeb87b0cc843b46f28b819b060f74cc9559854e11afab",
+      "bytes": 63
+    },
+    {
+      "path": "proofci/Contract.lean",
+      "sha256": "14a58dfc8a427acf295684d06da79737111a7d616866955e7a2c53c8a312def7",
+      "bytes": 1555
+    },
+    {
+      "path": "proofci/Proofs.lean",
+      "sha256": "8833a76bf8c08e45bdfad1a5fdb11bfda3090cffc7540fee9c77c0ce2c98b2c3",
+      "bytes": 4466
+    },
+    {
+      "path": "proofci.yaml",
+      "sha256": "6ee5e2a92dc841373c3d86b45f42e193c17b983f05a36bf208aa4832ede33e1a",
+      "bytes": 663
+    },
+    {
+      "path": "src/config/price.ts",
+      "sha256": "fc065eca3164ed1748cda341c6427cebf51eab4efb3fe30d657d10e030e47281",
+      "bytes": 942
+    },
+    {
+      "path": "src/constants.ts",
+      "sha256": "3410efa88d58ad93ce0793e593c43f5787c49d002e8fe9f156f0f677bf3fbcc4",
+      "bytes": 245
+    },
+    {
+      "path": "src/phases.ts",
+      "sha256": "aca84393168687bd22f231de7d4a6ded233fd3c2c5efe048babf72b2f80f239c",
+      "bytes": 880
+    }
+  ],
+  "ts-clean-report_sha256": "5b29b1832a7e6c89253c50db7bcc08b0f871e6aa0fb11c477e119bcff807fef9",
+  "ts-failing-report_sha256": "284219203da45f1a25f1624cd39449722900a1aaee7ae1a778c2d5549a02220a"
+}

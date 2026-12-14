@@ -1,0 +1,83 @@
+[
+  {
+    "test": "tampered receipt bytes",
+    "expected": "typed cryptographic verification failure",
+    "passed": true,
+    "classification": "typed-cryptographic-rejection",
+    "failed_checks": [],
+    "detail": "\": \"\",\n    \"stderr\": \"receipt verification failed: typed Receipt::verify_with_context rejected the receipt: verification indicates proof is invalid\",\n    \"exit\": 1\n  },\n  \"complete_behavior_verification\": false,\n  \"gate_success\": false,\n  \"exit_meaning\": \"zero means only that the fixed receipt and exact-scope evidence binding are valid; it never means complete verification, production gate success, or a passing application\",\n  \"semantic_status\": \"not checked: typed receipt verification failed\"\n}"
+  },
+  {
+    "test": "receipt checked against the wrong case",
+    "expected": "cryptographically valid receipt with independent case, path, manifest, report, and verdict rejection",
+    "passed": true,
+    "classification": "cryptographically-valid-semantic-rejection",
+    "failed_checks": [
+      "candidate_constants_sha256",
+      "candidate_manifest_sha256",
+      "case",
+      "expected_application_result",
+      "expected_receipt_verdict",
+      "package_path",
+      "report_guarantee_statuses",
+      "report_pricing_count",
+      "report_pricing_first_input",
+      "report_pricing_tested",
+      "report_sha256",
+      "report_tick_spacing_count",
+      "report_tick_spacing_first_input",
+      "report_tick_spacing_tested",
+      "reported_passed"
+    ],
+    "detail": "rue,\n    \"config_input_json_sha256\": true,\n    \"config_input_frame_sha256\": true,\n    \"config_pricing_corpus_sha256\": true,\n    \"config_tick_spacing_corpus_sha256\": true,\n    \"input_json_schema\": true,\n    \"input_json_case\": true,\n    \"input_json_scope\": true,\n    \"input_json_pricing_inputs\": true,\n    \"input_json_tick_spacing_inputs\": true\n  },\n  \"semantic_status\": \"fail\",\n  \"evidence_valid\": false,\n  \"verification_outcome\": \"invalid-evidence\",\n  \"application_passed_within_exact_scope\": false\n}"
+  },
+  {
+    "test": "dev-mode fake receipt",
+    "expected": "explicit typed rejection before cryptographic acceptance",
+    "passed": true,
+    "classification": "typed-cryptographic-rejection",
+    "failed_checks": [],
+    "detail": "false,\n    \"wall_seconds\": 0.0026285829953849316,\n    \"stdout\": \"\",\n    \"stderr\": \"receipt verification failed: dev-mode fake receipts are rejected\",\n    \"exit\": 1\n  },\n  \"complete_behavior_verification\": false,\n  \"gate_success\": false,\n  \"exit_meaning\": \"zero means only that the fixed receipt and exact-scope evidence binding are valid; it never means complete verification, production gate success, or a passing application\",\n  \"semantic_status\": \"not checked: typed receipt verification failed\"\n}"
+  },
+  {
+    "test": "stale-source-edit",
+    "expected": "cryptographically valid receipt with the relevant semantic staleness check failed",
+    "passed": true,
+    "classification": "cryptographically-valid-semantic-rejection",
+    "failed_checks": [
+      "config_candidate_constants_sha256",
+      "config_candidate_manifest_sha256"
+    ],
+    "detail": "rue,\n    \"config_input_json_sha256\": true,\n    \"config_input_frame_sha256\": true,\n    \"config_pricing_corpus_sha256\": true,\n    \"config_tick_spacing_corpus_sha256\": true,\n    \"input_json_schema\": true,\n    \"input_json_case\": true,\n    \"input_json_scope\": true,\n    \"input_json_pricing_inputs\": true,\n    \"input_json_tick_spacing_inputs\": true\n  },\n  \"semantic_status\": \"fail\",\n  \"evidence_valid\": false,\n  \"verification_outcome\": \"invalid-evidence\",\n  \"application_passed_within_exact_scope\": false\n}"
+  },
+  {
+    "test": "stale-proof-edit",
+    "expected": "cryptographically valid receipt with the relevant semantic staleness check failed",
+    "passed": true,
+    "classification": "cryptographically-valid-semantic-rejection",
+    "failed_checks": [
+      "config_candidate_manifest_sha256"
+    ],
+    "detail": "rue,\n    \"config_input_json_sha256\": true,\n    \"config_input_frame_sha256\": true,\n    \"config_pricing_corpus_sha256\": true,\n    \"config_tick_spacing_corpus_sha256\": true,\n    \"input_json_schema\": true,\n    \"input_json_case\": true,\n    \"input_json_scope\": true,\n    \"input_json_pricing_inputs\": true,\n    \"input_json_tick_spacing_inputs\": true\n  },\n  \"semantic_status\": \"fail\",\n  \"evidence_valid\": false,\n  \"verification_outcome\": \"invalid-evidence\",\n  \"application_passed_within_exact_scope\": false\n}"
+  },
+  {
+    "test": "stale-policy-edit",
+    "expected": "cryptographically valid receipt with the relevant semantic staleness check failed",
+    "passed": true,
+    "classification": "cryptographically-valid-semantic-rejection",
+    "failed_checks": [
+      "config_candidate_manifest_sha256"
+    ],
+    "detail": "rue,\n    \"config_input_json_sha256\": true,\n    \"config_input_frame_sha256\": true,\n    \"config_pricing_corpus_sha256\": true,\n    \"config_tick_spacing_corpus_sha256\": true,\n    \"input_json_schema\": true,\n    \"input_json_case\": true,\n    \"input_json_scope\": true,\n    \"input_json_pricing_inputs\": true,\n    \"input_json_tick_spacing_inputs\": true\n  },\n  \"semantic_status\": \"fail\",\n  \"evidence_valid\": false,\n  \"verification_outcome\": \"invalid-evidence\",\n  \"application_passed_within_exact_scope\": false\n}"
+  },
+  {
+    "test": "stale-report-edit",
+    "expected": "cryptographically valid receipt with the relevant semantic staleness check failed",
+    "passed": true,
+    "classification": "cryptographically-valid-semantic-rejection",
+    "failed_checks": [
+      "config_report_sha256"
+    ],
+    "detail": "lse,\n    \"config_input_json_sha256\": true,\n    \"config_input_frame_sha256\": true,\n    \"config_pricing_corpus_sha256\": true,\n    \"config_tick_spacing_corpus_sha256\": true,\n    \"input_json_schema\": true,\n    \"input_json_case\": true,\n    \"input_json_scope\": true,\n    \"input_json_pricing_inputs\": true,\n    \"input_json_tick_spacing_inputs\": true\n  },\n  \"semantic_status\": \"fail\",\n  \"evidence_valid\": false,\n  \"verification_outcome\": \"invalid-evidence\",\n  \"application_passed_within_exact_scope\": false\n}"
+  }
+]
