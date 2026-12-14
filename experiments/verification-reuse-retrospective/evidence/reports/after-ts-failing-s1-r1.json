@@ -1,0 +1,766 @@
+{
+  "version": 1,
+  "passed": false,
+  "language": "typescript",
+  "policy_source": "base",
+  "policy_changes": [],
+  "invalid_contract": false,
+  "policy_approvers": null,
+  "guarantees": [
+    {
+      "target": "tick-spacing",
+      "guarantee": "positive",
+      "function": "src/config/price.ts::deriveAuctionTickSpacing",
+      "theorem": "tick_spacing_positive",
+      "required": true,
+      "status": "unproven",
+      "reason": "the proof does not check:\nProofs.lean:12:2: Tactic `split` failed: Could not split an `if` or `match` expression in the goal\n\nHint: Use `set_option trace.split.failure true` to display additional diagnostic information\n\nraw : \u2124\n\u22a2 (do\n      let tmp1 \u2190 AUCTION_TICK_DIVISOR\n      let tickSpacing \u2190 Js.bdiv raw tmp1\n      let tmp3 \u2190 if tickSpacing > 0 then ok tickSpacing else ok 1\n      ok tmp3) \u2983\n    t => 0 < t \u2984\nIf the code changed, its translation changed with it. Compare `proofci dev --show` with the proof: either the proof needs to follow the code, or the change broke what the guarantee says.",
+      "assumes": [],
+      "warnings": [],
+      "strength": [],
+      "assumed": [],
+      "effects": null,
+      "arguments_stable": null,
+      "constants_stable": null,
+      "bridge": "proved",
+      "node_cases": 200,
+      "not_compared": null,
+      "hint": null,
+      "claim": "Tick spacing is always positive, whatever the input.",
+      "previous_claim": null,
+      "statement": "theorem tick_spacing_positive (raw : Int) : deriveAuctionTickSpacing raw \u2983 t => 0 < t \u2984",
+      "hypotheses": [],
+      "statement_view": "for all raw: deriveAuctionTickSpacing(raw) returns (without panicking/throwing) t with 0 < t",
+      "scope": null,
+      "inputs": null,
+      "excluded": null,
+      "infrastructure": false,
+      "proof_cause": {
+        "kind": "direct-proof-failure",
+        "name": "tick_spacing_positive",
+        "file": "Proofs.lean",
+        "line": 12,
+        "column": 2,
+        "round": 1,
+        "goal": "\u22a2 (do\nlet tmp1 \u2190 AUCTION_TICK_DIVISOR\nlet tickSpacing \u2190 Js.bdiv raw tmp1\nlet tmp3 \u2190 if tickSpacing > 0 then ok tickSpacing else ok 1\nok tmp3) \u2983\nt => 0 < t \u2984",
+        "message": "Proofs.lean:12:2: Tactic `split` failed: Could not split an `if` or `match` expression in the goal\n\nHint: Use `set_option trace.split.failure true` to display additional diagnostic information\n\nraw : \u2124\n\u22a2 (do\n      let tmp1 \u2190 AUCTION_TICK_DIVISOR\n      let tickSpacing \u2190 Js.bdiv raw tmp1\n      let tmp3 \u2190 if tickSpacing > 0 then ok tickSpacing else ok 1\n      ok tmp3) \u2983\n    t => 0 < t \u2984",
+        "attribution": "exact",
+        "line_basis": "submitted Proofs.lean"
+      },
+      "errors": []
+    },
+    {
+      "target": "pricing",
+      "guarantee": "on-a-tick",
+      "function": "src/config/price.ts::deriveAuctionPricing",
+      "theorem": "floor_on_tick",
+      "required": true,
+      "status": "unproven",
+      "reason": "the proof does not check:\nProofs.lean:41:22: Unknown identifier `pricing_spec`\nProofs.lean:42:11: Tactic `rcases` failed: `a\u271d : ?m.24 p` is not an inductive datatype\nIf the code changed, its translation changed with it. Compare `proofci dev --show` with the proof: either the proof needs to follow the code, or the change broke what the guarantee says.",
+      "assumes": [],
+      "warnings": [],
+      "strength": [],
+      "assumed": [],
+      "effects": null,
+      "arguments_stable": null,
+      "constants_stable": null,
+      "bridge": "proved",
+      "node_cases": 200,
+      "not_compared": null,
+      "hint": null,
+      "claim": "The floor is on a tick boundary and never above the requested price, so the contract's `floorPrice % tickSpacing == 0` check cannot revert.",
+      "previous_claim": null,
+      "statement": "theorem floor_on_tick (raw : Int) (h : 0 \u2264 raw) : deriveAuctionPricing raw \u2983 p => 0 < p.tickSpacing \u2227 p.floorPriceX96 % p.tickSpacing = 0 \u2227 p.floorPriceX96 \u2264 raw \u2984",
+      "hypotheses": [
+        "h : 0 \u2264 raw"
+      ],
+      "statement_view": "for all raw where 0 \u2264 raw: deriveAuctionPricing(raw) returns (without panicking/throwing) p with 0 < p.tickSpacing && p.floorPriceX96 % p.tickSpacing = 0 && p.floorPriceX96 \u2264 raw",
+      "scope": null,
+      "inputs": null,
+      "excluded": null,
+      "infrastructure": false,
+      "proof_cause": {
+        "kind": "helper-failure",
+        "name": "pricing_spec",
+        "file": "Proofs.lean",
+        "line": 31,
+        "column": 18,
+        "round": 2,
+        "message": "Proofs.lean:31:18: Unknown identifier `tickSpacing`\nProofs.lean:31:40: Unknown identifier `tickSpacing_post`\nProofs.lean:32:21: Unknown identifier `tickSpacing`\nProofs.lean:32:41: Unknown identifier `tickSpacing`",
+        "attribution": "exact",
+        "line_basis": "submitted Proofs.lean",
+        "dependency_chain": [
+          "pricing_spec",
+          "floor_on_tick"
+        ],
+        "reported_as": "Proofs.lean:41:22: Unknown identifier `pricing_spec`"
+      },
+      "errors": []
+    },
+    {
+      "target": "pricing",
+      "guarantee": "bounded-drift",
+      "function": "src/config/price.ts::deriveAuctionPricing",
+      "theorem": "floor_drift_bounded",
+      "required": true,
+      "status": "unproven",
+      "reason": "the proof does not check:\nProofs.lean:51:22: Unknown identifier `pricing_spec`\nProofs.lean:52:11: Tactic `rcases` failed: `a\u271d : ?m.23 p` is not an inductive datatype\nIf the code changed, its translation changed with it. Compare `proofci dev --show` with the proof: either the proof needs to follow the code, or the change broke what the guarantee says.",
+      "assumes": [],
+      "warnings": [],
+      "strength": [],
+      "assumed": [],
+      "effects": null,
+      "arguments_stable": null,
+      "constants_stable": null,
+      "bridge": "proved",
+      "node_cases": 200,
+      "not_compared": null,
+      "hint": null,
+      "claim": "The doc comment's claim: the floor drifts by less than 1/100 of the requested price.",
+      "previous_claim": null,
+      "statement": "theorem floor_drift_bounded (raw : Int) (h : 0 < raw) : deriveAuctionPricing raw \u2983 p => (raw - p.floorPriceX96) * 100 < raw \u2984",
+      "hypotheses": [
+        "h : 0 < raw"
+      ],
+      "statement_view": "for all raw where 0 < raw: deriveAuctionPricing(raw) returns (without panicking/throwing) p with (raw - p.floorPriceX96) * 100 < raw (exact integers)",
+      "scope": null,
+      "inputs": null,
+      "excluded": null,
+      "infrastructure": false,
+      "proof_cause": {
+        "kind": "helper-failure",
+        "name": "pricing_spec",
+        "file": "Proofs.lean",
+        "line": 31,
+        "column": 18,
+        "round": 2,
+        "message": "Proofs.lean:31:18: Unknown identifier `tickSpacing`\nProofs.lean:31:40: Unknown identifier `tickSpacing_post`\nProofs.lean:32:21: Unknown identifier `tickSpacing`\nProofs.lean:32:41: Unknown identifier `tickSpacing`",
+        "attribution": "exact",
+        "line_basis": "submitted Proofs.lean",
+        "dependency_chain": [
+          "pricing_spec",
+          "floor_drift_bounded"
+        ],
+        "reported_as": "Proofs.lean:51:22: Unknown identifier `pricing_spec`"
+      },
+      "errors": []
+    },
+    {
+      "target": "spending-phase",
+      "guarantee": "last-started",
+      "function": "src/phases.ts::getActiveSpendingPhase",
+      "theorem": "active_phase_is_last_started",
+      "required": true,
+      "status": "verified",
+      "reason": "",
+      "assumes": [],
+      "warnings": [],
+      "strength": [],
+      "assumed": [],
+      "effects": null,
+      "arguments_stable": null,
+      "constants_stable": null,
+      "bridge": "tested",
+      "node_cases": 144,
+      "not_compared": null,
+      "hint": null,
+      "claim": "The last phase in the leading run of started phases. A missing `fromAge` means the phase starts immediately.",
+      "previous_claim": null,
+      "statement": "theorem active_phase_is_last_started (p : MonteCarloSpendingPhase) (ps : List MonteCarloSpendingPhase) (age : Js.Num) : getActiveSpendingPhase (p :: ps) age \u2983 r => r = ((p :: ps).takeWhile (fun q => q.fromAge.all (fun a => a.val \u2264 age.val))).getLast?.getD p \u2984",
+      "hypotheses": [],
+      "statement_view": "for all p, ps, age: getActiveSpendingPhase([p, ...ps], age) returns (without panicking/throwing) r with r = (([p, ...ps]).takeWhile((q) => q.fromAge.all((a) => a \u2264 age))).getLast?.getOrElse(p)",
+      "scope": null,
+      "inputs": "integers",
+      "excluded": null,
+      "infrastructure": false,
+      "proof_cause": null,
+      "errors": []
+    },
+    {
+      "target": "spending-phase",
+      "guarantee": "earliest-before-any",
+      "function": "src/phases.ts::getActiveSpendingPhase",
+      "theorem": "active_phase_before_any",
+      "required": true,
+      "status": "verified",
+      "reason": "",
+      "assumes": [],
+      "warnings": [],
+      "strength": [],
+      "assumed": [],
+      "effects": null,
+      "arguments_stable": null,
+      "constants_stable": null,
+      "bridge": "tested",
+      "node_cases": 144,
+      "not_compared": null,
+      "hint": null,
+      "claim": "Before any phase has started, the earliest one is active.",
+      "previous_claim": null,
+      "statement": "theorem active_phase_before_any (p : MonteCarloSpendingPhase) (ps : List MonteCarloSpendingPhase) (age : Js.Num) (h : p.fromAge.all (fun a => a.val \u2264 age.val) = false) : getActiveSpendingPhase (p :: ps) age \u2983 r => r = p \u2984",
+      "hypotheses": [
+        "h : p.fromAge.all (fun a => a.val \u2264 age.val) = false"
+      ],
+      "statement_view": "for all p, ps, age where p.fromAge.all((a) => a \u2264 age) = false: getActiveSpendingPhase([p, ...ps], age) returns (without panicking/throwing) r with r = p",
+      "scope": null,
+      "inputs": "integers",
+      "excluded": null,
+      "infrastructure": false,
+      "proof_cause": null,
+      "errors": []
+    }
+  ],
+  "disagreements": [],
+  "functions": [
+    {
+      "function": "src/config/price.ts::deriveAuctionPricing",
+      "status": "proved",
+      "reason": "",
+      "seconds": 5.5,
+      "guarantees": [
+        "pricing/on-a-tick",
+        "pricing/bounded-drift"
+      ],
+      "warnings": [
+        "nothing in the repository calls `deriveAuctionPricing`; these guarantees don't cover shipped code"
+      ],
+      "node_cases": 200,
+      "node": {
+        "agree": 200,
+        "differ": 0,
+        "failed": 0,
+        "skipped": 0
+      },
+      "not_compared": "",
+      "assumptions": []
+    },
+    {
+      "function": "src/config/price.ts::deriveAuctionTickSpacing",
+      "status": "proved",
+      "reason": "",
+      "seconds": 6.9,
+      "guarantees": [
+        "tick-spacing/positive"
+      ],
+      "warnings": [],
+      "node_cases": 200,
+      "node": {
+        "agree": 200,
+        "differ": 0,
+        "failed": 0,
+        "skipped": 0
+      },
+      "not_compared": "",
+      "assumptions": []
+    },
+    {
+      "function": "src/phases.ts::getActiveSpendingPhase",
+      "status": "tested",
+      "reason": "the bridge theorem did not check: Tactic `introN` failed: There are no additional binders or `let` bindings in the goal to introduce",
+      "seconds": 8.9,
+      "guarantees": [
+        "spending-phase/last-started",
+        "spending-phase/earliest-before-any"
+      ],
+      "warnings": [
+        "nothing in the repository calls `getActiveSpendingPhase`; these guarantees don't cover shipped code"
+      ],
+      "node_cases": 144,
+      "node": {
+        "agree": 144,
+        "differ": 0,
+        "failed": 56,
+        "skipped": 0
+      },
+      "not_compared": "",
+      "assumptions": []
+    }
+  ],
+  "bridge_summary": {
+    "proved": 2,
+    "tested": 1,
+    "failed": 0
+  },
+  "downgrades": [],
+  "stale_accepts": [],
+  "stale_changes": [],
+  "first_adoption": false,
+  "escapes": [],
+  "mutants": [],
+  "mutant_counts": {
+    "killed": 0,
+    "survived": 0,
+    "equivalent": 0,
+    "invalid": 0,
+    "skipped": 0,
+    "error": 0
+  },
+  "behavior": [
+    {
+      "function": "src/config/price.ts::deriveAuctionPricing",
+      "compared": true,
+      "count": 53,
+      "differences": [
+        "src/config/price.ts::deriveAuctionPricing(\"990n\") \u2014 base returned {\"floorPriceX96\":\"990n\",\"tickSpacing\":\"9n\"}, pull request returned {\"floorPriceX96\":\"990n\",\"tickSpacing\":\"10n\"}",
+        "src/config/price.ts::deriveAuctionPricing(\"4294967296n\") \u2014 base returned {\"floorPriceX96\":\"4294967200n\",\"tickSpacing\":\"42949672n\"}, pull request returned {\"floorPriceX96\":\"4294967292n\",\"tickSpacing\":\"43383508n\"}",
+        "src/config/price.ts::deriveAuctionPricing(\"98906801n\") \u2014 base returned {\"floorPriceX96\":\"98906800n\",\"tickSpacing\":\"989068n\"}, pull request returned {\"floorPriceX96\":\"98906742n\",\"tickSpacing\":\"999058n\"}",
+        "src/config/price.ts::deriveAuctionPricing(\"9007199254740991n\") \u2014 base returned {\"floorPriceX96\":\"9007199254740900n\",\"tickSpacing\":\"90071992547409n\"}, pull request returned {\"floorPriceX96\":\"9007199254740951n\",\"tickSpacing\":\"90981810653949n\"}",
+        "src/config/price.ts::deriveAuctionPricing(\"9007199254740991n\") \u2014 base returned {\"floorPriceX96\":\"9007199254740900n\",\"tickSpacing\":\"90071992547409n\"}, pull request returned {\"floorPriceX96\":\"9007199254740951n\",\"tickSpacing\":\"90981810653949n\"}"
+      ],
+      "evidence": [
+        {
+          "input": [
+            {
+              "__proofciValue": "bigint",
+              "value": "990"
+            }
+          ],
+          "inputText": "[\"990n\"]",
+          "signature": {
+            "file": "src/config/price.ts",
+            "exported": true,
+            "name": "deriveAuctionPricing",
+            "lean": "src.config.price.deriveAuctionPricing",
+            "params": [
+              {
+                "kind": "bigint"
+              }
+            ],
+            "result": {
+              "kind": "record",
+              "lean": "Proofci.Inline.R9365a59415",
+              "fields": [
+                {
+                  "name": "floorPriceX96",
+                  "lean": "floorPriceX96",
+                  "type": {
+                    "kind": "bigint"
+                  }
+                },
+                {
+                  "name": "tickSpacing",
+                  "lean": "tickSpacing",
+                  "type": {
+                    "kind": "bigint"
+                  }
+                }
+              ]
+            }
+          },
+          "baseOutcome": "returned {\"floorPriceX96\":\"990n\",\"tickSpacing\":\"9n\"}",
+          "headOutcome": "returned {\"floorPriceX96\":\"990n\",\"tickSpacing\":\"10n\"}"
+        }
+      ],
+      "tested": 203,
+      "accepted": false
+    },
+    {
+      "function": "src/config/price.ts::deriveAuctionTickSpacing",
+      "compared": true,
+      "count": 60,
+      "differences": [
+        "src/config/price.ts::deriveAuctionTickSpacing(\"26166669n\") \u2014 base returned \"261666n\", pull request returned \"264309n\"",
+        "src/config/price.ts::deriveAuctionTickSpacing(\"26166669n\") \u2014 base returned \"261666n\", pull request returned \"264309n\"",
+        "src/config/price.ts::deriveAuctionTickSpacing(\"26166669n\") \u2014 base returned \"261666n\", pull request returned \"264309n\"",
+        "src/config/price.ts::deriveAuctionTickSpacing(\"10001n\") \u2014 base returned \"100n\", pull request returned \"101n\"",
+        "src/config/price.ts::deriveAuctionTickSpacing(\"26166669n\") \u2014 base returned \"261666n\", pull request returned \"264309n\""
+      ],
+      "evidence": [
+        {
+          "input": [
+            {
+              "__proofciValue": "bigint",
+              "value": "26166669"
+            }
+          ],
+          "inputText": "[\"26166669n\"]",
+          "signature": {
+            "file": "src/config/price.ts",
+            "exported": true,
+            "name": "deriveAuctionTickSpacing",
+            "lean": "src.config.price.deriveAuctionTickSpacing",
+            "params": [
+              {
+                "kind": "bigint"
+              }
+            ],
+            "result": {
+              "kind": "bigint"
+            }
+          },
+          "baseOutcome": "returned \"261666n\"",
+          "headOutcome": "returned \"264309n\""
+        }
+      ],
+      "tested": 203,
+      "accepted": false
+    }
+  ],
+  "reproductions": [
+    {
+      "function": "src/config/price.ts::deriveAuctionPricing",
+      "payload": "pcr1.c-p0sL2tq^42A#7lyg-;8%XVK$DM{YHcg@kh14w(A*q}cF;)HVbK0=NL{B^V`Q`JIorawNtu&gYvxqs4B{-Hci((>-E@U~WPzs2hP177up5VC_j{HlKr7l^-DlQJZ1bP)ywc{3+H;U9%P0V$}w%ZDgDTMsws`l-jETwkjIRzm}rmWqBH!C>%EbGk6I%AuFf32M`M{h@PHEPHonv50781$*&D_LYLy}XJt=A<~hQ%uU+H%M*?wg;a78#bE;nw6#IgdkSK3aQ}!9?1#k%AkXsr4DO|nC4x8k^L&*x<|!5D(+FE=Rkh6-M$Y}=fjr$UJ-1qoDUd!2*O}KOj-5^ieI#n8sfL)aWUuf<Y_i1Pa#3&Jvv0b+0#JzE4%Lsu7+L$wb3u=YO4e0Rvd$Dh|~Rx6>>oiT`Se!_D1j*@!3ai5>)HBc6N}eJ%PL0|H`AkoAn{?K}e3{0WzF_fVOuArA_;H7D=Q*QGoE(nr2(T6U_-#Xnk1!iOBo|>>)@>",
+      "input": "[\"990n\"]",
+      "baseOutcome": "returned {\"floorPriceX96\":\"990n\",\"tickSpacing\":\"9n\"}",
+      "headOutcome": "returned {\"floorPriceX96\":\"990n\",\"tickSpacing\":\"10n\"}",
+      "command": "proofci local --repo . --replay 'pcr1.c-p0sL2tq^42A#7lyg-;8%XVK$DM{YHcg@kh14w(A*q}cF;)HVbK0=NL{B^V`Q`JIorawNtu&gYvxqs4B{-Hci((>-E@U~WPzs2hP177up5VC_j{HlKr7l^-DlQJZ1bP)ywc{3+H;U9%P0V$}w%ZDgDTMsws`l-jETwkjIRzm}rmWqBH!C>%EbGk6I%AuFf32M`M{h@PHEPHonv50781$*&D_LYLy}XJt=A<~hQ%uU+H%M*?wg;a78#bE;nw6#IgdkSK3aQ}!9?1#k%AkXsr4DO|nC4x8k^L&*x<|!5D(+FE=Rkh6-M$Y}=fjr$UJ-1qoDUd!2*O}KOj-5^ieI#n8sfL)aWUuf<Y_i1Pa#3&Jvv0b+0#JzE4%Lsu7+L$wb3u=YO4e0Rvd$Dh|~Rx6>>oiT`Se!_D1j*@!3ai5>)HBc6N}eJ%PL0|H`AkoAn{?K}e3{0WzF_fVOuArA_;H7D=Q*QGoE(nr2(T6U_-#Xnk1!iOBo|>>)@>' --base 16887987c2becb9feac05025b982c7edf8230afb --head 0cc0f3c295d2ffdd49a63719be73fc7bba0df683 --image ghcr.io/nhestrompia/proofci-toolchain@sha256:bdbffb1ec8086ae6e8c776b3cd6c21ef90bda492248b88dee79497b3101ace6d --path benchmarks/ts-real-failing --fetch"
+    },
+    {
+      "function": "src/config/price.ts::deriveAuctionTickSpacing",
+      "payload": "pcr1.c-nnYL2kl84E##vGYX}xkjSksXr<C#0HI~$1dHHA-rWc(%HQiHX(JGjQ#>Be*t0D(D2^(IbT$ERq(BcTII&Y(aZbgw7P6Rlm!=sCHTWK^SN@Xh;j1>5xPS@h&%qR^lZjS4<M8tWA+Ce!u3Fe`YpJT-(vK-aZ11Qb_R47n;AK9W>$iYzGYl^A6qj19|9iZK&0zEqyseILP|ycq%%1*u%2LuEO?HR$_WHc&NsbCO+EGdiIhA-j1ZCo>uEb*osh5BgU~|@e5Kf7Pd%2{SOM1D7d5Sr@b6^MJY>X*pBIrWt<Dyr+u1{ns#_CEO%Cf)y0*J>&<vZsMsPl%s8=-oy!sj|Z$}vXZ;s&=w6i$*+WK41t?QR&QZFlXZkYbqUXk)cfZ->&T&rl7mZx`P~$-m2r^)L",
+      "input": "[\"26166669n\"]",
+      "baseOutcome": "returned \"261666n\"",
+      "headOutcome": "returned \"264309n\"",
+      "command": "proofci local --repo . --replay 'pcr1.c-nnYL2kl84E##vGYX}xkjSksXr<C#0HI~$1dHHA-rWc(%HQiHX(JGjQ#>Be*t0D(D2^(IbT$ERq(BcTII&Y(aZbgw7P6Rlm!=sCHTWK^SN@Xh;j1>5xPS@h&%qR^lZjS4<M8tWA+Ce!u3Fe`YpJT-(vK-aZ11Qb_R47n;AK9W>$iYzGYl^A6qj19|9iZK&0zEqyseILP|ycq%%1*u%2LuEO?HR$_WHc&NsbCO+EGdiIhA-j1ZCo>uEb*osh5BgU~|@e5Kf7Pd%2{SOM1D7d5Sr@b6^MJY>X*pBIrWt<Dyr+u1{ns#_CEO%Cf)y0*J>&<vZsMsPl%s8=-oy!sj|Z$}vXZ;s&=w6i$*+WK41t?QR&QZFlXZkYbqUXk)cfZ->&T&rl7mZx`P~$-m2r^)L' --base 16887987c2becb9feac05025b982c7edf8230afb --head 0cc0f3c295d2ffdd49a63719be73fc7bba0df683 --image ghcr.io/nhestrompia/proofci-toolchain@sha256:bdbffb1ec8086ae6e8c776b3cd6c21ef90bda492248b88dee79497b3101ace6d --path benchmarks/ts-real-failing --fetch"
+    }
+  ],
+  "require_strength": false,
+  "require_general": false,
+  "require_fractional": false,
+  "proof_diagnostics": {
+    "first_failure": {
+      "name": "divisor_spec",
+      "local_name": "divisor_spec",
+      "kind": "theorem",
+      "role": "helper",
+      "file": "Proofs.lean",
+      "line": 5,
+      "column": 72,
+      "round": 0,
+      "message": "Proofs.lean:5:72: unsolved goals\n\u22a2 False",
+      "goal": "\u22a2 False",
+      "causality": "primary",
+      "line_basis": "submitted Proofs.lean",
+      "affected_guarantees": [],
+      "attribution": "file-level"
+    },
+    "causal_failure": {
+      "name": "tick_spacing_positive",
+      "local_name": "tick_spacing_positive",
+      "kind": "theorem",
+      "role": "guarantee-proof",
+      "file": "Proofs.lean",
+      "line": 12,
+      "column": 2,
+      "round": 1,
+      "message": "Proofs.lean:12:2: Tactic `split` failed: Could not split an `if` or `match` expression in the goal\n\nHint: Use `set_option trace.split.failure true` to display additional diagnostic information\n\nraw : \u2124\n\u22a2 (do\n      let tmp1 \u2190 AUCTION_TICK_DIVISOR\n      let tickSpacing \u2190 Js.bdiv raw tmp1\n      let tmp3 \u2190 if tickSpacing > 0 then ok tickSpacing else ok 1\n      ok tmp3) \u2983\n    t => 0 < t \u2984",
+      "goal": "\u22a2 (do\nlet tmp1 \u2190 AUCTION_TICK_DIVISOR\nlet tickSpacing \u2190 Js.bdiv raw tmp1\nlet tmp3 \u2190 if tickSpacing > 0 then ok tickSpacing else ok 1\nok tmp3) \u2983\nt => 0 < t \u2984",
+      "causality": "primary",
+      "line_basis": "submitted Proofs.lean",
+      "affected_guarantees": [
+        "tick-spacing/positive"
+      ],
+      "affected_proofs": [
+        "tick_spacing_positive"
+      ],
+      "attribution": "exact"
+    },
+    "root_causes": [
+      {
+        "name": "divisor_spec",
+        "local_name": "divisor_spec",
+        "kind": "theorem",
+        "role": "helper",
+        "file": "Proofs.lean",
+        "line": 5,
+        "column": 72,
+        "round": 0,
+        "message": "Proofs.lean:5:72: unsolved goals\n\u22a2 False",
+        "goal": "\u22a2 False",
+        "causality": "primary",
+        "line_basis": "submitted Proofs.lean",
+        "affected_guarantees": [],
+        "attribution": "file-level"
+      },
+      {
+        "name": "tick_spacing_positive",
+        "local_name": "tick_spacing_positive",
+        "kind": "theorem",
+        "role": "guarantee-proof",
+        "file": "Proofs.lean",
+        "line": 12,
+        "column": 2,
+        "round": 1,
+        "message": "Proofs.lean:12:2: Tactic `split` failed: Could not split an `if` or `match` expression in the goal\n\nHint: Use `set_option trace.split.failure true` to display additional diagnostic information\n\nraw : \u2124\n\u22a2 (do\n      let tmp1 \u2190 AUCTION_TICK_DIVISOR\n      let tickSpacing \u2190 Js.bdiv raw tmp1\n      let tmp3 \u2190 if tickSpacing > 0 then ok tickSpacing else ok 1\n      ok tmp3) \u2983\n    t => 0 < t \u2984",
+        "goal": "\u22a2 (do\nlet tmp1 \u2190 AUCTION_TICK_DIVISOR\nlet tickSpacing \u2190 Js.bdiv raw tmp1\nlet tmp3 \u2190 if tickSpacing > 0 then ok tickSpacing else ok 1\nok tmp3) \u2983\nt => 0 < t \u2984",
+        "causality": "primary",
+        "line_basis": "submitted Proofs.lean",
+        "affected_guarantees": [
+          "tick-spacing/positive"
+        ],
+        "affected_proofs": [
+          "tick_spacing_positive"
+        ],
+        "attribution": "exact"
+      },
+      {
+        "name": "spacing_spec",
+        "local_name": "spacing_spec",
+        "kind": "theorem",
+        "role": "helper",
+        "file": "Proofs.lean",
+        "line": 18,
+        "column": 88,
+        "round": 1,
+        "message": "Proofs.lean:18:88: unsolved goals\ncase isTrue\nraw : \u2124\nh : 0 \u2264 raw\nhd : raw.tdiv 100 = raw / 100\nh\u271d : 0 < raw / 100\n\u22a2 (do\n      let tmp1 \u2190 AUCTION_TICK_DIVISOR\n      let tickSpacing \u2190 Js.bdiv raw tmp1\n      if 0 < tickSpacing then ok tickSpacing else ok 1) \u2983\n    t => t = raw / 100 \u2984\n\ncase isFalse\nraw : \u2124\nh : 0 \u2264 raw\nhd : raw.tdiv 100 = raw / 100\nh\u271d : raw / 100 \u2264 0\n\u22a2 (do\n      let tmp1 \u2190 AUCTION_TICK_DIVISOR\n      let tickSpacing \u2190 Js.bdiv raw tmp1\n      if 0 < tickSpacing then ok tickSpacing else ok 1) \u2983\n    t => t = 1 \u2984",
+        "goal": "\u22a2 (do\nlet tmp1 \u2190 AUCTION_TICK_DIVISOR\nlet tickSpacing \u2190 Js.bdiv raw tmp1\nif 0 < tickSpacing then ok tickSpacing else ok 1) \u2983\nt => t = raw / 100 \u2984",
+        "causality": "primary",
+        "line_basis": "submitted Proofs.lean",
+        "affected_guarantees": [],
+        "attribution": "file-level"
+      },
+      {
+        "name": "pricing_spec",
+        "local_name": "pricing_spec",
+        "kind": "theorem",
+        "role": "helper",
+        "file": "Proofs.lean",
+        "line": 31,
+        "column": 18,
+        "round": 2,
+        "message": "Proofs.lean:31:18: Unknown identifier `tickSpacing`\nProofs.lean:31:40: Unknown identifier `tickSpacing_post`\nProofs.lean:32:21: Unknown identifier `tickSpacing`\nProofs.lean:32:41: Unknown identifier `tickSpacing`",
+        "causality": "primary",
+        "unresolved_references": [
+          "tickSpacing",
+          "tickSpacing_post"
+        ],
+        "line_basis": "submitted Proofs.lean",
+        "affected_guarantees": [
+          "pricing/on-a-tick",
+          "pricing/bounded-drift"
+        ],
+        "affected_proofs": [
+          "floor_on_tick",
+          "floor_drift_bounded"
+        ],
+        "dependency_chains": [
+          {
+            "guarantee": "pricing/on-a-tick",
+            "proof": "floor_on_tick",
+            "chain": [
+              "pricing_spec",
+              "floor_on_tick"
+            ]
+          },
+          {
+            "guarantee": "pricing/bounded-drift",
+            "proof": "floor_drift_bounded",
+            "chain": [
+              "pricing_spec",
+              "floor_drift_bounded"
+            ]
+          }
+        ],
+        "attribution": "exact"
+      }
+    ],
+    "failures": [
+      {
+        "name": "divisor_spec",
+        "local_name": "divisor_spec",
+        "kind": "theorem",
+        "role": "helper",
+        "file": "Proofs.lean",
+        "line": 5,
+        "column": 72,
+        "round": 0,
+        "message": "Proofs.lean:5:72: unsolved goals\n\u22a2 False",
+        "goal": "\u22a2 False",
+        "errors": [
+          {
+            "file": "Proofs.lean",
+            "line": 5,
+            "column": 72,
+            "message": "unsolved goals\n\u22a2 False"
+          }
+        ],
+        "causality": "primary",
+        "line_basis": "submitted Proofs.lean"
+      },
+      {
+        "name": "tick_spacing_positive",
+        "local_name": "tick_spacing_positive",
+        "kind": "theorem",
+        "role": "guarantee-proof",
+        "file": "Proofs.lean",
+        "line": 12,
+        "column": 2,
+        "round": 1,
+        "message": "Proofs.lean:12:2: Tactic `split` failed: Could not split an `if` or `match` expression in the goal\n\nHint: Use `set_option trace.split.failure true` to display additional diagnostic information\n\nraw : \u2124\n\u22a2 (do\n      let tmp1 \u2190 AUCTION_TICK_DIVISOR\n      let tickSpacing \u2190 Js.bdiv raw tmp1\n      let tmp3 \u2190 if tickSpacing > 0 then ok tickSpacing else ok 1\n      ok tmp3) \u2983\n    t => 0 < t \u2984",
+        "goal": "\u22a2 (do\nlet tmp1 \u2190 AUCTION_TICK_DIVISOR\nlet tickSpacing \u2190 Js.bdiv raw tmp1\nlet tmp3 \u2190 if tickSpacing > 0 then ok tickSpacing else ok 1\nok tmp3) \u2983\nt => 0 < t \u2984",
+        "errors": [
+          {
+            "file": "Proofs.lean",
+            "line": 12,
+            "column": 2,
+            "message": "Tactic `split` failed: Could not split an `if` or `match` expression in the goal\n\nHint: Use `set_option trace.split.failure true` to display additional diagnostic information\n\nraw : \u2124\n\u22a2 (do\n      let tmp1 \u2190 AUCTION_TICK_DIVISOR\n      let tickSpacing \u2190 Js.bdiv raw tmp1\n      let tmp3 \u2190 if tickSpacing > 0 then ok tickSpacing else ok 1\n      ok tmp3) \u2983\n    t => 0 < t \u2984"
+          }
+        ],
+        "causality": "primary",
+        "line_basis": "submitted Proofs.lean"
+      },
+      {
+        "name": "spacing_spec",
+        "local_name": "spacing_spec",
+        "kind": "theorem",
+        "role": "helper",
+        "file": "Proofs.lean",
+        "line": 18,
+        "column": 88,
+        "round": 1,
+        "message": "Proofs.lean:18:88: unsolved goals\ncase isTrue\nraw : \u2124\nh : 0 \u2264 raw\nhd : raw.tdiv 100 = raw / 100\nh\u271d : 0 < raw / 100\n\u22a2 (do\n      let tmp1 \u2190 AUCTION_TICK_DIVISOR\n      let tickSpacing \u2190 Js.bdiv raw tmp1\n      if 0 < tickSpacing then ok tickSpacing else ok 1) \u2983\n    t => t = raw / 100 \u2984\n\ncase isFalse\nraw : \u2124\nh : 0 \u2264 raw\nhd : raw.tdiv 100 = raw / 100\nh\u271d : raw / 100 \u2264 0\n\u22a2 (do\n      let tmp1 \u2190 AUCTION_TICK_DIVISOR\n      let tickSpacing \u2190 Js.bdiv raw tmp1\n      if 0 < tickSpacing then ok tickSpacing else ok 1) \u2983\n    t => t = 1 \u2984",
+        "goal": "\u22a2 (do\nlet tmp1 \u2190 AUCTION_TICK_DIVISOR\nlet tickSpacing \u2190 Js.bdiv raw tmp1\nif 0 < tickSpacing then ok tickSpacing else ok 1) \u2983\nt => t = raw / 100 \u2984",
+        "errors": [
+          {
+            "file": "Proofs.lean",
+            "line": 18,
+            "column": 88,
+            "message": "unsolved goals\ncase isTrue\nraw : \u2124\nh : 0 \u2264 raw\nhd : raw.tdiv 100 = raw / 100\nh\u271d : 0 < raw / 100\n\u22a2 (do\n      let tmp1 \u2190 AUCTION_TICK_DIVISOR\n      let tickSpacing \u2190 Js.bdiv raw tmp1\n      if 0 < tickSpacing then ok tickSpacing else ok 1) \u2983\n    t => t = raw / 100 \u2984\n\ncase isFalse\nraw : \u2124\nh : 0 \u2264 raw\nhd : raw.tdiv 100 = raw / 100\nh\u271d : raw / 100 \u2264 0\n\u22a2 (do\n      let tmp1 \u2190 AUCTION_TICK_DIVISOR\n      let tickSpacing \u2190 Js.bdiv raw tmp1\n      if 0 < tickSpacing then ok tickSpacing else ok 1) \u2983\n    t => t = 1 \u2984"
+          }
+        ],
+        "causality": "primary",
+        "line_basis": "submitted Proofs.lean"
+      },
+      {
+        "name": "pricing_spec",
+        "local_name": "pricing_spec",
+        "kind": "theorem",
+        "role": "helper",
+        "file": "Proofs.lean",
+        "line": 31,
+        "column": 18,
+        "round": 2,
+        "message": "Proofs.lean:31:18: Unknown identifier `tickSpacing`\nProofs.lean:31:40: Unknown identifier `tickSpacing_post`\nProofs.lean:32:21: Unknown identifier `tickSpacing`\nProofs.lean:32:41: Unknown identifier `tickSpacing`",
+        "errors": [
+          {
+            "file": "Proofs.lean",
+            "line": 31,
+            "column": 18,
+            "message": "Unknown identifier `tickSpacing`"
+          },
+          {
+            "file": "Proofs.lean",
+            "line": 31,
+            "column": 40,
+            "message": "Unknown identifier `tickSpacing_post`"
+          },
+          {
+            "file": "Proofs.lean",
+            "line": 32,
+            "column": 21,
+            "message": "Unknown identifier `tickSpacing`"
+          },
+          {
+            "file": "Proofs.lean",
+            "line": 32,
+            "column": 41,
+            "message": "Unknown identifier `tickSpacing`"
+          }
+        ],
+        "causality": "primary",
+        "unresolved_references": [
+          "tickSpacing",
+          "tickSpacing_post"
+        ],
+        "line_basis": "submitted Proofs.lean"
+      },
+      {
+        "name": "floor_on_tick",
+        "local_name": "floor_on_tick",
+        "kind": "theorem",
+        "role": "guarantee-proof",
+        "file": "Proofs.lean",
+        "line": 41,
+        "column": 22,
+        "round": 3,
+        "message": "Proofs.lean:41:22: Unknown identifier `pricing_spec`\nProofs.lean:42:11: Tactic `rcases` failed: `a\u271d : ?m.24 p` is not an inductive datatype",
+        "errors": [
+          {
+            "file": "Proofs.lean",
+            "line": 41,
+            "column": 22,
+            "message": "Unknown identifier `pricing_spec`"
+          },
+          {
+            "file": "Proofs.lean",
+            "line": 42,
+            "column": 11,
+            "message": "Tactic `rcases` failed: `a\u271d : ?m.24 p` is not an inductive datatype"
+          }
+        ],
+        "references": [
+          "pricing_spec"
+        ],
+        "caused_by": "pricing_spec",
+        "causality": "secondary",
+        "dependency_chain": [
+          "pricing_spec",
+          "floor_on_tick"
+        ],
+        "line_basis": "submitted Proofs.lean"
+      },
+      {
+        "name": "floor_drift_bounded",
+        "local_name": "floor_drift_bounded",
+        "kind": "theorem",
+        "role": "guarantee-proof",
+        "file": "Proofs.lean",
+        "line": 51,
+        "column": 22,
+        "round": 3,
+        "message": "Proofs.lean:51:22: Unknown identifier `pricing_spec`\nProofs.lean:52:11: Tactic `rcases` failed: `a\u271d : ?m.23 p` is not an inductive datatype",
+        "errors": [
+          {
+            "file": "Proofs.lean",
+            "line": 51,
+            "column": 22,
+            "message": "Unknown identifier `pricing_spec`"
+          },
+          {
+            "file": "Proofs.lean",
+            "line": 52,
+            "column": 11,
+            "message": "Tactic `rcases` failed: `a\u271d : ?m.23 p` is not an inductive datatype"
+          }
+        ],
+        "references": [
+          "pricing_spec"
+        ],
+        "caused_by": "pricing_spec",
+        "causality": "secondary",
+        "dependency_chain": [
+          "pricing_spec",
+          "floor_drift_bounded"
+        ],
+        "line_basis": "submitted Proofs.lean"
+      }
+    ],
+    "truncated_failures": 0,
+    "truncated_root_causes": 0
+  },
+  "notes": [
+    "compared with Node: 544 results agree, 56 inputs left the safe-integer model",
+    "behaviour compared with the base: 3 functions, 2 differ",
+    "the hypotheses of `active_phase_before_any` (spending-phase/earliest-before-any) could not be checked against any of the 60 generated inputs",
+    "removed failing declarations from Proofs.lean: `divisor_spec`, `floor_drift_bounded`, `floor_on_tick`, `pricing_spec`, `spacing_spec`, `tick_spacing_positive`"
+  ],
+  "timings_seconds": {
+    "extract": 1.0,
+    "equivalence": 0.7,
+    "bridge": 12.1,
+    "contract": 14.4,
+    "vacuity": 27.5,
+    "proofs": 21.2,
+    "mutation": 0.0,
+    "total": 51.7
+  },
+  "replay_context": {
+    "base": "16887987c2becb9feac05025b982c7edf8230afb",
+    "head": "0cc0f3c295d2ffdd49a63719be73fc7bba0df683",
+    "image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:bdbffb1ec8086ae6e8c776b3cd6c21ef90bda492248b88dee79497b3101ace6d",
+    "policy": "base",
+    "path": "benchmarks/ts-real-failing",
+    "image_provenance": "verified"
+  },
+  "policy_approved": false
+}

@@ -1,0 +1,358 @@
+{
+  "version": 1,
+  "passed": false,
+  "language": "rust",
+  "policy_source": "base",
+  "policy_changes": [],
+  "invalid_contract": false,
+  "policy_approvers": null,
+  "guarantees": [
+    {
+      "target": "fees",
+      "guarantee": "fee-capped",
+      "function": "ledger::calculate_fee",
+      "theorem": "fee_capped",
+      "required": true,
+      "status": "unproven",
+      "reason": "the proof does not check:\nProofs.lean:26:2: unsolved goals\ncase hmax\namount fee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nhA : \u2191amount \u2264 U64.max\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2076 : [> let i \u2190 amount / BPS_DENOMINATOR <]\ni_post : \u2191i = \u2191amount / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2075 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2074 : [> let i2 \u2190 amount % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = \u2191amount % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u00b3 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b2 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b9 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_ : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\n\u22a2 \u2191i7 + \u21911#u64 \u2264 U64.max\n\namount fee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nhA : \u2191amount \u2264 U64.max\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 amount / BPS_DENOMINATOR <]\ni_post : \u2191i = \u2191amount / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2076 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2075 : [> let i2 \u2190 amount % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = \u2191amount % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u2074 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b3 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b2 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d\u00b9 : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_\u271d : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\nfee : U64\n_ : [> let fee \u2190 i7 + 1#u64 <]\nfee_post : \u2191fee = \u2191i7 + 1\n\u22a2 \u2191fee \u2264 \u2191amount\nProofs.lean:34:56: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  g \u2265 0\n  f \u2265 9999\n  0 \u2264 f - 10000*g \u2264 9999\n  9999 \u2264 f - 10000*h \u2264 19998\n  0 \u2264 e \u2264 9999\n  d \u2265 0\n  c \u2265 0\n  10000*c - d + e - h \u2265 0\n  10000*c + e \u2265 0\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - e \u2265 0\n  a - d - g \u2264 -1\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191(\u2191amount / 10000) * \u2191\u2191fee_bps\n e := \u2191\u2191i2\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n g := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000\nProofs.lean:34:56: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  j \u2265 0\n  g \u2265 0\n  f \u2265 0\n  f - g \u2264 0\n  e \u2265 9999\n  0 \u2264 e - 10000*f \u2264 9999\n  9999 \u2264 e - 10000*h \u2264 19998\n  0 \u2264 d \u2264 9999\n  c \u2265 0\n  10000*c + d \u2265 0\n  10000*c + d + f - g - h \u2265 0\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - d \u2265 0\n  a - g - j \u2264 -1\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191\u2191i2\n e := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n g := \u2191\u2191i7\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000\n j := \u2191\u21911#u64\nProofs.lean:34:56: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  g \u2265 1\n  f \u2265 0\n  f - g \u2264 -1\n  e \u2265 9999\n  0 \u2264 e - 10000*f \u2264 9999\n  9999 \u2264 e - 10000*h \u2264 19998\n  0 \u2264 d \u2264 9999\n  c \u2265 0\n  10000*c + d \u2265 0\n  10000*c + d - g \u2264 -1\n  10000*c + d + f - g - h \u2265 -1\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - d \u2265 0\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191\u2191i2\n e := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n g := \u2191\u2191fee\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000",
+      "assumes": [],
+      "warnings": [],
+      "strength": [],
+      "assumed": [],
+      "effects": null,
+      "arguments_stable": null,
+      "constants_stable": null,
+      "bridge": null,
+      "node_cases": null,
+      "not_compared": null,
+      "hint": null,
+      "claim": "The fee never exceeds the amount, and computing it never overflows.",
+      "previous_claim": null,
+      "statement": "theorem fee_capped (amount fee_bps : Std.U64) : calculate_fee amount fee_bps \u2983 fee => fee.val \u2264 amount.val \u2984",
+      "hypotheses": [],
+      "statement_view": "for all amount, fee_bps: calculate_fee(amount, fee_bps) returns (without panicking/throwing) fee with fee \u2264 amount",
+      "scope": null,
+      "inputs": null,
+      "excluded": null,
+      "infrastructure": false,
+      "proof_cause": {
+        "kind": "direct-proof-failure",
+        "name": "fee_capped",
+        "file": "Proofs.lean",
+        "line": 26,
+        "column": 2,
+        "round": 0,
+        "goal": "\u22a2 \u2191i7 + \u21911#u64 \u2264 U64.max",
+        "message": "Proofs.lean:26:2: unsolved goals\ncase hmax\namount fee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nhA : \u2191amount \u2264 U64.max\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2076 : [> let i \u2190 amount / BPS_DENOMINATOR <]\ni_post : \u2191i = \u2191amount / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2075 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2074 : [> let i2 \u2190 amount % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = \u2191amount % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u00b3 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b2 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b9 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_ : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\n\u22a2 \u2191i7 + \u21911#u64 \u2264 U64.max\n\namount fee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nhA : \u2191amount \u2264 U64.max\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 a",
+        "attribution": "exact",
+        "line_basis": "submitted Proofs.lean"
+      },
+      "errors": []
+    },
+    {
+      "target": "fees",
+      "guarantee": "zero-amount",
+      "function": "ledger::calculate_fee",
+      "theorem": "zero_amount_no_fee",
+      "required": true,
+      "status": "unproven",
+      "reason": "the proof does not check:\nProofs.lean:39:58: unsolved goals\nfee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 0#u64 / BPS_DENOMINATOR <]\ni_post : \u2191i = 0 / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2076 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2075 : [> let i2 \u2190 0#u64 % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = 0 % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u2074 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b3 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b2 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d\u00b9 : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_\u271d : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\nfee : U64\n_ : [> let fee \u2190 i7 + 1#u64 <]\nfee_post : \u2191fee = \u2191i7 + 1\n\u22a2 \u2191fee = 0\n\nfee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nh\u271d : \u00acfee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 0#u64 / BPS_DENOMINATOR <]\ni_post : \u2191i = 0 / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2076 : [> let i1 \u2190 i * fee_bps <]\ni1_post : \u2191i1 = \u2191i * \u2191fee_bps\ni2 : U64\n_\u271d\u2075 : [> let i2 \u2190 0#u64 % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = 0 % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u2074 : [> let i3 \u2190 i2 * fee_bps <]\ni3_post : \u2191i3 = \u2191i2 * \u2191fee_bps\ni4 : U64\n_\u271d\u00b3 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b2 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d\u00b9 : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_\u271d : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\nfee : U64\n_ : [> let fee \u2190 i7 + 1#u64 <]\nfee_post : \u2191fee = \u2191i7 + 1\n\u22a2 \u2191fee = 0",
+      "assumes": [],
+      "warnings": [],
+      "strength": [],
+      "assumed": [],
+      "effects": null,
+      "arguments_stable": null,
+      "constants_stable": null,
+      "bridge": null,
+      "node_cases": null,
+      "not_compared": null,
+      "hint": null,
+      "claim": "A zero amount is never charged a fee.",
+      "previous_claim": null,
+      "statement": "theorem zero_amount_no_fee (fee_bps : Std.U64) : calculate_fee 0#u64 fee_bps \u2983 fee => fee.val = 0 \u2984",
+      "hypotheses": [],
+      "statement_view": "for all fee_bps: calculate_fee(0, fee_bps) returns (without panicking/throwing) fee with fee = 0",
+      "scope": null,
+      "inputs": null,
+      "excluded": null,
+      "infrastructure": false,
+      "proof_cause": {
+        "kind": "direct-proof-failure",
+        "name": "zero_amount_no_fee",
+        "file": "Proofs.lean",
+        "line": 39,
+        "column": 58,
+        "round": 0,
+        "goal": "\u22a2 \u2191fee = 0",
+        "message": "Proofs.lean:39:58: unsolved goals\nfee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 0#u64 / BPS_DENOMINATOR <]\ni_post : \u2191i = 0 / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2076 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2075 : [> let i2 \u2190 0#u64 % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = 0 % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u2074 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b3 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b2 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d\u00b9 : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_\u271d : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\nfee : U64\n_ : [> let fee \u2190 i7 + 1#u64 <]\nfee_post : \u2191fee = \u2191i7 + 1\n\u22a2 \u2191fee = 0\n\nfee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nh\u271d : \u00acfee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 0#u64 / BPS_DENOMINATOR <]\ni",
+        "attribution": "exact",
+        "line_basis": "submitted Proofs.lean"
+      },
+      "errors": []
+    },
+    {
+      "target": "transfer",
+      "guarantee": "conservation",
+      "function": "ledger::transfer",
+      "theorem": "transfer_conserves",
+      "required": true,
+      "status": "verified",
+      "reason": "",
+      "assumes": [],
+      "warnings": [],
+      "strength": [],
+      "assumed": [],
+      "effects": null,
+      "arguments_stable": null,
+      "constants_stable": null,
+      "bridge": null,
+      "node_cases": null,
+      "not_compared": null,
+      "hint": null,
+      "claim": "A transfer never panics, and a successful one conserves the total balance.",
+      "previous_claim": null,
+      "statement": "theorem transfer_conserves (a : Accounts) (amount : Std.U64) : transfer a amount \u2983 r => \u2200 b, r = some b \u2192 b.from.val + b.to.val = a.from.val + a.to.val \u2984",
+      "hypotheses": [],
+      "statement_view": "for all a, amount: transfer(a, amount) returns (without panicking/throwing) r with for all b, r = Some(b) implies b.from + b.to = a.from + a.to (exact integers)",
+      "scope": null,
+      "inputs": null,
+      "excluded": null,
+      "infrastructure": false,
+      "proof_cause": null,
+      "errors": []
+    },
+    {
+      "target": "transfer",
+      "guarantee": "rejects-overdraft",
+      "function": "ledger::transfer",
+      "theorem": "transfer_rejects_overdraft",
+      "required": true,
+      "status": "verified",
+      "reason": "",
+      "assumes": [],
+      "warnings": [],
+      "strength": [],
+      "assumed": [],
+      "effects": null,
+      "arguments_stable": null,
+      "constants_stable": null,
+      "bridge": null,
+      "node_cases": null,
+      "not_compared": null,
+      "hint": null,
+      "claim": "Sending more than the sender holds is rejected.",
+      "previous_claim": null,
+      "statement": "theorem transfer_rejects_overdraft (a : Accounts) (amount : Std.U64) (h : a.from.val < amount.val) : transfer a amount = ok none",
+      "hypotheses": [
+        "h : a.from.val < amount.val"
+      ],
+      "statement_view": "for all a, amount where a.from < amount: transfer(a, amount) returns None",
+      "scope": null,
+      "inputs": null,
+      "excluded": null,
+      "infrastructure": false,
+      "proof_cause": null,
+      "errors": []
+    }
+  ],
+  "disagreements": [],
+  "functions": [],
+  "bridge_summary": {
+    "proved": 0,
+    "tested": 0,
+    "failed": 0
+  },
+  "downgrades": [],
+  "stale_accepts": [],
+  "stale_changes": [],
+  "first_adoption": false,
+  "escapes": [],
+  "mutants": [],
+  "mutant_counts": {
+    "killed": 0,
+    "survived": 0,
+    "equivalent": 0,
+    "invalid": 0,
+    "skipped": 0,
+    "error": 0
+  },
+  "behavior": [],
+  "reproductions": [],
+  "require_strength": false,
+  "require_general": false,
+  "require_fractional": false,
+  "proof_diagnostics": {
+    "first_failure": {
+      "name": "fee_capped",
+      "local_name": "fee_capped",
+      "kind": "theorem",
+      "role": "guarantee-proof",
+      "file": "Proofs.lean",
+      "line": 26,
+      "column": 2,
+      "round": 0,
+      "message": "Proofs.lean:26:2: unsolved goals\ncase hmax\namount fee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nhA : \u2191amount \u2264 U64.max\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2076 : [> let i \u2190 amount / BPS_DENOMINATOR <]\ni_post : \u2191i = \u2191amount / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2075 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2074 : [> let i2 \u2190 amount % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = \u2191amount % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u00b3 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b2 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b9 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_ : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\n\u22a2 \u2191i7 + \u21911#u64 \u2264 U64.max\n\namount fee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nhA : \u2191amount \u2264 U64.max\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 amount / BPS_DENOMINATOR <]\ni_post : \u2191i = \u2191amount / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2076 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2075 : [> let i2 \u2190 amount % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = \u2191amount % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u2074 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b3 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b2 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d\u00b9 : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_\u271d : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\nfee : U64\n_ : [> let fee \u2190 i7 + 1#u64 <]\nfee_post : \u2191fee = \u2191i7 + 1\n\u22a2 \u2191fee \u2264 \u2191amount\nProofs.lean:34:56: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  g \u2265 0\n  f \u2265 9999\n  0 \u2264 f - 10000*g \u2264 9999\n  9999 \u2264 f - 10000*h \u2264 19998\n  0 \u2264 e \u2264 9999\n  d \u2265 0\n  c \u2265 0\n  10000*c - d + e - h \u2265 0\n  10000*c + e \u2265 0\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - e \u2265 0\n  a - d - g \u2264 -1\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191(\u2191amount / 10000) * \u2191\u2191fee_bps\n e := \u2191\u2191i2\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n g := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000\nProofs.lean:34:56: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  j \u2265 0\n  g \u2265 0\n  f \u2265 0\n  f - g \u2264 0\n  e \u2265 9999\n  0 \u2264 e - 10000*f \u2264 9999\n  9999 \u2264 e - 10000*h \u2264 19998\n  0 \u2264 d \u2264 9999\n  c \u2265 0\n  10000*c + d \u2265 0\n  10000*c + d + f - g - h \u2265 0\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - d \u2265 0\n  a - g - j \u2264 -1\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191\u2191i2\n e := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n g := \u2191\u2191i7\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000\n j := \u2191\u21911#u64\nProofs.lean:34:56: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  g \u2265 1\n  f \u2265 0\n  f - g \u2264 -1\n  e \u2265 9999\n  0 \u2264 e - 10000*f \u2264 9999\n  9999 \u2264 e - 10000*h \u2264 19998\n  0 \u2264 d \u2264 9999\n  c \u2265 0\n  10000*c + d \u2265 0\n  10000*c + d - g \u2264 -1\n  10000*c + d + f - g - h \u2265 -1\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - d \u2265 0\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191\u2191i2\n e := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n g := \u2191\u2191fee\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000",
+      "goal": "\u22a2 \u2191i7 + \u21911#u64 \u2264 U64.max",
+      "causality": "primary",
+      "line_basis": "submitted Proofs.lean",
+      "affected_guarantees": [
+        "fees/fee-capped"
+      ],
+      "affected_proofs": [
+        "fee_capped"
+      ],
+      "attribution": "exact"
+    },
+    "causal_failure": {
+      "name": "fee_capped",
+      "local_name": "fee_capped",
+      "kind": "theorem",
+      "role": "guarantee-proof",
+      "file": "Proofs.lean",
+      "line": 26,
+      "column": 2,
+      "round": 0,
+      "message": "Proofs.lean:26:2: unsolved goals\ncase hmax\namount fee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nhA : \u2191amount \u2264 U64.max\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2076 : [> let i \u2190 amount / BPS_DENOMINATOR <]\ni_post : \u2191i = \u2191amount / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2075 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2074 : [> let i2 \u2190 amount % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = \u2191amount % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u00b3 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b2 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b9 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_ : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\n\u22a2 \u2191i7 + \u21911#u64 \u2264 U64.max\n\namount fee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nhA : \u2191amount \u2264 U64.max\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 amount / BPS_DENOMINATOR <]\ni_post : \u2191i = \u2191amount / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2076 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2075 : [> let i2 \u2190 amount % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = \u2191amount % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u2074 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b3 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b2 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d\u00b9 : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_\u271d : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\nfee : U64\n_ : [> let fee \u2190 i7 + 1#u64 <]\nfee_post : \u2191fee = \u2191i7 + 1\n\u22a2 \u2191fee \u2264 \u2191amount\nProofs.lean:34:56: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  g \u2265 0\n  f \u2265 9999\n  0 \u2264 f - 10000*g \u2264 9999\n  9999 \u2264 f - 10000*h \u2264 19998\n  0 \u2264 e \u2264 9999\n  d \u2265 0\n  c \u2265 0\n  10000*c - d + e - h \u2265 0\n  10000*c + e \u2265 0\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - e \u2265 0\n  a - d - g \u2264 -1\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191(\u2191amount / 10000) * \u2191\u2191fee_bps\n e := \u2191\u2191i2\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n g := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000\nProofs.lean:34:56: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  j \u2265 0\n  g \u2265 0\n  f \u2265 0\n  f - g \u2264 0\n  e \u2265 9999\n  0 \u2264 e - 10000*f \u2264 9999\n  9999 \u2264 e - 10000*h \u2264 19998\n  0 \u2264 d \u2264 9999\n  c \u2265 0\n  10000*c + d \u2265 0\n  10000*c + d + f - g - h \u2265 0\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - d \u2265 0\n  a - g - j \u2264 -1\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191\u2191i2\n e := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n g := \u2191\u2191i7\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000\n j := \u2191\u21911#u64\nProofs.lean:34:56: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  g \u2265 1\n  f \u2265 0\n  f - g \u2264 -1\n  e \u2265 9999\n  0 \u2264 e - 10000*f \u2264 9999\n  9999 \u2264 e - 10000*h \u2264 19998\n  0 \u2264 d \u2264 9999\n  c \u2265 0\n  10000*c + d \u2265 0\n  10000*c + d - g \u2264 -1\n  10000*c + d + f - g - h \u2265 -1\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - d \u2265 0\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191\u2191i2\n e := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n g := \u2191\u2191fee\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000",
+      "goal": "\u22a2 \u2191i7 + \u21911#u64 \u2264 U64.max",
+      "causality": "primary",
+      "line_basis": "submitted Proofs.lean",
+      "affected_guarantees": [
+        "fees/fee-capped"
+      ],
+      "affected_proofs": [
+        "fee_capped"
+      ],
+      "attribution": "exact"
+    },
+    "root_causes": [
+      {
+        "name": "fee_capped",
+        "local_name": "fee_capped",
+        "kind": "theorem",
+        "role": "guarantee-proof",
+        "file": "Proofs.lean",
+        "line": 26,
+        "column": 2,
+        "round": 0,
+        "message": "Proofs.lean:26:2: unsolved goals\ncase hmax\namount fee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nhA : \u2191amount \u2264 U64.max\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2076 : [> let i \u2190 amount / BPS_DENOMINATOR <]\ni_post : \u2191i = \u2191amount / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2075 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2074 : [> let i2 \u2190 amount % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = \u2191amount % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u00b3 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b2 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b9 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_ : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\n\u22a2 \u2191i7 + \u21911#u64 \u2264 U64.max\n\namount fee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nhA : \u2191amount \u2264 U64.max\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 amount / BPS_DENOMINATOR <]\ni_post : \u2191i = \u2191amount / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2076 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2075 : [> let i2 \u2190 amount % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = \u2191amount % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u2074 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b3 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b2 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d\u00b9 : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_\u271d : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\nfee : U64\n_ : [> let fee \u2190 i7 + 1#u64 <]\nfee_post : \u2191fee = \u2191i7 + 1\n\u22a2 \u2191fee \u2264 \u2191amount\nProofs.lean:34:56: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  g \u2265 0\n  f \u2265 9999\n  0 \u2264 f - 10000*g \u2264 9999\n  9999 \u2264 f - 10000*h \u2264 19998\n  0 \u2264 e \u2264 9999\n  d \u2265 0\n  c \u2265 0\n  10000*c - d + e - h \u2265 0\n  10000*c + e \u2265 0\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - e \u2265 0\n  a - d - g \u2264 -1\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191(\u2191amount / 10000) * \u2191\u2191fee_bps\n e := \u2191\u2191i2\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n g := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000\nProofs.lean:34:56: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  j \u2265 0\n  g \u2265 0\n  f \u2265 0\n  f - g \u2264 0\n  e \u2265 9999\n  0 \u2264 e - 10000*f \u2264 9999\n  9999 \u2264 e - 10000*h \u2264 19998\n  0 \u2264 d \u2264 9999\n  c \u2265 0\n  10000*c + d \u2265 0\n  10000*c + d + f - g - h \u2265 0\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - d \u2265 0\n  a - g - j \u2264 -1\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191\u2191i2\n e := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n g := \u2191\u2191i7\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000\n j := \u2191\u21911#u64\nProofs.lean:34:56: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  g \u2265 1\n  f \u2265 0\n  f - g \u2264 -1\n  e \u2265 9999\n  0 \u2264 e - 10000*f \u2264 9999\n  9999 \u2264 e - 10000*h \u2264 19998\n  0 \u2264 d \u2264 9999\n  c \u2265 0\n  10000*c + d \u2265 0\n  10000*c + d - g \u2264 -1\n  10000*c + d + f - g - h \u2265 -1\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - d \u2265 0\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191\u2191i2\n e := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n g := \u2191\u2191fee\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000",
+        "goal": "\u22a2 \u2191i7 + \u21911#u64 \u2264 U64.max",
+        "causality": "primary",
+        "line_basis": "submitted Proofs.lean",
+        "affected_guarantees": [
+          "fees/fee-capped"
+        ],
+        "affected_proofs": [
+          "fee_capped"
+        ],
+        "attribution": "exact"
+      },
+      {
+        "name": "zero_amount_no_fee",
+        "local_name": "zero_amount_no_fee",
+        "kind": "theorem",
+        "role": "guarantee-proof",
+        "file": "Proofs.lean",
+        "line": 39,
+        "column": 58,
+        "round": 0,
+        "message": "Proofs.lean:39:58: unsolved goals\nfee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 0#u64 / BPS_DENOMINATOR <]\ni_post : \u2191i = 0 / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2076 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2075 : [> let i2 \u2190 0#u64 % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = 0 % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u2074 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b3 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b2 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d\u00b9 : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_\u271d : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\nfee : U64\n_ : [> let fee \u2190 i7 + 1#u64 <]\nfee_post : \u2191fee = \u2191i7 + 1\n\u22a2 \u2191fee = 0\n\nfee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nh\u271d : \u00acfee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 0#u64 / BPS_DENOMINATOR <]\ni_post : \u2191i = 0 / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2076 : [> let i1 \u2190 i * fee_bps <]\ni1_post : \u2191i1 = \u2191i * \u2191fee_bps\ni2 : U64\n_\u271d\u2075 : [> let i2 \u2190 0#u64 % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = 0 % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u2074 : [> let i3 \u2190 i2 * fee_bps <]\ni3_post : \u2191i3 = \u2191i2 * \u2191fee_bps\ni4 : U64\n_\u271d\u00b3 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b2 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d\u00b9 : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_\u271d : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\nfee : U64\n_ : [> let fee \u2190 i7 + 1#u64 <]\nfee_post : \u2191fee = \u2191i7 + 1\n\u22a2 \u2191fee = 0",
+        "goal": "\u22a2 \u2191fee = 0",
+        "causality": "primary",
+        "line_basis": "submitted Proofs.lean",
+        "affected_guarantees": [
+          "fees/zero-amount"
+        ],
+        "affected_proofs": [
+          "zero_amount_no_fee"
+        ],
+        "attribution": "exact"
+      }
+    ],
+    "failures": [
+      {
+        "name": "fee_capped",
+        "local_name": "fee_capped",
+        "kind": "theorem",
+        "role": "guarantee-proof",
+        "file": "Proofs.lean",
+        "line": 26,
+        "column": 2,
+        "round": 0,
+        "message": "Proofs.lean:26:2: unsolved goals\ncase hmax\namount fee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nhA : \u2191amount \u2264 U64.max\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2076 : [> let i \u2190 amount / BPS_DENOMINATOR <]\ni_post : \u2191i = \u2191amount / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2075 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2074 : [> let i2 \u2190 amount % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = \u2191amount % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u00b3 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b2 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b9 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_ : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\n\u22a2 \u2191i7 + \u21911#u64 \u2264 U64.max\n\namount fee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nhA : \u2191amount \u2264 U64.max\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 amount / BPS_DENOMINATOR <]\ni_post : \u2191i = \u2191amount / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2076 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2075 : [> let i2 \u2190 amount % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = \u2191amount % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u2074 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b3 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b2 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d\u00b9 : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_\u271d : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\nfee : U64\n_ : [> let fee \u2190 i7 + 1#u64 <]\nfee_post : \u2191fee = \u2191i7 + 1\n\u22a2 \u2191fee \u2264 \u2191amount\nProofs.lean:34:56: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  g \u2265 0\n  f \u2265 9999\n  0 \u2264 f - 10000*g \u2264 9999\n  9999 \u2264 f - 10000*h \u2264 19998\n  0 \u2264 e \u2264 9999\n  d \u2265 0\n  c \u2265 0\n  10000*c - d + e - h \u2265 0\n  10000*c + e \u2265 0\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - e \u2265 0\n  a - d - g \u2264 -1\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191(\u2191amount / 10000) * \u2191\u2191fee_bps\n e := \u2191\u2191i2\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n g := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000\nProofs.lean:34:56: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  j \u2265 0\n  g \u2265 0\n  f \u2265 0\n  f - g \u2264 0\n  e \u2265 9999\n  0 \u2264 e - 10000*f \u2264 9999\n  9999 \u2264 e - 10000*h \u2264 19998\n  0 \u2264 d \u2264 9999\n  c \u2265 0\n  10000*c + d \u2265 0\n  10000*c + d + f - g - h \u2265 0\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - d \u2265 0\n  a - g - j \u2264 -1\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191\u2191i2\n e := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n g := \u2191\u2191i7\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000\n j := \u2191\u21911#u64\nProofs.lean:34:56: omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  g \u2265 1\n  f \u2265 0\n  f - g \u2264 -1\n  e \u2265 9999\n  0 \u2264 e - 10000*f \u2264 9999\n  9999 \u2264 e - 10000*h \u2264 19998\n  0 \u2264 d \u2264 9999\n  c \u2265 0\n  10000*c + d \u2265 0\n  10000*c + d - g \u2264 -1\n  10000*c + d + f - g - h \u2265 -1\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - d \u2265 0\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191\u2191i2\n e := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n g := \u2191\u2191fee\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000",
+        "goal": "\u22a2 \u2191i7 + \u21911#u64 \u2264 U64.max",
+        "errors": [
+          {
+            "file": "Proofs.lean",
+            "line": 26,
+            "column": 2,
+            "message": "unsolved goals\ncase hmax\namount fee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nhA : \u2191amount \u2264 U64.max\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2076 : [> let i \u2190 amount / BPS_DENOMINATOR <]\ni_post : \u2191i = \u2191amount / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2075 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2074 : [> let i2 \u2190 amount % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = \u2191amount % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u00b3 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b2 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b9 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_ : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\n\u22a2 \u2191i7 + \u21911#u64 \u2264 U64.max\n\namount fee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nhA : \u2191amount \u2264 U64.max\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 amount / BPS_DENOMI"
+          },
+          {
+            "file": "Proofs.lean",
+            "line": 34,
+            "column": 56,
+            "message": "omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  g \u2265 0\n  f \u2265 9999\n  0 \u2264 f - 10000*g \u2264 9999\n  9999 \u2264 f - 10000*h \u2264 19998\n  0 \u2264 e \u2264 9999\n  d \u2265 0\n  c \u2265 0\n  10000*c - d + e - h \u2265 0\n  10000*c + e \u2265 0\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - e \u2265 0\n  a - d - g \u2264 -1\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191(\u2191amount / 10000) * \u2191\u2191fee_bps\n e := \u2191\u2191i2\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n g := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000"
+          },
+          {
+            "file": "Proofs.lean",
+            "line": 34,
+            "column": 56,
+            "message": "omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  j \u2265 0\n  g \u2265 0\n  f \u2265 0\n  f - g \u2264 0\n  e \u2265 9999\n  0 \u2264 e - 10000*f \u2264 9999\n  9999 \u2264 e - 10000*h \u2264 19998\n  0 \u2264 d \u2264 9999\n  c \u2265 0\n  10000*c + d \u2265 0\n  10000*c + d + f - g - h \u2265 0\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - d \u2265 0\n  a - g - j \u2264 -1\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191\u2191i2\n e := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n g := \u2191\u2191i7\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000\n j := \u2191\u21911#u64"
+          },
+          {
+            "file": "Proofs.lean",
+            "line": 34,
+            "column": 56,
+            "message": "omega could not prove the goal:\na possible counterexample may satisfy the constraints\n  g \u2265 1\n  f \u2265 0\n  f - g \u2264 -1\n  e \u2265 9999\n  0 \u2264 e - 10000*f \u2264 9999\n  9999 \u2264 e - 10000*h \u2264 19998\n  0 \u2264 d \u2264 9999\n  c \u2265 0\n  10000*c + d \u2265 0\n  10000*c + d - g \u2264 -1\n  10000*c + d + f - g - h \u2265 -1\n  0 \u2264 b \u2264 10000\n  a \u2265 0\n  a - 10000*c - d \u2265 0\nwhere\n a := \u2191U64.max\n b := \u2191\u2191fee_bps\n c := \u2191\u2191amount / 10000\n d := \u2191\u2191i2\n e := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1)\n f := \u2191(\u2191amount % 10000 * \u2191fee_bps + 10000 - 1) / 10000\n g := \u2191\u2191fee\n h := \u2191(\u2191amount % 10000 * \u2191fee_bps) / 10000"
+          }
+        ],
+        "causality": "primary",
+        "line_basis": "submitted Proofs.lean"
+      },
+      {
+        "name": "zero_amount_no_fee",
+        "local_name": "zero_amount_no_fee",
+        "kind": "theorem",
+        "role": "guarantee-proof",
+        "file": "Proofs.lean",
+        "line": 39,
+        "column": 58,
+        "round": 0,
+        "message": "Proofs.lean:39:58: unsolved goals\nfee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 0#u64 / BPS_DENOMINATOR <]\ni_post : \u2191i = 0 / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2076 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2075 : [> let i2 \u2190 0#u64 % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = 0 % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u2074 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b3 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b2 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d\u00b9 : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_\u271d : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\nfee : U64\n_ : [> let fee \u2190 i7 + 1#u64 <]\nfee_post : \u2191fee = \u2191i7 + 1\n\u22a2 \u2191fee = 0\n\nfee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nh\u271d : \u00acfee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 0#u64 / BPS_DENOMINATOR <]\ni_post : \u2191i = 0 / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2076 : [> let i1 \u2190 i * fee_bps <]\ni1_post : \u2191i1 = \u2191i * \u2191fee_bps\ni2 : U64\n_\u271d\u2075 : [> let i2 \u2190 0#u64 % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = 0 % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u2074 : [> let i3 \u2190 i2 * fee_bps <]\ni3_post : \u2191i3 = \u2191i2 * \u2191fee_bps\ni4 : U64\n_\u271d\u00b3 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b2 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d\u00b9 : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_\u271d : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\nfee : U64\n_ : [> let fee \u2190 i7 + 1#u64 <]\nfee_post : \u2191fee = \u2191i7 + 1\n\u22a2 \u2191fee = 0",
+        "goal": "\u22a2 \u2191fee = 0",
+        "errors": [
+          {
+            "file": "Proofs.lean",
+            "line": 39,
+            "column": 58,
+            "message": "unsolved goals\nfee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nh\u271d : fee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 0#u64 / BPS_DENOMINATOR <]\ni_post : \u2191i = 0 / \u2191BPS_DENOMINATOR\ni1 : U64\n_\u271d\u2076 : [> let i1 \u2190 i * BPS_DENOMINATOR <]\ni1_post : \u2191i1 = \u2191i * \u2191BPS_DENOMINATOR\ni2 : U64\n_\u271d\u2075 : [> let i2 \u2190 0#u64 % BPS_DENOMINATOR <]\ni2_post : \u2191i2 = 0 % \u2191BPS_DENOMINATOR\ni3 : U64\n_\u271d\u2074 : [> let i3 \u2190 i2 * BPS_DENOMINATOR <]\ni3_post : \u2191i3 = \u2191i2 * \u2191BPS_DENOMINATOR\ni4 : U64\n_\u271d\u00b3 : [> let i4 \u2190 i3 + BPS_DENOMINATOR <]\ni4_post : \u2191i4 = \u2191i3 + \u2191BPS_DENOMINATOR\ni5 : U64\n_\u271d\u00b2 : [> let i5 \u2190 i4 - 1#u64 <]\ni5_post : \u2191i5 = \u2191i4 - 1\ni5_post1 : 1 \u2264 \u2191i4\ni6 : U64\n_\u271d\u00b9 : [> let i6 \u2190 i5 / BPS_DENOMINATOR <]\ni6_post : \u2191i6 = \u2191i5 / \u2191BPS_DENOMINATOR\ni7 : U64\n_\u271d : [> let i7 \u2190 i1 + i6 <]\ni7_post : \u2191i7 = \u2191i1 + \u2191i6\nfee : U64\n_ : [> let fee \u2190 i7 + 1#u64 <]\nfee_post : \u2191fee = \u2191i7 + 1\n\u22a2 \u2191fee = 0\n\nfee_bps : U64\nhD : \u2191BPS_DENOMINATOR = 10000\nh\u271d : \u00acfee_bps > BPS_DENOMINATOR\ni : U64\n_\u271d\u2077 : [> let i \u2190 0#u64 / BPS_DENOMINATOR <]\ni_post : \u2191i = 0 / \u2191B"
+          }
+        ],
+        "causality": "primary",
+        "line_basis": "submitted Proofs.lean"
+      }
+    ],
+    "truncated_failures": 0,
+    "truncated_root_causes": 0
+  },
+  "notes": [
+    "removed failing declarations from Proofs.lean: `fee_capped`, `zero_amount_no_fee`"
+  ],
+  "timings_seconds": {
+    "extract": 3.7,
+    "contract": 5.7,
+    "proofs": 15.0,
+    "mutation": 0.0,
+    "total": 24.4
+  },
+  "replay_context": {
+    "base": "16887987c2becb9feac05025b982c7edf8230afb",
+    "head": "0cc0f3c295d2ffdd49a63719be73fc7bba0df683",
+    "image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:3e16fd7a01313fa01ba1bfddc61eec53f3e775e274c2ca710585cf12469f1b68",
+    "policy": "base",
+    "path": "benchmarks/ledger-failing",
+    "image_provenance": "verified"
+  },
+  "policy_approved": false
+}

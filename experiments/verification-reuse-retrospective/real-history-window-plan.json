@@ -1,0 +1,111 @@
+{
+  "merge_cutoff_utc": "2026-12-06T22:00:00Z",
+  "pilot_decision_rule_predeclared": {
+    "rule": "GO for a representative trusted-record pilot in a language only when all three hold: at least 19 of 20 rows have verified changed-file completeness, at least 20% of that language's consecutive-window rows are prospective whole-input overlaps, and the guarantee-weighted modeled verifier estimate is at least 10% of one cold verifier run. Otherwise NO-GO.",
+    "set_before_window_file_hits_were_classified": true,
+    "why": "This is a product decision threshold for whether expensive trusted-record pilot instrumentation is justified by screening evidence; it is not a proof that reuse is sound or a population guarantee."
+  },
+  "predeclared_at_utc": "2026-12-06T22:10:23Z",
+  "schema_version": 1,
+  "selection_rule": "For each repository, take the 20 most recently merged non-draft pull requests on the upstream default branch whose merged_at is at or before merge_cutoff_utc, ordered by merge sequence. Do not drop, reorder, reweight, or substitute any PR because of its changed files, classifier outcome, hit/miss outcome, author, title, or edit class. Data-fetch or truncation failures stay in the window as conservative unknowns.",
+  "why_not_random": "A consecutive merged-PR window is the reproducible population unit requested for real-history pilot evidence; it avoids purposive edge enrichment and prevents hit-based cherry-picking.",
+  "windows": [
+    {
+      "default_branch": "master",
+      "id": "rust-serde-json-consecutive-v1",
+      "language": "rust",
+      "list_source": "https://api.github.com/repos/serde-rs/json/pulls?state=closed&sort=updated&direction=desc&per_page=100",
+      "protected_fixture_overlay": {
+        "fixture_commit": "bbb495a07e53941da7a80032f1e873dc6ea95872",
+        "fixture_ref": "v1.0.156",
+        "guarantee_dependency_prefixes": [
+          "src/value/",
+          "src/number.rs",
+          "src/map.rs",
+          "src/error.rs",
+          "src/de.rs",
+          "src/ser.rs",
+          "src/read.rs",
+          "src/io/",
+          "src/lexical/",
+          "src/macros.rs"
+        ],
+        "overlay_version": "serde-json-value-number-v1",
+        "rationale_predeclared": "widely used real Rust library; Value and Number are stable public semantic surfaces suitable for protected verification fixtures",
+        "target_units": [
+          {
+            "guarantees": 2,
+            "id": "json-value",
+            "paths": [
+              "src/value/mod.rs",
+              "src/value/index.rs",
+              "src/value/from.rs",
+              "src/value/partial_eq.rs"
+            ]
+          },
+          {
+            "guarantees": 2,
+            "id": "json-number",
+            "paths": [
+              "src/number.rs"
+            ]
+          }
+        ],
+        "verification_input_prefixes": [
+          "src/",
+          "tests/"
+        ],
+        "verification_root": "."
+      },
+      "repository": "serde-rs/json",
+      "sample_count": 20
+    },
+    {
+      "default_branch": "main",
+      "id": "typescript-remeda-consecutive-v1",
+      "language": "typescript",
+      "list_source": "https://api.github.com/repos/remeda/remeda/pulls?state=closed&sort=updated&direction=desc&per_page=100",
+      "protected_fixture_overlay": {
+        "fixture_commit": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+        "fixture_ref": "v2.62.4",
+        "guarantee_dependency_prefixes": [
+          "packages/remeda/src/clamp.ts",
+          "packages/remeda/src/divide.ts",
+          "packages/remeda/src/join.ts",
+          "packages/remeda/src/internal/"
+        ],
+        "overlay_version": "remeda-purry-release-v2.62.4-v1",
+        "rationale_predeclared": "active representative TypeScript utility library already represented by the owned versioned purry fixture",
+        "target_units": [
+          {
+            "guarantees": 2,
+            "id": "clamp",
+            "paths": [
+              "packages/remeda/src/clamp.ts"
+            ]
+          },
+          {
+            "guarantees": 2,
+            "id": "divide",
+            "paths": [
+              "packages/remeda/src/divide.ts"
+            ]
+          },
+          {
+            "guarantees": 2,
+            "id": "join",
+            "paths": [
+              "packages/remeda/src/join.ts"
+            ]
+          }
+        ],
+        "verification_input_prefixes": [
+          "packages/remeda/src/"
+        ],
+        "verification_root": "packages/remeda"
+      },
+      "repository": "remeda/remeda",
+      "sample_count": 20
+    }
+  ]
+}
