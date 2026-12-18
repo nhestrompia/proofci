@@ -53,6 +53,7 @@ class ScenarioShardingTests(unittest.TestCase):
         data = json.loads((Path(__file__).parent / "scenario-weights.json").read_text())
         self.assertEqual(data["schema"], "proofci-scenario-weights-v1")
         self.assertIn("source", data)
+        self.assertIsInstance(data.get("by_arch", {}), dict)
 
     def test_ten_equal_shards_are_partitioned_and_balanced(self):
         shards = [set(choose_shard(list(SCENARIOS), index, 10)) for index in range(1, 11)]
