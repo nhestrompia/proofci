@@ -132,7 +132,7 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
   const usableNumberLiterals = bounded ? numberLiterals.filter(x => Math.abs(x) <= BOUNDED_SCALAR_LIMIT) : numberLiterals;
   const stringLiterals = (literals.strings ?? []).filter(s => typeof s === "string");
   const number = () => {
-    if (small) return pick([0, 1, -1, 2]);
+    if (small) return smallChoice([0, 1, -1, 2]);
     const shape = next();
     if (bounded) {
       if (shape < 0.55) return Math.floor(next() * 2001) - 1000;
@@ -145,7 +145,7 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
     return Math.floor((next() - 0.5) * 2 * MAX);
   };
   const dbl = () => {
-    if (small) return pick([0, 1, -1, 0.5, -0]);
+    if (small) return smallChoice([0, 1, -1, 0.5, -0]);
     const shape = next();
     if (shape < 0.3) return number();
     if (shape < 0.5) return pick(bounded ? DBL_EDGES.filter(x => Number.isFinite(x) && Math.abs(x) <= BOUNDED_SCALAR_LIMIT) : DBL_EDGES);
@@ -153,7 +153,16 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
     return next() < 0.5 ? number() / 7 : (next() - 0.5) * (bounded ? BOUNDED_SCALAR_LIMIT : 1e308);
   };
   const defs = new Map();
-  let depth = 0;
+  let depth = 0, smallBits = 0;
+  // Deterministic small cases read successive seed bits for each choice, so a
+  // boundary value is not accidentally correlated with the optional/record
+  // presence decision that happens to use the same bit.
+  const smallValue = width => {
+    const value = Math.floor(seed / (2 ** smallBits)) % (2 ** width);
+    smallBits += width;
+    return value;
+  };
+  const smallChoice = list => list[smallValue(Math.max(1, Math.ceil(Math.log2(list.length)))) % list.length];
   const deep = type => depth >= DEPTH && recurs(type);
   // Hypotheses often equate two parts of the input (`a.type = b.type`,
   // `e.entity1.teamId = e.entity2.teamId`). Independent random values almost
@@ -215,20 +224,28 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
       case "number": return pooled(type, () => usableNumberLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(usableNumberLiterals) : number());
       case "decimal": return pooled(type, decimal);
       case "double": return pooled(type, () => usableNumberLiterals.length && next() < 0.15 ? pick(usableNumberLiterals) : dbl());
-      case "boolean": return next() < 0.5;
+      case "boolean": return small ? smallChoice([true, false]) : next() < 0.5;
       case "bigint": return pooled(type, () => BigInt(number()) * (next() < 0.2 && !small && !bounded ? 1000000007n : 1n));
       case "void": return undefined;
       case "generic": return pooled({ kind: "number" }, number);
       case "string": return pooled(type, () => stringLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(stringLiterals)
-        : small ? pick(["", "a", "b"])
+        : small ? smallChoice(["", "a", "b"])
         : next() < 0.5 ? pick(TEXTS) : Array.from({ length: Math.floor(next() * 9) }, () => pick(UNITS)).join(""));
       case "map": return new Map(Array.from({ length: exhausted || deep(type.value) ? 0 : small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [value(type.key), value(type.value)]));
       case "dict": return Object.fromEntries(Array.from({ length: exhausted || deep(type.value) ? 0 : small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [pick(KEYS), value(type.value)]));
       case "set": return new Set(Array.from({ length: exhausted || deep(type.item) ? 0 : small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => value(type.item)));
       case "array": return Array.from({ length: exhausted || deep(type.item) || next() < (small ? 0.6 : 0.15) ? 0 : Math.floor(next() * (depth ? 4 : small ? 2 : 7)) }, () => value(type.item));
-      case "optional": return next() < 0.45 || exhausted || deep(type.inner)
-        ? (type.both ? (next() < 0.5 ? null : undefined) : type.nothing === "null" ? null : undefined)
-        : value(type.inner);
+      case "optional": {
+        const missing = type.both ? (next() < 0.5 ? null : undefined) : type.nothing === "null" ? null : undefined;
+        const present = () => value(type.inner);
+        // Nested Options use successive small-case seed bits, so the first
+        // deterministic cases cover present/missing combinations at every
+        // layer instead of correlating all layers on the same bit.
+        if (small && !type.both && !exhausted && !deep(type.inner)) {
+          return smallValue(1) ? missing : present();
+        }
+        return next() < 0.45 || exhausted || deep(type.inner) ? missing : present();
+      }
       case "recursive": {
         depth += 1;
         try { return value(defs.get(type.lean)); } finally { depth -= 1; }
@@ -242,10 +259,24 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
         const arms = depth >= DEPTH && ends.length ? ends : type.options;
         return value(exhausted ? cheapest(arms) : pick(arms));
       }
-      case "record":
+      case "record": {
         defs.set(type.lean, type);
-        return Object.fromEntries(type.fields.flatMap(f => f.omittable
-          && (next() < 0.35 || exhausted || depth >= DEPTH && recurs(f.type)) ? [] : [[f.name, value(f.type)]]));
+        return Object.fromEntries(type.fields.flatMap(f => {
+          const cutOff = exhausted || depth >= DEPTH && recurs(f.type);
+          const mayPresentUndefined = f.omittable && f.type.kind === "optional" && f.type.presentUndefined !== false
+            && (f.type.both || f.type.nothing === "undefined");
+          const omission = small ? smallChoice(mayPresentUndefined ? [0, 1, 2, 3] : [0, 1]) : undefined;
+          const omit = small ? omission === 1 : next() < 0.35;
+          if (f.omittable && (cutOff || omit)) return [];
+          // Small cases cycle through present, omitted and — where the type admits
+          // it — a present `undefined`, rather than correlating the last two away.
+          if (small && mayPresentUndefined && omission === 2) return [[f.name, undefined]];
+          // The translator's exact-optional field encoding has no present-undefined
+          // input; behaviour signatures that do admit it leave the flag absent.
+          const presentType = f.omittable && f.type.kind === "optional" && f.type.presentUndefined === false ? f.type.inner : f.type;
+          return [[f.name, value(presentType)]];
+        }));
+      }
       case "tagged": {
         defs.set(type.lean, type);
         // The translator refuses a recursive type with no variant that ends.
@@ -2027,6 +2058,27 @@ function tagClassOf(mod, tag) {
   return mod?.[`__proofci_${tag}`] ?? mod?.[tag] ?? mod?.default?.[tag];
 }
 
+// Trailing optional parameters can be left off a JavaScript call entirely.
+// The input value `undefined` and a shorter argument list mean the same thing
+// there, but the comparison exercises both spellings because runtimes,
+// transpilers and variadic wrappers often expose the difference through
+// `arguments.length`. Early deterministic cases cover one omission and one
+// explicit `undefined`; later cases come from the ordinary generator.
+export function trailingOptionalInputs(inputs, params, index) {
+  let trailing = 0;
+  for (let i = params.length - 1; i >= 0; i--) {
+    if (params[i].kind !== "optional" || (params[i].nothing !== "undefined" && !params[i].omittable)) break;
+    trailing++;
+  }
+  if (!trailing) return inputs;
+  const out = inputs.slice();
+  if (index === 1) out.length -= 1;
+  else if (index === 3) {
+    for (let i = params.length - trailing; i < params.length; i++) out[i] = undefined;
+  }
+  return out;
+}
+
 export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, services = [], effectsUsed = {}, effectCases = {} }) {
   const compiled = join(out, "js");
   // A call on an object (`Class#method`) has no declaration to replace: the object is the stand-in.
@@ -2126,7 +2178,8 @@ export async function differential({ root, out, module, signatures, files, impor
       const scripted = effectCases[target];
       const total = scripted ? scripted.length : cases;
       for (let index = 0; index < total; index += 1) {
-        const inputs = scripted ? scripted[index].inputs : signature.params.map(valueFor(index));
+        const generated = signature.params.map(valueFor(index));
+        const inputs = scripted ? scripted[index].inputs : trailingOptionalInputs(generated, signature.params, index);
         const script = scripted?.[index].trace;
         const { outcome, trace } = await runAsync(fn, structuredClone(inputs).map(argV), effects, seed * 1000 + index, false, effectNs, targetServices, script);
         let expected;
@@ -2167,7 +2220,7 @@ export async function differential({ root, out, module, signatures, files, impor
       continue;
     }
     for (let index = 0; index < cases; index += 1) {
-      const inputs = signature.params.map(valueFor(index));
+      const inputs = trailingOptionalInputs(signature.params.map(valueFor(index)), signature.params, index);
       const jsInputs = structuredClone(inputs).map(argV);
       let expected, threw = false;
       try {
@@ -2188,7 +2241,7 @@ export async function differential({ root, out, module, signatures, files, impor
     // it between the two Node applications, while the model takes them all.
     for (const alt of signature.overloads ?? []) {
       for (let index = 0; index < cases; index += 1) {
-        const inputs = alt.params.map(valueFor(index));
+        const inputs = trailingOptionalInputs(alt.params.map(valueFor(index)), alt.params, index);
         let expected, threw = false;
         try {
           const jsInputs = structuredClone(inputs).map((v, i) => BN ? materialize(BN, alt.params[i], v) : v);
@@ -2547,7 +2600,10 @@ function edgeValues(type, generate) {
       // Generating once registers the record (and the types it nests) so a
       // recursive field below resolves instead of throwing in the generator.
       generate(type);
-      const present = type.fields.map(f => [f.name, edgeValues(f.type, generate)[0]]);
+      const present = type.fields.map(f => {
+        const edgeType = f.omittable && f.type.kind === "optional" && f.type.presentUndefined === false ? f.type.inner : f.type;
+        return [f.name, edgeValues(edgeType, generate)[0]];
+      });
       const full = Object.fromEntries(present);
       if (!type.fields.some(f => f.omittable)) return [full];
       const requiredOnly = Object.fromEntries(present.filter(([name]) => !type.fields.find(f => f.name === name).omittable));

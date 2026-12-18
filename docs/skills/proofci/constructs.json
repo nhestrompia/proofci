@@ -31,6 +31,26 @@
       "source": "export function f(value: number, min?: number): number { return (min !== undefined && value < min) ? min : value; }"
     },
     {
+      "construct": "typeof x === \"undefined\" narrowing on a typed parameter or local",
+      "source": "export function f(a?: number): number { if (typeof a === \"undefined\") return 0; return a + 1; }"
+    },
+    {
+      "construct": "defaulted parameters trigger on undefined, including nested null-capable defaults",
+      "source": "export function f(x: number | null, y: number | null = 5): number { return y === null ? 0 : x === null ? 1 : x + y; }"
+    },
+    {
+      "construct": "optional record field narrowed in one && condition",
+      "source": "interface A { x?: number; y: number } export function f(o: A): number { return o.x !== undefined && o.x > 0 ? o.x + o.y : o.y; }"
+    },
+    {
+      "construct": "optional-chain field narrowing establishes the object and field",
+      "source": "interface A { x?: number } export function f(o: A | undefined): number { return o?.x !== undefined && o.x > 0 ? o.x : 0; }"
+    },
+    {
+      "construct": "explicit undefined and optional undefined returns",
+      "source": "export function f(a: number): number | undefined { return a > 0 ? a : undefined; }"
+    },
+    {
       "construct": "?? and || fallbacks",
       "source": "export function f(a: number | null, b: number): number { return (a ?? b) || 7; }"
     },
@@ -174,10 +194,38 @@
   "refused": [
     {
       "construct": "typeof type-guard",
-      "workaround": "drop the typeof test or test for null/undefined directly (`x == null`); the declared type already says it",
+      "workaround": "use `typeof x === \"undefined\"` only for a typed parameter or local whose type includes undefined; other primitive type guards have no translation — test nullishness directly (`x == null`) or drop the test",
       "source": "export function f(x: string | undefined): number { if (typeof x !== \"string\") return 0; return x.length; }",
       "reason": "`TypeOfExpression` is not supported",
       "code": "typeof-expression"
+    },
+    {
+      "construct": "a type union containing both null and undefined",
+      "workaround": "use only one nullish value in the type (`T | null` or `T | undefined`); split the cases before the function if both can arrive",
+      "source": "export function f(a: number | null | undefined): number { return 0; }",
+      "reason": "the type allows both `null` and `undefined`, which `Option` cannot tell apart",
+      "code": "nullish-conflation"
+    },
+    {
+      "construct": "strict nullish comparison on an optional parameter that also allows null",
+      "workaround": "use `??` or a loose `== null` test when both missing meanings are intentional, or split the parameter into types with one nullish value",
+      "source": "export function f(b?: number | null): number { return b === undefined ? 0 : 1; }",
+      "reason": "`===` can't tell `null` from `undefined` here",
+      "code": "null-check"
+    },
+    {
+      "construct": "an optional field whose own type is nullish",
+      "workaround": "make the field required with an explicit nullish type, or use a plain optional field whose value type is not nullish",
+      "source": "interface A { x?: number | null } export function f(a: A): number { return 0; }",
+      "reason": "an optional field whose own type allows `null` or `undefined` can't be represented exactly",
+      "code": "optional-field-nullish"
+    },
+    {
+      "construct": "null passed into a defaulted parameter",
+      "workaround": "omit the argument or pass `undefined` for the default; pass `null` only to a parameter without a default",
+      "source": "function g(a: number, b: number | null = 1): number { return a; } export function f(a: number): number { return g(a, null); }",
+      "reason": "`null` argument where the parameter has a default",
+      "code": "default-null-argument"
     },
     {
       "construct": "assignment to an outer variable inside an `every`/`some` callback",

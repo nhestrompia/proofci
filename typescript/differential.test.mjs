@@ -2,7 +2,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 
 import { Cause, Effect } from "effect";
-import { equivalence, expectedExit, generator } from "./differential.mjs";
+import { equivalence, expectedExit, generator, trailingOptionalInputs } from "./differential.mjs";
 
 const hits = (seeds, make) => seeds.map(s => generator(s)(make));
 
@@ -10,6 +10,54 @@ test("generator biases optional toward the nothing value", () => {
   const type = { kind: "optional", inner: { kind: "number" }, nothing: "undefined" };
   const none = hits([...Array(20).keys()], type).filter(v => v === undefined).length;
   assert.ok(none >= 6, `only ${none}/20 generated values were undefined`);
+});
+
+test("generator covers nested optional layers independently", () => {
+  const type = { kind: "optional", nothing: "undefined",
+    inner: { kind: "optional", nothing: "null", inner: { kind: "number" } } };
+  const values = [0, 1, 2, 3].map(s => generator(s, {}, true)(type));
+  assert.ok(values.some(v => v === undefined), `no outer undefined in ${JSON.stringify(values)}`);
+  assert.ok(values.some(v => v === null), `no inner null in ${JSON.stringify(values)}`);
+  assert.ok(values.some(v => typeof v === "number"), `no present number in ${JSON.stringify(values)}`);
+});
+
+test("small optional scalar cases keep falsy present values independent of absence", () => {
+  const optionalBoolean = { kind: "optional", nothing: "undefined", inner: { kind: "boolean" } };
+  const booleans = [0, 1, 2, 3].map(s => trailingOptionalInputs([generator(2000 + s, {}, true)(optionalBoolean)], [optionalBoolean], s));
+  assert.ok(booleans.some(v => v[0] === true), JSON.stringify(booleans));
+  assert.ok(booleans.some(v => v[0] === false), JSON.stringify(booleans));
+  assert.ok(booleans.some(v => v.length === 0), JSON.stringify(booleans));
+  assert.ok(booleans.some(v => v.length === 1 && v[0] === undefined), JSON.stringify(booleans));
+
+  const optionalNumber = { kind: "optional", nothing: "undefined", inner: { kind: "number" } };
+  const numbers = [0, 1, 2, 3].map(s => generator(3000 + s, {}, true)(optionalNumber));
+  assert.ok(numbers.includes(0), JSON.stringify(numbers));
+});
+
+test("generator omits exact-optional record fields without inventing present undefined", () => {
+  const type = { kind: "record", lean: "R", fields: [
+    { name: "x", omittable: true, type: { kind: "optional", nothing: "undefined", inner: { kind: "number" }, presentUndefined: false } },
+    { name: "y", type: { kind: "number" } },
+  ] };
+  const values = [0, 1, 2, 3].map(s => generator(s, {}, true)(type));
+  assert.ok(values.some(v => !Object.prototype.hasOwnProperty.call(v, "x")), "the key was never omitted");
+  assert.ok(values.some(v => typeof v.x === "number"), "the key was never present");
+  assert.ok(values.every(v => !Object.prototype.hasOwnProperty.call(v, "x") || typeof v.x === "number"), "a present undefined key was generated");
+});
+
+test("trailing optional inputs cover omission and explicit undefined", () => {
+  const params = [{ kind: "number" }, { kind: "optional", nothing: "undefined", inner: { kind: "number" } }];
+  assert.deepEqual(trailingOptionalInputs([5, 7], params, 0), [5, 7]);
+  assert.deepEqual(trailingOptionalInputs([5, 7], params, 1), [5]);
+  assert.deepEqual(trailingOptionalInputs([5, 7], params, 3), [5, undefined]);
+  assert.deepEqual(trailingOptionalInputs([5, 7], params, 2), [5, 7]);
+
+  const collapsed = [{ kind: "optional", nothing: "null", both: true, omittable: true, inner: { kind: "number" } }];
+  assert.deepEqual(trailingOptionalInputs([null], collapsed, 1), []);
+  assert.deepEqual(trailingOptionalInputs([null], collapsed, 3), [undefined]);
+
+  const required = [{ kind: "optional", nothing: "null", inner: { kind: "number" } }];
+  assert.deepEqual(trailingOptionalInputs([null], required, 1), [null]);
 });
 
 test("generator injects hypothesis literals into matching kinds", () => {
@@ -2066,6 +2114,8 @@ test("generator small mode emits boundary shapes", () => {
   assert.ok(empty.some(v => v.length === 0));
   const numbers = [...Array(20).keys()].map(s => generator(s, {}, true)({ kind: "number" }));
   assert.ok(numbers.every(n => [0, 1, -1, 2].includes(n)), numbers.join());
+  assert.deepEqual([0, 1, 2, 3].map(s => generator(s, {}, true)({ kind: "number" })), [0, 1, -1, 2]);
+  assert.deepEqual([0, 1].map(s => generator(s, {}, true)({ kind: "boolean" })), [true, false]);
 });
 
 test("a grouped import is pruned to the names kept code reads", async () => {
