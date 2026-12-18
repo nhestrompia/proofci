@@ -92,6 +92,20 @@ class CapabilityCliTests(unittest.TestCase):
         self.assertEqual(len(supported), 1)
         self.assertIn("BigInt(a)", supported[0]["construct"])
         self.assertEqual(bigint["typescript"]["refused"], [])
+        self.assertEqual(bigint["commands"], [])
+        self.assertEqual(bigint["typescript"]["effect"], {
+            "supported": {"producers": [], "combinators": []},
+            "refused": {},
+        })
+
+        status, catch_tag, _ = document("--query", "catchtag")
+        self.assertEqual(status, 0)
+        self.assertIn("catchTag", catch_tag["typescript"]["effect"]["supported"]["combinators"])
+        self.assertEqual(catch_tag["typescript"]["effect"]["supported"]["producers"], [])
+
+        status, doc_cmd, _ = document("--query", "doctor")
+        self.assertEqual(status, 0)
+        self.assertEqual([c["name"] for c in doc_cmd["commands"]], ["doctor"])
 
         status, undefined, _ = document("--query", "undefined")
         self.assertEqual(status, 0)

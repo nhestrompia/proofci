@@ -171,6 +171,26 @@ def _filtered(entries, query):
     return [entry for entry in entries if _matches(entry, needle)]
 
 
+def _filtered_effect(effect, query):
+    if not query:
+        return effect
+    needle = query.lower()
+    producers = [member for member in effect["supported"]["producers"] if needle in member.lower()]
+    combinators = [member for member in effect["supported"]["combinators"] if needle in member.lower()]
+    refused = {}
+    for kind, members in effect["refused"].items():
+        if needle in kind.lower():
+            refused[kind] = list(members)
+        else:
+            matched = [member for member in members if needle in member.lower()]
+            if matched:
+                refused[kind] = matched
+    return {
+        "supported": {"producers": producers, "combinators": combinators},
+        "refused": refused,
+    }
+
+
 def document(language="all", category="all", query=None):
     constructs = load_constructs()
     effect = load_effect()
@@ -185,7 +205,7 @@ def document(language="all", category="all", query=None):
     if query:
         result["query"] = query
     if category in ("all", "commands"):
-        result["commands"] = command_metadata()
+        result["commands"] = _filtered(command_metadata(), query)
     if language in ("all", "typescript") and category in ("all", "supported", "refused", "effect"):
         typescript = {}
         if category in ("all", "supported"):
@@ -193,7 +213,7 @@ def document(language="all", category="all", query=None):
         if category in ("all", "refused"):
             typescript["refused"] = _filtered(constructs["refused"], query)
         if category in ("all", "effect"):
-            typescript["effect"] = effect
+            typescript["effect"] = _filtered_effect(effect, query)
         result["typescript"] = typescript
     if language in ("all", "rust") and category == "all":
         result["rust"] = {
