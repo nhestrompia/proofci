@@ -186,7 +186,7 @@ export function validValue(type, value, defs = collectInputGraph(type).defs, dep
     case "decimal": return typeof value === "string" && /^-?\d+(?:\.\d+)?$/.test(value);
     case "void": return value === undefined;
     case "constant": return sameValue(constantValue(type), value);
-    case "template": return typeof value === "string" && value.startsWith(type.prefix) && value.endsWith(type.suffix);
+    case "template": return typeof value === "string" && value.length >= type.prefix.length + type.suffix.length && value.startsWith(type.prefix) && value.endsWith(type.suffix);
     case "enum": return type.tags.some(tag => tag.tag === value);
     case "error": return value instanceof Error;
     case "handle": return Number.isSafeInteger(value?.__proofciHandle);
@@ -528,9 +528,18 @@ export async function minimizeCounterexample({ params, inputs, evaluate, evaluat
   };
   const evaluateWave = async wave => {
     if (evaluateBatch) {
-      const pending = wave.filter(tuple => !cache.has(keyOf(tuple)));
+      const seen = new Set();
+      const pending = [];
+      for (const tuple of wave) {
+        const key = keyOf(tuple);
+        if (!cache.has(key) && !seen.has(key)) {
+          seen.add(key);
+          pending.push(tuple);
+        }
+      }
+      if (expired()) pending.length = 0;
+      else if (steps + pending.length > maxSteps) pending.length = Math.min(pending.length, remaining());
       if (pending.length) {
-        if (steps + pending.length > maxSteps || expired()) pending.length = Math.min(pending.length, remaining());
         steps += pending.length;
         try {
           const answers = await evaluateBatch(pending.map(tuple => tuple.map(item => structuredClone(item))));
