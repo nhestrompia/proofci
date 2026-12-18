@@ -148,6 +148,20 @@ export const HINTS = [
   [/the type `(any|unknown)(\[\])?`/, "write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"],
   [/the type `Record</, "use `Record<string, V>` (string keys), or an interface with named fields"],
   [/record of dynamic keys whose values may be `null`/, "leave missing entries out of the record instead of storing `undefined` (`k in r` tells them apart)"],
+  [/the type allows both `null` and `undefined`/, "use only one nullish value in the type (`T | null` or `T | undefined`); if both can arrive, split the cases before this function"],
+  [/an optional field whose own type allows `null` or `undefined`/, "make the field required with an explicit nullish type, or use a plain optional field whose value type is not nullish"],
+  [/`null` argument where the parameter has a default/, "omit the argument or pass `undefined` for the default; pass `null` only to a parameter without a default"],
+  [/a defaulted parameter whose type is only `undefined`/, "give the default a value type (`x: number = 0`), or make the parameter optional without a default (`x?: number`)"],
+  [/`typeof x === \"undefined\"` is only supported on a parameter or local variable/, "test a parameter or local variable directly, or use `x === undefined` where its type includes `undefined`"],
+  [/`typeof x === \"undefined\"` is only supported where `x`'s type includes `undefined`/, "remove the test (it is always false for this type), or declare the value with `T | undefined`"],
+  [/`typeof x === \"undefined\"` does not narrow a value already typed `undefined`/, "remove the test; the value is already known to be `undefined`"],
+  [/`typeof x === \"undefined\"` can't tell `null` from `undefined`/, "use a type with one nullish value (`T | null` or `T | undefined`), or use a loose `== null` test when both missing meanings are intentional"],
+  [/this optional chain can't be null here/, "remove the nullish test; the chain's type says it can't produce that value"],
+  [/where the type's nullish value is/, "use the nullish value the type declares (`null` for `T | null`, `undefined` for `T | undefined`)"],
+  [/where the type doesn't allow it/, "use the nullish value the type declares, or widen the type to allow the value being written"],
+  [/a value that may be `null` or `undefined` can't be used where only one nullish value is allowed/, "narrow or split the value before the call so each use has one nullish meaning"],
+  [/an argument that may be `undefined` can't be represented against this defaulted parameter/, "narrow the argument before the call, or change the defaulted parameter's type to match the argument"],
+  [/exactly one side of a null check must be the nullish literal/, "write the check as `x === null`, `x !== undefined`, `x == null` or the matching negation"],
   [/record of dynamic keys that holds itself/, "give the nested level named fields, or use a `Map<string, V>`"],
   [/records with number or symbol keys/, "key the record by strings (`Record<string, V>`, `String(n)` as the key), or use a `Map<number, V>`"],
   [/a record of dynamic keys is only read and written with string keys/, "convert the key to a string first (`r[String(k)]`)"],
@@ -516,6 +530,9 @@ const NAMED_TYPES = new Set([
 // first line; add new refusals to this list rather than letting them fall
 // through to the text-slug or `other` fallbacks.
 const FIXED_STRING_CODES = [
+  [/the type allows both `null` and `undefined`/, "nullish-conflation"],
+  [/an optional field whose own type allows `null` or `undefined`/, "optional-field-nullish"],
+  [/`null` argument where the parameter has a default/, "default-null-argument"],
   [/rest parameters are not supported/, "rest-parameters"],
   [/reading a module-level `let` or `var`/, "module-level-mutable"],
   [/`\[\]` is only supported on arrays/, "index-non-array"],
@@ -586,7 +603,7 @@ export function refusalCode(reason) {
   if (/TypeScript error:/.test(text)) return "compile-error";
   if (/outside the translated package/.test(text)) return "outside-package";
   if (/must write out their types|add .*:(?: parameter|return) types/.test(text)) return "missing-types";
-  if (/null check/.test(text)) return "null-check";
+  if (/null check|can't tell `null` from `undefined`/.test(text)) return "null-check";
   if (/\?\.|\?\?/.test(text)) return "optional-chain";
   // Reasons that name a variable or member map to stable codes — renaming the
   // parameter must not move the same refusal into another bucket.

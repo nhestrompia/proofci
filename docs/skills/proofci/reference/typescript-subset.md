@@ -43,9 +43,31 @@ Design around them when a guarantee must reach `verified`.
 - `??`, `?.`, `||`, `&&`; `===`/`!==`/`==`/`!=` null/undefined narrowing,
   including a check and its narrowed use in one `&&`/`||`/ternary condition
   (`min !== undefined && v < min`, `a != null && b != null ? a + b : 0`,
-  `!(min === undefined || v >= min)`).
+  `!(min === undefined || v >= min)`). `typeof x === "undefined"` and
+  `typeof x !== "undefined"` narrow a statically typed parameter or local.
+  Field checks narrow the field (`obj.x !== undefined && obj.x > 0`), and
+  `obj?.x !== undefined` establishes both the object and the field.
+  Truthiness follows JavaScript: for `number | undefined` or
+  `string | undefined`, `if (x)`/`x ? … : …` still treats `0` and `""` as
+  falsy, not just as present.
   ⚠ bridge: `?.` chains and optional fields often STUCK — prefer `=== null`
   narrowing with named reads.
+- Optional parameters and fields: `x?: T`, `x: T | undefined`, and a default
+  parameter `x: T = value`. A default is selected exactly when the argument is
+  `undefined` or omitted, never when it is `null`, `0` or `false`; a nullable
+  default such as `x: number | null = 5` keeps the outer argument presence and
+  the inner `null` as separate options. An optional field in a translated
+  interface uses exact-optional input generation: cases cover the key's
+  presence and absence, while a present `undefined` key is outside that input
+  domain. An optional field whose own value type is already nullish is refused
+  rather than collapsing two missing meanings.
+- Explicit `undefined` results (`return undefined`, a `undefined` return type)
+  and `T | undefined` results are supported. A union containing both `null`
+  and `undefined` is refused: one Lean `Option` cannot preserve that three-way
+  distinction. A `?` parameter such as `b?: number | null` is accepted only in
+  the restricted collapsed form already used for optional parameters — loose
+  nullish behaviour (`??`, truthiness, loose `== null`) is supported, while a
+  strict `=== null`/`=== undefined` comparison is refused rather than guessed.
 - Arrays: `length`, `[i]`, `push` (on a fresh copy), `map`, `filter`, `reduce`,
   `find`, `some`, `every`, `slice`, `includes`, `indexOf`, `join` (strings only).
   ⚠ bridge: `filter(...).includes().map()`-style chains often STUCK — rewrite
@@ -144,7 +166,10 @@ named class/interface; `other` means the reason text carries the detail.
 
 | Code | Refused | Rewrite |
 |---|---|---|
-| `typeof-expression` | `typeof x === "string"` guard | Test for `null`/`undefined` (`x == null`); the declared type already says it. |
+| `typeof-expression` | `typeof x === "string"` guard | Only `typeof x === "undefined"` / `!== "undefined"` on a typed parameter or local is supported. Test other nullish cases directly (`x == null`); primitive type guards stay refused. |
+| `nullish-conflation` | `T | null | undefined` in a signature or field type | Use one nullish value (`T | null` or `T | undefined`); split the cases at the boundary if both can arrive. |
+| `optional-field-nullish` | `field?: T | null` or another nullish type inside an optional field | Make the field required with the explicit nullish type, or use a plain optional non-nullish field. |
+| `default-null-argument` | `null` passed where the parameter has a default | Omit the argument or pass `undefined` for the default; pass `null` only to a parameter without a default. |
 | `null-check` | A null check the narrowing can't place (e.g. remembered in a variable `const ok = x !== undefined && …`) | Test `x` where it's used — `if (a === null) return …; if (b === null) return …` |
 | `assignment-in-array-callback` | Assignment to an outer variable inside `every`/`some`/`map` callbacks | `const bad = !xs.every(x => …)`, a `for...of` loop, `forEach`, or `reduce` to carry the running value. |
 | `throw-argument-call`, `throw-argument-write`, `throw-argument-coercion` | Call, write or object coercion inside `throw new ...` arguments | Compute the message first (`const m = f(xs)`), then `throw new Error(m)`. |

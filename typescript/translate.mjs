@@ -73,6 +73,20 @@ const ONE = ts.factory.createNumericLiteral(1); // the step of `++` and `--`
 
 const isUpdate = node => node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken;
 
+// The type with only `undefined` removed (unlike `getNonNullableType`, this keeps `null`).
+const withoutUndefined = (checker, type) => {
+  if (type.flags & ts.TypeFlags.Undefined) return undefined;
+  if (!type.isUnion()) return type;
+  const parts = type.types.filter(t => !(t.flags & ts.TypeFlags.Undefined));
+  if (parts.length === type.types.length) return type;
+  return parts.length ? checker.getUnionType(parts) : undefined;
+};
+
+// Whether a union mentions both nullish values.
+const hasNullAndUndefined = type => type.isUnion()
+  && type.types.some(t => t.flags & ts.TypeFlags.Null)
+  && type.types.some(t => t.flags & ts.TypeFlags.Undefined);
+
 const MUTATING = new Set(["push", "pop", "shift", "unshift", "reverse", "sort", "splice", "fill", "copyWithin", "set", "add", "delete", "clear"]);
 
 // Primitive-preserving operators in the positive error-initialization grammar.
@@ -473,7 +487,7 @@ export class Translator {
     if (type.flags & TypeFlags.NumberLike) return this.doubles ? "Js.Dbl" : "Js.Num";
     if (type.flags & TypeFlags.BooleanLike) return "Bool";
     if (type.flags & TypeFlags.BigIntLike) return "Int";
-    if (type.flags & TypeFlags.Void) return "Unit";
+    if (type.flags & (TypeFlags.Void | TypeFlags.Undefined)) return "Unit";
     if (type.flags & TypeFlags.StringLike) return "Js.Str";
     if (bignumberTypeOf(ts, type, this.checker)) { this.bignumberVersion(node); return "Js.Dec"; }
     if (this.checker.isArrayType(type)) return `(List ${this.type(this.checker.getTypeArguments(type)[0], node)})`;
@@ -511,6 +525,10 @@ export class Translator {
       return "Js.Handle";
     }
     if (type.isUnion()) {
+      const nullish = type.types.filter(t => t.flags & (TypeFlags.Null | TypeFlags.Undefined));
+      if (nullish.length > 1) {
+        throw this.fail(node, "the type allows both `null` and `undefined`, which `Option` cannot tell apart; use only one nullish value");
+      }
       const parts = type.types.filter(t => !(t.flags & (TypeFlags.Null | TypeFlags.Undefined)));
       if (parts.length < type.types.length) {
         const loose = parts.find(t => t.flags & TypeFlags.TypeParameter && !this.bound(t) && !this.nonNullish(t));
@@ -568,6 +586,11 @@ export class Translator {
   }
 
   fieldType(field) {
+    const nullish = field.type.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)
+      || (field.type.isUnion() && field.type.types.some(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)));
+    if ((field.optional ?? field.node.questionToken) && nullish) {
+      throw this.fail(field.node, "an optional field whose own type allows `null` or `undefined` can't be represented exactly; use a required field or a plain optional field");
+    }
     const lean = this.type(field.type, field.node);
     return (field.optional ?? field.node.questionToken) && !lean.startsWith("(Option ") ? `(Option ${lean})` : lean;
   }
@@ -1037,8 +1060,10 @@ export class Translator {
     const shape = this.shape(type);
     const fields = owner => this.fields(owner, node).map(f => {
       const described = this.describe(f.type, f.node);
-      const optional = (f.optional ?? f.node.questionToken) && described.kind !== "optional";
-      return { name: f.name, lean: name(f.name), type: optional ? { kind: "optional", nothing: "undefined", inner: described } : described };
+      const omittable = Boolean(f.optional ?? f.node.questionToken);
+      const optional = omittable && described.kind !== "optional";
+      return { name: f.name, lean: name(f.name), ...(omittable ? { omittable: true } : {}),
+        type: optional ? { kind: "optional", nothing: "undefined", inner: described, presentUndefined: false } : described };
     });
     if (shape.kind === "enum") return { kind: "enum", lean: shape.lean, tags: shape.tags.map(t => ({ tag: t, lean: ctor(t) })) };
     // A type met again inside itself is a reference to the enclosing description, or was cut to a handle
@@ -1388,8 +1413,12 @@ export class Translator {
       name: declaration.name.text,
       lean: this.functions.get(declaration).lean,
       params: call.parameters.map(p => {
-        const described = this.describe(this.checker.getTypeAtLocation(p), p);
-        return p.initializer && described.kind !== "optional" ? { kind: "optional", nothing: "undefined", inner: described } : described;
+        const declared = this.checker.getTypeAtLocation(p);
+        const collapsible = !p.initializer && p.questionToken && hasNullAndUndefined(declared);
+        const bodyType = p.initializer || collapsible ? withoutUndefined(this.checker, declared) ?? declared : declared;
+        const described = this.describe(bodyType, p);
+        if (collapsible) { described.both = true; described.omittable = true; }
+        return p.initializer ? { kind: "optional", nothing: "undefined", inner: described } : described;
       }),
       result: effT ? { kind: "effect", value: this.describe(effT.a, fn), errors: this.failureDescribes(effT.e, fn) }
         : this.describe(this.isAsync(fn) ? this.promised(written, fn) : written, fn),
@@ -1412,8 +1441,11 @@ export class Translator {
     const lean = info.lean;
     const data = inner.getParameters()[0];
     const described = (type, node) => {
-      const d = this.describe(type, node);
-      return node.initializer && d.kind !== "optional" ? { kind: "optional", nothing: "undefined", inner: d } : d;
+      const collapsible = !node.initializer && node.questionToken && hasNullAndUndefined(type);
+      const bodyType = node.initializer || collapsible ? withoutUndefined(this.checker, type) ?? type : type;
+      const d = this.describe(bodyType, node);
+      if (collapsible) { d.both = true; d.omittable = true; }
+      return node.initializer ? { kind: "optional", nothing: "undefined", inner: d } : d;
     };
     return {
       lean: `${lean}.last`,
@@ -2347,7 +2379,9 @@ export class Scope {
   // at the top of the function, in `prologue`.
   parameter(p, index, prologue, env) {
     if (p.dotDotDotToken) throw this.t.fail(p, "rest parameters are not supported yet");
-    const type = this.checker.getTypeAtLocation(p);
+    const declared = this.checker.getTypeAtLocation(p);
+    const collapsible = !p.initializer && p.questionToken && hasNullAndUndefined(declared);
+    const type = p.initializer || collapsible ? this.withoutUndefined(declared) : declared;
     if (ts.isIdentifier(p.name)) {
       const symbol = this.symbol(p.name);
       local(p.name.text);
@@ -2355,6 +2389,7 @@ export class Scope {
         this.taken.add(this.rebind(symbol, env));
         return `(${this.current(symbol, env)} : ${this.t.type(type, p)})`;
       }
+      if (!type) throw this.t.fail(p, "a defaulted parameter whose type is only `undefined` is not supported");
       const argument = `${p.name.text}_arg`;
       this.taken.add(argument);
       const inner = [];
@@ -2535,6 +2570,10 @@ export class Scope {
       throw error;
     }
   }
+  withoutUndefined(type) {
+    return withoutUndefined(this.checker, type);
+  }
+
   // Which nullish values a type allows.
   nothing(type) {
     const kinds = type.isUnion() ? type.types.filter(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) : [];
@@ -2552,6 +2591,41 @@ export class Scope {
   isNull(node) {
     node = unwrap(node);
     return node.kind === ts.SyntaxKind.NullKeyword || this.isUndefined(node);
+  }
+
+  typeHasUndefined(type) {
+    return Boolean(type.flags & ts.TypeFlags.Undefined)
+      || (type.isUnion() && type.types.some(t => t.flags & ts.TypeFlags.Undefined));
+  }
+
+  // `typeof x === "undefined"` (or `!==`), where `x` is an identifier.
+  typeofUndefinedTest(node) {
+    node = unwrap(node);
+    if (!ts.isBinaryExpression(node)) return undefined;
+    const op = node.operatorToken.kind;
+    if (op !== ts.SyntaxKind.EqualsEqualsEqualsToken && op !== ts.SyntaxKind.ExclamationEqualsEqualsToken) return undefined;
+    const left = unwrap(node.left), right = unwrap(node.right);
+    const typeOf = ts.isTypeOfExpression(left) ? left : ts.isTypeOfExpression(right) ? right : undefined;
+    const literal = typeOf === left ? right : left;
+    if (!typeOf || !ts.isStringLiteralLike(literal) || literal.text !== "undefined") return undefined;
+    const subject = unwrap(typeOf.expression);
+    if (!ts.isIdentifier(subject)) return undefined;
+    return { subject, equal: op === ts.SyntaxKind.EqualsEqualsEqualsToken };
+  }
+
+  checkTypeofUndefined(test, node) {
+    const symbol = this.symbol(test.subject);
+    const declaration = symbol?.valueDeclaration;
+    if (!declaration || this.isModuleLevel(declaration) || this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) {
+      throw this.t.fail(node, `\`typeof x === "undefined"\` is only supported on a parameter or local variable`);
+    }
+    const type = this.typeOf(test.subject);
+    if (!this.typeHasUndefined(type)) {
+      throw this.t.fail(node, `\`typeof x === "undefined"\` is only supported where \`x\`'s type includes \`undefined\``);
+    }
+    if (this.nothing(type) === "both") {
+      throw this.t.fail(node, `\`typeof x === "undefined"\` can't tell \`null\` from \`undefined\` here; use a type with one nullish value`);
+    }
   }
 
   // The declared type of a variable, ignoring narrowing.
@@ -3232,7 +3306,8 @@ export class Scope {
     }
     const property = this.checker.getPropertyOfType(this.typeOf(owner), target.name.text);
     const slot = this.checker.getTypeOfSymbolAtLocation(property, property.valueDeclaration);
-    const value = this.convert(node.right, slot, env, lines);
+    const declared = property.flags & ts.SymbolFlags.Optional ? this.optionalSlot(slot) : slot;
+    const value = this.convert(node.right, declared, env, lines);
     lines.push(`let ${this.rebind(symbol, env)} ← Result.ok ({ ${current} with ${name(target.name.text)} := ${value} } : ${this.t.type(this.typeOf(owner), owner)})`);
   }
 
@@ -3593,6 +3668,19 @@ export class Scope {
     }
     const truthy = this.truthyNarrowing(test, env);
     if (truthy) return truthy;
+    const typeofTest = this.typeofUndefinedTest(test);
+    if (typeofTest) {
+      this.checkTypeofUndefined(typeofTest, test);
+      const symbol = this.symbol(typeofTest.subject);
+      const allowed = this.typeOf(typeofTest.subject);
+      if (!allowed.isUnion()) throw this.t.fail(test, `\`typeof x === "undefined"\` does not narrow a value already typed \`undefined\``);
+      const lean = this.current(symbol, env);
+      return arm => {
+        const next = new Map(env);
+        const inner = this.rebind(symbol, next, { present: true });
+        return [`match ${lean} with`, "| none =>", ...this.indent(arm(typeofTest.equal, env)), `| some ${inner} =>`, ...this.indent(arm(!typeofTest.equal, next))];
+      };
+    }
     if (!ts.isBinaryExpression(test)) return undefined;
     const op = test.operatorToken.kind;
     const equal = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken;
@@ -3601,8 +3689,10 @@ export class Scope {
     const [variable, other] = this.isNull(test.right) ? [unwrap(test.left), test.right] : [unwrap(test.right), test.left];
     if (!this.isNull(other)) return undefined;
     if (this.isFieldPath(variable)) return this.narrowField(variable, other, op, equal, env);
+    const chained = this.narrowOptionalField(variable, other, op, equal, env);
+    if (chained) return chained;
     if (this.regexMatch(variable)) return undefined;
-    if (!ts.isIdentifier(variable)) throw this.t.fail(test, "only a variable or field can be tested against null for now");
+    if (!ts.isIdentifier(variable)) return undefined;
     const symbol = this.symbol(variable);
     // `===` tells null from undefined, and a type only ever allows one of them
     // here, so testing for the other one is always false.
@@ -3627,7 +3717,7 @@ export class Scope {
   truthyNarrowing(test, env) {
     const field = ts.isPropertyAccessExpression(test) && this.isFieldPath(test);
     if (!ts.isIdentifier(test) && !field) return undefined;
-    const declared = ts.isIdentifier(test) ? this.declaredType(this.symbol(test), test) : this.typeOf(test);
+    const declared = this.typeOf(test);
     if (!declared.isUnion() || !this.nullable(declared)) return undefined;
     const lines = [];
     const value = this.expression(test, env, lines);
@@ -3654,6 +3744,41 @@ export class Scope {
   }
 
   fieldKey(node) { return `field:${unwrap(node).getText()}`; }
+
+  // `obj?.field !== undefined` establishes both that `obj` is present and that
+  // its field is. The chain's flattened value is matched once; on the present
+  // path the object unwrap cannot fail, and direct `obj.field` reads use the
+  // narrowed field binding.
+  narrowOptionalField(field, other, op, equal, env) {
+    field = unwrap(field);
+    if (!ts.isPropertyAccessExpression(field) || !field.questionDotToken) return undefined;
+    const object = unwrap(field.expression);
+    if (!ts.isIdentifier(object) || !this.symbol(object)) return undefined;
+    const objectType = this.typeOf(object);
+    if (!this.nullable(objectType)) return undefined;
+
+    const strict = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken;
+    const declared = this.typeOf(field);
+    const kinds = declared.isUnion() ? declared.types.filter(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) : [];
+    const wanted = this.isUndefined(unwrap(other)) ? ts.TypeFlags.Undefined : ts.TypeFlags.Null;
+    if (!kinds.length) throw this.t.fail(field, "this optional chain can't be null here");
+    if (strict && !kinds.some(t => t.flags & wanted)) throw this.t.fail(field, "this null check is always false, because the type allows the other nullish value");
+    if (strict && kinds.length > 1) throw this.t.fail(field, "`===` can't tell `null` from `undefined` here; use `== null`");
+
+    const lines = [];
+    const value = this.expression(field, env, lines);
+    if (lines.length) throw this.t.fail(field, "this null check is not supported yet");
+    const symbol = this.symbol(object);
+    const objectValue = this.current(symbol, env);
+    return arm => {
+      const next = new Map(env);
+      const objectLean = this.rebind(symbol, next, { present: true });
+      const fresh = this.fresh();
+      next.set(`field:${object.text}.${field.name.text}`, { lean: fresh });
+      return [`match ${value} with`, "| none =>", ...this.indent(arm(equal, env)), `| some ${fresh} =>`,
+        ...this.indent([`let ${objectLean} ← Js.unwrap ${objectValue}`, ...arm(!equal, next)])];
+    };
+  }
 
   narrowField(field, other, op, equal, env) {
     const strict = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken;
@@ -3805,7 +3930,14 @@ export class Scope {
       throw this.t.fail(node, "an `Effect` can't be used as a value — `yield*` it, `pipe` it, or `return` it");
     }
     if (this.isNull(node)) {
-      if (!this.nullable(target)) throw this.t.fail(node, "`null` where the type doesn't allow it");
+      const undefinedValue = this.isUndefined(node);
+      if (undefinedValue && target.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void)) return "()";
+      const kind = this.nothing(target);
+      if (!kind) throw this.t.fail(node, `\`${undefinedValue ? "undefined" : "null"}\` where the type doesn't allow it`);
+      if (kind === "both") throw this.t.fail(node, "the type allows both `null` and `undefined`, which `Option` cannot tell apart");
+      if ((undefinedValue ? "undefined" : "null") !== kind) {
+        throw this.t.fail(node, `\`${undefinedValue ? "undefined" : "null"}\` where the type's nullish value is \`${kind}\``);
+      }
       return "none";
     }
     if (ts.isObjectLiteralExpression(node)) return this.wrapIf(target, this.record(node, target, env, lines), node);
@@ -3830,6 +3962,12 @@ export class Scope {
         const declared = this.declaredType(symbol, node);
         if (this.t.literalTags(declared) && this.t.type(declared, node) !== this.t.type(fromType, node)) fromType = declared;
       }
+    }
+    // A collapsed `null | undefined` value must not be laundered into a slot
+    // where only one of those values is representable: the Lean encodings can
+    // be the same even though the JavaScript meanings differ.
+    if (this.nothing(fromType) === "both" && this.nothing(target) !== "both") {
+      throw this.t.fail(node, "a value that may be `null` or `undefined` can't be used where only one nullish value is allowed");
     }
     const from = this.t.type(fromType, node);
     const to = this.t.type(target, node);
@@ -4327,7 +4465,7 @@ export class Scope {
   }
 
   identifier(node, env) {
-    if (node.text === "undefined") return "none";
+    if (node.text === "undefined") return "()";
     if (this.t.doubles && (node.text === "NaN" || node.text === "Infinity")) {
       const declaration = this.symbol(node)?.valueDeclaration;
       if (!declaration || this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) {
@@ -4693,27 +4831,51 @@ export class Scope {
         : Boolean(fnSite && (fnSite.initializer || fnSite.questionToken))
           || Boolean(site.initializer || site.questionToken);
       const argument = callArguments[index];
-      // A `null` — literal or a value whose type admits it — into a defaulted
-      // parameter reads as `none` in the model (the default is substituted)
-      // while JavaScript keeps the null, so refuse rather than model the wrong
-      // call. `undefined` and `?` are fine: `none` is the model's encoding for
-      // both, and no default is substituted for them.
       const defaulted = Boolean(site?.initializer || (!callParameters && fnSite?.initializer));
-      if (argument && defaulted) {
-        const argType = this.checker.getTypeAtLocation(unwrap(argument));
-        const admitsNull = unwrap(argument).kind === ts.SyntaxKind.NullKeyword
-          || argType.flags & ts.TypeFlags.Null
-          || (argType.isUnion() && argType.types.some(t => t.flags & ts.TypeFlags.Null));
-        if (admitsNull) throw this.t.fail(node, "a `null` argument where the parameter has a default");
-      }
-      const declared = this.checker.getTypeAtLocation(site);
-      const slot = generic ? this.checker.getTypeOfSymbolAtLocation(parameter, node) : declared;
+      const declaredAt = this.checker.getTypeAtLocation(site);
+      const declared = defaulted ? this.withoutUndefined(declaredAt) : declaredAt;
+      if (defaulted && !declared) throw this.t.fail(site, "a defaulted parameter whose type is only `undefined` is not supported");
+      const instantiated = generic ? this.checker.getTypeOfSymbolAtLocation(parameter, node) : declared;
+      const slot = defaulted ? this.withoutUndefined(instantiated) : instantiated;
+      if (defaulted && !slot) throw this.t.fail(site, "a defaulted parameter whose type is only `undefined` is not supported");
       if (generic) pairs.push([this.t.type(declared, site), this.t.type(slot, node)]);
       if (!argument) {
         if (!optional) throw this.t.fail(node, "a missing argument");
         return "none";
       }
-      const value = this.convert(argument, slot, env, lines);
+      if (defaulted) {
+        const unwrapped = unwrap(argument);
+        const flow = this.narrowedType(argument, env);
+        const admitsNull = unwrapped.kind === ts.SyntaxKind.NullKeyword || flow.flags & ts.TypeFlags.Null
+          || (flow.isUnion() && flow.types.some(t => t.flags & ts.TypeFlags.Null));
+        // JavaScript does not substitute the default for `null`; the outer
+        // missing encoding is reserved for `undefined`, so this call is refused
+        // rather than letting the two meanings share one representation.
+        if (admitsNull) throw this.t.fail(node, "a `null` argument where the parameter has a default");
+        if (this.isUndefined(unwrapped) || flow.flags & ts.TypeFlags.Undefined) return "none";
+        const slotLean = this.t.type(slot, argument);
+        if (this.typeHasUndefined(flow)) {
+          const present = this.withoutUndefined(flow);
+          const presentLean = present && this.t.type(present, argument);
+          const source = this.expression(argument, env, lines);
+          // `undefined` selects the default, so it is the outer `none`. A present
+          // value is one outer `some`, plus another when the body slot itself uses
+          // an option for `null`.
+          if (presentLean === slotLean) return source;
+          if (`(Option ${presentLean})` === slotLean) return `(Option.map (fun value => some value) ${source})`;
+          throw this.t.fail(argument, "an argument that may be `undefined` can't be represented against this defaulted parameter");
+        }
+        const value = this.convert(argument, slot, env, lines);
+        return `(some ${value})`;
+      }
+      // An optional `?` parameter has no observable difference between an
+      // omitted argument and an explicit `undefined`. When its type also admits
+      // `null`, the body uses the single nullable Option for present-vs-missing;
+      // strict nullish comparisons against it are refused elsewhere.
+      const collapsible = !defaulted && optional && hasNullAndUndefined(slot);
+      if (collapsible && this.isUndefined(unwrap(argument))) return "none";
+      const conversionSlot = collapsible ? this.withoutUndefined(slot) ?? slot : slot;
+      const value = this.convert(argument, conversionSlot, env, lines);
       // `convert` already wraps `some` when the declared slot is a nullable
       // union; only a plain slot needs the wrapper added here. A literal
       // `null`/`undefined` converts to `none` — wrapping that as `some none`
@@ -6458,6 +6620,15 @@ export class Scope {
         throw this.t.fail(node, "`instanceof` is only supported on a caught error and `Error` or another built-in error class");
       }
       if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.BarBarToken) return this.logical(node, env, lines);
+      const typeofTest = this.typeofUndefinedTest(node);
+      if (typeofTest) {
+        this.checkTypeofUndefined(typeofTest, node);
+        // A binding typed exactly `undefined` is a Unit value, not an Option:
+        // its test is constant rather than a match on a missing value.
+        if (!this.typeOf(typeofTest.subject).isUnion()) return typeofTest.equal ? "true = true" : "false = true";
+        const test = `Option.isNone ${this.expression(typeofTest.subject, env, lines)} = true`;
+        return typeofTest.equal ? test : `¬(${test})`;
+      }
       const matched = this.matchTest(node, env, lines);
       if (matched) return matched;
       if (op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken) {
@@ -6504,13 +6675,16 @@ export class Scope {
 
   // `x == null`, or `x === null` where the type allows only that nullish value.
   missing(node, env, lines) {
-    const operand = unwrap(node.left);
-    if (!this.isNull(unwrap(node.right))) throw this.t.fail(node, "the nullish value must be on the right here for now");
+    const left = unwrap(node.left), right = unwrap(node.right);
+    const leftNull = this.isNull(left), rightNull = this.isNull(right);
+    if (leftNull === rightNull) throw this.t.fail(node, "exactly one side of a null check must be the nullish literal");
+    const operand = leftNull ? right : left;
+    const other = leftNull ? left : right;
     const type = this.typeOf(operand);
     const kind = this.nothing(type);
     if (!kind) throw this.t.fail(node, "this kind of null check is not supported yet");
     const strict = node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken;
-    const wanted = this.isUndefined(unwrap(node.right)) ? "undefined" : "null";
+    const wanted = this.isUndefined(other) ? "undefined" : "null";
     if (strict && kind === "both") throw this.t.fail(node, "`===` can't tell `null` from `undefined` here; use `== null`");
     if (strict && kind !== wanted) throw this.t.fail(node, "this null check is always false, because the type allows the other nullish value");
     return `Option.isNone ${this.expression(operand, env, lines)} = true`;
