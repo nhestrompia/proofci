@@ -281,6 +281,297 @@ export function lower(root, targets, { paths, eff } = {}) {
     };
     const idOf = sym => ({ __sym: sym });
     const inLibrary = id => checker.getSymbolAtLocation(id)?.declarations?.some(d => program.isSourceFileDefaultLibrary(d.getSourceFile()));
+    // Inert `Error` construction. This is the same positive grammar the typed
+    // translator requires: primitive data, primitive composition and unshadowed
+    // primitive conversions only; writes may initialize the fresh object but can
+    // never reach user code. A throw of anything else is refused here rather
+    // than given constructor semantics Core doesn't have.
+    const ERROR_INIT_OPERATORS = new Set([
+      ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.SlashToken,
+      ts.SyntaxKind.PercentToken, ts.SyntaxKind.AsteriskAsteriskToken, ts.SyntaxKind.LessThanToken,
+      ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.GreaterThanEqualsToken,
+      ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken,
+      ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken,
+      ts.SyntaxKind.AmpersandToken, ts.SyntaxKind.BarToken, ts.SyntaxKind.CaretToken,
+      ts.SyntaxKind.LessThanLessThanToken, ts.SyntaxKind.GreaterThanGreaterThanToken,
+      ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken,
+      ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken,
+    ]);
+    const unwrapError = node => {
+      for (;;) {
+        while (ts.isParenthesizedExpression(node)) node = node.expression;
+        if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node)) {
+          node = node.expression;
+          continue;
+        }
+        return node;
+      }
+    };
+    const errorSymbol = node => {
+      let symbol = checker.getSymbolAtLocation(node);
+      if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+      return symbol;
+    };
+    const errorBuiltin = node => {
+      const name = ts.isIdentifier(node) ? node.text
+        : ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)
+          && node.expression.text === "globalThis" ? node.name.text : undefined;
+      if (!name || !/^(Aggregate|Range|Type|Syntax|Reference|URI|Eval)?Error$/.test(name)) return false;
+      const declaration = errorSymbol(node)?.valueDeclaration;
+      return Boolean(declaration) && program.isSourceFileDefaultLibrary(declaration.getSourceFile());
+    };
+    const errorHasDecorator = node => {
+      let found = false;
+      const walk = current => {
+        if (found) return;
+        if ((ts.getDecorators(current)?.length ?? 0) > 0) { found = true; return; }
+        ts.forEachChild(current, walk);
+      };
+      walk(node);
+      return found;
+    };
+    const errorParentDeclaration = expression => {
+      const node = unwrapError(expression);
+      const declaration = ts.isIdentifier(node) ? errorSymbol(node)?.valueDeclaration : undefined;
+      return declaration && ts.isClassDeclaration(declaration) ? declaration : undefined;
+    };
+    const errorHasAccessor = (declaration, property, seen = new Set()) => {
+      if (property === "__proto__") return true;
+      if (seen.has(declaration)) return true;
+      seen.add(declaration);
+      const named = member => {
+        if (!member.name || ts.isComputedPropertyName(member.name)) return true;
+        return member.name.text === property;
+      };
+      const instanceMember = member => !member.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.StaticKeyword);
+      if (declaration.members.some(member => (ts.isSetAccessorDeclaration(member) || ts.isGetAccessorDeclaration(member))
+        && instanceMember(member) && named(member))) return true;
+      for (const parent of declaration.heritageClauses
+        ?.filter(clause => clause.token === ts.SyntaxKind.ExtendsKeyword)
+        .flatMap(clause => [...clause.types]) ?? []) {
+        if (errorBuiltin(unwrapError(parent.expression))) continue;
+        const parentDeclaration = errorParentDeclaration(parent.expression);
+        if (!parentDeclaration || errorHasAccessor(parentDeclaration, property, seen)) return true;
+      }
+      return false;
+    };
+    const primitiveType = type => Boolean(type.flags
+      & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike
+        | ts.TypeFlags.ESSymbolLike | ts.TypeFlags.Undefined | ts.TypeFlags.Null))
+      || (type.isUnion() && type.types.every(primitiveType));
+    const errorPrimitiveBinding = (node, constants) => {
+      if (ts.isIdentifier(node) && node.text === "undefined" && inLibrary(node)) return true;
+      const symbol = errorSymbol(node);
+      const declaration = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+      if (!symbol || !declaration) return false;
+      const type = checker.getTypeOfSymbolAtLocation(symbol, node);
+      if (!primitiveType(type)) return false;
+      if (declaration.kind === ts.SyntaxKind.Parameter) return ts.isIdentifier(declaration.name);
+      if (!ts.isVariableDeclaration(declaration) || !ts.isIdentifier(declaration.name)) return false;
+      if (!(ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) || !declaration.initializer) return false;
+      if (constants.has(symbol)) return constants.get(symbol);
+      constants.set(symbol, false);
+      const safe = !errorExpressionProblem(declaration.initializer, constants);
+      constants.set(symbol, safe);
+      return safe;
+    };
+    const errorConversionCall = node => {
+      if (node.questionDotToken) return false;
+      const callee = unwrapError(node.expression);
+      return ts.isIdentifier(callee)
+        && ["String", "Number", "Boolean", "BigInt", "Symbol"].includes(callee.text)
+        && inLibrary(callee);
+    };
+    function errorExpressionProblem(node, constants) {
+      node = unwrapError(node);
+      if (ts.isBinaryExpression(node) && ts.isAssignmentOperator(node.operatorToken.kind)) return { kind: "write", node };
+      if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node))
+        && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(node.operator)) return { kind: "write", node };
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isNumericLiteral(node)
+        || ts.isBigIntLiteral(node) || [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(node.kind)) return null;
+      const each = nodes => {
+        for (const child of nodes) {
+          const bad = errorExpressionProblem(child, constants);
+          if (bad) return bad;
+        }
+        return null;
+      };
+      if (ts.isIdentifier(node)) return errorPrimitiveBinding(node, constants) ? null : { kind: "non-primitive value", node };
+      if (ts.isTemplateExpression(node)) return each(node.templateSpans.map(span => span.expression));
+      if (ts.isConditionalExpression(node)) return each([node.condition, node.whenTrue, node.whenFalse]);
+      if (ts.isPrefixUnaryExpression(node)
+        && [ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.TildeToken,
+          ts.SyntaxKind.ExclamationToken, ts.SyntaxKind.TypeOfKeyword].includes(node.operator)) {
+        return errorExpressionProblem(node.operand, constants);
+      }
+      if (ts.isBinaryExpression(node)) {
+        if (!ERROR_INIT_OPERATORS.has(node.operatorToken.kind)) return { kind: "non-primitive value", node };
+        return each([node.left, node.right]);
+      }
+      if (ts.isCallExpression(node)) {
+        if (!errorConversionCall(node)) return { kind: "call", node };
+        return each(node.arguments ?? []);
+      }
+      if (ts.isNewExpression(node)) return { kind: "call", node };
+      return { kind: "non-primitive value", node };
+    }
+    const ownErrorWrite = (statement, instance, pure) => {
+      if (!ts.isExpressionStatement(statement)) return false;
+      const write = unwrapError(statement.expression);
+      if (!ts.isBinaryExpression(write) || write.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return false;
+      const left = unwrapError(write.left);
+      if (!ts.isPropertyAccessExpression(left) || unwrapError(left.expression).kind !== ts.SyntaxKind.ThisKeyword) return false;
+      return !errorHasAccessor(instance, left.name.text) && pure(write.right);
+    };
+    const ownParameterWrite = (param, instance) => {
+      const property = param.modifiers?.some(modifier => [
+        ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword, ts.SyntaxKind.ReadonlyKeyword,
+      ].includes(modifier.kind));
+      if (!property) return true;
+      return ts.isIdentifier(param.name) && !errorHasAccessor(instance, param.name.text);
+    };
+    const ownPrototypeReset = (statement, declaration) => {
+      if (!ts.isExpressionStatement(statement)) return false;
+      const call = unwrapError(statement.expression);
+      if (!ts.isCallExpression(call) || call.arguments.length !== 2) return false;
+      const callee = unwrapError(call.expression);
+      if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "setPrototypeOf"
+        || !ts.isIdentifier(callee.expression) || callee.expression.text !== "Object" || !inLibrary(callee.expression)) return false;
+      if (unwrapError(call.arguments[0]).kind !== ts.SyntaxKind.ThisKeyword) return false;
+      const prototype = unwrapError(call.arguments[1]);
+      if (!ts.isPropertyAccessExpression(prototype) || prototype.name.text !== "prototype") return false;
+      const owner = unwrapError(prototype.expression);
+      return ts.isIdentifier(owner) && errorSymbol(owner)?.valueDeclaration === declaration;
+    };
+    const inertErrorConstructor = (node, seen = new Set(), instance = undefined) => {
+      const callee = unwrapError(node.expression);
+      if (errorBuiltin(callee)) return true;
+      const declaration = ts.isIdentifier(callee) ? errorSymbol(callee)?.valueDeclaration : undefined;
+      if (!declaration || !ts.isClassDeclaration(declaration) || seen.has(declaration)) return false;
+      if (declaration.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.DeclareKeyword)) return false;
+      if (errorHasDecorator(declaration)) return false;
+      const constructed = instance ?? declaration;
+      const checking = new Set(seen).add(declaration);
+      const constants = new Map();
+      const pure = arg => !arg || !errorExpressionProblem(arg, constants);
+      const argumentsOk = (node.arguments ?? []).every(pure);
+      const heritage = declaration.heritageClauses
+        ?.filter(clause => clause.token === ts.SyntaxKind.ExtendsKeyword)
+        .flatMap(clause => [...clause.types]) ?? [];
+      const parentOk = heritage.every(parent =>
+        errorBuiltin(unwrapError(parent.expression))
+        || (ts.isIdentifier(unwrapError(parent.expression))
+          && inertErrorConstructor({ expression: parent.expression }, checking, constructed)));
+      return argumentsOk && parentOk && declaration.members.every(member => {
+        if (ts.isConstructorDeclaration(member)) {
+          return member.parameters.every(param => ts.isIdentifier(param.name) && pure(param.initializer) && ownParameterWrite(param, constructed))
+            && (member.body?.statements ?? []).every(statement => {
+              const call = ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
+                && statement.expression.expression.kind === ts.SyntaxKind.SuperKeyword ? statement.expression : null;
+              return Boolean(call) && call.arguments.every(pure)
+                || ownErrorWrite(statement, constructed, pure)
+                || ownPrototypeReset(statement, declaration);
+            });
+        }
+        if ((ts.isPropertyDeclaration(member) || ts.isMethodDeclaration(member)
+          || ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member))
+          && member.name && ts.isComputedPropertyName(member.name)) return false;
+        if (ts.isPropertyDeclaration(member)) return !member.initializer || pure(member.initializer);
+        return !ts.isClassStaticBlockDeclaration(member);
+      });
+    };
+    // Built-in errors keep the translator's wider argument scan: data and pure
+    // primitive computation may be stored in the thrown object, but writes,
+    // arbitrary calls and object coercions can observe user code. The throw itself
+    // is still one opaque `.throw`; this scan is what makes dropping the object sound.
+    const ERROR_MUTATING = new Set(["push", "pop", "shift", "unshift", "reverse", "sort", "splice", "fill", "copyWithin", "set", "add", "delete", "clear"]);
+    const errorWriteTarget = node => {
+      if (ts.isBinaryExpression(node) && ts.isAssignmentOperator(node.operatorToken.kind)) return node.left;
+      if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node))
+        && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(node.operator)) return node.operand;
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(unwrapError(node.expression))) {
+        const callee = unwrapError(node.expression);
+        if (ERROR_MUTATING.has(callee.name.text)) return callee.expression;
+      }
+      return undefined;
+    };
+    const errorCollection = type => ["Set", "ReadonlySet", "Map", "ReadonlyMap"].includes(type.symbol?.name);
+    const errorBuiltinReceiver = (node, write) => {
+      if (!ts.isCallExpression(node)) return false;
+      const type = checker.getTypeAtLocation(write);
+      return !checker.isArrayType(type) && !errorCollection(type);
+    };
+    const errorUndefined = node => ts.isIdentifier(node) && node.text === "undefined" && !errorSymbol(node)?.valueDeclaration;
+    const errorNull = node => {
+      node = unwrapError(node);
+      return node.kind === ts.SyntaxKind.NullKeyword || errorUndefined(node);
+    };
+    const errorScanTypeOf = node => checker.getTypeAtLocation(unwrapError(node));
+    const errorCoerces = node => {
+      if (ts.isTemplateSpan(node)) return [node.expression];
+      if (ts.isPrefixUnaryExpression(node)
+        && (node.operator === ts.SyntaxKind.PlusToken || node.operator === ts.SyntaxKind.MinusToken
+          || node.operator === ts.SyntaxKind.TildeToken)) return [node.operand];
+      if (!ts.isBinaryExpression(node)) return [];
+      if ((node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken
+          || node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken)
+        && (errorNull(node.left) || errorNull(node.right))) return [];
+      const operators = new Set([
+        ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.SlashToken,
+        ts.SyntaxKind.PercentToken, ts.SyntaxKind.AsteriskAsteriskToken, ts.SyntaxKind.LessThanToken,
+        ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.GreaterThanEqualsToken,
+        ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken,
+        ts.SyntaxKind.AmpersandToken, ts.SyntaxKind.BarToken, ts.SyntaxKind.CaretToken,
+        ts.SyntaxKind.LessThanLessThanToken, ts.SyntaxKind.GreaterThanGreaterThanToken,
+        ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken,
+      ]);
+      return operators.has(node.operatorToken.kind) ? [node.left, node.right] : [];
+    };
+    const errorDataLiteral = node => {
+      if (ts.isObjectLiteralExpression(node)) return node.properties.every(member =>
+        ts.isPropertyAssignment(member) || ts.isShorthandPropertyAssignment(member));
+      if (ts.isArrayLiteralExpression(node)) return node.elements.every(element =>
+        !ts.isSpreadElement(element) || errorDataLiteral(element.expression));
+      return false;
+    };
+    const errorPureCall = node => {
+      const primitive = type => primitiveType(type);
+      if (!node.arguments.every(arg => primitive(errorScanTypeOf(arg)))) return false;
+      const callee = unwrapError(node.expression);
+      if (ts.isIdentifier(callee)) return ["String", "Number", "Boolean", "BigInt", "Symbol"].includes(callee.text) && inLibrary(callee);
+      if (!ts.isPropertyAccessExpression(callee)) return false;
+      const receiver = unwrapError(callee.expression);
+      if (ts.isIdentifier(receiver) && inLibrary(receiver)
+        && (receiver.text === "Math" || (receiver.text === "JSON" && callee.name.text === "stringify"))) return true;
+      return primitive(errorScanTypeOf(receiver));
+    };
+    const scanThrownErrorArg = (node, seen = new Set()) => {
+      if (ts.isComputedPropertyName(node) && !primitiveType(errorScanTypeOf(node.expression))) {
+        return { kind: "non-primitive value", node: node.expression };
+      }
+      if (ts.isClassExpression(node) || ts.isTaggedTemplateExpression(node)
+        || (ts.isBinaryExpression(node) && [ts.SyntaxKind.InKeyword, ts.SyntaxKind.InstanceOfKeyword].includes(node.operatorToken.kind))) {
+        return { kind: "call", node };
+      }
+      const write = errorWriteTarget(node);
+      if (write && !errorBuiltinReceiver(node, write)) return { kind: "write", node };
+      if (ts.isCallExpression(node) && !errorPureCall(node)) return { kind: "call", node };
+      if (ts.isNewExpression(node)) {
+        if (!inertErrorConstructor(node, seen)) return { kind: "call", node };
+        const aggregate = errorBuiltin(unwrapError(node.expression)) && unwrapError(node.expression).text === "AggregateError";
+        if ((node.arguments ?? []).some((arg, index) => {
+          let inner = arg;
+          while (ts.isParenthesizedExpression(inner) || ts.isSatisfiesExpression(inner) || ts.isAsExpression(inner)) inner = inner.expression;
+          return !primitiveType(errorScanTypeOf(arg)) && !errorDataLiteral(inner)
+            && !(index === 0 && aggregate && !ts.isArrayLiteralExpression(inner)
+              && checker.isArrayType(errorScanTypeOf(arg)));
+        })) return { kind: "non-primitive value", node };
+      }
+      if (errorCoerces(node).some(operand => !primitiveType(errorScanTypeOf(operand)))) return { kind: "non-primitive value", node };
+      let bad = null;
+      ts.forEachChild(node, child => bad ??= scanThrownErrorArg(child, seen));
+      return bad;
+    };
     // `x?.trim().toLowerCase()`: everything after `?.` runs only when `x` is present.
     const optionalChain = e => {
       const links = [];
@@ -310,6 +601,13 @@ export function lower(root, targets, { paths, eff } = {}) {
       if (named === "parseInt" && args.length === 1) return `.prim (.parseInt true) [${E(args[0])}]`;
       if (named === "parseInt" && args.length === 2) return `.prim (.parseInt false) [${E(args[0])}]`;
       if (named === "Boolean" && args.length === 1) return `.not (.not (${E(args[0])}))`;
+      if (named === "BigInt" && ts.isIdentifier(callee) && args.length === 1) {
+        const t = checker.getTypeAtLocation(args[0]);
+        const nullable = x => Boolean(x.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) || (x.isUnion?.() && x.types.some(nullable));
+        if ((t.flags & ts.TypeFlags.NumberLike) && !nullable(t)) return `.prim .bigOf [${E(args[0])}]`;
+        if ((t.flags & ts.TypeFlags.BigIntLike) && !nullable(t)) return E(args[0]);
+        throw new Error("`BigInt` is only bridged from a non-null number or bigint");
+      }
       if (named === "Number" && ts.isIdentifier(callee) && args.length === 1) {
         const t = checker.getTypeAtLocation(args[0]);
         if (t.flags & ts.TypeFlags.NumberLike) return E(args[0]);
@@ -630,8 +928,16 @@ export function lower(root, targets, { paths, eff } = {}) {
       if (ts.isBreakStatement(s)) { if (s.label) throw new Error("a labelled `break`"); out.push(".brk"); return; }
       if (ts.isContinueStatement(s)) { if (s.label) throw new Error("a labelled `continue`"); out.push(".cont"); return; }
       if (ts.isThrowStatement(s)) {
-        // The built-in errors have no behaviour a return value can see, and a bridge covers no thrown path.
-        if (ts.isNewExpression(s.expression) && /^(Range|Type|Syntax|Reference|URI|Eval)?Error$/.test(s.expression.expression.getText())) { out.push(`.throw (.lit (.str ${UNITS("Error")}))`); return; }
+        // Inert errors have no behaviour a return value can see, and a bridge covers no thrown path.
+        // Anything whose constructor can run user code is refused here, not approximated.
+        if (ts.isNewExpression(s.expression) && inertErrorConstructor(s.expression)) {
+          if (errorBuiltin(unwrapError(s.expression.expression))) {
+            const bad = scanThrownErrorArg(s.expression);
+            if (bad) throw new Error(`a ${bad.kind} inside a thrown error's arguments`);
+          }
+          out.push(`.throw (.lit (.str ${UNITS("Error")}))`); return;
+        }
+        if (ts.isNewExpression(s.expression)) throw new Error("only a built-in error class, or an inert error subclass, can be thrown");
         out.push(`.throw (${E(s.expression)})`); return;
       }
       if (ts.isIfStatement(s)) {

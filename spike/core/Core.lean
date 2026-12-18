@@ -45,7 +45,7 @@ inductive Prim where
   | toLower | toUpper | slice | sliceFrom | strIndexOf | charAt | numStr
   | min | max | abs | includes | join | split | append | concat
   | replace | replaceAll | substring | indexOfStr | strLastIndexOf | charCodeAt | toText | setOf | setHas | setAdd
-  | numFinite | numInteger | numSafe | numNaN | toFixed | parseInt (auto : Bool) | toNum | isArray | padStart | padEnd | strRepeat | lastIndexOfStr | atRel | flat | keys | recGet | recHas | recSet | recValues | recCopy | recPut
+  | numFinite | numInteger | numSafe | numNaN | toFixed | parseInt (auto : Bool) | toNum | bigOf | isArray | padStart | padEnd | strRepeat | lastIndexOfStr | atRel | flat | keys | recGet | recHas | recSet | recValues | recCopy | recPut
   | reTest (r : Js.Re) (ic : Bool) | reReplace (r : Js.Re) (ic all : Bool) | reSplit (r : Js.Re) (ic : Bool)
   deriving DecidableEq, Repr
 
@@ -378,6 +378,10 @@ def primV : Prim → Heap → List Val → Option (Val × Heap)
     | .ok n => some (numVal n, h)
     | _ => none
   | .toNum, h, [.bool b] => some (numVal (Js.boolNum b), h)
+  | .bigOf, h, [v] => match v with
+    | .big n => some (.big n, h)
+    | .num _ => (asNum v).map fun a => (.big a.val, h)
+    | _ => none
   | .isArray, h, [v] => (isArrayV h v).map fun b => (.bool b, h)
   | .padStart, h, [.str s, n, .str f] => match asNum n with
     | some n => (okStr (Js.padStart s n f)).map (·, h)

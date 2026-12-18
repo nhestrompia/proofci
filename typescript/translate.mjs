@@ -6739,7 +6739,7 @@ export function findDeclaration(translator, target) {
   throw new Unsupported(`\`${functionName}\` is not a top-level function in ${path}`);
 }
 
-export function translate({ root, module, targets, paths, repository, policyRoot, requireTypes, assumes, effects, stubs = true, contractStubs = false }) {
+export function translate({ root, module, targets, paths, repository, policyRoot, requireTypes, assumes, effects, stubs = true, contractStubs = false, includeCalleeSignatures = false }) {
   const resolved = policyRoot ? protectedPaths(policyRoot, repository) : paths;
   const translator = new Translator(root, targets, resolved, repository, assumes, effects);
   translator.requireTypes = Boolean(requireTypes);
@@ -6748,6 +6748,7 @@ export function translate({ root, module, targets, paths, repository, policyRoot
   const failures = {};
   const names = {};
   const signatures = {};
+  const calleeSignatures = {};
   const assumed = {};
   const effectsUsed = {};
   const argumentsRelied = {};
@@ -6772,6 +6773,18 @@ export function translate({ root, module, targets, paths, repository, policyRoot
         throw translator.fail(declaration, "real `number` arithmetic inside `async` isn't bridged yet — keep the awaited calls and do the numeric work in a plain function");
       names[target] = translator.declareFunction(declaration);
       signatures[target] = translator.signature(declaration);
+      // Callees are emitted in the same translation unit, but they are not roots
+      // of their own: numeric-mode inference is contextual, so translating a helper
+      // as a second root can reject a use its caller accepts. Record their signatures
+      // here, while the caller's mode is still the active one, for bridge generation.
+      if (includeCalleeSignatures) {
+        for (const [callee, entry] of translator.functions) {
+          if (entry.pending || !callee.name || !ts.isIdentifier(callee.name)) continue;
+          const signature = translator.signature(callee);
+          const key = `${signature.file}::${signature.name}`;
+          if (!calleeSignatures[key]) calleeSignatures[key] = signature;
+        }
+      }
       if (translator.dblTrigger) signatures[target].dbl = translator.dblTrigger;
       assumed[target] = [...translator.assumedBy.get(declaration) ?? []].sort();
       // `isAsync` covers Promise functions; an `Effect`-returning one relies on
@@ -6853,7 +6866,7 @@ export function translate({ root, module, targets, paths, repository, policyRoot
   const effectList = [...translator.effectOps.values()].map(({ id, key, kind, narrowed, lean, params, returns, settled }) => ({ id, call: key, kind, ...(narrowed ? { narrowed } : {}), lean, params, returns, ...(settled ? { settled } : {}) }));
   // The `service:` entries the translation used — the Node stand-ins provide each tag.
   const serviceList = [...translator.serviceEntries.entries()].map(([tag, entry]) => ({ id: entry.id, service: entry.service, tag, handle: serviceHandle(entry.id) }));
-  return { module, source: `${[...header, ...order.flatMap(d => [d, ""])].join("\n")}\n`, failures, names, fatal, signatures, assumed, effects: effectsUsed, argumentsRelied, constantsRelied, effectList, serviceList, packages, records,
+  return { module, source: `${[...header, ...order.flatMap(d => [d, ""])].join("\n")}\n`, failures, names, fatal, signatures, ...(includeCalleeSignatures ? { calleeSignatures } : {}), assumed, effects: effectsUsed, argumentsRelied, constantsRelied, effectList, serviceList, packages, records,
     files: reached.map(f => local(f.fileName)),
     imports: Object.fromEntries(reached.map(f => [local(f.fileName), imports(f, translator.program)])) };
 }

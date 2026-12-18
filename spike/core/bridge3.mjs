@@ -542,7 +542,10 @@ macro_rules | \`(tactic| s_rec) => \`(tactic| (apply ${n}_lit_${si} <;> sim))`);
 export function generate(root, target, paths, { viewSource, options } = {}) {
   const { names: coreNames, lean, sources, loops: loopMeta } = lower(root, [target], { paths });
   const targets = sources.map(s => `${s.file}::${s.name}`);
-  const view = translate({ root, module: "V", paths, targets, ...options });
+  // Translate from the exported entry point, not each callee as an independent root:
+  // numeric-mode inference is contextual, and a helper can be safe-integer only in
+  // the caller's mode. Its signature still appears in the dependency closure.
+  const view = translate({ root, module: "V", paths, targets: [target], ...options, includeCalleeSignatures: true });
   for (const t of targets) if (view.failures[t]) throw new Error(`callee rejected: ${view.failures[t]}`);
   const types = new Map();
   const scan = t => {
@@ -554,7 +557,7 @@ export function generate(root, target, paths, { viewSource, options } = {}) {
     if (t.kind === "array") scan(t.item);
     if (t.kind === "dict") { dictValues.add(leanType(t.value)); scan(t.value); }
   };
-  const sigs = sources.map(s => ({ ...s, sig: view.signatures[`${s.file}::${s.name}`] }));
+  const sigs = sources.map(s => ({ ...s, sig: view.signatures[`${s.file}::${s.name}`] ?? view.calleeSignatures[`${s.file}::${s.name}`] }));
   for (const { sig } of sigs) { sig.params.forEach(scan); scan(sig.result); }
   // A record met only inside a constant or a callback, when every field has an encoding.
   const encodable = t => t.kind === "record" ? t.fields.every(f => encodable(f.type))
