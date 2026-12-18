@@ -140,6 +140,13 @@ def _replay_evidence(function, reproductions):
     for key in ("input", "baseOutcome", "headOutcome", "error", "command_error"):
         if item.get(key):
             replay[key] = _bounded(item.get(key), MAX_EVIDENCE)
+    minimization = item.get("minimization")
+    if isinstance(minimization, dict):
+        replay["minimization"] = {
+            key: minimization[key]
+            for key in ("minimized", "shrink_steps", "failure_class", "timed_out", "budget_exhausted")
+            if key in minimization
+        }
     return replay
 
 
