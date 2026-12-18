@@ -228,13 +228,6 @@
       "code": "typeof-expression"
     },
     {
-      "construct": "a type union containing both null and undefined",
-      "workaround": "use only one nullish value in the type (`T | null` or `T | undefined`); split the cases before the function if both can arrive",
-      "source": "export function f(a: number | null | undefined): number { return 0; }",
-      "reason": "the type allows both `null` and `undefined`, which `Option` cannot tell apart",
-      "code": "nullish-conflation"
-    },
-    {
       "construct": "strict nullish comparison on an optional parameter that also allows null",
       "workaround": "use `??` or a loose `== null` test when both missing meanings are intentional, or split the parameter into types with one nullish value",
       "source": "export function f(b?: number | null): number { return b === undefined ? 0 : 1; }",
@@ -242,11 +235,11 @@
       "code": "null-check"
     },
     {
-      "construct": "an optional field whose own type is nullish",
-      "workaround": "make the field required with an explicit nullish type, or use a plain optional field whose value type is not nullish",
-      "source": "interface A { x?: number | null } export function f(a: A): number { return 0; }",
-      "reason": "an optional field whose own type allows `null` or `undefined` can't be represented exactly",
-      "code": "optional-field-nullish"
+      "construct": "a nullish literal returned into a type that allows both null and undefined",
+      "workaround": "give the result one nullish value (`T | null` or `T | undefined`); reading both-nullish inputs with `?.`, `??` or `== null` is supported",
+      "source": "export function f(): number | null | undefined { return null; }",
+      "reason": "the type allows both `null` and `undefined`, which `Option` cannot tell apart",
+      "code": "nullish-conflation"
     },
     {
       "construct": "null passed into a defaulted parameter",

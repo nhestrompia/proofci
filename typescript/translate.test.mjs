@@ -242,8 +242,8 @@ test("a generic type is one structure with parameters, or one per use when it ca
   assert.deepEqual(tagged.failures, {}, tagged.source);
   const described = tagged.signatures["a.ts::f"].params[0];
   assert.deepEqual([described.kind, described.args, described.variants[0].fields[0].type], ["tagged", [{ kind: "number" }], { kind: "number" }]);
-  // A nullable argument to an optional field would conflate a missing key with a present nullish value.
-  rejects("interface S<T> { v?: T } export function f(s: S<number | undefined>) { return s.v === undefined; }", /optional field whose own type/);
+  // A missing key and a present `undefined` are one `none`; `=== undefined` cannot tell them apart either.
+  emits("interface S<T> { v?: T } export function f(s: S<number | undefined>) { return s.v === undefined; }", "v : (Option Js.Num)");
   emits("interface S<T> { v?: T } export function f(s: S<number>) { return s.v === undefined; }", "(s : (_root_.a.S Js.Num))");
   emits("interface S<T> { v?: T } export function f<T extends {}>(s: S<T>) { return s.v === undefined; }", "(s : (_root_.a.S T))");
   rejects("interface S<T> { v?: T } export function f<T>(s: S<T>) { return s.v === undefined; }", /wrapped twice/);
@@ -701,8 +701,9 @@ test("null checks in their other spellings", () => {
   emits("interface A { x: number } export function f(a: A | null) { if (!a) return 0; return a.x; }", "match a with");
   emits("interface A { x: number } export function f(a: A | null) { if (a !== null && a.x > 0) { return a.x; } return 0; }", "match a with");
   emits("interface A { x: number } export function f(a: A | null) { if (a === null || a.x > 0) { return 1; } return a.x; }", "match a with");
-  rejects("export function f(a: number | null | undefined) { return a == null ? 0 : a; }", /cannot tell apart/);
-  rejects("export function f(a: number | null | undefined) { return a === null ? 0 : 1; }", /cannot tell apart/);
+  // Both nullish values are one `none`: loose tests read it exactly, strict ones are refused where used.
+  emits("export function f(a: number | null | undefined) { return a == null ? 0 : a; }", "match a with");
+  rejects("export function f(a: number | null | undefined) { return a === null ? 0 : 1; }", /can't tell `null` from `undefined`/);
   emits("export function f(a: string | null) { return a ? 1 : 0; }", "Js.truthyStr a = true", "Js.unwrap a");
 });
 
@@ -754,9 +755,9 @@ test("\`&&\` and \`||\` as values keep the value", () => {
 test("null tests work anywhere, and still tell null from undefined", () => {
   emits("export function f(a: number | null) { const b = a === null; return b; }", "Option.isNone a = true");
   emits("export function f(a: number | undefined) { return a !== undefined; }", "¬(Option.isNone a = true)");
-  rejects("export function f(a: number | null | undefined) { return a == null; }", /cannot tell apart/);
-  rejects("export function f(a: number | null | undefined) { return a != null; }", /cannot tell apart/);
-  rejects("export function f(a: number | null | undefined) { return a === null; }", /cannot tell apart/);
+  emits("export function f(a: number | null | undefined) { return a == null; }", "Option.isNone a = true");
+  emits("export function f(a: number | null | undefined) { return a != null; }", "Option.isNone a = true");
+  rejects("export function f(a: number | null | undefined) { return a === null; }", /can't tell `null` from `undefined`/);
   rejects("export function f(a: number | undefined) { const b = (a as unknown) === null; return b; }", /assertion|null check/);
   rejects("export function f(a: number) { return a == 1; }", /operator/);
 });
@@ -766,7 +767,7 @@ test("equality on optional values", () => {
   emits("export function f(a: string | null, b: string) { return a === b; }", "a = some b");
   emits("export function f(a?: string, b?: string) { return a === b; }", "a = b");
   rejects("export function f(a: string | null, b?: string) { return a === b; }", /only supported/);
-  rejects("export function f(a: string | null | undefined, b: string | null | undefined) { return a === b; }", /cannot tell apart/);
+  rejects("export function f(a: string | null | undefined, b: string | null | undefined) { return a === b; }", /`===` is only supported/);
   emits(`type M = "a" | "b"; export function f(a: M, b: M) { return a === b; }`, "a = b");
   emits("export function f(a: 'x' | 'y', b: number) { return (a as string) === String(b); }", "a = (Js.numStr b)");
   rejects("export function f(a: string | null, b: number) { return (a as number | null) === b; }", /used as|supported/);
@@ -1178,7 +1179,7 @@ test("a template prints optional values, enums and unions of literals", () => {
   emits(`${kind}export function f(a?: K) { return \`<\${a}>\`; }`, "Js.showUndef", ".toJsStr a");
   emits(`${kind}export function f(a: K) { return a === "x" ? \`\${a}\` : "n"; }`, ".toJsStr a");
   emits("export function f(n: number) { return `${n === 1 ? '' : 's'}`; }", "if n.val = 1");
-  rejects("export function f(a: string | null | undefined) { return `<${a}>`; }", /cannot tell apart/);
+  rejects("export function f(a: string | null | undefined) { return `<${a}>`; }", /can't go in a template/);
   rejects("export function f(a: { x: number }) { return `<${a}>`; }", /can go in a template/);
 });
 
@@ -2115,7 +2116,7 @@ test("library models: at, lastIndexOf, repeat, flat, flatMap and findIndex", () 
   emits("export function f(a: number[][]): number[] { return a.flat(); }", "Js.flat a");
   emits("export function f(a: number[]): number[] { return a.flatMap(x => [x, x]); }", "Js.map", "Js.flat");
   emits("export function f(a: number[]): number { return a.findIndex(x => x > 2); }", "Js.findIndex");
-  rejects("export function f(a: (number | null)[]): number | null | undefined { return a.at(0); }", /cannot tell apart/);
+  rejects("export function f(a: (number | null)[]): number | null | undefined { return a.at(0); }", /`at` on an array that may hold/);
   rejects("export function f(a: number[]): number[] { return a.flatMap(x => x + 1); }", /returns an array/);
   rejects("export function f(a: number[]): number { return a.lastIndexOf(1, 2); }", /start index/);
   rejects("export function f(a: number[][][]): number[] { return a.flat(2); }", /without a depth/);

@@ -176,8 +176,7 @@ named class/interface; `other` means the reason text carries the detail.
 | Code | Refused | Rewrite |
 |---|---|---|
 | `typeof-expression` | `typeof x === "string"` guard | Only `typeof x === "undefined"` / `!== "undefined"` on a typed parameter or local is supported. Test other nullish cases directly (`x == null`); primitive type guards stay refused. |
-| `nullish-conflation` | `T | null | undefined` in a signature or field type | Use one nullish value (`T | null` or `T | undefined`); split the cases at the boundary if both can arrive. |
-| `optional-field-nullish` | `field?: T | null` or another nullish type inside an optional field | Make the field required with the explicit nullish type, or use a plain optional non-nullish field. |
+| `nullish-conflation` | A `null` or `undefined` literal written into a type that allows both (`return null` from `(): T | null | undefined`) | Give the result one nullish value (`T | null` or `T | undefined`). Reading both-nullish inputs with `?.`, `??` or `== null` is supported; only strict tests and nullish literals are refused. |
 | `default-null-argument` | `null` passed where the parameter has a default | Omit the argument or pass `undefined` for the default; pass `null` only to a parameter without a default. |
 | `null-check` | A null check the narrowing can't place (e.g. remembered in a variable `const ok = x !== undefined && …`) | Test `x` where it's used — `if (a === null) return …; if (b === null) return …` |
 | `assignment-in-array-callback` | Assignment to an outer variable inside `every`/`some`/`map` callbacks | `const bad = !xs.every(x => …)`, a `for...of` loop, `forEach`, or `reduce` to carry the running value. |

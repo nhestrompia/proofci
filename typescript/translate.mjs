@@ -533,10 +533,6 @@ export class Translator {
       return "Js.Handle";
     }
     if (type.isUnion()) {
-      const nullish = type.types.filter(t => t.flags & (TypeFlags.Null | TypeFlags.Undefined));
-      if (nullish.length > 1) {
-        throw this.fail(node, "the type allows both `null` and `undefined`, which `Option` cannot tell apart; use only one nullish value");
-      }
       const parts = type.types.filter(t => !(t.flags & (TypeFlags.Null | TypeFlags.Undefined)));
       if (parts.length < type.types.length) {
         const loose = parts.find(t => t.flags & TypeFlags.TypeParameter && !this.bound(t) && !this.nonNullish(t));
@@ -594,11 +590,6 @@ export class Translator {
   }
 
   fieldType(field) {
-    const nullish = field.type.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)
-      || (field.type.isUnion() && field.type.types.some(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)));
-    if ((field.optional ?? field.node.questionToken) && nullish) {
-      throw this.fail(field.node, "an optional field whose own type allows `null` or `undefined` can't be represented exactly; use a required field or a plain optional field");
-    }
     const lean = this.type(field.type, field.node);
     return (field.optional ?? field.node.questionToken) && !lean.startsWith("(Option ") ? `(Option ${lean})` : lean;
   }

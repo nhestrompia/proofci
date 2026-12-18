@@ -148,8 +148,7 @@ export const HINTS = [
   [/the type `(any|unknown)(\[\])?`/, "write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"],
   [/the type `Record</, "use `Record<string, V>` (string keys), or an interface with named fields"],
   [/record of dynamic keys whose values may be `null`/, "leave missing entries out of the record instead of storing `undefined` (`k in r` tells them apart)"],
-  [/the type allows both `null` and `undefined`/, "use only one nullish value in the type (`T | null` or `T | undefined`); if both can arrive, split the cases before this function"],
-  [/an optional field whose own type allows `null` or `undefined`/, "make the field required with an explicit nullish type, or use a plain optional field whose value type is not nullish"],
+  [/the type allows both `null` and `undefined`/, "return or pass a value whose type has one nullish value (`T | null` or `T | undefined`); a caller can tell `null` from `undefined`, but the model holds both as one `none`"],
   [/`null` argument where the parameter has a default/, "omit the argument or pass `undefined` for the default; pass `null` only to a parameter without a default"],
   [/a defaulted parameter whose type is only `undefined`/, "give the default a value type (`x: number = 0`), or make the parameter optional without a default (`x?: number`)"],
   [/`typeof x === \"undefined\"` is only supported on a parameter or local variable/, "test a parameter or local variable directly, or use `x === undefined` where its type includes `undefined`"],
@@ -548,7 +547,6 @@ const NAMED_TYPES = new Set([
 // through to the text-slug or `other` fallbacks.
 const FIXED_STRING_CODES = [
   [/the type allows both `null` and `undefined`/, "nullish-conflation"],
-  [/an optional field whose own type allows `null` or `undefined`/, "optional-field-nullish"],
   [/`null` argument where the parameter has a default/, "default-null-argument"],
   [/rest parameters are not supported/, "rest-parameters"],
   [/reading a module-level `let` or `var`/, "module-level-mutable"],
