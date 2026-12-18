@@ -1415,6 +1415,19 @@ theorem SimE.boolNum {a : Bool} (hx : SimE p s x a) : SimE p s (.prim .toNum [x]
   refine sim_prim (args1 hx) ?_
   rintro _ _ ⟨_, rfl, rfl⟩
   exact ⟨numVal (Js.boolNum a), _, by simp [primV], List.prefix_refl _, _, rfl, Or.inl rfl⟩
+/-- `BigInt(x)` on a safe-integer number. `asNum` is the exactness gate: a
+fractional, unsafe, NaN or infinite value leaves the model instead of producing
+an integer JavaScript would never produce. -/
+theorem SimE.bigOfNum {a : Js.Num} (hx : SimE p s x a) : SimE p s (.prim .bigOf [x]) a.val := by
+  refine sim_prim (args1 hx) ?_
+  rintro _ _ ⟨v, rfl, ri⟩
+  obtain ⟨x, rfl, hi⟩ := ri
+  exact ⟨.big a.val, _, by simp [primV, asNum_isInt hi], List.prefix_refl _, rfl⟩
+/-- `BigInt(x)` on a bigint is the identity. -/
+theorem SimE.bigOfBig {a : Int} (hx : SimE p s x a) : SimE p s (.prim .bigOf [x]) a := by
+  refine sim_prim (args1 hx) ?_
+  rintro _ _ ⟨v, rfl, rfl⟩
+  exact ⟨.big a, _, by simp [primV], List.prefix_refl _, rfl⟩
 theorem SimE.isArray {α} {_ : TyRep α} {a : List α} (hx : SimE p s x a) : SimE p s (.prim .isArray [x]) (Js.isArray a) := by
   refine sim_prim (args1 hx) ?_
   rintro h _ ⟨_, rfl, l, vs, rfl, hl, _⟩
