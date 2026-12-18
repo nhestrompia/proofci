@@ -6,8 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "proofci"
 version = "0.3.2"
 description = "Formal verification gates for pull requests: guarantees proved about a Lean view of Rust and TypeScript code"
-requires-python = ">=3.11"
-dependencies = ["PyYAML>=6.0"]
+requires-python = ">=3.10"
+dependencies = ["PyYAML>=6.0", "tomli==2.0.1; python_version < '3.11'"]
 
 [project.scripts]
 proofci = "proofci.cli:main"
@@ -23,4 +23,5 @@ proofci = ["lean/*.lean"]
 [tool.setuptools.data-files]
 "proofci-runtime/typescript" = ["typescript/*.mjs"]
 "proofci-runtime/action" = ["action/seccomp.json"]
+"proofci-runtime/docs/skills/proofci" = ["docs/skills/proofci/constructs.json"]
 "proofci-runtime/spike/core" = ["spike/core/*.lean"]

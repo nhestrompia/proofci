@@ -2,14 +2,14 @@
 
 ## Invocation
 
-Install the CLI once from a ProofCI checkout (needs Python ≥ 3.11 and PyYAML):
+Install the CLI once from a ProofCI checkout (Python ≥ 3.10; a direct checkout run also needs PyYAML, plus tomli on Python 3.10):
 
 ```sh
 pip install /path/to/proofci
 proofci <command> ...
 ```
 
-`scan`, `gaps`, `local` and `fetch` work anywhere the package is installed.
+`scan`, `gaps`, `local`, `fetch`, `doctor` and `capabilities` work anywhere the package is installed.
 `dev`/`check` additionally need the toolchain (run them inside the image — see
 "In the image"). Without installing, the equivalent is
 `PYTHONPATH=/path/to/proofci python3 -P -m proofci <command>`; `-P` matters:
@@ -20,6 +20,17 @@ instead (see "In the image" below).
 ## What works today
 
 ```sh
+# Check host, Docker sandbox and repository adoption readiness. Read-only:
+# no image pulls, no repository code, no package-manager lifecycle scripts.
+# Exit 0 = no errors (warnings allowed), 1 = an error-severity check failed,
+# 2 = invalid arguments or --repo path.
+proofci doctor [--repo <dir>] [--image <image>] [--json]
+
+# Discover the supported/refused TypeScript subset, Effect surface and CLI
+# commands without repository scanning or Docker startup. Backed by
+# docs/skills/proofci/constructs.json and typescript/effect.mjs.
+proofci capabilities [--language all|typescript|rust] [--category all|supported|refused|effect|commands] [--query <text>] [--json]
+
 # Scaffold the adoption. TypeScript: runs the scan and picks targets
 # (--targets file::fn,... or the top --limit ranked ones — translated, called,
 # decision/arithmetic first; dead code is never a default). Rust: pass one
@@ -88,6 +99,11 @@ outcomes and effect traces reproduced;
 the JSON verdict is `reproduced`, `not-reproduced`, or `diverges-differently`.
 The payload is compressed data (input, trace, signature and import metadata),
 never executable code.
+
+Use `proofci doctor --repo . --json` before onboarding a clean machine. Its
+`next_actions` are bounded and machine-readable. Use `proofci capabilities
+--query <construct> --json` before rewriting TypeScript: refusal rows carry the
+stable `code`, the reason substring and the smallest known workaround.
 
 Gotchas from the pilots:
 

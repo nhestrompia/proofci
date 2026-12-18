@@ -13,7 +13,7 @@ what it can't translate. TypeScript ships in the `v0.3.0` action.
 
 ## 1. Install the CLI
 
-From a checkout of this repository (Python ≥ 3.11, PyYAML):
+From a checkout of this repository (Python ≥ 3.10; PyYAML, plus tomli on Python 3.10):
 
 ```sh
 pip install /path/to/proofci        # gives you the `proofci` command

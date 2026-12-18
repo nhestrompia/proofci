@@ -29,6 +29,7 @@ COPY --from=source /opt/lean /opt/lean
 COPY --from=source /opt/aeneas/backends/lean /opt/aeneas/backends/lean
 COPY --from=source /opt/proofci/proofci /opt/proofci/proofci
 COPY --from=source /opt/proofci/action /opt/proofci/action
+COPY --from=source /opt/proofci/docs /opt/proofci/docs
 COPY --from=source /opt/proofci/lean-runtime-cache /opt/proofci/lean-runtime-cache
 RUN mkdir -p /run/user /tmp/proofci-dev && chmod 1777 /run/user /tmp/proofci-dev
 ENV HOME=/tmp
