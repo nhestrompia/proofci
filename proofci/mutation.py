@@ -828,17 +828,21 @@ def _batched_eval_outputs(ws, module_text, variants, timeout, deadline,
 def _fast_check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes,
                 pending, deadline, skipped, sigs):
     """Direct-build mutation checking with artifact overlays and batched screening."""
+    def fallback():
+        legacy_work = work / "legacy"
+        legacy_work.mkdir(parents=True, exist_ok=True)
+        return _legacy_check(ws, legacy_work, module_text, inputs, names, jobs, candidates,
+                             all_outcomes, pending, deadline, skipped, sigs)
+
     try:
         base_lean_path = lean._export_lean_path(ws)
     except RuntimeError:
-        return _legacy_check(ws, work, module_text, inputs, names, jobs, candidates,
-                             all_outcomes, pending, deadline, skipped, sigs)
+        return fallback()
     # Hierarchical modules still need Lake's dependency-order builder. Use the
     # legacy full clone for them rather than letting a lightweight overlay
     # rebuild the world.
     if (ws.root / "Proofs").is_dir() or (ws.root / "Contract").is_dir() or (ws.root / ws.crate_module).is_dir():
-        return _legacy_check(ws, work, module_text, inputs, names, jobs, candidates,
-                             all_outcomes, pending, deadline, skipped, sigs)
+        return fallback()
 
     imported = re.findall(r"^(?:public\s+|private\s+)?import\s+(\S+)", module_text,
                           flags=re.MULTILINE)
@@ -910,8 +914,7 @@ def _fast_check(ws, work, module_text, inputs, names, jobs, candidates, all_outc
         batch_results = list(pool.map(run_batch, batches)) if batches else []
         original, original_result = original_future.result()
     if _direct_tooling_failed(original_result, "MutantCheck.lean"):
-        return _legacy_check(ws, work, module_text, inputs, names, jobs, candidates,
-                             all_outcomes, pending, deadline, skipped, sigs)
+        return fallback()
     if original is None:
         return {}, {}
 
@@ -922,8 +925,7 @@ def _fast_check(ws, work, module_text, inputs, names, jobs, candidates, all_outc
             continue
         outputs, result = payload
         if _direct_tooling_failed(result, "MutantCheck.lean"):
-            return _legacy_check(ws, work, module_text, inputs, names, jobs, candidates,
-                                 all_outcomes, pending, deadline, skipped, sigs)
+            return fallback()
         if outputs is None:
             batch_failures.extend(entries)
             continue
@@ -952,8 +954,7 @@ def _fast_check(ws, work, module_text, inputs, names, jobs, candidates, all_outc
             continue
         outputs, result = payload
         if _direct_tooling_failed(result, "MutantCheck.lean"):
-            return _legacy_check(ws, work, module_text, inputs, names, jobs, candidates,
-                                 all_outcomes, pending, deadline, skipped, sigs)
+            return fallback()
         if outputs is not None:
             screened[i] = outputs
 
@@ -1006,8 +1007,7 @@ def _fast_check(ws, work, module_text, inputs, names, jobs, candidates, all_outc
         with ThreadPoolExecutor(max_workers=min(jobs, len(behavioural))) as pool:
             judged = list(pool.map(compile_and_judge, behavioural))
         if any(outcome[0] == "unsupported" for _i, outcome in judged):
-            return _legacy_check(ws, work, module_text, inputs, names, jobs, candidates,
-                                 all_outcomes, pending, deadline, skipped, sigs)
+            return fallback()
         for i, outcome in judged:
             outcomes[i] = outcome
 

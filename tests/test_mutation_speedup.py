@@ -367,5 +367,29 @@ class DirectSandboxVisibilityTest(unittest.TestCase):
         self.assertIn(snapshot, readable)
         self.assertIn(deps, readable)
 
+
+class FallbackWorkdirIsolationTest(unittest.TestCase):
+    def test_late_fallback_uses_fresh_legacy_workdir_without_colliding(self):
+        harness = Harness(self)
+        seen_works = []
+        original_legacy = mutation._legacy_check
+
+        def spy_legacy(ws, work, *args, **kwargs):
+            seen_works.append(work)
+            return original_legacy(ws, work, *args, **kwargs)
+
+        def fail_second_overlay(ws, module, *args, **kwargs):
+            if ws.root.name == "mutant-1-overlay":
+                return result(1, "error: unknown module prefix 'Missing'")
+            return result(0, "")
+
+        with mock.patch.object(mutation, "_legacy_check", side_effect=spy_legacy), \
+                mock.patch.object(lean, "build_module_direct", side_effect=fail_second_overlay):
+            escaped, planted, _ = harness.check(direct=True)
+        self.assertEqual(planted, {"f": 4})
+        self.assertEqual(set(escaped), {"t"})
+        self.assertEqual(len(seen_works), 1)
+        self.assertEqual(seen_works[0], harness.work / "legacy")
+
 if __name__ == "__main__":
     unittest.main()
