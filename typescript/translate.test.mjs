@@ -552,6 +552,7 @@ test("undefined parameters, defaults and returns keep JavaScript's boundary", ()
 test("optional field and chain narrowing use the narrowed value", () => {
   emits("interface A { x?: number; y: number } export function f(o: A): number { return o.x !== undefined && o.x > 0 ? o.x + o.y : o.y; }", "match o.x with", "tmp2.val > 0");
   emits("interface A { x?: number } export function f(o: A | undefined): number { return o?.x !== undefined && o.x > 0 ? o.x : 0; }", "Option.bind o", "Js.unwrap o");
+  emits("interface A { x?: number } export function f(o: A | undefined): number { if (o !== undefined) { return o?.x !== undefined ? o.x + 1 : 0; } return -1; }", "match o with", "match o_1.x with");
   emits("export function f(b: boolean, a?: number): number { const o: { x?: number } = { x: a }; if (o.x !== undefined) { if (b) o.x = undefined; return o.x === undefined ? 0 : o.x + 1; } return 2; }", "match o_2.x with");
 });
 

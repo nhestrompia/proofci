@@ -3743,7 +3743,19 @@ export class Scope {
     return ts.isIdentifier(owner) || this.isFieldPath(owner);
   }
 
-  fieldKey(node) { return `field:${unwrap(node).getText()}`; }
+  fieldKey(node) {
+    const path = n => {
+      n = unwrap(n);
+      if (ts.isIdentifier(n)) return n.text;
+      if (ts.isPropertyAccessExpression(n)) {
+        const base = path(n.expression);
+        return base ? `${base}.${n.name.text}` : undefined;
+      }
+      return undefined;
+    };
+    const key = path(node);
+    return key ? `field:${key}` : `field:${unwrap(node).getText()}`;
+  }
 
   // `obj?.field !== undefined` establishes both that `obj` is present and that
   // its field is. The chain's flattened value is matched once; on the present
@@ -3755,7 +3767,7 @@ export class Scope {
     const object = unwrap(field.expression);
     if (!ts.isIdentifier(object) || !this.symbol(object)) return undefined;
     const objectType = this.typeOf(object);
-    if (!this.nullable(objectType)) return undefined;
+    if (!this.nullable(objectType)) return this.narrowField(field, other, op, equal, env);
 
     const strict = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken;
     const declared = this.typeOf(field);
@@ -4539,7 +4551,7 @@ export class Scope {
       if (!bound) throw this.t.fail(node, "this field isn't available in this case");
       return bound;
     }
-    if (node.questionDotToken || ts.isOptionalChain(node)) return this.optionalField(node, object, env, lines);
+    if ((node.questionDotToken || ts.isOptionalChain(node)) && this.nullable(this.typeOf(object))) return this.optionalField(node, object, env, lines);
     if (this.nullable(this.typeOf(object))) {
       // Compiled without index checks: a missing object stops the model.
       const value = this.expression(object, env, lines);
