@@ -47,32 +47,75 @@ def _strip_theorem(statement):
     return re.sub(r"^theorem\s+[^\s(:{\[]+\s*", "", text, count=1)
 
 
-def _same_expression_equality(text):
-    """Syntactic `expr = expr` in the proposition, including a WP postcondition."""
-    clean = _space(text).strip("() ")
-    # The common slop shape is a variable/projection equal to itself anywhere,
-    # e.g. `f x ⦃ r => r = r ⦄`. More complex identical sides are handled by
-    # the balanced scan below when they form the whole proposition.
-    if re.search(r"\b([A-Za-z_][\w']*(?:\.[A-Za-z_][\w']*)*)\s*=\s*\1\b", clean):
-        return True
-    # Scan every equality not immediately part of `=>`; identical normalized sides
-    # are reflexive regardless of how simple the expression is (`a + b = a + b`).
+def _split_top_level(text, operators):
+    parts = []
+    depth = 0
+    start = 0
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char in "([{⟨⦃":
+            depth += 1
+        elif char in ")]}⟩⦄":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            matched = next((op for op in operators if text.startswith(op, i)), None)
+            if matched:
+                parts.append(text[start:i].strip())
+                i += len(matched)
+                start = i
+                continue
+        i += 1
+    parts.append(text[start:].strip())
+    return [part for part in parts if part]
+
+
+def _is_reflexive_clause(clause):
+    clean = _space(clause)
+    while clean.startswith("(") and clean.endswith(")"):
+        depth = 0
+        wrapped = True
+        for i, char in enumerate(clean):
+            if char in "([{⟨⦃":
+                depth += 1
+            elif char in ")]}⟩⦄":
+                depth -= 1
+                if depth == 0 and i < len(clean) - 1:
+                    wrapped = False
+                    break
+        if not wrapped:
+            break
+        clean = clean[1:-1].strip()
+    # Strip leading quantifiers (`∀ x, ...` / `∃ x, ...`) on the clause.
+    clean = re.sub(r"^(?:∀|forall|∃|exists)\s+[^,]+,\s*", "", clean)
     depth = 0
     for i, char in enumerate(clean):
         if char in "([{⟨⦃":
             depth += 1
         elif char in ")]}⟩⦄":
             depth = max(0, depth - 1)
-        elif char == "=" and depth == 0 and not clean.startswith("=>", i):
+        elif char == "=" and depth == 0:
+            prev = clean[i - 1] if i > 0 else ""
+            nxt = clean[i + 1] if i + 1 < len(clean) else ""
+            if prev in ":!<>=" or nxt in ">=":
+                continue
             left, right = clean[:i].strip(), clean[i + 1:].strip()
-            # Drop trailing connectives when the equality is embedded in a larger
-            # expression; the common slop shape is exactly `x = x` anyway.
-            for sep in (" ∧ ", " ∨ ", " → ", " ↔ "):
-                if sep in right:
-                    right = right.split(sep, 1)[0].strip()
             if left and left == right:
                 return True
-    return bool(re.fullmatch(r"([A-Za-z_][\w'.]*(?:\.[A-Za-z_][\w'.]*)*)\s*=\s*\1", clean))
+    return False
+
+
+def _same_expression_equality(text):
+    """Syntactic whole-expression `expr = expr` in the proposition or WP postcondition."""
+    clean = _space(text)
+    targets = [clean]
+    for match in re.finditer(r"⦃[^⦄]*?=>\s*(.*?)⦄", clean):
+        targets.append(match.group(1).strip())
+    for target in targets:
+        for clause in _split_top_level(target, (" ∧ ", " ∨ ", " → ", " ↔ ")):
+            if _is_reflexive_clause(clause):
+                return True
+    return False
 
 
 def _reflexive_implication(text):

@@ -48,6 +48,16 @@ class StatementSignals(unittest.TestCase):
         self.assert_vacuous("theorem x (r : Js.Num) : f r ⦃ r => r = r ⦄", "reflexive_equality")
         self.assert_vacuous("theorem x (r : Js.Num) : f r ⦃ r => True ⦄", "postcondition_true_literal")
 
+    def test_non_reflexive_equalities_sharing_a_prefix_are_not_vacuous(self):
+        for statement in (
+            "theorem x (a : Int) : f a ⦃ r => r = r + 1 ⦄",
+            "theorem x (s : Js.Str) : f s ⦃ r => r = r.trim ⦄",
+            "theorem x (a : Rec) : f a ⦃ r => r.id = a.id ⦄",
+        ):
+            signals = quality.statement_signals(statement)
+            self.assertFalse(signals["reflexive_equality"], statement)
+            self.assertFalse(signals["trivial_or_vacuous"], statement)
+
     def test_false_inside_a_hypothesis_is_not_misread_as_the_false_placeholder(self):
         row = quality.assess_guarantee(entry(statement="theorem x (h : False) : 0 ≤ (1 : Int)"))
         self.assertFalse(row["signals"]["false_placeholder"])
