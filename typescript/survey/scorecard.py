@@ -1469,14 +1469,22 @@ def compare_node_inputs(before_rows, after_rows, before_workload, after_workload
             totals["after"].update(second)
         first_differ = first.get("differ", 0) if first else 0
         second_differ = second.get("differ", 0) if second else 0
-        first_measured = (first["agree"] + first["differ"]) if first else 0
         second_measured = (second["agree"] + second["differ"]) if second else 0
-        if first_measured and second_measured and second_differ > first_differ:
+        if second_measured and second_differ > first_differ:
             newly_differing_inputs += second_differ - first_differ
             newly_differing_functions.append({"function": function,
                                               "before_differ": first_differ,
                                               "after_differ": second_differ,
                                               "delta": second_differ - first_differ})
+    for function in sorted(set(after_rows) - set(before_rows)):
+        second = node_case_counts((after_rows[function]["stages"]["node_compared"] or {}).get("cases"))
+        second_differ = second.get("differ", 0) if second else 0
+        if second_differ > 0:
+            newly_differing_inputs += second_differ
+            newly_differing_functions.append({"function": function,
+                                              "before_differ": 0,
+                                              "after_differ": second_differ,
+                                              "delta": second_differ})
 
     def score_node(workload):
         node = ((workload.get("score") or {}).get("stages") or {}).get("node_compared") or {}
@@ -1493,8 +1501,10 @@ def compare_node_inputs(before_rows, after_rows, before_workload, after_workload
                   "fraction_delta": (second_fraction - first_fraction)
                   if first_fraction is not None and second_fraction is not None else None}
         for field in ("rows", "measured", "counted_inputs", "matched", "differed", "denominator"):
-            if isinstance(first.get(field), int) and isinstance(second.get(field), int):
-                result[field + "_delta"] = second[field] - first[field]
+            a, b = first.get(field), second.get(field)
+            if (not isinstance(a, bool) and isinstance(a, int)
+                    and not isinstance(b, bool) and isinstance(b, int)):
+                result[field + "_delta"] = b - a
         return result
 
     return {"comparison_coverage": coverage_delta("comparison_coverage"),

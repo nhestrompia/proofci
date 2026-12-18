@@ -779,14 +779,14 @@ class ScorecardCompareTest(unittest.TestCase):
         self.assertAlmostEqual(node["comparison_parity"]["fraction_delta"], -1 / 3)
         self.assertEqual(comparison["regression"]["newly_differing_inputs"], 1)
 
-    def test_node_difference_after_previously_unmeasured_input_is_not_a_regression(self):
+    def test_node_difference_on_previously_unmeasured_function_is_flagged(self):
         before = row("src/a.ts::f", translated="yes", compiled="yes", node="skipped")
         before["stages"]["node_compared"]["cases"] = {"agree": 0, "differ": 0, "failed": 2, "skipped": 0}
         after = row("src/a.ts::f", translated="yes", compiled="yes", node="no")
         after["stages"]["node_compared"]["cases"] = {"agree": 0, "differ": 2, "failed": 0, "skipped": 0}
         comparison = self.compare_pair([before], [after])
-        self.assertEqual(comparison["workloads"][0]["node_inputs"]["newly_differing_inputs"], 0)
-        self.assertEqual(comparison["regression"]["newly_differing_inputs"], 0)
+        self.assertEqual(comparison["workloads"][0]["node_inputs"]["newly_differing_inputs"], 2)
+        self.assertEqual(comparison["regression"]["newly_differing_inputs"], 2)
 
     def test_compare_discloses_lock_revision_image_sample_and_denominator_mismatches(self):
         before = row("src/a.ts::f", translated="yes")
@@ -906,6 +906,23 @@ class ScorecardCompareTest(unittest.TestCase):
         self.assertEqual(first["provenance"]["before"]["scorecard_sha256"],
                          scorecard.sha256_bytes(scorecard.stable_json(before).encode()))
         self.assertEqual(scorecard.markdown_comparison(first), scorecard.markdown_comparison(second))
+
+    def test_compare_cli_newly_compared_function_with_disagreement_fails_gate(self):
+        before = self.comparison_document([row("src/a.ts::f", translated="no", compiled="skipped", node="skipped")])
+        after_row = row("src/a.ts::f", translated="yes", compiled="yes", node="no")
+        after_row["stages"]["node_compared"]["cases"] = {"agree": 193, "differ": 7, "failed": 0, "skipped": 0}
+        after = self.comparison_document([after_row])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            before_path, after_path = root / "before.json", root / "after.json"
+            before_path.write_text(json.dumps(before))
+            after_path.write_text(json.dumps(after))
+            code = scorecard.main(["compare", "--before", str(before_path), "--after", str(after_path),
+                                   "--json", str(root / "comparison.json"), "--fail-on-regression"])
+            self.assertEqual(code, 1)
+            report = json.loads((root / "comparison.json").read_text())
+            self.assertEqual(report["regression"]["newly_differing_inputs"], 7)
+            self.assertEqual(report["regression"]["newly_differing_functions"][0]["function"], "src/a.ts::f")
 
     def test_compare_reports_latency_deltas(self):
         before_row = row("src/a.ts::f", translated="yes")

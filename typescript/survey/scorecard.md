@@ -51,7 +51,7 @@ python3 typescript/survey/scorecard.py compare \
   --fail-on-regression
 ```
 
-The comparison validates both artifact schemas, discloses revision, image, digest, lock, denominator and frozen-sample changes, and reports exact per-function stage transitions. A transition from `yes` to `no`, `timeout` or `unavailable` is a regression. A transition from `yes` to `skipped` or `unadopted` is reported separately as inconclusive evidence loss and does not trip the regression gate. The gate also fails when a Node input measured in both artifacts newly disagrees. JSON and Markdown output are deterministic for identical inputs.
+The comparison validates both artifact schemas, discloses revision, image, digest, lock, denominator and frozen-sample changes, and reports exact per-function stage transitions. A transition from `yes` to `no`, `timeout` or `unavailable` is a regression. A transition from `yes` to `skipped` or `unadopted` is reported separately as inconclusive evidence loss and does not trip the regression gate. The gate also fails when any comparable Node input newly disagrees, including on a newly compared function. JSON and Markdown output are deterministic for identical inputs.
 
 The expansion command can take hours because bridge budgets are real measurement budgets. It is intentionally absent from default pull-request CI. Regenerating derived summaries without measurement is allowed only after evidence validation:
 
