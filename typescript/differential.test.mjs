@@ -75,6 +75,14 @@ test("generator emits empty arrays sometimes", () => {
   assert.ok(hits([...Array(40).keys()], type).some(v => v.length === 0));
 });
 
+test("generator emits fixed tuples of exactly the tuple arity", () => {
+  const type = { kind: "tuple", elements: [{ kind: "number" }, { kind: "string" }, { kind: "boolean" }] };
+  const values = hits([...Array(40).keys()], type);
+  assert.ok(values.every(Array.isArray));
+  assert.ok(values.every(v => v.length === 3));
+  assert.ok(values.every(v => Number.isSafeInteger(v[0]) && typeof v[1] === "string" && typeof v[2] === "boolean"));
+});
+
 
 test("bigint type mismatches and circular outcome data stay unmodelled", () => {
   const effectNs = { Cause };
@@ -103,6 +111,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { callersOf, compile, differential, serviceTags } from "./differential.mjs";
+import { translate } from "./translate.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "differential-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -2334,6 +2343,43 @@ test("inputs.json and inputs-ts.json hold the same cases in the same order", asy
     assert.ok(m, args[0]);
     assert.equal(Number(m[1]), JSON.parse(tsInputs[key][i])[0], `case ${i} differs`);
   });
+});
+
+test("tuple inputs serialize as Lean products and stay aligned with the Node cases", async () => {
+  const dir = project({
+    "a.ts": `export function swap(p: readonly [number, string]): readonly [string, number] { const [a, b] = p; return [b, a]; }
+export function flags(p: readonly [number, readonly [string, boolean]]): boolean { const [, [, flag]] = p; return flag; }
+export function unbox(p: readonly [bigint]): bigint { const [x] = p; return x; }
+export function empty(p: readonly []): number { return p.length; }
+` });
+  const translated = translate({ root: dir, module: "M", targets: ["a.ts::swap", "a.ts::flags", "a.ts::unbox", "a.ts::empty"] });
+  assert.deepEqual(translated.failures, {});
+  const out = join(dir, "diff");
+  await differential({
+    root: dir, out, module: "M", signatures: translated.signatures,
+    files: ["a.ts"], imports: {}, cases: 6,
+  });
+  const leanInputs = JSON.parse(readFileSync(join(out, "inputs.json"), "utf8"));
+  const tsInputs = JSON.parse(readFileSync(join(out, "inputs-ts.json"), "utf8"));
+  assert.equal(leanInputs["a.ts::swap"].length, 6);
+  assert.equal(tsInputs["a.ts::swap"].length, 6);
+  leanInputs["a.ts::swap"].forEach(([term], i) => {
+    const [[n, text]] = JSON.parse(tsInputs["a.ts::swap"][i]);
+    const match = /^\(\(Js\.lit \((-?\d+)\)\), \((\[[^\]]*\]) : Js\.Str\)\)$/.exec(term);
+    assert.ok(match, term);
+    assert.equal(Number(match[1]), n);
+    assert.deepEqual(JSON.parse(match[2].replace(/ /g, "")), [...text].map(c => c.codePointAt(0)));
+  });
+  assert.ok(leanInputs["a.ts::flags"].every(([term]) => /^\(/.test(term) && (term.includes("true") || term.includes("false"))));
+  // Degenerate tuples erase in Lean but not in the JavaScript runtime input.
+  assert.ok(tsInputs["a.ts::unbox"].every(text => /^\[\[-?\d+n\]\]$/.test(text)));
+  assert.ok(leanInputs["a.ts::unbox"].every(([term]) => /^\(-?\d+ : Int\)$/.test(term)));
+  assert.ok(tsInputs["a.ts::empty"].every(text => text === "[[]]"));
+  assert.ok(leanInputs["a.ts::empty"].every(([term]) => term === "()"));
+  const generated = readFileSync(join(out, "Differential.lean"), "utf8");
+  assert.match(generated, /#eval Js\.agree "\d+" \(_root_\.a\.swap \(\(Js\.lit/);
+  assert.match(generated, /some \(\(\[.*\] : Js\.Str\), \(Js\.lit/);
+  assert.match(generated, /_root_\.a\.flags \(\(Js\.lit .*\), \(\(.*\), (true|false)\)\)/);
 });
 
 test("a namespace import of an empty barrel does not load its providers", async () => {

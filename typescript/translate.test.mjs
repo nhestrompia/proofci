@@ -103,6 +103,67 @@ test("names Lean reserves are escaped", () => {
   emits("interface A { to: number } export function f(a: A) { return a.to; }", "a.«to»");
 });
 
+test("fixed tuples translate to Lean products with static projections", () => {
+  emits("export function f(p: readonly [number, string]): number { return p[0] + p.length; }",
+    "(p : (Js.Num × Js.Str))", "Js.add p.1 (Js.lit (2))");
+  emits("export function f(p: [number, string, boolean]): boolean { return p[2]; }",
+    "(p : (Js.Num × Js.Str × Bool))", "Result.ok p.2.2");
+  emits("export function f(p: readonly [number, string]): readonly [string, number] { const [a, b] = p; return [b, a]; }",
+    "let a ← Result.ok (p.1)", "let b ← Result.ok (p.2)", "Result.ok (b, a)");
+  emits("export function f(p: readonly [number, readonly [string, boolean]]): boolean { const [, [, flag]] = p; return flag; }",
+    "(p : (Js.Num × (Js.Str × Bool)))", "let flag ← Result.ok (p.2.2)");
+  emits("interface R { pair: readonly [number, string] } export function f(r: R): string { return r.pair[1]; }",
+    "Result.ok r.pair.2");
+  emits("export function f(): readonly [number, string] { const p = [1, \"x\"] as const; return p; }",
+    "Result.ok p", "((Js.lit (1)), (js!\"x\"))");
+});
+
+test("empty and one-element fixed tuples erase their degenerate product wrappers", () => {
+  emits("export function f(p: readonly []): number { return p.length; }", "(p : Unit)", "Js.lit (0)");
+  const one = run("export function f(p: readonly [number]): number { const [x] = p; return x + p.length; }");
+  assert.deepEqual(one.failures, {});
+  assert.ok(one.source.includes("(p : Js.Num)"), one.source);
+  assert.ok(one.source.includes("let x ← Result.ok (p)"), one.source);
+  // Runtime input generation still needs the source-level one-element array;
+  // only the Lean representation erases the wrapper.
+  assert.deepEqual(one.signatures["a.ts::f"].params, [{ kind: "tuple", elements: [{ kind: "number" }] }]);
+});
+
+test("bigint tuples translate in parameters and results", () => {
+  const result = run("export function f(a: bigint, b: bigint): readonly [bigint, bigint] { return [a / b, a % b]; }");
+  assert.deepEqual(result.failures, {});
+  assert.ok(result.source.includes("Result (Int × Int)"), result.source);
+  assert.deepEqual(result.signatures["a.ts::f"].result, {
+    kind: "tuple", elements: [{ kind: "bigint" }, { kind: "bigint" }],
+  });
+});
+
+test("unsupported tuple shapes, indexing, mutation and destructuring stay refused", () => {
+  rejects("export function f(p: [number, ...string[]]): number { return p[0]; }", /rest and variadic tuple elements are not supported/);
+  rejects("export function f(p: [number, string?]): number { return p[0]; }", /optional tuple elements are not supported/);
+  rejects("export function f(p: readonly [number, string], i: number): string { return p[i] as string; }", /tuple indexes must be integer literals/);
+  rejects("export function f(p: readonly [number, string]): string { return p[5]!; }", /outside the fixed tuple length 2/);
+  rejects("export function f(p: [number, string]): number { p[0] = 2; return p[0]; }", /mutation of a fixed tuple is not supported/);
+  rejects("export function f(p: [number, string]): number { p.push(3); return p[0]; }", /mutation of a fixed tuple is not supported/);
+  rejects("export function f(p: readonly [number, string]): number { const [...rest] = p; return rest.length; }", /rest tuple destructuring is not supported/);
+  rejects("export function f(p: readonly [number, string]): number { const [a = 1] = p; return a; }", /default values in tuple destructuring are not supported/);
+  rejects("export function f(p: [number, string]): number { return p.pop() as number; }", /mutation of a fixed tuple is not supported/);
+  rejects("export function f(p: readonly [number, number]): number[] { return p.map(x => x + 1); }", /`\.map` is not supported on tuples yet/);
+  rejects("export function f(p: readonly [number, string] | null): number { return p?.[0] ?? 0; }", /`\?\.\[\]` on a tuple is not supported yet/);
+  rejects("export function f(p: readonly [{ x: number }]): number { const [{ x }] = p; return x; }", /only names, holes and nested fixed-tuple patterns are supported/);
+  rejects("export function f(a: readonly [string], b: readonly [string]): boolean { return a === b; }", /on a tuple compares object identity, not value/);
+  rejects("export function f(a: readonly [string], b: readonly [string]): boolean { return a !== b; }", /on a tuple compares object identity, not value/);
+  rejects("export function f(p: readonly [number]): number { return p ? 1 : 0; }", /always truthy/);
+  emits("export function f(p: readonly [number] | null): boolean { return Boolean(p); }", "Option.isSome");
+  emits("export function f(p: readonly [number] | null): boolean { return p !== null; }", "Option.isNone");
+  emits("export function f(p: readonly [number] | null): boolean { return p !== null && p[0] > 0; }", "match p with", "| some p_1 =>");
+  // JavaScript keys objects by identity. A tuple erased to a primitive or
+  // structural Lean product would silently turn that into value equality.
+  rejects("export function f(m: Map<readonly [number], string>): number { return m.size; }", /tuple keys are not supported because JavaScript compares object keys by identity/);
+  rejects("export function f(s: Set<readonly [readonly [number]]>): number { return s.size; }", /tuple keys are not supported because JavaScript compares object keys by identity/);
+  emits("export function f(m: Map<number, string>): number { return m.size; }", "def a.f");
+});
+
 test("nullable values narrow through a match", () => {
   emits("export function f(a: number | null) { if (a === null) return 0; return a; }", "match a with", "| some a_1 =>");
   emits("export function f(a: number): number | null { return a; }", "Result.ok (some a)");
@@ -146,7 +207,6 @@ test("assignment to an outer variable inside `every`/`some` is refused", () => {
 test("types the model can't represent exactly are rejected", () => {
   const cases = [
     ["export function f(a: symbol) { return 1; }", /type `symbol`/],
-    ["export function f(a: [number, number]) { return 1; }", /not supported/],
     ["interface A { x: number; g(): void } export function f(a: A) { return 1; }", /plain field/],
     ["export function f(...a: number[]) { return 1; }", /rest parameters/],
   ];
@@ -1318,10 +1378,10 @@ test("a failed target with a writable signature keeps that exact stub type", () 
 
 test("an unsupported generic argument erases the stub type without caching a weakened outer type", () => {
   const result = runBatch([
-    ["src/calls.ts", "export type Abi = readonly [{ readonly type: \"event\"; readonly name: \"Approval\" }]\n"
+    ["src/calls.ts", "export type Abi = readonly [{ readonly type: \"event\"; readonly payload: unknown }]\n"
       + "export interface Call<TAbi> { address: string; abi: TAbi; functionName: string }\n"
       + "export function bad(token: string): Call<Abi> {\n"
-      + "  return { address: token, abi: [{ type: \"event\", name: \"Approval\" }] as const, functionName: \"x\" };\n"
+      + "  return { address: token, abi: [{ type: \"event\", payload: null }] as const, functionName: \"x\" };\n"
       + "}\n"],
     ["src/good.ts", "export function good(x: number): number { return x + 1; }\n"],
   ], ["src/good.ts::good", "src/calls.ts::bad"]);
@@ -2012,7 +2072,7 @@ test("records of dynamic keys", () => {
   emits("export function f(xs: string[]): number[] { const out: Record<string, number> = {}; for (const x of xs) { out[x] = 1; } return Object.values(out); }", "List.map Prod.snd");
   emits("export function f(xs: string[], k: string): boolean { const out: Record<string, number> = {}; for (const x of xs) { out[x] = 1; } return k in out; }", "Js.recHas");
   rejects("export function f(xs: string[]): number[][] { const out: Record<string, number[]> = {}; for (const x of xs) { out[x] = []; } return Object.values(out); }", /changed in place/);
-  rejects("export function f(r: Record<string, number>): number { return Object.entries(r).length; }", /returns tuples/);
+  rejects("export function f(r: Record<string, number>): number { return Object.entries(r).length; }", /`Object.entries` is not supported yet/);
   rejects("export function f(r: Record<string, number>): void { r.a = 1; }", /may be shared with the caller/);
   rejects("export function f(r: Record<string, number>, k: number): number { return r[k] ?? 0; }", /string keys/);
   rejects("export function f(r: Record<string, number>): Record<string, number> { return { a: 1, ...r }; }", /built empty/);
@@ -2816,4 +2876,19 @@ test("a `service:` tag the run can't load skips the target instead of running it
   assert.equal(skipped.length, 1);
   assert.match(skipped[0], /consumeProofJti: the `service:` tag `src\/replayStore\.ts::NoSuchTag` could not be loaded/);
   assert.doesNotMatch(readFileSync(join(out, "Differential.lean"), "utf8"), /#eval ProofciDifferential\.agree/);
+});
+
+test("tuple `.length` still evaluates its receiver expression", () => {
+  const source = `
+    function makePair(n: number): readonly [number, number] {
+      if (n < 0) throw new Error("neg");
+      return [n, n + 1];
+    }
+    export function f(n: number): number {
+      return makePair(n).length;
+    }
+  `;
+  const result = run(source);
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /makePair n/);
 });

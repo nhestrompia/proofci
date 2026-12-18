@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+import json
 import re
 
 from . import replay as replay_mod
@@ -846,10 +847,111 @@ def _verdict(report, trusted_context=None):
     return verdict
 
 
+def _enum_text(value):
+    """Render one machine enum as words after comment sanitization."""
+    return _comment_text(value).replace("\\_", " ")
+
+
+def _delta_value(value):
+    """Render a policy value in JSON spelling, with untrusted text made inert."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (list, dict)) or value is None:
+        return _comment_text(json.dumps(value, sort_keys=True, separators=(",", ":")))
+    return _comment_text(value)
+
+
+def _delta_row(item):
+    gid = f"`{_table(item.get('target') or '')}/{_table(item.get('guarantee') or '')}`"
+    theorem = f"`{_table(item.get('theorem') or '')}`"
+    claim = _comment_text(item.get("claim") or "")[:180] or "—"
+    status = _comment_text(item.get("status") or "not checked")
+    return gid, theorem, claim, status
+
+
+def _assurance_delta(report):
+    """The compact base-vs-PR assurance posture, using only structured report data."""
+    delta = report.get("assurance_delta") or {}
+    if not delta:
+        return []
+    # PR-comment sanitization escapes underscores in every ordinary string;
+    # this field is an enum, not prose, so recognise its escaped form too.
+    status = str(delta.get("status") or "baseline_unavailable").replace("\\_", "_")
+    heading = {
+        "compared": "Compared with the protected base.",
+        "initial_adoption": "Initial adoption: the base has no ProofCI baseline, so every guarantee is new.",
+        "not_compared": "The pull request has no valid proofci.yaml, so the guarantee delta was not compared.",
+        "baseline_unavailable": "No base baseline was available; the guarantee delta was not compared.",
+    }.get(status, "No base baseline was available; the guarantee delta was not compared.")
+    lines = ["", "### Assurance delta", "", heading, ""]
+    if status in ("baseline_unavailable", "not_compared"):
+        # The rest of the report already carries the current run's verification,
+        # bridge and mutation facts. Without a base there is no delta to compare,
+        # so keep the PR comment compact instead of repeating them as zero rows.
+        return lines
+    guarantees = delta.get("guarantees") or {}
+    added, removed, modified = guarantees.get("added") or [], guarantees.get("removed") or [], guarantees.get("modified") or []
+    lines.append(f"- **Guarantees:** {len(added)} added, {len(removed)} removed, "
+                 f"{len(modified)} modified, {guarantees.get('unchanged', 0)} unchanged.")
+    verification = delta.get("verification") or {}
+    if verification:
+        lines.append("- **Verification:** " + ", ".join(f"{name.replace('_', '-')} {count}"
+                                                        for name, count in verification.items()) + ".")
+    bridges = delta.get("bridges") or {}
+    lines.append(f"- **Bridge:** {bridges.get('proved', 0)} proved, {bridges.get('tested', 0)} tested, "
+                 f"{bridges.get('failed', 0)} failed, {bridges.get('not_compared', 0)} not compared.")
+    policy = delta.get("policy") or {}
+    lines.append(f"- **Policy posture:** {_enum_text(policy.get('posture') or 'not compared')}.")
+    mutation = delta.get("mutation") or {}
+    lines.append(f"- **Mutation strength:** {mutation.get('killed', 0)} killed, "
+                 f"{mutation.get('survived', 0)} survived, {mutation.get('escaped', 0)} escaped, "
+                 f"{mutation.get('not_run', 0)} not run.")
+
+    def table(title, rows, extra_column=None):
+        if not rows:
+            return []
+        out = ["", f"#### {title}", "", "| Guarantee | Theorem | Status | Claim |",
+               "|---|---|---|---|"]
+        for item in rows[:10]:
+            gid, theorem, claim, state = _delta_row(item)
+            if extra_column:
+                state = _enum_text(item.get(extra_column) or state)
+            out.append(f"| {gid} | {theorem} | {state} | {claim} |")
+        if len(rows) > 10:
+            out.append(f"| … | … | … | {len(rows) - 10} more not shown in this summary |")
+        return out
+
+    lines += table("Added guarantees", added)
+    lines += table("Removed guarantees — review carefully", removed)
+    lines += table("Modified guarantees", modified, "change")
+
+    downgrades = bridges.get("downgrades") or []
+    if downgrades:
+        lines += ["", "#### Bridge downgrades", "", "| Function | Base | Pull request | Accepted |",
+                  "|---|---|---|---|"]
+        for item in downgrades[:10]:
+            lines.append(f"| `{_table(item.get('function') or '')}` | {_comment_text(item.get('was') or '')} | "
+                         f"{_comment_text(item.get('now') or '')} | {'yes' if item.get('accepted') else 'no'} |")
+        if len(downgrades) > 10:
+            lines.append(f"| … | … | … | {len(downgrades) - 10} more not shown |")
+    details = policy.get("details") or []
+    if details:
+        lines += ["", "#### Policy changes relevant to assurance", "", "| Setting | Base | Pull request | Direction |",
+                  "|---|---|---|---|"]
+        for item in details[:12]:
+            base = _delta_value(item.get("base"))
+            head = _delta_value(item.get("head"))
+            lines.append(f"| `{_table(item.get('field') or '')}` | {base} | {head} | "
+                         f"{_enum_text(item.get('direction') or 'changed')} |")
+        if len(details) > 12:
+            lines.append(f"| … | … | … | {len(details) - 12} more not shown |")
+    return lines + [""]
+
 def markdown(report, trusted_context=None, compact_quality=False):
     lines = ["## ProofCI", "", _verdict(report, trusted_context), ""]
     lines += _reviewer_summary(report, trusted_context)
     lines += _next_actions(report)
+    lines += _assurance_delta(report)
     lines += _reproductions(report, trusted_context)
     if report.get("first_adoption"):
         approved = _approval(report, trusted_context)

@@ -72,6 +72,15 @@ Design around them when a guarantee must reach `verified`.
   `find`, `some`, `every`, `slice`, `includes`, `indexOf`, `join` (strings only).
   ⚠ bridge: `filter(...).includes().map()`-style chains often STUCK — rewrite
   as `switch` on the inductive (proved in ~5 s vs the 120 s cap).
+- Fixed-length tuples: `readonly [A, B]` and `[A, B]`, tuple literals and
+  `as const` literals typed at the fixed tuple, static reads `pair[0]`,
+  destructuring `const [a, b] = pair` (holes and nested fixed-tuple patterns
+  included), `.length`, tuple parameters/results and tuple fields in records.
+  Lean represents them as products; empty tuples erase to `Unit` and 1-tuples
+  erase to their element. Tuple methods, writes, dynamic indexes, optional
+  elements and rest/variadic elements stay refused. Tuples cannot be `Map`/`Set`
+  keys or `===` operands: JavaScript compares array objects by identity, while
+  the Lean product is a value.
 - Strings: `length`, `[i]`, `slice`, `startsWith`, `includes`, `split`, `trim`,
   `replace` (string arg), templates, `toUpperCase`/`toLowerCase` (ASCII).
 - Numbers: `+ - * / %` (`/` only where the quotient is whole, else Dbl mode),
@@ -185,7 +194,13 @@ named class/interface; `other` means the reason text carries the detail.
 | `record-literal` | `Record`/`Map` lookup into a module const map | Inline the literal, or `switch` returning per-case literals. |
 | `type-named` | `NoInfer<T>`, `z.infer`, schema-derived types | Write the resolved type out by hand. |
 | `type-named` | Class/library object param, method calls | Pass the plain fields in an interface; no methods outside `async` handles. |
-| `rest-parameters`, `type-tuple`, `not-plain-field` | Rest params `...xs`, tuples, method members in interfaces | Array param; named-field interface; plain fields only. |
+| `rest-parameters`, `not-plain-field` | Rest params `...xs`, method members in interfaces | Array param; plain fields only. |
+| `tuple-variadic`, `tuple-optional-element` | `[number, ...string[]]`, `[number, string?]` | Fixed required tuple elements only (`readonly [A, B]`); move a variable tail to a separate array or use an interface. |
+| `tuple-dynamic-index`, `tuple-index-out-of-range` | `pair[i]`, `pair[5]` outside the arity | Literal in-range reads (`pair[0]`) or destructuring. |
+| `tuple-mutation` | `pair[0] = x`, `pair.push(x)` | Build and return a new tuple; mutation is not modelled. |
+| `tuple-identity`, `tuple-key` | `a === b` on tuples; tuple `Map`/`Set` keys | Compare fixed elements or key by a primitive; JavaScript uses object identity. |
+| `tuple-method`, `tuple-optional-index` | `pair.map(...)`, `pair?.[0]` | Read fixed elements or destructure after narrowing the tuple itself. |
+| `tuple-destructuring-rest`, `tuple-destructuring-default` | `const [...rest] = pair`, `const [a = x] = pair` | Destructure the fixed slots plainly; apply fallbacks afterwards. |
 | `unknown-callee` | `JSON.*`, `Object`/`Reflect` reflection, `console.*`, `crypto`, `Math.random`, `Date.now` | No rewrite — keep them out of guaranteed functions; `console.log` can be an `assumes` entry in practice. |
 | `math-member` | `Math.pow` and unmodelled `Math.*` | Inline literal arithmetic (`a * a * a`; `quota * 8 / 10` for `Math.ceil(q*0.8)`). |
 | *(translates)* | `filter(...).includes().map()` over literal lists | The generated bridge proof goes STUCK — rewrite as `switch` on the inductive returning literals (proved in ~5 s vs timeout). |

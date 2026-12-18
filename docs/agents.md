@@ -270,6 +270,14 @@ it blocks until a maintainer other than the author approves the whole contract.
 The new manifest's `policy.approvers` is not trusted yet; it takes effect once
 merged.
 
+`assurance_delta` is the structured base-vs-PR assurance comparison. It reports
+`status` (`compared`, `initial_adoption`, `not_compared` or `baseline_unavailable`), added,
+removed, modified and unchanged guarantees, verification and bridge posture,
+bridge downgrades, directional policy posture (`tightened`, `relaxed`, `mixed`,
+`changed` or `unchanged`) and mutation-strength counts. Theorem/statement diffs
+are marked `changed` unless enforcement direction is explicit; ProofCI does not
+claim a formula diff is logically stronger or weaker without proof.
+
 ## `proofci local` — CI on your machine
 
 Runs `check` inside the toolchain image with the same flags as CI
@@ -311,7 +319,8 @@ The object `check` and `local` print (`base` is added by `local` only):
 | `passed` | `true` only when every guarantee verified and every bridge check passed |
 | `base` | The commit `local` checked out as the trusted base |
 | `language`, `policy_source`, `policy_changes`, `policy_approvers` | As in CI |
-| `guarantees[]` | `target`, `guarantee`, `function`, `theorem`, `status` (`VERIFIED`, `UNPROVEN`, `UNSUPPORTED`, `CONTRACT_STALE`, `ERROR`), `reason`, `hint`, `bridge`, `claim`, `previous_claim`, `statement`, `statement_view` (the statement rendered in the target's own syntax — `raw Lean:` prefixed when it cannot be rendered faithfully), `hypotheses`, `scope` (`example` when the statement checks only literal inputs), `inputs` (`integers` when number inputs are modelled as safe-integer `Js.Num`), `excluded` (boundary inputs the hypotheses rule out, as `"name = value"` strings), `infrastructure` (`true` when the guarantee is unjudged because tooling failed — Node crashed or timed out — shown in the report as an infrastructure failure, still failing closed), `warnings`, `mutants_tested`/`mutants_killed`/`mutants_survived` (conclusive behavioural mutation counts for this theorem), `quality` (contract-quality grade, severity, exact signals and explanation), `errors` (structured Lean errors, see below) |
+| `guarantees[]` | `target`, `guarantee`, `function`, `theorem`, `status`, `reason`, `hint`, bridge and claim evidence, `statement_view`, hypotheses, scope and input modelling, excluded boundary inputs, infrastructure failures, warnings, theorem-specific `mutants_tested`/`mutants_killed`/`mutants_survived`, `quality` (contract-quality grade, severity, signals and explanation), and structured Lean `errors` |
+| `assurance_delta` | Structured base-vs-PR assurance delta: guarantee additions/removals/modifications/unchanged count, verification counts, disjoint bridge posture (`proved`, actually `tested`, `failed`, `not_compared`) plus downgrades, directional policy posture, and mutation counts. `initial_adoption`, `not_compared` and `baseline_unavailable` are reported honestly rather than inventing a missing base |
 | `invalid_contract` | `true` when an approved contract is missing a required `/--` doc comment; blocks like a failed guarantee |
 | `downgrades[]` | Functions proved on the base branch but not proved now; an entry the policy's `accept_downgrades` didn't accept blocks the run |
 | `stale_accepts[]` | `accept_downgrades` entries that name no downgrade here |
