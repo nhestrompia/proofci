@@ -2543,7 +2543,8 @@ export class Scope {
   }
   isBoolean(node) { return (this.typeOf(node).flags & ts.TypeFlags.BooleanLike) !== 0; }
   isBigInt(node) {
-    return (this.typeOf(node).flags & ts.TypeFlags.BigIntLike) !== 0;
+    const type = this.typeOf(node);
+    return (type.flags & ts.TypeFlags.BigIntLike) !== 0 || (type.isUnion() && type.types.every(t => t.flags & ts.TypeFlags.BigIntLike));
   }
   isUndefined(node) {
     return ts.isIdentifier(node) && node.text === "undefined" && !this.symbol(node)?.valueDeclaration;
@@ -5019,7 +5020,9 @@ export class Scope {
           // A safe-integer `number` is exactly the integer `BigInt` converts it to.
           // In doubles mode a non-integer argument throws instead, so there is no
           // exact total conversion there.
-          if (!this.t.doubles && this.isNumber(args[0]) && !this.nullable(this.typeOf(args[0]))) {
+          if (this.nullable(this.typeOf(args[0]))) break;
+          if (this.isBigInt(args[0])) return this.expression(args[0], env, lines);
+          if (!this.t.doubles && this.isNumber(args[0])) {
             return `(${this.valueOf(args[0], env, lines)})`;
           }
           break;

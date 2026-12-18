@@ -603,9 +603,9 @@ export function lower(root, targets, { paths, eff } = {}) {
       if (named === "Boolean" && args.length === 1) return `.not (.not (${E(args[0])}))`;
       if (named === "BigInt" && ts.isIdentifier(callee) && args.length === 1) {
         const t = checker.getTypeAtLocation(args[0]);
-        const nullable = x => Boolean(x.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) || (x.isUnion?.() && x.types.some(nullable));
-        if ((t.flags & ts.TypeFlags.NumberLike) && !nullable(t)) return `.prim .bigOf [${E(args[0])}]`;
-        if ((t.flags & ts.TypeFlags.BigIntLike) && !nullable(t)) return E(args[0]);
+        const every = (x, flag) => Boolean(x.flags & flag) || (x.isUnion?.() && x.types.length > 0 && x.types.every(u => every(u, flag)));
+        if (every(t, ts.TypeFlags.NumberLike)) return `.prim .bigOf [${E(args[0])}]`;
+        if (every(t, ts.TypeFlags.BigIntLike)) return E(args[0]);
         throw new Error("`BigInt` is only bridged from a non-null number or bigint");
       }
       if (named === "Number" && ts.isIdentifier(callee) && args.length === 1) {

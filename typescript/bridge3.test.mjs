@@ -92,17 +92,23 @@ const writePackage = (name, files) => {
 test("BigInt(number) and BigInt(literal) lower exactly and generate bridge theorems", () => {
   const root = writePackage("bigint-basic", { "a.ts": `export function f(a: number): bigint { return BigInt(a); }
 export function lit(): bigint { return BigInt(10000); }
+export function unionNum(flag: boolean): bigint { const bps = flag ? 100 : 200; return BigInt(bps); }
+export function unionBig(flag: boolean): bigint { return BigInt(flag ? 1n : 2n); }
 ` });
   const paths = workspacePaths(root);
-  const { lean } = lower(root, ["src/a.ts::f", "src/a.ts::lit"], { paths });
+  const { lean } = lower(root, ["src/a.ts::f", "src/a.ts::lit", "src/a.ts::unionNum", "src/a.ts::unionBig"], { paths });
   assert.match(lean, /\.ret \(\.prim \.bigOf \[\.var "a"\]\)/);
   assert.match(lean, /\.ret \(\.prim \.bigOf \[\.lit \(\.num \(F64\.ofInt \(10000\)\)\)\]\)/);
-  for (const target of ["src/a.ts::f", "src/a.ts::lit"]) {
+  assert.match(lean, /\.ret \(\.prim \.bigOf \[\.var "bps"\]\)/);
+  for (const target of ["src/a.ts::f", "src/a.ts::lit", "src/a.ts::unionNum"]) {
     const { text } = generate(root, target, paths);
     assert.ok(text.includes(".prim .bigOf"), target);
-    assert.match(text, /theorem src_a_(f|lit)_bridge/);
-    assert.match(text, /#print axioms src_a_(f|lit)_bridge/);
+    assert.match(text, /theorem src_a_(f|lit|unionNum)_bridge/);
+    assert.match(text, /#print axioms src_a_(f|lit|unionNum)_bridge/);
   }
+  const { text: bigText } = generate(root, "src/a.ts::unionBig", paths);
+  assert.ok(!bigText.includes(".prim .bigOf"), bigText);
+  assert.match(bigText, /theorem src_a_unionBig_bridge/);
 });
 
 test("a shadowed BigInt is an ordinary callee, never the conversion primitive", () => {
