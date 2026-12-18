@@ -889,7 +889,7 @@ def _assurance_delta(report):
         # bridge and mutation facts. Without a base there is no delta to compare,
         # so keep the PR comment compact instead of repeating them as zero rows.
         message = ("The pull request has no valid proofci.yaml; guarantee delta not compared."
-                   if status == "not_compared" else "No base baseline available; delta not compared.")
+                   if status == "not_compared" else "No base baseline was available.")
         return ["", "### Assurance delta", "", message, ""]
     guarantees = delta.get("guarantees") or {}
     added, removed, modified = guarantees.get("added") or [], guarantees.get("removed") or [], guarantees.get("modified") or []

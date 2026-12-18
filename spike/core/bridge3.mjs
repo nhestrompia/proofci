@@ -566,7 +566,8 @@ export function generate(root, target, paths, { viewSource, options } = {}) {
     : t.kind === "array" || t.kind === "set" ? encodable(t.item)
     : t.kind === "dict" ? encodable(t.value)
     : t.kind !== "map";
-  for (const t of view.records()) if (t.kind === "record" && encodable(t)) scan(t);
+  const recordTypes = typeof view.records === "function" ? view.records() : view.records ?? [];
+  for (const t of recordTypes) if (t.kind === "record" && encodable(t)) scan(t);
   const shapes = recordShapes(lean);
   // Types that reach each other through their fields are one group, encoded together where its last
   // member is registered, after everything its members hold.

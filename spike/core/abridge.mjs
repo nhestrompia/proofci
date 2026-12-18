@@ -21,7 +21,8 @@ function typeRules(view, lean, roots) {
     if (t.kind === "array") scan(t.item);
   };
   roots.forEach(scan);
-  for (const t of view.records()) if (t.kind === "record" && encodable(t)) scan(t);
+  const recordTypes = typeof view.records === "function" ? view.records() : view.records ?? [];
+  for (const t of recordTypes) if (t.kind === "record" && encodable(t)) scan(t);
   const shapes = recordShapes(lean);
   return [...types.values()].map(t => t.kind === "enum" ? enumRules(t) : t.kind === "tagged" ? taggedRules(t, shapes) : recordRules(t, shapes)).join("\n");
 }
