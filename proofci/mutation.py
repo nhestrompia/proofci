@@ -5,14 +5,16 @@ A guarantee that rejects none of those behavioural mutants may hold for any
 version of the function: warn, don't fail — it may sit on paths the guarantee
 never meant to cover.
 
-Costs: one #eval pass over the original view, then per effective mutant one
-#eval pass and one `lake build Proofs`, all in disposable clones of the
-workspace, capped by PROOFCI_MUTANTS (per function) and PROOFCI_MUTATION_BUDGET
-(seconds)."""
+Costs: one #eval pass over the original view, batched #eval screening, then
+per effective mutant direct Lean builds in lightweight overlays, capped by
+PROOFCI_MUTANTS (per function) and PROOFCI_MUTATION_BUDGET (seconds). The
+legacy Lake-per-mutant implementation remains the fallback."""
 
 import re
 import os
+import tempfile
 import time
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
 from . import claims, lean
@@ -22,7 +24,12 @@ BUDGET = int(os.environ.get("PROOFCI_MUTATION_BUDGET", 600))
 # The default checks only guarantees whose statement is new or changed in the
 # PR; PROOFCI_MUTATION_FULL=1 sweeps every verified guarantee.
 FULL = os.environ.get("PROOFCI_MUTATION_FULL", "") not in ("", "0", "false")
+# Direct Lean compilation is the default mutation path. Setting
+# PROOFCI_MUTATION_DIRECT=0 keeps the legacy Lake-per-mutant implementation
+# available as a kill switch; unavailable direct tooling also falls back to it.
+DIRECT = os.environ.get("PROOFCI_MUTATION_DIRECT", "1") not in ("", "0", "false")
 MAX_INPUTS = 40
+BATCH = 16
 
 TOP_LEVEL = re.compile(r"^\S")
 
@@ -535,7 +542,8 @@ def _failed_declarations(root, output):
 _REJECTIONS = ("uses `sorry`", "forbidden axiom", "kernel rejects")
 
 
-def rejected_by(ws, build, theorems, judge_dir, timeout, deadline=None):
+def rejected_by(ws, build, theorems, judge_dir, timeout, deadline=None,
+                direct=None, header_snapshot=False):
     """Which of `theorems` (the verified guarantees of the mutated function)
     reject the mutant whose view is already written into `build`, a clone of
     the trusted `ws` holding the proofs under test.
@@ -551,10 +559,21 @@ def rejected_by(ws, build, theorems, judge_dir, timeout, deadline=None):
     if deadline is not None:
         overall_deadline = min(overall_deadline, float(deadline))
     theorems = sorted(set(theorems))
-    done = lean._lake(build, ["build", "Proofs"], timeout=timeout, deadline=overall_deadline)
+    if direct is None:
+        direct = DIRECT
+    done = None
+    if direct:
+        snapshot = header_snapshot if header_snapshot is not False else lean._AUTO_HEADER_SNAPSHOT
+        done = lean.build_module_direct(build, "Proofs", timeout=timeout,
+                                        deadline=overall_deadline, header_snapshot=snapshot)
+    if done is None:
+        done = lean._lake(build, ["build", "Proofs"], timeout=timeout, deadline=overall_deadline)
     if done.timed_out:
         return None
-    failed = set() if done.status == 0 else _failed_declarations(build.root, done.output)
+    # Direct Lean prints absolute paths; Lake prints workspace-relative ones.
+    # Declaration attribution and the pruning pass both use the latter form.
+    scan_output = done.output.replace(str(build.root) + os.sep, "")
+    failed = set() if done.status == 0 else _failed_declarations(build.root, scan_output)
     if done.status != 0 and not failed:
         return None
     hit = [t for t in theorems if t in failed]
@@ -566,7 +585,9 @@ def rejected_by(ws, build, theorems, judge_dir, timeout, deadline=None):
         def present():
             return set(claims.theorems(proofs.read_text())) if proofs.is_file() else set()
         before = present()
-        if lean.build_proofs(build, deadline=overall_deadline) is None:
+        snapshot = header_snapshot if header_snapshot is not False else lean._AUTO_HEADER_SNAPSHOT
+        if lean.build_proofs(build, deadline=overall_deadline,
+                             header_snapshot=snapshot, use_direct=direct) is None:
             return None
         after = present()
         hit = [t for t in theorems if t in before and t not in after]
@@ -596,35 +617,96 @@ def rejected_by(ws, build, theorems, judge_dir, timeout, deadline=None):
     return hit or None
 
 
-def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, sigs=None,
-          deadline=None, skipped=None):
-    """`inputs`: {function: [arg terms]} from the comparison with Node;
-    `names`: {function: lean def name}; `candidates`: the guarantees under
-    test; `all_outcomes`: every verified guarantee (a mutant is rejected when
-    any guarantee of the function fails it, not only those under test).
-    Returns (escaped, planted): escaped maps each theorem that rejected no
-    behavioural mutant to the mutant descriptions it let through; planted maps
-    each candidate function to how many mutants were planted in it.
-    `deadline` (monotonic) defaults to PROOFCI_MUTATION_BUDGET from now; each
-    mutant the budget left untried appends its function to `skipped`."""
-    pending = {}
-    for o in candidates:
-        if o.function in pending or not inputs.get(o.function) or o.function not in names:
-            continue
-        mutants = plant(module_text, names[o.function])
-        if mutants:
-            pending[o.function] = mutants
-    if not pending:
-        return {}, {}
-    if deadline is None:
-        deadline = time.monotonic() + BUDGET
-    if deadline - time.monotonic() <= 0:
-        if skipped is not None:
-            skipped += [f for f in pending for _ in pending[f]]
-        return {}, {f: len(m) for f, m in pending.items()}
 
-    # Evaluate the original view on every input once; a mutant that produces
-    # the same repr on all of them changes no observable behaviour.
+def _parse_eval_outputs(output, count):
+    out = {}
+    for line in output.splitlines():
+        if line.startswith(OUT_MARKER):
+            i, _, rep = line[len(OUT_MARKER):].partition(" ")
+            out[int(i)] = rep
+    return out if len(out) == count else None
+
+
+def _eval_source(module_text, calls):
+    defs = "\n".join(f"def proofciOut{i} := {call}" for i, call in enumerate(calls))
+    evals = "\n".join(f'#eval IO.println s!"{OUT_MARKER}{i} {{repr proofciOut{i}}}"'
+                      for i in range(len(calls)))
+    return f"{module_text}\n\n{defs}\n\n{evals}\n"
+
+
+def _direct_eval_outputs(ws, calls, module_text, timeout, deadline, base_lean_path,
+                         header_snapshot, work=None):
+    """Evaluate calls with one direct compiler invocation in a disposable overlay.
+
+    Returns (outputs, result). A None result means direct compilation itself is
+    unavailable here and the caller must use the legacy Lake path; a nonzero
+    result without a source diagnostic is likewise treated as tooling failure.
+    """
+    parent = Path(work) if work is not None else ws.root.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.TemporaryDirectory(prefix="proofci-mutant-eval-", dir=parent)
+    try:
+        root = Path(tmp.name)
+        source = root / "MutantCheck.lean"
+        source.write_text(_eval_source(module_text, calls))
+        check_ws = lean.Workspace(root, "MutantCheck", lean_path=base_lean_path)
+        result = lean.build_module_direct(
+            check_ws, "MutantCheck", timeout=timeout, deadline=deadline,
+            lean_path=base_lean_path, header_snapshot=header_snapshot)
+        outputs = None
+        if result is not None and result.status == 0:
+            outputs = _parse_eval_outputs(result.output, len(calls))
+        return outputs, result
+    finally:
+        tmp.cleanup()
+
+
+def _source_diagnostic(result, filename):
+    if result is None or result.status == 0:
+        return False
+    # Plain Lean diagnostics have `<file>:<line>:<column>: error:`.
+    return re.search(rf"(?:^|/){re.escape(filename)}:\d+:\d+: error", result.output,
+                     flags=re.MULTILINE) is not None
+
+
+def _direct_tooling_failed(result, filename):
+    """Whether a direct failure is environmental rather than a source verdict."""
+    if result is None:
+        return True
+    if result.status == 0 or result.timed_out:
+        return False
+    if "unknown module prefix" in result.output:
+        return True
+    return not _source_diagnostic(result, filename)
+
+
+def _finish_results(candidates, module_text, sigs, results, planted):
+    """Turn per-mutant tuples into the report's escaped/planted payload."""
+    escaped = {}
+    for o in candidates:
+        conclusive = [(kind, line, src) for _, f, kind, line, src, failed in
+                      (r for r in results if r[0] == "done")
+                      if f == o.function and not failed]
+        if conclusive:
+            lines = module_text.splitlines()
+            marks = source_map(module_text)
+            escaped[o.theorem] = [
+                {"kind": kind, "line": line, "src": src,
+                 "ts": ts_at(marks, line),
+                 "desc": (f"{kind} at `{o.function}`"
+                          + (f" on {ts_at(marks, line)}" if ts_at(marks, line) else "")
+                          + f": `{src}`"),
+                 "plain": describe(kind, line, src,
+                                   lines[line - 1].strip() if line <= len(lines) else src,
+                                   ts=ts_at(marks, line),
+                                   sig=(sigs or {}).get(o.function))}
+                for kind, line, src in conclusive]
+    return escaped, planted
+
+
+def _legacy_check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes,
+                  pending, deadline, skipped, sigs):
+    """The pre-speedup Lake path, retained verbatim as the fallback/kill switch."""
     calls = {f: [f"_root_.{names[f]} {' '.join(args)}" for args in inputs[f][:MAX_INPUTS]]
              for f in pending}
     original = _eval_outputs(ws, [c for f in pending for c in calls[f]], module_text,
@@ -654,43 +736,327 @@ def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, 
         out = _eval_outputs(copy, calls[f], mutant, min(120, max(30, int(left))), deadline=deadline)
         if out is None:
             return ("unknown", f)
-        # A behavioural mutant that changes no sampled output is skipped; a
-        # trivial implementation is judged anyway — its still verifying is
-        # itself the evidence the guarantee constrains little.
         if (all(out.get(k) == original.get(offset + k) for k in range(len(calls[f])))
                 and not kind.startswith("trivial-")):
-            return None  # equivalent mutant: changes no observable behaviour
+            return None
         rejected = rejected_by(ws, copy, guarantees[f], work / f"mutant-{i}-judge",
-                               max(30, int(left)), deadline=deadline)
-        # A mutant we cannot judge (timeout, sandbox error, an error outside
-        # any declaration) is not evidence of escape: drop it.
+                               max(30, int(left)), deadline=deadline, direct=False)
         if rejected is None:
             return ("unknown", f)
         return ("done", f, kind, line, src, rejected)
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         results = [r for r in pool.map(one, todo) if r]
+    return _finish_results(candidates, module_text, sigs, results,
+                           {f: len(m) for f, m in pending.items()})
 
-    # A mutant escapes when no verified guarantee of its function rejects it;
-    # other declarations failing against it do not count. Per mutant, so one
-    # rejected mutant never hides a sibling that slipped through.
-    escaped = {}
+
+def _compile_mutant_overlay(entry, ws, work, base_lean_path, header_snapshot, deadline):
+    """Compile one mutant in its artifact-overlay workspace."""
+    i, _f, _kind, _line, _src, mutant = entry
+    if deadline - time.monotonic() <= 0:
+        return i, "expired", None
+    overlay = lean.source_overlay(ws, work / f"mutant-{i}-overlay", mutant, base_lean_path)
+    left = max(30, int(deadline - time.monotonic()))
+    result = lean.build_module_direct(
+        overlay, overlay.crate_module, timeout=min(120, left), deadline=deadline,
+        lean_path=overlay.lean_path, header_snapshot=header_snapshot)
+    if result is None or _direct_tooling_failed(result, f"{overlay.crate_module}.lean"):
+        return i, "unsupported", overlay
+    if result.status != 0:
+        return i, "compile-error", overlay
+    return i, "ok", overlay
+
+
+def _batch_variant(module_text, mutant_text, name, index):
+    """Extract a mutant's target def under a fresh name for one composite file.
+
+    A batch is valid only when everything outside that def is byte-identical;
+    recursive/self-referencing implementations stay on the isolated path
+    rather than risking a textual rewrite that changes their meaning.
+    """
+    original_lines = module_text.splitlines(keepends=True)
+    mutant_lines = mutant_text.splitlines(keepends=True)
+    original_block = _def_block(original_lines, name)
+    mutant_block = _def_block(mutant_lines, name)
+    if not original_block or not mutant_block:
+        return None
+    ostart, oend = original_block
+    mstart, mend = mutant_block
+    if (original_lines[:ostart] != mutant_lines[:mstart]
+            or original_lines[oend:] != mutant_lines[mend:]):
+        return None
+    rest = "".join(mutant_lines[mstart + 1:mend])
+    # A namespaced recursive call may use either the full name or its terminal
+    # segment. Reject both forms for batching: after renaming the copy, either
+    # spelling would still target the original definition rather than recurse.
+    terminal = name.rsplit(".", 1)[-1]
+    self_reference = re.compile(
+        rf"(?<![\w.])(?:_root_\.)?(?:{re.escape(name)}|{re.escape(terminal)})(?![\w.])")
+    if self_reference.search(rest):
+        return None
+    renamed = f"{name}ProofciMutant{index}"
+    header = re.sub(rf"def {re.escape(name)}\b", f"def {renamed}",
+                    mutant_lines[mstart], count=1)
+    if header == mutant_lines[mstart]:
+        return None
+    return renamed, header + rest
+
+
+def _batched_eval_outputs(ws, module_text, variants, timeout, deadline,
+                          base_lean_path, header_snapshot, work):
+    """Evaluate several renamed mutant definitions in one compiler process."""
+    pieces = [module_text]
+    if not module_text.endswith("\n"):
+        pieces.append("\n")
+    for _pos, _renamed, block, _args_list in variants:
+        pieces += ["\n", block]
+        if not block.endswith("\n"):
+            pieces.append("\n")
+    calls, keys = [], []
+    for pos, renamed, _block, args_list in variants:
+        for input_index, args in enumerate(args_list):
+            keys.append((pos, input_index))
+            calls.append(f"_root_.{renamed} {' '.join(args)}")
+    outputs, result = _direct_eval_outputs(
+        ws, calls, "".join(pieces), timeout, deadline, base_lean_path, header_snapshot, work=work)
+    if outputs is None:
+        return None, result
+    return {key: outputs[index] for index, key in enumerate(keys)}, result
+
+
+def _fast_check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes,
+                pending, deadline, skipped, sigs):
+    """Direct-build mutation checking with artifact overlays and batched screening."""
+    try:
+        base_lean_path = lean._export_lean_path(ws)
+    except RuntimeError:
+        return _legacy_check(ws, work, module_text, inputs, names, jobs, candidates,
+                             all_outcomes, pending, deadline, skipped, sigs)
+    # Hierarchical modules still need Lake's dependency-order builder. Use the
+    # legacy full clone for them rather than letting a lightweight overlay
+    # rebuild the world.
+    if (ws.root / "Proofs").is_dir() or (ws.root / "Contract").is_dir() or (ws.root / ws.crate_module).is_dir():
+        return _legacy_check(ws, work, module_text, inputs, names, jobs, candidates,
+                             all_outcomes, pending, deadline, skipped, sigs)
+
+    imported = re.findall(r"^(?:public\s+|private\s+)?import\s+(\S+)", module_text,
+                          flags=re.MULTILINE)
+    header_snapshot = lean.prepare_header_snapshot(ws, imported)
+    proofs = ws.root / "Proofs.lean"
+    proof_imported = (re.findall(r"^(?:public\s+|private\s+)?import\s+(\S+)",
+                                 proofs.read_text(), flags=re.MULTILINE)
+                      if proofs.is_file() else [])
+    proof_header_snapshot = lean.prepare_header_snapshot(ws, proof_imported)
+
+    calls = {f: [f"_root_.{names[f]} {' '.join(args)}" for args in inputs[f][:MAX_INPUTS]]
+             for f in pending}
+    flat_calls = [c for f in pending for c in calls[f]]
+    base, n = {}, 0
+    for f in pending:
+        base[f], n = n, n + len(calls[f])
+    todo = [(i, f, kind, line, src, mutant)
+            for i, (f, (kind, line, src, mutant)) in enumerate(
+                (f, m) for f in pending for m in pending[f])]
+    guarantees = {f: [o.theorem for o in all_outcomes if o.function == f] for f in pending}
+
+    # Chunk mutants per function. Mutants are compiled as renamed copies in one
+    # composite module, but only when the mutant edit is confined to its target
+    # function; recursive definitions cannot self-reference under the temporary
+    # name and are evaluated in isolation instead. Function-local chunks keep the
+    # parallel width of the original implementation while cutting process count.
+    batches, isolated = [], []
+    grouped = {}
+    for entry in todo:
+        grouped.setdefault(entry[1], []).append(entry)
+    for f in pending:
+        batchable = []
+        for entry in grouped.get(f, []):
+            i, _f, _kind, _line, _src, mutant = entry
+            variant = _batch_variant(module_text, mutant, names[f], i)
+            if variant is None:
+                isolated.append(entry)
+            else:
+                batchable.append((entry, variant))
+        for start in range(0, len(batchable), BATCH):
+            chunk = batchable[start:start + BATCH]
+            variants = [(entry[0], variant[0], variant[1], inputs[f][:MAX_INPUTS])
+                        for entry, variant in chunk]
+            batches.append(([entry for entry, _variant in chunk], variants))
+
+    screened = {}
+    expired = set()
+    batch_failures = []
+
+    def run_batch(task):
+        entries, variants = task
+        if deadline - time.monotonic() <= 0:
+            return task, None, "expired"
+        outputs, result = _batched_eval_outputs(
+            ws, module_text, variants, min(120, max(30, int(deadline - time.monotonic()))),
+            deadline, base_lean_path, header_snapshot, work)
+        return task, (outputs, result), None
+
+    # The original view and mutant screens are independent compilations. Run
+    # them in the same worker pool so the original's compiler process is not a
+    # serial prologue to every batch.
+    def run_original():
+        return _direct_eval_outputs(
+            ws, flat_calls, module_text, min(120, max(30, int(deadline - time.monotonic()))),
+            deadline, base_lean_path, header_snapshot, work=work)
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        original_future = pool.submit(run_original)
+        batch_results = list(pool.map(run_batch, batches)) if batches else []
+        original, original_result = original_future.result()
+    if _direct_tooling_failed(original_result, "MutantCheck.lean"):
+        return _legacy_check(ws, work, module_text, inputs, names, jobs, candidates,
+                             all_outcomes, pending, deadline, skipped, sigs)
+    if original is None:
+        return {}, {}
+
+    for task, payload, error in batch_results:
+        entries, _variants = task
+        if error == "expired":
+            expired.update(entry[0] for entry in entries)
+            continue
+        outputs, result = payload
+        if _direct_tooling_failed(result, "MutantCheck.lean"):
+            return _legacy_check(ws, work, module_text, inputs, names, jobs, candidates,
+                                 all_outcomes, pending, deadline, skipped, sigs)
+        if outputs is None:
+            batch_failures.extend(entries)
+            continue
+        for entry in entries:
+            i = entry[0]
+            screened[i] = {input_index: value for (pos, input_index), value in outputs.items()
+                           if pos == i}
+    isolated.extend(batch_failures)
+
+    def run_isolated(entry):
+        i, f, _kind, _line, _src, mutant = entry
+        if deadline - time.monotonic() <= 0:
+            return i, f, None, "expired"
+        outputs, result = _direct_eval_outputs(
+            ws, calls[f], mutant, min(120, max(30, int(deadline - time.monotonic()))),
+            deadline, base_lean_path, header_snapshot, work=work)
+        return i, f, (outputs, result), None
+
+    isolated_results = []
+    if isolated:
+        with ThreadPoolExecutor(max_workers=min(jobs, len(isolated))) as pool:
+            isolated_results = list(pool.map(run_isolated, isolated))
+    for i, f, payload, error in isolated_results:
+        if error == "expired":
+            expired.add(i)
+            continue
+        outputs, result = payload
+        if _direct_tooling_failed(result, "MutantCheck.lean"):
+            return _legacy_check(ws, work, module_text, inputs, names, jobs, candidates,
+                                 all_outcomes, pending, deadline, skipped, sigs)
+        if outputs is not None:
+            screened[i] = outputs
+
+    behavioural = []
+    outcomes = {}
+    for entry in todo:
+        i, f, kind, line, src, _mutant = entry
+        if i in expired:
+            outcomes[i] = ("skipped", f)
+            continue
+        if i not in screened:
+            outcomes[i] = ("unknown", f)
+            continue
+        offset = base[f]
+        out = screened[i]
+        if (all(out.get(k) == original.get(offset + k) for k in range(len(calls[f])))
+                and not kind.startswith("trivial-")):
+            outcomes[i] = None
+            continue
+        behavioural.append(entry)
+
+    def compile_and_judge(entry):
+        """Move one behavioural mutant through compilation and proof judging.
+
+        Keeping the dependency chain in one worker avoids a phase barrier in
+        which no proof can start until the slowest sibling translation compile
+        finishes. The Lake path had that pipelining naturally because every
+        mutant was an independent unit of work.
+        """
+        i, f, kind, line, src, _mutant = entry
+        _i, status, overlay = _compile_mutant_overlay(
+            entry, ws, work, base_lean_path, header_snapshot, deadline)
+        if status == "unsupported":
+            return i, ("unsupported", f)
+        if status == "expired":
+            return i, ("skipped", f)
+        if status != "ok":
+            return i, ("unknown", f)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return i, ("skipped", f)
+        rejected = rejected_by(ws, overlay, guarantees[f], work / f"mutant-{i}-judge",
+                               max(30, int(left)), deadline=deadline,
+                               direct=True, header_snapshot=proof_header_snapshot)
+        if rejected is None:
+            return i, ("unknown", f)
+        return i, ("done", f, kind, line, src, rejected)
+
+    if behavioural:
+        with ThreadPoolExecutor(max_workers=min(jobs, len(behavioural))) as pool:
+            judged = list(pool.map(compile_and_judge, behavioural))
+        if any(outcome[0] == "unsupported" for _i, outcome in judged):
+            return _legacy_check(ws, work, module_text, inputs, names, jobs, candidates,
+                                 all_outcomes, pending, deadline, skipped, sigs)
+        for i, outcome in judged:
+            outcomes[i] = outcome
+
+    results = []
+    for entry in todo:
+        i, f, _kind, _line, _src, _mutant = entry
+        outcome = outcomes.get(i)
+        if outcome is None:
+            continue
+        if outcome[0] == "skipped":
+            if skipped is not None:
+                skipped.append(f)
+            continue
+        results.append(outcome)
+    return _finish_results(candidates, module_text, sigs, results,
+                           {f: len(m) for f, m in pending.items()})
+
+
+def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, sigs=None,
+          deadline=None, skipped=None, direct=None):
+    """`inputs`: {function: [arg terms]} from the comparison with Node;
+    `names`: {function: lean def name}; `candidates`: the guarantees under
+    test; `all_outcomes`: every verified guarantee (a mutant is rejected when
+    any guarantee of the function fails it, not only those under test).
+    Returns (escaped, planted): escaped maps each theorem that rejected no
+    behavioural mutant to the mutant descriptions it let through; planted maps
+    each candidate function to how many mutants were planted in it.
+    `deadline` (monotonic) defaults to PROOFCI_MUTATION_BUDGET from now; each
+    mutant the budget left untried appends its function to `skipped`."""
+    pending = {}
     for o in candidates:
-        conclusive = [(kind, line, src) for _, f, kind, line, src, failed in
-                      (r for r in results if r[0] == "done")
-                      if f == o.function and not failed]
-        if conclusive:
-            lines = module_text.splitlines()
-            marks = source_map(module_text)
-            escaped[o.theorem] = [
-                {"kind": kind, "line": line, "src": src,
-                 "ts": ts_at(marks, line),
-                 "desc": (f"{kind} at `{o.function}`"
-                          + (f" on {ts_at(marks, line)}" if ts_at(marks, line) else "")
-                          + f": `{src}`"),
-                 "plain": describe(kind, line, src,
-                                   lines[line - 1].strip() if line <= len(lines) else src,
-                                   ts=ts_at(marks, line),
-                                   sig=(sigs or {}).get(o.function))}
-                for kind, line, src in conclusive]
-    return escaped, {f: len(m) for f, m in pending.items()}
+        if o.function in pending or not inputs.get(o.function) or o.function not in names:
+            continue
+        mutants = plant(module_text, names[o.function])
+        if mutants:
+            pending[o.function] = mutants
+    if not pending:
+        return {}, {}
+    if deadline is None:
+        deadline = time.monotonic() + BUDGET
+    if deadline - time.monotonic() <= 0:
+        if skipped is not None:
+            skipped += [f for f in pending for _ in pending[f]]
+        return {}, {f: len(m) for f, m in pending.items()}
+
+    if direct is None:
+        direct = DIRECT
+    if not direct:
+        return _legacy_check(ws, work, module_text, inputs, names, jobs, candidates,
+                             all_outcomes, pending, deadline, skipped, sigs)
+    return _fast_check(ws, work, module_text, inputs, names, jobs, candidates,
+                       all_outcomes, pending, deadline, skipped, sigs)
