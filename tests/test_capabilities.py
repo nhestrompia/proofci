@@ -89,8 +89,11 @@ class CapabilityCliTests(unittest.TestCase):
         status, bigint, _ = document("--query", "BIGINT")
         self.assertEqual(status, 0)
         supported = bigint["typescript"]["supported"]
-        self.assertEqual(len(supported), 1)
-        self.assertIn("BigInt(a)", supported[0]["construct"])
+        # BigInt semantic bridges and readonly BigInt tuples are both in the
+        # combined construct catalog and both match this case-insensitive query.
+        self.assertEqual(len(supported), 2)
+        self.assertTrue(any("BigInt(a)" in entry["construct"] for entry in supported))
+        self.assertTrue(any(entry["construct"] == "bigint tuple return" for entry in supported))
         self.assertEqual(bigint["typescript"]["refused"], [])
         self.assertEqual(bigint["commands"], [])
         self.assertEqual(bigint["typescript"]["effect"], {

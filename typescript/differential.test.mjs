@@ -2377,7 +2377,7 @@ export function empty(p: readonly []): number { return p.length; }
   assert.ok(tsInputs["a.ts::empty"].every(text => text === "[[]]"));
   assert.ok(leanInputs["a.ts::empty"].every(([term]) => term === "()"));
   const generated = readFileSync(join(out, "Differential.lean"), "utf8");
-  assert.match(generated, /#eval Js\.agree "\d+" \(_root_\.a\.swap \(\(Js\.lit/);
+  assert.match(generated, /#eval ProofciDifferential\.agree "\d+" \(_root_\.a\.swap \(\(Js\.lit/);
   assert.match(generated, /some \(\(\[.*\] : Js\.Str\), \(Js\.lit/);
   assert.match(generated, /_root_\.a\.flags \(\(Js\.lit .*\), \(\(.*\), (true|false)\)\)/);
 });
