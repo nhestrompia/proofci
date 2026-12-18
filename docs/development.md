@@ -148,3 +148,46 @@ against adversarial changes to the example and checks every resulting status:
 
 [`tests/test_models.py`](../tests/test_models.py) compares the standard-library
 models with `rustc`.
+
+### Scenario shard calibration
+
+When `--output` is used, every sharded scenario run writes
+`timing-<arch>-<shard>-of-<count>.json` beside the copied scenario reports in
+its artifact directory. The summary records the
+normalized architecture, shard coordinates, worker count and each scenario's
+runner status and wall seconds. `tests/scenario-weights.json` keeps the original
+`seconds` map as the backwards-compatible fallback; calibrated measurements live
+in the additive `by_arch.amd64` and `by_arch.arm64` maps, with provenance counts
+and the newest input timestamp. Never hand-write an architecture profile from a
+run performed on another architecture.
+
+After downloading scenario-report artifacts from one or more CI runs, preview a
+calibration with:
+
+```sh
+python3 -m tests.calibrate_shards --inputs <artifact-dir>...
+```
+
+The dry run rejects malformed timing files, excludes failed, skipped, timed-out
+and errored scenarios, aggregates repeated observations by median, and prints
+the exact diff. Add `--write` for an atomic in-place update, `--aggregator trimmed-mean` for a
+less sensitive central estimate, or `--prune-unknown` to drop weights for
+scenarios removed from the live registry. Legacy artifact directories that only
+contain per-scenario reports can be calibrated with `--arch amd64` or `--arch
+arm64` because those reports predate embedded architecture metadata.
+
+Audit the exact production partitioner without changing the weights file:
+
+```sh
+python3 -m tests.calibrate_shards --audit --arch amd64 --shards 11 --jobs 4 \
+  --capacities 1,1,0.5,1,1,1,1,1,1,1,1 --pin ts-weak-guarantees:3
+python3 -m tests.calibrate_shards --audit --arch arm64 --shards 8 --jobs 4 --json
+```
+
+The report lists each shard's scenarios, total weight, simulated thread-pool
+makespan and critical scenario, plus the max/mean skew, max-min spread, missing
+weights, stale weights and entries still using the generic fallback. CI-style
+checks can use `--max-skew <ratio>` (or the explicit `--fail-on-skew <ratio>`)
+and `--fail-on-missing`; use `--fail-on-uncalibrated` when every live scenario
+must have an arch-specific profile rather than the generic fallback. They exit
+1 on an unhealthy plan and 2 on invalid input.

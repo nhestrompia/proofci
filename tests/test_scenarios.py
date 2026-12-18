@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -2501,14 +2502,46 @@ for _name in SCENARIOS:
     setattr(Scenarios, "test_" + _name.replace("-", "_"), _make(_name))
 
 
-def load_scenario_weights(path=ROOT / "tests" / "scenario-weights.json"):
+def normalize_arch(machine=None):
+    """Normalize the architectures ProofCI CI runners report."""
+    value = (machine if machine is not None else platform.machine()).strip().lower()
+    if value in {"x86_64", "amd64"}:
+        return "amd64"
+    if value in {"aarch64", "arm64"}:
+        return "arm64"
+    return value or "unknown"
+
+
+def load_scenario_weights(path=ROOT / "tests" / "scenario-weights.json", arch=None):
+    """Load scenario weights, overlaying an architecture profile when present.
+
+    The original v1 file has only ``seconds``. Newer files may add
+    ``by_arch`` without breaking v1 readers; the generic values remain the
+    fallback for architectures or scenarios without a measured profile.
+    """
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(Path(path).read_text())
     except (OSError, json.JSONDecodeError):
         return {}
-    if data.get("schema") != "proofci-scenario-weights-v1":
+    if data.get("schema") not in {"proofci-scenario-weights-v1", "proofci-scenario-weights-v2"}:
         return {}
-    return data.get("seconds") if isinstance(data.get("seconds"), dict) else {}
+    seconds = data.get("seconds") if isinstance(data.get("seconds"), dict) else {}
+    weights = dict(seconds)
+    if arch is not None:
+        by_arch = data.get("by_arch")
+        if isinstance(by_arch, dict):
+            profile = by_arch.get(normalize_arch(arch))
+            if isinstance(profile, dict):
+                weights.update(profile)
+    return weights
+
+
+def _write_json_atomic(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+    os.replace(temporary, path)
 
 
 def choose_shard(names, index, count, weights=None, unknown_weight=60, capacities=None, pins=None):
@@ -2554,16 +2587,23 @@ def main(argv=None):
     import argparse
     import time
     from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timezone
     parser = argparse.ArgumentParser()
     parser.add_argument("--shard", default="1/1", help="run the i-th of n duration-balanced shards")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     parser.add_argument("--output", default=os.environ.get("PROOFCI_SCENARIO_OUTPUT"))
     parser.add_argument("--capacities", default="", help="comma-separated relative shard capacities")
     parser.add_argument("--pin", action="append", default=[], help="pin NAME:SHARD before balancing")
+    parser.add_argument("--arch", default=normalize_arch(), help="architecture profile to use (default: host)")
+    parser.add_argument("--weights", default=str(ROOT / "tests" / "scenario-weights.json"),
+                        help="scenario weight JSON file")
     parser.add_argument("names", nargs="*")
     args = parser.parse_args(argv)
+    arch = normalize_arch(args.arch)
     index, count = map(int, args.shard.split("/"))
     names = args.names or list(SCENARIOS)
+    weights_path = Path(args.weights)
+    weights = load_scenario_weights(weights_path, arch=arch)
     capacities = [float(value) for value in args.capacities.split(",") if value] or None
     pins = {}
     for value in args.pin:
@@ -2571,12 +2611,15 @@ def main(argv=None):
         if not separator or not name:
             raise ValueError(f"pin must be NAME:SHARD: {value}")
         pins[name] = int(shard)
-    names = choose_shard(names, index, count, capacities=capacities, pins=pins)
+    names = choose_shard(names, index, count, weights=weights, capacities=capacities, pins=pins)
 
     def one(name):
         started = time.monotonic()
         phases = {}
-        return name, run_scenario(name, args.output, timings=phases), time.monotonic() - started, phases
+        try:
+            return name, run_scenario(name, args.output, timings=phases), time.monotonic() - started, phases, False
+        except Exception as error:
+            return name, [f"scenario runner error: {error}"], time.monotonic() - started, phases, True
 
     def profile(phases):
         if not phases:
@@ -2586,21 +2629,37 @@ def main(argv=None):
         return " [" + " ".join(parts) + "]" if parts else ""
 
     failed = 0
+    timing = {}
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        for name, problems, seconds, phases in pool.map(one, names):
-            if name in KNOWN_GAPS:
+        for name, problems, seconds, phases, errored in pool.map(one, names):
+            if name in KNOWN_GAPS and not errored:
                 # A planted case the check does not block yet: expected to
                 # fail, and its unexpected pass must be noticed.
                 if problems:
+                    timing[name] = {"seconds": round(seconds, 6), "status": "known-gap"}
                     print(f"gap  {name} ({seconds:.0f}s){profile(phases)} — known non-blocking case", flush=True)
                 else:
                     failed += 1
+                    timing[name] = {"seconds": round(seconds, 6), "status": "failed"}
                     print(f"FAIL {name} ({seconds:.0f}s){profile(phases)} — now blocks: remove from KNOWN_GAPS", flush=True)
                 continue
+            status = "error" if errored else "failed" if problems else "passed"
+            timing[name] = {"seconds": round(seconds, 6), "status": status}
             print(f"{'ok  ' if not problems else 'FAIL'} {name} ({seconds:.0f}s){profile(phases)}", flush=True)
             if problems:
                 failed += 1
                 print("\n".join("     " + line for line in "\n".join(problems).splitlines()), flush=True)
+    if args.output:
+        summary = {
+            "schema": "proofci-scenario-timing-v1",
+            "arch": arch,
+            "shard": index,
+            "total_shards": count,
+            "jobs": max(1, args.jobs),
+            "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "scenarios": {name: timing[name] for name in sorted(timing)},
+        }
+        _write_json_atomic(Path(args.output) / f"timing-{arch}-{index}-of-{count}.json", summary)
     print(f"{len(names) - failed}/{len(names)} scenarios passed")
     return 1 if failed else 0
 
