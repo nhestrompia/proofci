@@ -597,7 +597,7 @@ def rejected_by(ws, build, theorems, judge_dir, timeout, deadline=None):
 
 
 def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, sigs=None,
-          deadline=None, skipped=None):
+          deadline=None, skipped=None, details=None):
     """`inputs`: {function: [arg terms]} from the comparison with Node;
     `names`: {function: lean def name}; `candidates`: the guarantees under
     test; `all_outcomes`: every verified guarantee (a mutant is rejected when
@@ -606,7 +606,10 @@ def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, 
     behavioural mutant to the mutant descriptions it let through; planted maps
     each candidate function to how many mutants were planted in it.
     `deadline` (monotonic) defaults to PROOFCI_MUTATION_BUDGET from now; each
-    mutant the budget left untried appends its function to `skipped`."""
+    mutant the budget left untried appends its function to `skipped`.
+    `details`, when passed, is filled as {(function, theorem): conclusive
+    tested/killed/survived counts}; equivalent, untried and inconclusive
+    mutants are not evidence and stay outside those counts."""
     pending = {}
     for o in candidates:
         if o.function in pending or not inputs.get(o.function) or o.function not in names:
@@ -670,6 +673,19 @@ def check(ws, work, module_text, inputs, names, jobs, candidates, all_outcomes, 
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         results = [r for r in pool.map(one, todo) if r]
+
+    if details is not None:
+        for result in results:
+            if result[0] != "done":
+                continue
+            _, f, _kind, _line, _src, rejected = result
+            for theorem in guarantees.get(f, []):
+                row = details.setdefault((f, theorem), {"tested": 0, "killed": 0, "survived": 0})
+                row["tested"] += 1
+                if theorem in rejected:
+                    row["killed"] += 1
+                else:
+                    row["survived"] += 1
 
     # A mutant escapes when no verified guarantee of its function rejects it;
     # other declarations failing against it do not count. Per mutant, so one

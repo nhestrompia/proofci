@@ -146,6 +146,18 @@ def main(argv=None):
                    help="validate and print the planned scaffold without writing anything")
     i.add_argument("--json", action="store_true",
                    help="print the JSON document to stdout; the human summary stays on stderr")
+    su = sub.add_parser("suggest", help="ranked advisory Lean guarantee candidates from translated TypeScript signatures")
+    su.add_argument("--repo", type=Path, default=Path("."), help="checkout (proofci.yaml optional; its targets are used)")
+    su.add_argument("--target", action="append", default=[],
+                    help="TypeScript target file.ts::function; repeat or comma-separate (uses proofci.yaml targets without it)")
+    su.add_argument("--vendor", type=Path, help="packages installed by `proofci fetch`")
+    su.add_argument("--work-dir", type=Path)
+    su.add_argument("--json", action="store_true", help="print the machine-readable advisory document")
+    ex = sub.add_parser("explain", help="explain a check report or statically inspect a repo's guarantees")
+    ex.add_argument("target", nargs="?", help="target, guarantee, function, or theorem to focus on")
+    ex.add_argument("--repo", type=Path, default=Path("."), help="checkout with proofci.yaml (used without --report)")
+    ex.add_argument("--report", type=Path, help="JSON report written by `proofci check` or printed by `proofci local`")
+    ex.add_argument("--json", action="store_true", help="print the structured explanation as JSON")
     g = sub.add_parser("gaps", help="aggregate proofci/gaps.jsonl logs from one or more repos into a ranked table")
     g.add_argument("files", nargs="*", type=Path,
                    help="gaps.jsonl files, one per repo (default: proofci/gaps.jsonl)")
@@ -216,6 +228,24 @@ def main(argv=None):
                 print(f"proofci: could not write {error.filename}: {error.strerror}", file=sys.stderr)
                 return 2
         return 0
+
+    if args.command == "suggest":
+        from . import suggest
+        try:
+            return suggest.run(args.repo, targets=args.target, as_json=args.json,
+                               work_dir=args.work_dir, vendor=args.vendor)
+        except (check_mod.ConfigError, manifest.ManifestError, sandbox.SandboxUnavailable,
+                check_mod.extract.Unsupported, FileNotFoundError, ValueError) as error:
+            print(f"proofci: {error}", file=sys.stderr)
+            return 2
+
+    if args.command == "explain":
+        from . import explain
+        try:
+            return explain.run(args.target, repo=args.repo, report=args.report, as_json=args.json)
+        except (OSError, ValueError) as error:
+            print(f"proofci: {error}", file=sys.stderr)
+            return 2
 
     if args.command == "init":
         from . import init

@@ -37,8 +37,11 @@ function targets(root, files) {
     return [];
   };
   const found = [];
+  const realRoot = realpathSync(root);
   for (const name of files) {
-    const path = relative(root, realpathSync(name)).split(sep).join("/");
+    // macOS exposes /var/folders through /private/var/folders: compare real
+    // paths on both sides or every target is mistaken for one outside root.
+    const path = relative(realRoot, realpathSync(name)).split(sep).join("/");
     if (path.startsWith("..")) continue;
     const file = ts.createSourceFile(name, readFileSync(name, "utf8"), ts.ScriptTarget.Latest, true);
     if (file.isDeclarationFile) continue;
@@ -90,7 +93,7 @@ const crashReason = error =>
 const BATCH_FILES = 40;
 
 export function probe({ root, module, repository, assumes, effects, progress, translate: run = translate }) {
-  const files = ts.sys.readDirectory(root, [".ts"], undefined, undefined);
+  const files = ts.sys.readDirectory(root, [".ts", ".tsx", ".mts", ".cts"], undefined, undefined);
   const list = targets(root, files);
   const byFile = new Map();
   for (const target of list) {
@@ -99,8 +102,23 @@ export function probe({ root, module, repository, assumes, effects, progress, tr
   }
   const groups = [...byFile.entries()];
   const failures = {};
+  const signatures = {};
+  const effectsUsed = {};
+  const recordTypes = new Map();
+  const effectOps = new Map();
   let fatal = null;
   const done = new Set();
+
+  // A scan is the discovery surface for contract authoring too: keep the same
+  // signature/record/effect metadata `translate` computes, keyed exactly like
+  // its result. These are types and Lean names only, never executed code.
+  const absorb = result => {
+    Object.assign(failures, result.failures);
+    Object.assign(signatures, result.signatures ?? {});
+    Object.assign(effectsUsed, result.effects ?? {});
+    for (const record of result.records ?? []) recordTypes.set(JSON.stringify(record), record);
+    for (const op of result.effectList ?? []) effectOps.set(op.id, op);
+  };
 
   const document = () => {
     const functions = list.map(function_ => {
@@ -117,7 +135,8 @@ export function probe({ root, module, repository, assumes, effects, progress, tr
     for (const f of functions) if (!f.translated && !f.skipped) byCode[f.code] = (byCode[f.code] ?? 0) + 1;
     const translated = functions.filter(f => f.translated).length;
     const skipped = functions.filter(f => f.skipped).length;
-    return { module: module ?? "Probe", functions,
+    return { module: module ?? "Probe", functions, signatures,
+      records: [...recordTypes.values()], effects: effectsUsed, effectList: [...effectOps.values()],
       summary: { total: functions.length, translated, refused: functions.length - translated - skipped, by_code: byCode,
         ...(skipped ? { skipped } : {}) },
       ...(skipped ? { files_skipped: groups.map(([file]) => file).filter(f => !done.has(f)) } : {}),
@@ -130,7 +149,7 @@ export function probe({ root, module, repository, assumes, effects, progress, tr
     const batchTargets = batch.flatMap(([, targets]) => targets);
     try {
       const result = run({ ...options(root, module, repository, assumes, effects), targets: batchTargets });
-      Object.assign(failures, result.failures);
+      absorb(result);
       // A fatal the batch produced belongs to its files only.
       if (result.fatal) for (const target of batchTargets) failures[target] ??= result.fatal;
     } catch (error) {
@@ -145,7 +164,7 @@ export function probe({ root, module, repository, assumes, effects, progress, tr
         for (const [, group] of batch) {
           try {
             const single = run({ ...options(root, module, repository, assumes, effects), targets: group });
-            Object.assign(failures, single.failures);
+            absorb(single);
             if (single.fatal) for (const target of group) failures[target] ??= single.fatal;
           } catch (again) {
             if (again instanceof Unsupported) {
