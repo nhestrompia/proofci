@@ -142,6 +142,9 @@ class Workspace:
     root: Path
     crate_module: str
     theorems: list = field(default_factory=list)
+    # Optional precomputed search path. Mutation overlays use this to put
+    # their small artifact directory ahead of the trusted workspace's.
+    lean_path: str = None
 
 
 RUNTIME_CACHE = Path("/opt/proofci/lean-runtime-cache")
@@ -299,6 +302,44 @@ def assemble(root: Path, extracted_file: Path, crate_module: str, contract_dir: 
     return Workspace(root, crate_module)
 
 
+
+def overlay_lean_path(base_lean_path: str, root: Path):
+    """A search path whose first artifact directory belongs to `root`.
+
+    Every later entry is the trusted workspace path exactly as Lake computed
+    it. Lean therefore reads unchanged dependency artifacts in place while
+    freshly compiled overlay modules never write into that trusted tree.
+    """
+    overlay = root / ".lake" / "build" / "lib" / "lean"
+    return str(overlay) + os.pathsep + base_lean_path
+
+
+def source_overlay(ws, dest: Path, module_text: str, base_lean_path: str):
+    """A lightweight source copy of `ws` with `<crate_module>.lean` replaced.
+
+    Unlike `clone`, no `.lake` tree is copied. The copy carries the small
+    trusted source files direct compilation needs and a precomputed LEAN_PATH
+    that overlays its own artifact directory on the trusted workspace's
+    artifacts. It is not a Lake workspace fallback: callers that cannot use
+    direct compilation must make an ordinary `clone` instead.
+    """
+    if dest.exists() and any(dest.iterdir()):
+        raise FileExistsError(f"workspace is not empty: {dest}")
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / f"{ws.crate_module}.lean").write_text(module_text)
+    for name in RUNTIME_SOURCES:
+        source = ws.root / name
+        if source.is_file():
+            shutil.copyfile(source, dest / name)
+    _copy_lean_tree(ws.root, "Contract", dest, required=False)
+    _copy_lean_tree(ws.root, "Proofs", dest, required=False)
+    for name in ("lakefile.lean", "lake-manifest.json"):
+        source = ws.root / name
+        if source.is_file():
+            shutil.copyfile(source, dest / name)
+    return Workspace(dest, ws.crate_module, list(ws.theorems),
+                     overlay_lean_path(base_lean_path, dest))
+
 def clone(ws, dest: Path, proofs_from=None):
     """Copy a workspace, including its build directory.
 
@@ -359,8 +400,30 @@ def _lake(ws, args, timeout=900, cwd=None, writable=True, extra_readable=(), dea
                        cwd=cwd or ws.root, timeout=timeout, deadline=deadline)
 
 
+_AUTO_HEADER_SNAPSHOT = object()
+
+
+def _hidden_by_sandbox_tmpfs(path, root):
+    try:
+        lexical = Path(path).absolute()
+        root = Path(root).absolute()
+        if lexical == root or root in lexical.parents:
+            return False
+        return str(lexical).startswith("/tmp/")
+    except (OSError, RuntimeError):
+        return False
+
+
+def _direct_readables(ws, lean_path):
+    readable = [ws.root]
+    for entry in (Path(item) for item in lean_path.split(os.pathsep) if item):
+        if _hidden_by_sandbox_tmpfs(entry, ws.root) and entry not in readable:
+            readable.append(entry)
+    return readable
+
+
 def build_module_direct(ws, module: str, timeout=900, snapshot_save=None, lean_path=None, runner=None,
-                        deadline=None):
+                        deadline=None, header_snapshot=_AUTO_HEADER_SNAPSHOT):
     """Compile a flat workspace module without another Lake dependency-graph pass.
 
     The workspace adds no custom plugins, options or module headers beyond the
@@ -375,6 +438,8 @@ def build_module_direct(ws, module: str, timeout=900, snapshot_save=None, lean_p
     binary = shutil.which("lean")
     if not binary:
         return None
+    if lean_path is None:
+        lean_path = ws.lean_path
     if lean_path is None:
         try:
             lean_path = _export_lean_path(ws)
@@ -399,7 +464,8 @@ def build_module_direct(ws, module: str, timeout=900, snapshot_save=None, lean_p
     library = build / "lib" / "lean"
     ir.mkdir(parents=True, exist_ok=True)
     library.mkdir(parents=True, exist_ok=True)
-    snapshot = prepare_header_snapshot(ws, imported)
+    snapshot = (prepare_header_snapshot(ws, imported)
+                if header_snapshot is _AUTO_HEADER_SNAPSHOT else header_snapshot)
     setup = ir / f"{module}.setup.json"
     lean_root = Path(binary).resolve().parent.parent
     plugins = [lean_root / "lib" / "lean" / "libLake_shared.so",
@@ -422,9 +488,12 @@ def build_module_direct(ws, module: str, timeout=900, snapshot_save=None, lean_p
         if snapshot_save is not None:
             command += ["--incr-header-save", str(snapshot_save)]
         command += ["--setup", str(setup)]
-        readable = [ws.root]
-        if header_snapshot is not None:
+        readable = _direct_readables(ws, lean_path)
+        if header_snapshot is not None and _hidden_by_sandbox_tmpfs(header_snapshot, ws.root):
             readable.append(header_snapshot)
+            deps = Path(str(header_snapshot) + ".deps")
+            if deps.is_file():
+                readable.append(deps)
         run = runner or sandbox.run
         kwargs = {"timeout": timeout}
         if deadline is not None:
@@ -1078,7 +1147,8 @@ def proof_input_digest(ws):
     return digest.hexdigest()
 
 
-def build_proofs(ws, max_rounds=8, diagnostics=None, deadline=None, initial_evidence=None):
+def build_proofs(ws, max_rounds=8, diagnostics=None, deadline=None, initial_evidence=None,
+                 header_snapshot=_AUTO_HEADER_SNAPSHOT, use_direct=False):
     """Build the proof module, blanking declarations that fail to elaborate.
 
     Returns {theorem name: Lean error} for removed declarations. This only
@@ -1135,8 +1205,16 @@ def build_proofs(ws, max_rounds=8, diagnostics=None, deadline=None, initial_evid
             output = initial_output
             status = 1
         else:
-            result = (_lake(ws, ["build", "Proofs"], deadline=deadline) if deadline is not None
-                      else _lake(ws, ["build", "Proofs"]))
+            # A flat proof module can compile directly against artifacts that
+            # are already built. Hierarchical proof trees, missing dependency
+            # artifacts and toolchains without `lean` still use Lake, exactly
+            # as before. Error normalization below handles the absolute paths
+            # direct Lean prints.
+            result = (build_module_direct(ws, "Proofs", deadline=deadline,
+                                          header_snapshot=header_snapshot) if use_direct else None)
+            if result is None:
+                result = (_lake(ws, ["build", "Proofs"], deadline=deadline) if deadline is not None
+                          else _lake(ws, ["build", "Proofs"]))
             output = result.output
             status = result.status
         if status == 0:
