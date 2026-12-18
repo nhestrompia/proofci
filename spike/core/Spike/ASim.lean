@@ -977,27 +977,39 @@ macro_rules | `(tactic| astep) => `(tactic| first
       all_goals a_view
       all_goals apply AW.catchTag))
   | (show AW _ _ _ _ (.block (.effFail _ :: _) :: _) _
+     -- The view's run says how `fail` ended. A fulfilled or rejected ending is impossible.
      first
      | (simp at hr; done)
-     | (try simp at hr
-        try simp at hm
-        try subst m
-        apply AW.effFail (by
-          apply SimE.conv ?_ hr.1
-          a_failsim)
-        intro v st' hp henv hrep
+     | (simp at hr
+        -- `hX : X = e` ties the view's failure to the one `catchTag_bind_inv` named.
+        obtain ⟨hX, rfl⟩ := hr
         first
-        | (apply Cont.catchTag' opName ArgOK hH hrep (by a_tagmatch)
-           intro s' hu hV hH
-           carry hu
-           clear hu
-           clear hr
-           have hr := hnext
-           clear hnext
-           a_view)
-        | (apply Cont.toSkipTag (by a_tagskip)
-           repeat (apply Cont.toSkip trivial)
-           exact Cont.thrown_top ⟨hrep, hH, by assumption⟩ _ trivial)))
+        -- The handler declined a failure it in fact matches: impossible.
+        | (simp [← hX] at hm; done)
+        | ((try (simp [← hX] at hm; subst hm))
+           apply AW.effFail (va := e) (by
+             apply SimE.conv ?_ hX
+             a_failsim)
+           intro v st' hp henv hrep
+           -- From here on the failure is the concrete value the generated tag rules read.
+           subst hX
+           have hB : Core.Base _ st' := List.IsPrefix.trans hB hp
+           -- A failure inside a branch first leaves the blocks that enclose it.
+           repeat (apply Cont.toSkip (by trivial))
+           first
+           | (apply Cont.catchTag' opName ArgOK (r := ⟨st', _⟩) hH hrep (by a_tagmatch)
+              intro s' hu hV hH
+              -- `carry` moves facts about the handler's starting state; restate `hB` for it.
+              have hB : Core.Base _ s'.st := List.IsPrefix.trans hB hu.1
+              carry hu
+              clear hu
+              clear hr
+              have hr := hnext
+              clear hnext
+              a_view)
+           | (apply Cont.toSkipTag (by a_tagskip)
+              repeat (apply Cont.toSkip (by trivial))
+              exact Cont.thrown_top ⟨hrep, hH, hB⟩ _ trivial))))
   | (show AW _ _ _ _ (.block (.stmt (.set _ _) :: _) :: _) _
      apply AW.set' opName ArgOK hH (by sim)
      intro s' hu hV hH; carry hu; clear hu)
