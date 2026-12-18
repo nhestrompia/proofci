@@ -537,76 +537,79 @@ class ScorecardEvidenceValidationTest(unittest.TestCase):
         document = json.loads(evidence_path.read_text())
         scorecard.validate_evidence_matches_lock(lock, document)
         scorecard.check_evidence(lock_path, evidence_path)
+        self.assertEqual(scorecard.main(["check"]), 0)
         mutated = json.loads(json.dumps(lock))
         mutated["node_cases"] = 1
         with self.assertRaisesRegex(ValueError, "payload hash mismatch"):
             scorecard.validate_evidence_matches_lock(mutated, document)
-        migration = document["metadata"]["lock_digest_migration"]
-        extension = migration["corpus_extension"]
-        added_ids = extension["added_workload_ids"]
-        self.assertEqual(added_ids, ["upstream-typebox-validation", "upstream-elysia-backend"])
-        self.assertEqual([workload["id"] for workload in lock["workloads"][-len(added_ids):]], added_ids)
-        historical_payload = scorecard.lock_payload_excluding_workloads(lock, added_ids)
-        historical_sha256 = scorecard.sha256_bytes(scorecard.stable_json(historical_payload).encode())
-        self.assertEqual(extension["historical_lock_sha256"], historical_sha256)
-        self.assertEqual(migration["legacy_workloads_sha256"],
-                         scorecard.workloads_sha256(historical_payload["workloads"]))
-        self.assertEqual(migration["canonical_lock_sha256"], historical_sha256)
-        self.assertEqual(migration["measurement_settings"]["node_cases"], lock["node_cases"])
-        self.assertIn("not reclassified", migration["raw_evidence_reuse"])
+
+        metadata = document["metadata"]
+        self.assertNotIn("lock_digest_migration", metadata)
+        self.assertEqual(metadata["proofci_revision"], "e3779c7ce0f990b12d6267465bba2d6fd4626ce0")
+        self.assertEqual(metadata["image_digest"],
+                         "sha256:63ade29ef36d60907204d507967a108dffb7e41aa93b1464e655a9044b47e124")
+        self.assertEqual(metadata["lock_sha256"], lock["lock_sha256"])
         by_id = {workload["id"]: workload for workload in document["workloads"]}
         locked_by_id = {workload["id"]: workload for workload in lock["workloads"]}
-        historical_row_hashes = {
-            "upstream-uniswap-liquidity-launcher": "ec345f5ffb68d44919506e036dfcb33d100228086295f3c4e4911f8c822a60e8",
-            "upstream-remeda": "b82eafa221b1789e4df0d7742091b1cdbc0c47795b1a87d4ccf211b881cc7035",
-            "overlay-uniswap-sdk": "862e2e2fc28028dc82599578d1a461f16de133479863f2b56b643cf3fce64524",
-            "overlay-remeda-purry": "0f6efa47a20fe33d5b57a8109bf5d5be1d0915bcc6db06f53749be9b921f54f6",
-            "synthetic-ledger-control": "f219e4134910e34d3698b8cd5d8056db604aacbc113d82e50ec1766b3e317b9a",
+        expected_row_hashes = {
+            "upstream-uniswap-liquidity-launcher": "ba47186ef5fa0bb745275105c32418742dfcecba2abc1147f9128245a7c1e9af",
+            "upstream-remeda": "e9a0324736b1a1f7869334e53ffd36c840b97dd9c7f786bd39a6b9e30a6a1fd3",
+            "overlay-uniswap-sdk": "421699139fb77b1273e3cd40359fa84bfd3ef04e0accfce74a7e3d65a94c1910",
+            "overlay-remeda-purry": "5ca22b2c38bd1ee174d210d3b3727290bea493ef64b7d931ec24124ea169b274",
+            "synthetic-ledger-control": "de02628d97ad45124b46c12c3cb480e03d74306d758cf1f7c5ad4a03a62aac53",
+            "upstream-typebox-validation": "eb53fac24cb27e467a2982636908834b0a6bff2de01e5da8bf5de8039715a44e",
+            "upstream-elysia-backend": "221b570d7e4d0eb5474f4d25e472ad749fbcf11e779d3b5a419a0d2cb7b9f465",
         }
-        historical_inventory_hashes = {
+        expected_inventory_hashes = {
             "upstream-uniswap-liquidity-launcher": "9f901b23da6cdfca7aae6f218ed4601ca5dd36b27a19c05467b45cee104cfeac",
             "upstream-remeda": "b0e3bed663db55fc38ecaecd5567d249ca17b72da119f0e1e1014bacd448a4ef",
             "overlay-uniswap-sdk": "b7f2a5c8252d6f2ecb178d84522703be36f497e127ccd83f6311c030e6f95c85",
             "overlay-remeda-purry": "79b6fb1f47e0f5b037f42ab73b822dc9128b69c45f62087b30765e9223f6fd61",
             "synthetic-ledger-control": "ed936650c9b71c5ca1836e97c29e6c3a90b2d5b314b0b378cfc21b88f3096893",
+            "upstream-typebox-validation": "545e0ce7262aea9ab7532e7ea5b9c81301b0d44eef8442681ce7e4cfb8f92c02",
+            "upstream-elysia-backend": "761b997f785980e4910225ef8b29fca1eafe18061bb052bb445b6721686ac033",
         }
-        historical_raw_result_hashes = {
-            "upstream-uniswap-liquidity-launcher": "f6283a29a2c19c76721216454e95c64e64a720d3e5bd164b1c260f22a92bb818",
-            "upstream-remeda": "113e0278a84ee78f6edf95932e58d35e61805909e99b86a70378e197b123749d",
-            "overlay-uniswap-sdk": "068f8ac1adb6c2b61fdb29d054c9b155af5d1facd47568ed19456592404bd99c",
-            "overlay-remeda-purry": "ec44fc2b7187fec9b2ca2a32265a9f38530849d4ff41d6ff0a7f98fc8b362216",
-            "synthetic-ledger-control": "3b56536e2bab8a0020f4f60ace6226f29d82538796beb59dc08da83f4113dd42",
+        expected_raw_result_hashes = {
+            "upstream-uniswap-liquidity-launcher": "949a9cabe93d07465737fabf87b0ccc707800aea5337b1f5eae8c4620cdb6296",
+            "upstream-remeda": "146b078d646dca5b984312bc62c6e6ce923bec1757023377efd820e2cc733898",
+            "overlay-uniswap-sdk": "5b4b34d7da9a52686a233855a2528f4d789b6aa7efc28ce3d18bfbc8e8029b0c",
+            "overlay-remeda-purry": "dc9d7940036b8eeafe61449d877ab15b753425a7ee67cf4ff04bed001df57236",
+            "synthetic-ledger-control": "66ed54669cbeda11210b17482495148a3e471c41363aab5dae9e8bb3a3ee975f",
+            "upstream-typebox-validation": "19fbe7b4a09630012e474f6f089eacb84eb81dbf5abeef413a137f9337b07de4",
+            "upstream-elysia-backend": "21dcb80b1471be30ce58fd1eb0b8a3012a0d7aef9c23f526bc390eb00e9834b5",
         }
-        for workload_id, expected in historical_row_hashes.items():
+        self.assertEqual(set(by_id), set(expected_row_hashes))
+        for workload_id, expected in expected_row_hashes.items():
             rows_digest = scorecard.sha256_bytes(scorecard.stable_json(by_id[workload_id]["rows"]).encode())
             inventory_digest = scorecard.sha256_bytes(scorecard.stable_json(locked_by_id[workload_id]["inventory"]).encode())
             raw_result = {key: value for key, value in by_id[workload_id].items()
                           if key not in ("score", "latency")}
             raw_digest = scorecard.sha256_bytes(scorecard.stable_json(raw_result).encode())
             self.assertEqual(rows_digest, expected, workload_id)
-            self.assertEqual(inventory_digest, historical_inventory_hashes[workload_id], workload_id)
-            self.assertEqual(raw_digest, historical_raw_result_hashes[workload_id], workload_id)
+            self.assertEqual(inventory_digest, expected_inventory_hashes[workload_id], workload_id)
+            self.assertEqual(raw_digest, expected_raw_result_hashes[workload_id], workload_id)
         self.assertEqual({workload_id: locked_by_id[workload_id]["inventory"]["denominator"]
-                          for workload_id in historical_row_hashes}, {
+                          for workload_id in expected_row_hashes}, {
             "upstream-uniswap-liquidity-launcher": 105,
             "upstream-remeda": 163,
             "overlay-uniswap-sdk": 3,
             "overlay-remeda-purry": 3,
             "synthetic-ledger-control": 3,
+            "upstream-typebox-validation": 494,
+            "upstream-elysia-backend": 129,
         })
         self.assertEqual(locked_by_id["upstream-typebox-validation"]["category"], "validation")
-        self.assertEqual(locked_by_id["upstream-typebox-validation"]["inventory"]["denominator"], 494)
         self.assertEqual(locked_by_id["upstream-typebox-validation"]["source"]["revision"],
                          "e0ec98c9dbbf6f6b8777f121a2da38f2d09cf2ed")
         self.assertEqual(locked_by_id["upstream-typebox-validation"]["lockfile"]["sha256"],
                          "7b9fbdf4ad124b549692c4244dce21483ddcd42f4080386cb04106e9ea173e4b")
         self.assertEqual(locked_by_id["upstream-elysia-backend"]["category"], "backend")
-        self.assertEqual(locked_by_id["upstream-elysia-backend"]["inventory"]["denominator"], 129)
         self.assertEqual(locked_by_id["upstream-elysia-backend"]["source"]["revision"],
                          "e212071ad4197cadcb9d95027ba8b9d1dea9dd20")
         self.assertEqual(locked_by_id["upstream-elysia-backend"]["lockfile"]["sha256"],
                          "1e9ef9725947f7bd596aff14a34d388cfd938e052e03c3a9490b7596407acaff")
-        for workload_id in added_ids:
+
+        for workload_id in ("upstream-typebox-validation", "upstream-elysia-backend"):
             result = by_id[workload_id]
             locked = locked_by_id[workload_id]
             self.assertEqual(len(result["rows"]), 32, workload_id)
@@ -615,10 +618,8 @@ class ScorecardEvidenceValidationTest(unittest.TestCase):
             self.assertEqual(result["dependencies"]["scripts"], "disabled", workload_id)
             self.assertEqual(result["container"]["exit_code"], 0, workload_id)
             self.assertTrue(all(check["passed"] for check in result["drift_checks"]), workload_id)
-            singleton_batches = {tuple(batch.get("targets") or [])
-                                 for batch in result.get("batches", [])
-                                 if len(batch.get("targets") or []) == 1}
-            self.assertEqual(singleton_batches, {(target,) for target in locked["sample"]}, workload_id)
+            self.assertEqual([len(batch.get("targets") or []) for batch in result.get("batches", [])],
+                             [8, 8, 8, 8], workload_id)
             stages = result["score"]["stages"]
             self.assertEqual(stages["translated"]["yes"], 0, workload_id)
             self.assertEqual(stages["translated"]["states"]["no"], 32, workload_id)
@@ -631,6 +632,7 @@ class ScorecardEvidenceValidationTest(unittest.TestCase):
                 self.assertEqual(stages[stage]["states"]["timeout"], 0, workload_id)
                 self.assertEqual(stages[stage]["states"]["unavailable"], 0, workload_id)
             self.assertEqual(stages["protected_required"]["states"]["unadopted"], 32, workload_id)
+
         for workload in document["workloads"]:
             for row in workload["rows"]:
                 node = row["stages"]["node_compared"]
@@ -647,7 +649,12 @@ class ScorecardEvidenceValidationTest(unittest.TestCase):
                 if workload["kind"] == "upstream":
                     self.assertEqual(row["stages"]["protected_required"]["state"], "unadopted", row["function"])
                 self.assertNotIn("locked install failed", row["stages"]["translated"].get("reason", ""), row["function"])
-        by_id = {workload["id"]: workload for workload in document["workloads"]}
+        for workload_id in ("overlay-uniswap-sdk", "overlay-remeda-purry", "synthetic-ledger-control"):
+            protected = by_id[workload_id]["score"]["stages"]["protected_required"]
+            self.assertEqual(protected["yes"], 3, workload_id)
+            self.assertEqual(protected["denominator"], 3, workload_id)
+            self.assertEqual(by_id[workload_id]["protection"]["state"], "measured", workload_id)
+
         remeda_node = by_id["overlay-remeda-purry"]["score"]["stages"]["node_compared"]
         remeda_accounting = remeda_node["input_accounting"]
         self.assertEqual(remeda_accounting["totals"], {
@@ -660,9 +667,13 @@ class ScorecardEvidenceValidationTest(unittest.TestCase):
             "function": "src/divide.ts::divide", "state": "yes", "generated": 400,
             "measured": 179, "excluded": 221, "failed": 221, "skipped": 0,
             "wholly_excluded": False}])
-        uniswap_accounting = by_id["upstream-uniswap-liquidity-launcher"]["score"]["stages"]["node_compared"]["input_accounting"]
-        self.assertEqual(uniswap_accounting["infrastructure"], {
-            "rows": 1, "functions": ["src/addresses.ts::selectTokenFactory"]})
+        uniswap_node = by_id["upstream-uniswap-liquidity-launcher"]["score"]["stages"]["node_compared"]
+        uniswap_accounting = uniswap_node["input_accounting"]
+        self.assertEqual(uniswap_accounting["totals"], {
+            "agree": 400, "differ": 0, "failed": 0, "skipped": 0, "total": 400})
+        self.assertEqual(uniswap_accounting["infrastructure"], {"rows": 0, "functions": []})
+        self.assertEqual(uniswap_node["comparison_parity"], {
+            "matched": 400, "differed": 0, "denominator": 400, "fraction": 1.0})
         markdown = evidence_path.with_suffix(".md").read_text()
         self.assertIn("## First and downstream blockers", markdown)
         self.assertIn("## Unmeasured stages and uncovered functions", markdown)
@@ -672,6 +683,241 @@ class ScorecardEvidenceValidationTest(unittest.TestCase):
         self.assertIn("979/979 comparable inputs matched (100.0%)", markdown)
         self.assertIn("`src/divide.ts::divide`: 221/400 generated inputs excluded", markdown)
         self.assertIn("model could not evaluate the case", markdown)
+
+class ScorecardCompareTest(unittest.TestCase):
+    def comparison_document(self, rows, revision="rev-before", image="image-before",
+                            digest="digest-before", lock="lock-before", denominator=None):
+        rows = sorted(rows, key=lambda item: item["function"])
+        for item in rows:
+            node = item["stages"]["node_compared"]
+            if node["state"] == "yes" and "cases" not in node:
+                node["cases"] = {"agree": 1, "differ": 0, "failed": 0, "skipped": 0}
+            elif node["state"] == "no" and "cases" not in node:
+                node["cases"] = {"agree": 0, "differ": 1, "failed": 0, "skipped": 0}
+        sample = [item["function"] for item in rows]
+        workload = {"id": "fixture", "label": "Fixture", "kind": "overlay-fixture",
+                    "source": {"type": "proofci-example", "revision": revision, "path": "examples/fixture"},
+                    "inventory": {"denominator": denominator if denominator is not None else len(rows),
+                                  "sha256": "inventory", "files": 1},
+                    "sample": sample, "sample_coverage": 1.0,
+                    "package_tree_sha256": "tree", "lockfile": {},
+                    "dependencies": {"state": "not-needed"}, "drift_checks": [],
+                    "rows": rows, "batches": [], "protection": {"state": "skipped"},
+                    "score": scorecard.score_rows(rows),
+                    "latency": scorecard.percentile_stage_rows(rows, [])}
+        return {"schema": 1,
+                "metadata": {"proofci_revision": revision, "image": image,
+                             "image_digest": digest, "lock_sha256": lock},
+                "selection": {"seed": "seed"}, "workloads": [workload],
+                "latency": scorecard.summarize_latency([workload]),
+                "reproduce": {"commands": ""}}
+
+    def compare_pair(self, before_rows, after_rows, **kwargs):
+        before = self.comparison_document(before_rows, **{key: value for key, value in kwargs.items()
+                                                          if key in ("revision", "image", "digest", "lock", "denominator")})
+        after_kwargs = dict(kwargs)
+        after_kwargs.update(kwargs.get("after_overrides") or {})
+        after_kwargs.pop("after_overrides", None)
+        after = self.comparison_document(after_rows, **{key: value for key, value in after_kwargs.items()
+                                                        if key in ("revision", "image", "digest", "lock", "denominator")})
+        return scorecard.compare_scorecard_documents(before, after)
+
+    def test_compare_reports_exact_stage_gains_and_blocker_shifts(self):
+        before_row = row("src/a.ts::f", translated="no")
+        before_row["stages"]["translated"]["reason"] = "`Proxy` is not supported yet"
+        after_row = row("src/a.ts::f", translated="yes", compiled="yes", bridge="yes", node="yes")
+        comparison = self.compare_pair([before_row], [after_row])
+        translated = comparison["workloads"][0]["stages"]["translated"]
+        self.assertEqual(translated["newly_gained"], [
+            {"function": "src/a.ts::f", "before": "no", "after": "yes"}])
+        self.assertEqual(translated["yes_delta"], 1)
+        self.assertEqual(translated["regressed"], [])
+        bridge = comparison["workloads"][0]["stages"]["bridge_proved"]
+        self.assertEqual(bridge["newly_gained"][0]["function"], "src/a.ts::f")
+        shifts = comparison["workloads"][0]["blockers"]["first"]["shifts"]
+        self.assertTrue(any(item["direction"] == "shrank" and item["before"] == 1 and item["after"] == 0
+                            for item in shifts))
+        self.assertEqual(comparison["regression"]["count"], 0)
+
+    def test_compare_reports_yes_to_measured_negative_timeout_and_unavailable_as_regressions(self):
+        rows_before = []
+        rows_after = []
+        for index, state in enumerate(("no", "timeout", "unavailable")):
+            before = row(f"src/a.ts::f{index}", translated="yes", compiled="yes", bridge="yes")
+            after = row(f"src/a.ts::f{index}", translated="yes", compiled="yes", bridge=state)
+            rows_before.append(before)
+            rows_after.append(after)
+        comparison = self.compare_pair(rows_before, rows_after)
+        regressed = comparison["workloads"][0]["stages"]["bridge_proved"]["regressed"]
+        self.assertEqual([item["after"] for item in regressed], ["no", "timeout", "unavailable"])
+        self.assertEqual(comparison["regression"]["count"], 3)
+        self.assertEqual(comparison["aggregate"]["stages"]["bridge_proved"]["yes_delta"], -3)
+
+    def test_yes_to_skipped_or_unadopted_is_disclosed_but_not_a_regression(self):
+        before_one = row("src/a.ts::skip", translated="yes", compiled="yes", bridge="yes")
+        after_one = row("src/a.ts::skip", translated="yes", compiled="yes", bridge="skipped")
+        before_two = row("src/a.ts::unadopted", translated="yes", compiled="yes", bridge="yes")
+        after_two = row("src/a.ts::unadopted", translated="yes", compiled="yes", bridge="unadopted")
+        comparison = self.compare_pair([before_one, before_two], [after_one, after_two])
+        bridge = comparison["workloads"][0]["stages"]["bridge_proved"]
+        self.assertEqual(len(bridge["positive_then_inconclusive"]), 2)
+        self.assertEqual(bridge["regressed"], [])
+        self.assertEqual(comparison["regression"]["count"], 0)
+
+    def test_compare_reports_node_coverage_parity_and_newly_differing_inputs(self):
+        before = row("src/a.ts::f", translated="yes", compiled="yes", node="no")
+        before["stages"]["node_compared"]["cases"] = {"agree": 2, "differ": 1, "failed": 0, "skipped": 0}
+        after = row("src/a.ts::f", translated="yes", compiled="yes", node="no")
+        after["stages"]["node_compared"]["cases"] = {"agree": 1, "differ": 2, "failed": 0, "skipped": 0}
+        comparison = self.compare_pair([before], [after])
+        node = comparison["workloads"][0]["node_inputs"]
+        self.assertEqual(node["newly_differing_inputs"], 1)
+        self.assertEqual(node["newly_differing_functions"], [{
+            "function": "src/a.ts::f", "before_differ": 1, "after_differ": 2, "delta": 1}])
+        self.assertEqual(node["comparison_parity"]["before"]["fraction"], 2 / 3)
+        self.assertEqual(node["comparison_parity"]["after"]["fraction"], 1 / 3)
+        self.assertAlmostEqual(node["comparison_parity"]["fraction_delta"], -1 / 3)
+        self.assertEqual(comparison["regression"]["newly_differing_inputs"], 1)
+
+    def test_node_difference_after_previously_unmeasured_input_is_not_a_regression(self):
+        before = row("src/a.ts::f", translated="yes", compiled="yes", node="skipped")
+        before["stages"]["node_compared"]["cases"] = {"agree": 0, "differ": 0, "failed": 2, "skipped": 0}
+        after = row("src/a.ts::f", translated="yes", compiled="yes", node="no")
+        after["stages"]["node_compared"]["cases"] = {"agree": 0, "differ": 2, "failed": 0, "skipped": 0}
+        comparison = self.compare_pair([before], [after])
+        self.assertEqual(comparison["workloads"][0]["node_inputs"]["newly_differing_inputs"], 0)
+        self.assertEqual(comparison["regression"]["newly_differing_inputs"], 0)
+
+    def test_compare_discloses_lock_revision_image_sample_and_denominator_mismatches(self):
+        before = row("src/a.ts::f", translated="yes")
+        after_rows = [row("src/a.ts::f", translated="yes"), row("src/a.ts::new", translated="no")]
+        before_doc = self.comparison_document([before], revision="oldrev", image="oldimage",
+                                              digest="olddigest", lock="oldlock", denominator=3)
+        after_doc = self.comparison_document(after_rows, revision="newrev", image="newimage",
+                                             digest="newdigest", lock="newlock", denominator=4)
+        comparison = scorecard.compare_scorecard_documents(before_doc, after_doc)
+        changed = {item["field"] for item in comparison["provenance"]["changes"]}
+        self.assertEqual(changed, {"proofci_revision", "image", "image_digest", "lock_sha256"})
+        workload = comparison["workloads"][0]
+        self.assertFalse(workload["sample"]["match"])
+        self.assertEqual(workload["sample"]["only_after"], ["src/a.ts::new"])
+        self.assertEqual(workload["inventory_denominator"], {
+            "before": 3, "after": 4, "delta": 1, "match": False})
+        self.assertTrue(any("frozen sample changed" in warning for warning in comparison["warnings"]))
+        self.assertTrue(any("inventory denominator changed" in warning for warning in comparison["warnings"]))
+        self.assertEqual(workload["stages"]["translated"]["common_functions"], 1)
+
+    def test_compare_validation_rejects_non_scorecard_json(self):
+        valid = self.comparison_document([row("src/a.ts::f")])
+        invalid = json.loads(json.dumps(valid))
+        invalid["schema"] = 2
+        with self.assertRaisesRegex(ValueError, "schema"):
+            scorecard.compare_scorecard_documents(invalid, valid)
+        bad_rows = json.loads(json.dumps(valid))
+        bad_rows["workloads"][0]["rows"] = []
+        with self.assertRaisesRegex(ValueError, "frozen sample"):
+            scorecard.compare_scorecard_documents(valid, bad_rows)
+        bad_counts = json.loads(json.dumps(valid))
+        bad_counts["workloads"][0]["rows"][0]["stages"]["node_compared"]["cases"] = {
+            "agree": -1, "differ": 0, "failed": 0, "skipped": 0}
+        with self.assertRaisesRegex(ValueError, "cases"):
+            scorecard.compare_scorecard_documents(valid, bad_counts)
+        duplicate = json.loads(json.dumps(valid))
+        duplicate["workloads"][0]["rows"].append(json.loads(json.dumps(
+            duplicate["workloads"][0]["rows"][0])))
+        duplicate["workloads"][0]["sample"].append("src/a.ts::f")
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            scorecard.compare_scorecard_documents(valid, duplicate)
+
+    def test_compare_cli_writes_json_and_markdown_and_returns_zero_without_regression(self):
+        before = self.comparison_document([row("src/a.ts::f", translated="yes")])
+        after = self.comparison_document([row("src/a.ts::f", translated="yes")],
+                                         revision="rev-after", image="image-after",
+                                         digest="digest-after", lock="lock-after")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            before_path, after_path = root / "before.json", root / "after.json"
+            json_path, markdown_path = root / "comparison.json", root / "comparison.md"
+            before_path.write_text(json.dumps(before))
+            after_path.write_text(json.dumps(after))
+            code = scorecard.main(["compare", "--before", str(before_path), "--after", str(after_path),
+                                   "--json", str(json_path), "--markdown", str(markdown_path),
+                                   "--fail-on-regression"])
+            self.assertEqual(code, 0)
+            written = json.loads(json_path.read_text())
+            markdown = markdown_path.read_text()
+            self.assertEqual(written["schema"], 1)
+            self.assertEqual(written["regression"]["count"], 0)
+            self.assertIn("# TypeScript scorecard comparison", markdown)
+            self.assertIn("## Aggregate stage deltas", markdown)
+            self.assertIn("## Blocker shifts", markdown)
+            self.assertIn("## Latency deltas", markdown)
+            self.assertIn("proofci_revision", markdown)
+
+    def test_compare_cli_fail_on_regression_exit_one_for_stage_regression(self):
+        before = self.comparison_document([row("src/a.ts::f", translated="yes", compiled="yes", bridge="yes")])
+        after = self.comparison_document([row("src/a.ts::f", translated="yes", compiled="yes", bridge="timeout")])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            before_path, after_path = root / "before.json", root / "after.json"
+            before_path.write_text(json.dumps(before))
+            after_path.write_text(json.dumps(after))
+            code = scorecard.main(["compare", "--before", str(before_path), "--after", str(after_path),
+                                   "--json", str(root / "comparison.json"), "--fail-on-regression"])
+            self.assertEqual(code, 1)
+
+    def test_compare_cli_fail_on_regression_exit_one_for_new_node_disagreement(self):
+        before_row = row("src/a.ts::f", translated="yes", compiled="yes", node="no")
+        before_row["stages"]["node_compared"]["cases"] = {"agree": 1, "differ": 1, "failed": 0, "skipped": 0}
+        after_row = row("src/a.ts::f", translated="yes", compiled="yes", node="no")
+        after_row["stages"]["node_compared"]["cases"] = {"agree": 0, "differ": 2, "failed": 0, "skipped": 0}
+        before = self.comparison_document([before_row])
+        after = self.comparison_document([after_row])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            before_path, after_path = root / "before.json", root / "after.json"
+            before_path.write_text(json.dumps(before))
+            after_path.write_text(json.dumps(after))
+            code = scorecard.main(["compare", "--before", str(before_path), "--after", str(after_path),
+                                   "--json", str(root / "comparison.json"), "--fail-on-regression"])
+            self.assertEqual(code, 1)
+
+    def test_compare_cli_positive_inconclusive_exit_zero(self):
+        before = self.comparison_document([row("src/a.ts::f", translated="yes", compiled="yes", bridge="yes")])
+        after = self.comparison_document([row("src/a.ts::f", translated="yes", compiled="yes", bridge="skipped")])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            before_path, after_path = root / "before.json", root / "after.json"
+            before_path.write_text(json.dumps(before))
+            after_path.write_text(json.dumps(after))
+            code = scorecard.main(["compare", "--before", str(before_path), "--after", str(after_path),
+                                   "--json", str(root / "comparison.json"), "--fail-on-regression"])
+            self.assertEqual(code, 0)
+
+    def test_compare_output_is_deterministic_for_identical_inputs(self):
+        before = self.comparison_document([row("src/a.ts::f", translated="yes")])
+        after = self.comparison_document([row("src/a.ts::f", translated="yes")],
+                                         revision="rev-after", image="image-after",
+                                         digest="digest-after", lock="lock-after")
+        first = scorecard.compare_scorecard_documents(before, after)
+        second = scorecard.compare_scorecard_documents(before, after)
+        self.assertEqual(first, second)
+        self.assertNotIn("generated_at", first)
+        self.assertEqual(first["provenance"]["before"]["scorecard_sha256"],
+                         scorecard.sha256_bytes(scorecard.stable_json(before).encode()))
+        self.assertEqual(scorecard.markdown_comparison(first), scorecard.markdown_comparison(second))
+
+    def test_compare_reports_latency_deltas(self):
+        before_row = row("src/a.ts::f", translated="yes")
+        after_row = row("src/a.ts::f", translated="yes")
+        before = self.comparison_document([before_row])
+        after = self.comparison_document([after_row])
+        for document, median in ((before, 2.0), (after, 5.5)):
+            workload = document["workloads"][0]
+            workload["latency"] = {"translation_batch_wall": {"n": 2, "median": median, "p90": median + 1, "max": median + 2}}
+        comparison = scorecard.compare_scorecard_documents(before, after)
+        latency = comparison["workloads"][0]["latency"]["translation_batch_wall"]
+        self.assertEqual(latency["delta"], {"n": 0, "median": 3.5, "p90": 3.5, "max": 3.5})
 
 
 class ScorecardGitMaterializationTest(unittest.TestCase):

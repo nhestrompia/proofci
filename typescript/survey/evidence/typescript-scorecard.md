@@ -1,21 +1,9 @@
 # TypeScript coverage scorecard
 
-Measured ProofCI revision `33f3ea0bee8f2c195d0d075f095d9c3c79efaf91` with toolchain `ghcr.io/nhestrompia/proofci-toolchain@sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7`.
+Measured ProofCI revision `e3779c7ce0f990b12d6267465bba2d6fd4626ce0` with toolchain `ghcr.io/nhestrompia/proofci-toolchain@sha256:63ade29ef36d60907204d507967a108dffb7e41aa93b1464e655a9044b47e124`.
 The historical `82/1457` number is **not comparable** and is not used anywhere in this scorecard.
 
 Cells are independent, not mutually exclusive funnel states. For example, a function can count as both bridge-proved and Node-compared. `unadopted` and `unavailable` are explicit states rather than zero-looking blanks. For Node comparison, row coverage counts every sampled function whose comparison executed, including one that found a disagreement; measured input coverage counts agree plus differ outcomes against every pinned generated input; input parity separately counts matched versus differed comparable inputs, so a differed input is never counted as agreement and an excluded input is never counted as covered.
-
-## Lock digest migration
-
-The raw measurement rows predate the lock-digest correction. They are reused only because the migration record below discloses the original measurement settings and those settings still match the checked-in lock; no measurement outcome was relabeled or rerun.
-
-- Legacy workload-only digest: `9793762a0e98213555ceeaf141c18c5b05d04ded0d02788498b1f44a41476cc0`
-- Canonical full-lock digest: `ef440424dfc8fd9de899152bfe07000d69b46d085081db4590ea4fd7892e22f1`
-- Migration reason: correct lock digest coverage from the workload list alone to the canonical full lock so measurement-setting drift invalidates evidence reuse
-- Corpus extension: add validation and backend upstream workloads without rerunning historical rows
-- Added workloads: `upstream-typebox-validation`, `upstream-elysia-backend`
-- Historical lock digest preserved: `ef440424dfc8fd9de899152bfe07000d69b46d085081db4590ea4fd7892e22f1`
-- The canonical digest above is the unchanged historical subset. The top-level `lock_sha256` covers the extended append-only lock.
 
 ## Denominator and selection
 
@@ -23,7 +11,7 @@ The denominator is a deliberately scoped syntactic inventory: exported non-type 
 
 | Workload | Evidence class | Category | Denominator | Frozen sample | Attempted | Translated | Compiled | Bridge proved | Node compared | Existing required guarantee |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| upstream-uniswap-liquidity-launcher | upstream | not labelled | 105 | 32/105 (30.5%) | 32/32 (100.0%) | 1/32 (3.1%) | 1/32 (3.1%)<br>skipped 31 | 1/32 (3.1%)<br>skipped 31 | 0/32 rows compared (0.0%); no pinned input counts; no comparable inputs<br>skipped 31, unavailable 1 | 0/32 (0.0%)<br>unadopted 32 |
+| upstream-uniswap-liquidity-launcher | upstream | not labelled | 105 | 32/105 (30.5%) | 32/32 (100.0%) | 2/32 (6.2%) | 2/32 (6.2%)<br>skipped 30 | 1/32 (3.1%)<br>skipped 30 | 2/32 rows compared (6.2%); 400/400 inputs measured (100.0%); 400/400 comparable inputs matched (100.0%)<br>skipped 30 | 0/32 (0.0%)<br>unadopted 32 |
 | upstream-remeda | upstream | not labelled | 163 | 32/163 (19.6%) | 32/32 (100.0%) | 0/32 (0.0%) | 0/32 (0.0%)<br>skipped 32 | 0/32 (0.0%)<br>skipped 32 | 0/32 rows compared (0.0%); no pinned input counts; no comparable inputs<br>skipped 32 | 0/32 (0.0%)<br>unadopted 32 |
 | overlay-uniswap-sdk | overlay-fixture | not labelled | 3 | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 2/3 (66.7%) | 3/3 rows compared (100.0%); 544/600 inputs measured (90.7%); 544/544 comparable inputs matched (100.0%)<br>56 inputs excluded | 3/3 (100.0%) |
 | overlay-remeda-purry | overlay-fixture | not labelled | 3 | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 3/3 (100.0%) | 0/3 (0.0%) | 3/3 rows compared (100.0%); 979/1200 inputs measured (81.6%); 979/979 comparable inputs matched (100.0%)<br>221 inputs excluded | 3/3 (100.0%) |
@@ -37,24 +25,24 @@ The first blocker is the first causal stage, translation or Lean compile, that d
 
 | Workload | First blocker | Bridge after compile | Node after compile |
 |---|---|---|---|
-| upstream-uniswap-liquidity-launcher | 8× no: src/reads.ts:N: the type `_` is not supported yet; 5× no: src/encode.ts:N: this function has no source in the package; 3× no: /work/batch-N/extract/code/node_modules/.bun/viem@N.N.N+1fb4c65d43e298b9/node_modules/viem/_types/constants/number.d.ts is outside the translated package; 2× no: src/chains.ts:N: reading a module-level `_` or `_`; 2× no: src/addresses.ts:N: `_` is only supported on arrays for now; 2× no: src/salts.ts:N: this function has no source in the package | none | 1× unavailable: the Node process that runs the comparison exited with status N; its last output was: e (file:///opt/proofci/typescript/differential.mjs:N:N) at differential (file:///opt/proofci/ty |
-| upstream-remeda | 1× no: src/allPass.ts:N: empty records are not supported; 1× no: src/anyPass.ts:N: empty records are not supported; 1× no: src/clone.ts:N: `_` is changed in place, but it may be shared with the caller; 1× no: src/conditional.ts:N: `_` is not a plain field; 1× no: src/dropLast.ts:N: the type `_` is not supported yet; 1× no: src/dropWhile.ts:N: the type `_` is not supported yet | none | none |
+| upstream-uniswap-liquidity-launcher | 8× no: src/reads.ts:N: the type `_` is not supported yet; 5× no: src/encode.ts:N: this function has no source in the package; 3× no: /work/batch-N/extract/code/node_modules/.bun/viem@N.N.N+1fb4c65d43e298b9/node_modules/viem/_types/constants/number.d.ts is outside the translated package; 2× no: src/chains.ts:N: reading a module-level `_` or `_`; 2× no: src/addresses.ts:N: `_` is only supported on arrays for now; 2× no: src/salts.ts:N: this function has no source in the package | 1× no: the bridge could not be generated: unknown name BigInt | none |
+| upstream-remeda | 1× no: src/allPass.ts:N: empty records are not supported; 1× no: src/anyPass.ts:N: empty records are not supported; 1× no: src/clone.ts:N: `_` is changed in place, but it may be shared with the caller; 1× no: src/conditional.ts:N: this code turns off compiler errors with a `_` comment; 1× no: src/dropLast.ts:N: `_` is a remeda `_`/`_`-style dispatch helper: its `_` fusion metadata has no model yet; 1× no: src/dropWhile.ts:N: this code turns off compiler errors with a `_` comment | none | none |
 | overlay-uniswap-sdk | none | 1× no: the bridge theorem did not check: Tactic `_` failed: There are no additional binders or `_` bindings in the goal to introduce | none |
 | overlay-remeda-purry | none | 2× no: the bridge theorem did not check: STUCK at the return: the returned value did not match; it was last working on the return (Core source: `_`); 1× no: the bridge could not be generated: callee rejected: src/divide.ts:N: `_` is used from both safe-integer and double code — give each mode its own copy | none |
 | synthetic-ledger-control | none | none | none |
-| upstream-typebox-validation | 8× no: src/type/schema/schema.ts:N: the type `_` is not supported yet; 6× no: src/value/guard/guard.ts:N: the type `_` is not supported yet; 4× no: src/syntax/mapping.ts:N: the type `_` is not supported yet; 4× no: src/type/guard/type.ts:N: the type `_` is not supported yet; 3× no: src/type/sets/set.ts:N: the type `_` is not supported yet; 2× no: src/type/registry/format.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types | none | none |
-| upstream-elysia-backend | 5× no: src/utils.ts:N: the type `_` is not supported yet; 3× no: src/sucrose.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types; 2× no: src/schema.ts:N: the type `_` is not supported yet; 2× no: node_modules/@sinclair/typebox/build/esm/type/schema/anyschema.d.mts:N: union members need a string `_` field; 2× no: src/sucrose.ts:N: the type `_` is not supported yet; 1× no: src/adapter/bun/handler.ts:N: the type `_` is not supported yet | none | none |
+| upstream-typebox-validation | 8× no: src/type/schema/schema.ts:N: the type `_` is not supported yet; 6× no: src/value/guard/guard.ts:N: the type `_` is not supported yet; 4× no: src/syntax/mapping.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types; 4× no: src/type/guard/type.ts:N: the type `_` is not supported yet; 2× no: src/type/registry/format.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types; 2× no: src/type/sets/set.ts:N: the type `_` is not supported yet | none | none |
+| upstream-elysia-backend | 4× no: src/schema.ts:N: this code turns off compiler errors with a `_` comment; 3× no: src/sucrose.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types; 3× no: src/utils.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types; 3× no: src/utils.ts:N: `_` is changed in place, but it may be shared with the caller; 2× no: src/adapter/utils.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types; 2× no: src/sucrose.ts:N: the type `_` is not supported yet | none | none |
 
 ## Unmeasured stages and uncovered functions
 
 `no` is a measured negative result. `skipped`, `timeout`, `unavailable` and `unadopted` are unmeasured or not-applicable states, not negative evidence. A function is uncovered for a stage here when that stage did not reach `yes`; because cells are independent, one function can appear in more than one downstream list.
 
-<details><summary>upstream-uniswap-liquidity-launcher: translated 31/32; compiled 31/32; bridge_proved 31/32; node_compared 32/32; protected_required 32/32</summary>
+<details><summary>upstream-uniswap-liquidity-launcher: translated 30/32; compiled 30/32; bridge_proved 31/32; node_compared 30/32; protected_required 32/32</summary>
 
-- `translated`: 31/32 did not reach `yes` (`no` 31); unmeasured/not-applicable 0, measured negative 31. Functions: `src/addresses.ts::getCreatorFeesPositionRecipient` (no), `src/addresses.ts::getInstantLaunchContracts` (no), `src/addresses.ts::getInstantLaunchStrategy` (no), `src/addresses.ts::getLauncherAddresses` (no), `src/build.ts::buildPermit2ApproveLauncherTx` (no), `src/config/blocks.ts::hasKnownBlockTime` (no), `src/config/positions.ts::percentToTickOffset` (no), `src/encode.ts::encodeAuctionParams` (no), `src/encode.ts::encodeConfigData` (no), `src/encode.ts::encodeCreateToken` (no), `src/encode.ts::encodeErc20Approve` (no), `src/encode.ts::encodeMigrate` (no), `src/encode.ts::encodePermit2Approve` (no), `src/encode.ts::encodeTokenSplitterConfig` (no), `src/format.ts::formatFeePercent` (no), `src/instantLaunch.ts::getInstantLaunchPoolKeys` (no), `src/instantLaunch.ts::quoteInstantLaunchBuy` (no), `src/instantLaunchFees.ts::creatorFeesAccumulated` (no), `src/lock.ts::buildLockRecipient` (no), `src/poolId.ts::computeGraffiti` (no), `src/quickLaunch.ts::isPermanentTimelock` (no), `src/reads.ts::erc20AllowanceCall` (no), `src/reads.ts::erc20BalanceCall` (no), `src/reads.ts::getErc20Decimals` (no), `src/reads.ts::getRegisteredInitializer` (no), `src/reads.ts::permit2AllowanceCall` (no), `src/reads.ts::predictTokenAddressCall` (no), `src/reads.ts::readContract` (no), `src/reads.ts::remainingSupplyCall` (no), `src/salts.ts::computeInitializerSalt` (no), `src/salts.ts::computeLauncherSalt` (no)
-- `compiled`: 31/32 did not reach `yes` (`skipped` 31); unmeasured/not-applicable 31, measured negative 0. Functions: `src/addresses.ts::getCreatorFeesPositionRecipient` (skipped), `src/addresses.ts::getInstantLaunchContracts` (skipped), `src/addresses.ts::getInstantLaunchStrategy` (skipped), `src/addresses.ts::getLauncherAddresses` (skipped), `src/build.ts::buildPermit2ApproveLauncherTx` (skipped), `src/config/blocks.ts::hasKnownBlockTime` (skipped), `src/config/positions.ts::percentToTickOffset` (skipped), `src/encode.ts::encodeAuctionParams` (skipped), `src/encode.ts::encodeConfigData` (skipped), `src/encode.ts::encodeCreateToken` (skipped), `src/encode.ts::encodeErc20Approve` (skipped), `src/encode.ts::encodeMigrate` (skipped), `src/encode.ts::encodePermit2Approve` (skipped), `src/encode.ts::encodeTokenSplitterConfig` (skipped), `src/format.ts::formatFeePercent` (skipped), `src/instantLaunch.ts::getInstantLaunchPoolKeys` (skipped), `src/instantLaunch.ts::quoteInstantLaunchBuy` (skipped), `src/instantLaunchFees.ts::creatorFeesAccumulated` (skipped), `src/lock.ts::buildLockRecipient` (skipped), `src/poolId.ts::computeGraffiti` (skipped), `src/quickLaunch.ts::isPermanentTimelock` (skipped), `src/reads.ts::erc20AllowanceCall` (skipped), `src/reads.ts::erc20BalanceCall` (skipped), `src/reads.ts::getErc20Decimals` (skipped), `src/reads.ts::getRegisteredInitializer` (skipped), `src/reads.ts::permit2AllowanceCall` (skipped), `src/reads.ts::predictTokenAddressCall` (skipped), `src/reads.ts::readContract` (skipped), `src/reads.ts::remainingSupplyCall` (skipped), `src/salts.ts::computeInitializerSalt` (skipped), `src/salts.ts::computeLauncherSalt` (skipped)
-- `bridge_proved`: 31/32 did not reach `yes` (`skipped` 31); unmeasured/not-applicable 31, measured negative 0. Functions: `src/addresses.ts::getCreatorFeesPositionRecipient` (skipped), `src/addresses.ts::getInstantLaunchContracts` (skipped), `src/addresses.ts::getInstantLaunchStrategy` (skipped), `src/addresses.ts::getLauncherAddresses` (skipped), `src/build.ts::buildPermit2ApproveLauncherTx` (skipped), `src/config/blocks.ts::hasKnownBlockTime` (skipped), `src/config/positions.ts::percentToTickOffset` (skipped), `src/encode.ts::encodeAuctionParams` (skipped), `src/encode.ts::encodeConfigData` (skipped), `src/encode.ts::encodeCreateToken` (skipped), `src/encode.ts::encodeErc20Approve` (skipped), `src/encode.ts::encodeMigrate` (skipped), `src/encode.ts::encodePermit2Approve` (skipped), `src/encode.ts::encodeTokenSplitterConfig` (skipped), `src/format.ts::formatFeePercent` (skipped), `src/instantLaunch.ts::getInstantLaunchPoolKeys` (skipped), `src/instantLaunch.ts::quoteInstantLaunchBuy` (skipped), `src/instantLaunchFees.ts::creatorFeesAccumulated` (skipped), `src/lock.ts::buildLockRecipient` (skipped), `src/poolId.ts::computeGraffiti` (skipped), `src/quickLaunch.ts::isPermanentTimelock` (skipped), `src/reads.ts::erc20AllowanceCall` (skipped), `src/reads.ts::erc20BalanceCall` (skipped), `src/reads.ts::getErc20Decimals` (skipped), `src/reads.ts::getRegisteredInitializer` (skipped), `src/reads.ts::permit2AllowanceCall` (skipped), `src/reads.ts::predictTokenAddressCall` (skipped), `src/reads.ts::readContract` (skipped), `src/reads.ts::remainingSupplyCall` (skipped), `src/salts.ts::computeInitializerSalt` (skipped), `src/salts.ts::computeLauncherSalt` (skipped)
-- `node_compared`: 32/32 did not reach `yes` (`skipped` 31, `unavailable` 1); unmeasured/not-applicable 32, measured negative 0. Functions: `src/addresses.ts::getCreatorFeesPositionRecipient` (skipped), `src/addresses.ts::getInstantLaunchContracts` (skipped), `src/addresses.ts::getInstantLaunchStrategy` (skipped), `src/addresses.ts::getLauncherAddresses` (skipped), `src/addresses.ts::selectTokenFactory` (unavailable), `src/build.ts::buildPermit2ApproveLauncherTx` (skipped), `src/config/blocks.ts::hasKnownBlockTime` (skipped), `src/config/positions.ts::percentToTickOffset` (skipped), `src/encode.ts::encodeAuctionParams` (skipped), `src/encode.ts::encodeConfigData` (skipped), `src/encode.ts::encodeCreateToken` (skipped), `src/encode.ts::encodeErc20Approve` (skipped), `src/encode.ts::encodeMigrate` (skipped), `src/encode.ts::encodePermit2Approve` (skipped), `src/encode.ts::encodeTokenSplitterConfig` (skipped), `src/format.ts::formatFeePercent` (skipped), `src/instantLaunch.ts::getInstantLaunchPoolKeys` (skipped), `src/instantLaunch.ts::quoteInstantLaunchBuy` (skipped), `src/instantLaunchFees.ts::creatorFeesAccumulated` (skipped), `src/lock.ts::buildLockRecipient` (skipped), `src/poolId.ts::computeGraffiti` (skipped), `src/quickLaunch.ts::isPermanentTimelock` (skipped), `src/reads.ts::erc20AllowanceCall` (skipped), `src/reads.ts::erc20BalanceCall` (skipped), `src/reads.ts::getErc20Decimals` (skipped), `src/reads.ts::getRegisteredInitializer` (skipped), `src/reads.ts::permit2AllowanceCall` (skipped), `src/reads.ts::predictTokenAddressCall` (skipped), `src/reads.ts::readContract` (skipped), `src/reads.ts::remainingSupplyCall` (skipped), `src/salts.ts::computeInitializerSalt` (skipped), `src/salts.ts::computeLauncherSalt` (skipped)
+- `translated`: 30/32 did not reach `yes` (`no` 30); unmeasured/not-applicable 0, measured negative 30. Functions: `src/addresses.ts::getCreatorFeesPositionRecipient` (no), `src/addresses.ts::getInstantLaunchContracts` (no), `src/addresses.ts::getInstantLaunchStrategy` (no), `src/addresses.ts::getLauncherAddresses` (no), `src/build.ts::buildPermit2ApproveLauncherTx` (no), `src/config/blocks.ts::hasKnownBlockTime` (no), `src/config/positions.ts::percentToTickOffset` (no), `src/encode.ts::encodeAuctionParams` (no), `src/encode.ts::encodeConfigData` (no), `src/encode.ts::encodeCreateToken` (no), `src/encode.ts::encodeErc20Approve` (no), `src/encode.ts::encodeMigrate` (no), `src/encode.ts::encodePermit2Approve` (no), `src/encode.ts::encodeTokenSplitterConfig` (no), `src/format.ts::formatFeePercent` (no), `src/instantLaunch.ts::getInstantLaunchPoolKeys` (no), `src/instantLaunch.ts::quoteInstantLaunchBuy` (no), `src/lock.ts::buildLockRecipient` (no), `src/poolId.ts::computeGraffiti` (no), `src/quickLaunch.ts::isPermanentTimelock` (no), `src/reads.ts::erc20AllowanceCall` (no), `src/reads.ts::erc20BalanceCall` (no), `src/reads.ts::getErc20Decimals` (no), `src/reads.ts::getRegisteredInitializer` (no), `src/reads.ts::permit2AllowanceCall` (no), `src/reads.ts::predictTokenAddressCall` (no), `src/reads.ts::readContract` (no), `src/reads.ts::remainingSupplyCall` (no), `src/salts.ts::computeInitializerSalt` (no), `src/salts.ts::computeLauncherSalt` (no)
+- `compiled`: 30/32 did not reach `yes` (`skipped` 30); unmeasured/not-applicable 30, measured negative 0. Functions: `src/addresses.ts::getCreatorFeesPositionRecipient` (skipped), `src/addresses.ts::getInstantLaunchContracts` (skipped), `src/addresses.ts::getInstantLaunchStrategy` (skipped), `src/addresses.ts::getLauncherAddresses` (skipped), `src/build.ts::buildPermit2ApproveLauncherTx` (skipped), `src/config/blocks.ts::hasKnownBlockTime` (skipped), `src/config/positions.ts::percentToTickOffset` (skipped), `src/encode.ts::encodeAuctionParams` (skipped), `src/encode.ts::encodeConfigData` (skipped), `src/encode.ts::encodeCreateToken` (skipped), `src/encode.ts::encodeErc20Approve` (skipped), `src/encode.ts::encodeMigrate` (skipped), `src/encode.ts::encodePermit2Approve` (skipped), `src/encode.ts::encodeTokenSplitterConfig` (skipped), `src/format.ts::formatFeePercent` (skipped), `src/instantLaunch.ts::getInstantLaunchPoolKeys` (skipped), `src/instantLaunch.ts::quoteInstantLaunchBuy` (skipped), `src/lock.ts::buildLockRecipient` (skipped), `src/poolId.ts::computeGraffiti` (skipped), `src/quickLaunch.ts::isPermanentTimelock` (skipped), `src/reads.ts::erc20AllowanceCall` (skipped), `src/reads.ts::erc20BalanceCall` (skipped), `src/reads.ts::getErc20Decimals` (skipped), `src/reads.ts::getRegisteredInitializer` (skipped), `src/reads.ts::permit2AllowanceCall` (skipped), `src/reads.ts::predictTokenAddressCall` (skipped), `src/reads.ts::readContract` (skipped), `src/reads.ts::remainingSupplyCall` (skipped), `src/salts.ts::computeInitializerSalt` (skipped), `src/salts.ts::computeLauncherSalt` (skipped)
+- `bridge_proved`: 31/32 did not reach `yes` (`no` 1, `skipped` 30); unmeasured/not-applicable 30, measured negative 1. Functions: `src/addresses.ts::getCreatorFeesPositionRecipient` (skipped), `src/addresses.ts::getInstantLaunchContracts` (skipped), `src/addresses.ts::getInstantLaunchStrategy` (skipped), `src/addresses.ts::getLauncherAddresses` (skipped), `src/build.ts::buildPermit2ApproveLauncherTx` (skipped), `src/config/blocks.ts::hasKnownBlockTime` (skipped), `src/config/positions.ts::percentToTickOffset` (skipped), `src/encode.ts::encodeAuctionParams` (skipped), `src/encode.ts::encodeConfigData` (skipped), `src/encode.ts::encodeCreateToken` (skipped), `src/encode.ts::encodeErc20Approve` (skipped), `src/encode.ts::encodeMigrate` (skipped), `src/encode.ts::encodePermit2Approve` (skipped), `src/encode.ts::encodeTokenSplitterConfig` (skipped), `src/format.ts::formatFeePercent` (skipped), `src/instantLaunch.ts::getInstantLaunchPoolKeys` (skipped), `src/instantLaunch.ts::quoteInstantLaunchBuy` (skipped), `src/instantLaunchFees.ts::creatorFeesAccumulated` (no), `src/lock.ts::buildLockRecipient` (skipped), `src/poolId.ts::computeGraffiti` (skipped), `src/quickLaunch.ts::isPermanentTimelock` (skipped), `src/reads.ts::erc20AllowanceCall` (skipped), `src/reads.ts::erc20BalanceCall` (skipped), `src/reads.ts::getErc20Decimals` (skipped), `src/reads.ts::getRegisteredInitializer` (skipped), `src/reads.ts::permit2AllowanceCall` (skipped), `src/reads.ts::predictTokenAddressCall` (skipped), `src/reads.ts::readContract` (skipped), `src/reads.ts::remainingSupplyCall` (skipped), `src/salts.ts::computeInitializerSalt` (skipped), `src/salts.ts::computeLauncherSalt` (skipped)
+- `node_compared`: 30/32 did not reach `yes` (`skipped` 30); unmeasured/not-applicable 30, measured negative 0. Functions: `src/addresses.ts::getCreatorFeesPositionRecipient` (skipped), `src/addresses.ts::getInstantLaunchContracts` (skipped), `src/addresses.ts::getInstantLaunchStrategy` (skipped), `src/addresses.ts::getLauncherAddresses` (skipped), `src/build.ts::buildPermit2ApproveLauncherTx` (skipped), `src/config/blocks.ts::hasKnownBlockTime` (skipped), `src/config/positions.ts::percentToTickOffset` (skipped), `src/encode.ts::encodeAuctionParams` (skipped), `src/encode.ts::encodeConfigData` (skipped), `src/encode.ts::encodeCreateToken` (skipped), `src/encode.ts::encodeErc20Approve` (skipped), `src/encode.ts::encodeMigrate` (skipped), `src/encode.ts::encodePermit2Approve` (skipped), `src/encode.ts::encodeTokenSplitterConfig` (skipped), `src/format.ts::formatFeePercent` (skipped), `src/instantLaunch.ts::getInstantLaunchPoolKeys` (skipped), `src/instantLaunch.ts::quoteInstantLaunchBuy` (skipped), `src/lock.ts::buildLockRecipient` (skipped), `src/poolId.ts::computeGraffiti` (skipped), `src/quickLaunch.ts::isPermanentTimelock` (skipped), `src/reads.ts::erc20AllowanceCall` (skipped), `src/reads.ts::erc20BalanceCall` (skipped), `src/reads.ts::getErc20Decimals` (skipped), `src/reads.ts::getRegisteredInitializer` (skipped), `src/reads.ts::permit2AllowanceCall` (skipped), `src/reads.ts::predictTokenAddressCall` (skipped), `src/reads.ts::readContract` (skipped), `src/reads.ts::remainingSupplyCall` (skipped), `src/salts.ts::computeInitializerSalt` (skipped), `src/salts.ts::computeLauncherSalt` (skipped)
 - `protected_required`: 32/32 did not reach `yes` (`unadopted` 32); unmeasured/not-applicable 32, measured negative 0. Functions: `src/addresses.ts::getCreatorFeesPositionRecipient` (unadopted), `src/addresses.ts::getInstantLaunchContracts` (unadopted), `src/addresses.ts::getInstantLaunchStrategy` (unadopted), `src/addresses.ts::getLauncherAddresses` (unadopted), `src/addresses.ts::selectTokenFactory` (unadopted), `src/build.ts::buildPermit2ApproveLauncherTx` (unadopted), `src/config/blocks.ts::hasKnownBlockTime` (unadopted), `src/config/positions.ts::percentToTickOffset` (unadopted), `src/encode.ts::encodeAuctionParams` (unadopted), `src/encode.ts::encodeConfigData` (unadopted), `src/encode.ts::encodeCreateToken` (unadopted), `src/encode.ts::encodeErc20Approve` (unadopted), `src/encode.ts::encodeMigrate` (unadopted), `src/encode.ts::encodePermit2Approve` (unadopted), `src/encode.ts::encodeTokenSplitterConfig` (unadopted), `src/format.ts::formatFeePercent` (unadopted), `src/instantLaunch.ts::getInstantLaunchPoolKeys` (unadopted), `src/instantLaunch.ts::quoteInstantLaunchBuy` (unadopted), `src/instantLaunchFees.ts::creatorFeesAccumulated` (unadopted), `src/lock.ts::buildLockRecipient` (unadopted), `src/poolId.ts::computeGraffiti` (unadopted), `src/quickLaunch.ts::isPermanentTimelock` (unadopted), `src/reads.ts::erc20AllowanceCall` (unadopted), `src/reads.ts::erc20BalanceCall` (unadopted), `src/reads.ts::getErc20Decimals` (unadopted), `src/reads.ts::getRegisteredInitializer` (unadopted), `src/reads.ts::permit2AllowanceCall` (unadopted), `src/reads.ts::predictTokenAddressCall` (unadopted), `src/reads.ts::readContract` (unadopted), `src/reads.ts::remainingSupplyCall` (unadopted), `src/salts.ts::computeInitializerSalt` (unadopted), `src/salts.ts::computeLauncherSalt` (unadopted)
 
 </details>
@@ -125,7 +113,7 @@ These totals are summed from the pinned per-function `cases` across every row, i
 
 | Workload | Rows with input counts | Inputs counted | Measured coverage | Agree | Differ | Failed/model limit | Skipped/unmodelled | Excluded |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| upstream-uniswap-liquidity-launcher | 0/32 | 0 | no pinned input counts | 0 | 0 | 0 | 0 | 0 |
+| upstream-uniswap-liquidity-launcher | 2/32 | 400 | 400/400 (100.0%) | 400 | 0 | 0 | 0 | 0 |
 | upstream-remeda | 0/32 | 0 | no pinned input counts | 0 | 0 | 0 | 0 | 0 |
 | overlay-uniswap-sdk | 3/3 | 600 | 544/600 (90.7%) | 544 | 0 | 56 | 0 | 56 |
 | overlay-remeda-purry | 3/3 | 1200 | 979/1200 (81.6%) | 979 | 0 | 221 | 0 | 221 |
@@ -143,9 +131,6 @@ These totals are summed from the pinned per-function `cases` across every row, i
 - `src/ledger.ts::calculateFee`: 60/200 generated inputs excluded — 60 outside the model; measured 140/200.
 - `src/ledger.ts::sumAmounts`: 16/200 generated inputs excluded — 16 outside the model; measured 184/200.
 - `src/ledger.ts::transfer`: 3/200 generated inputs excluded — 3 outside the model; measured 197/200.
-
-Infrastructure-affected Node rows are reported separately and are not counted as input exclusions:
-- upstream-uniswap-liquidity-launcher: `src/addresses.ts::selectTokenFactory`
 
 ## Dependency installation
 
@@ -175,21 +160,21 @@ Reasons are normalized only by folding source locations, quoted names and number
 - 1× src/format.ts:N: a double can't be printed yet — format it in the host, or compare against an exact value
 - 1× src/instantLaunch.ts:N: this call isn't to a function the translator can see
 - 1× src/instantLaunch.ts:N: the type `_` is not supported yet
-- 1× src/instantLaunchFees.ts:N: only a built-in error class, or a subclass whose constructor is just `_`, can be thrown
+- 1× src/lock.ts:N: unions must be tagged records
 
 ### upstream-remeda
 - 1× src/allPass.ts:N: empty records are not supported
 - 1× src/anyPass.ts:N: empty records are not supported
 - 1× src/clone.ts:N: `_` is changed in place, but it may be shared with the caller
-- 1× src/conditional.ts:N: `_` is not a plain field
-- 1× src/dropLast.ts:N: the type `_` is not supported yet
-- 1× src/dropWhile.ts:N: the type `_` is not supported yet
-- 1× src/flat.ts:N: the type `_` is not supported yet
+- 1× src/conditional.ts:N: this code turns off compiler errors with a `_` comment
+- 1× src/dropLast.ts:N: `_` is a remeda `_`/`_`-style dispatch helper: its `_` fusion metadata has no model yet
+- 1× src/dropWhile.ts:N: this code turns off compiler errors with a `_` comment
+- 1× src/flat.ts:N: `_` is a remeda `_`/`_`-style dispatch helper: its `_` fusion metadata has no model yet
 - 1× src/fromKeys.ts:N: this code turns off compiler errors with a `_` comment
 - 1× src/hasSubObject.ts:N: `_` returns tuples, which are not supported yet
-- 1× src/intersection.ts:N: `_` could itself be `_` or `_`, which a union with them would hide; write `_` to rule that out
+- 1× src/intersection.ts:N: `_` is a remeda `_`/`_`-style dispatch helper: its `_` fusion metadata has no model yet
 - 1× src/isDate.ts:N: the type `_` is not supported yet
-- 1× src/isDeepEqual.ts:N: the type `_` is not supported yet
+- 1× src/isDeepEqual.ts:N: `_` is overloaded and its declared signatures don't pick one data-first and at most one data-last call form
 
 ### overlay-uniswap-sdk
 No translation refusals in the frozen sample.
@@ -203,29 +188,30 @@ No translation refusals in the frozen sample.
 ### upstream-typebox-validation
 - 8× src/type/schema/schema.ts:N: the type `_` is not supported yet
 - 6× src/value/guard/guard.ts:N: the type `_` is not supported yet
-- 4× src/syntax/mapping.ts:N: the type `_` is not supported yet
+- 4× src/syntax/mapping.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types
 - 4× src/type/guard/type.ts:N: the type `_` is not supported yet
-- 3× src/type/sets/set.ts:N: the type `_` is not supported yet
 - 2× src/type/registry/format.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types
-- 1× src/parser/runtime/types.ts:N: the type `_` is not supported yet
+- 2× src/type/sets/set.ts:N: the type `_` is not supported yet
+- 1× src/parser/runtime/types.ts:N: rest parameters are not supported yet
 - 1× the name `_` has no Lean spelling yet
 - 1× src/type/guard/kind.ts:N: the type `_` is not supported yet
-- 1× src/type/recursive/recursive.ts:N: empty records are not supported
+- 1× src/type/recursive/recursive.ts:N: this write is not supported yet
+- 1× src/type/sets/set.ts:N: `_` is changed in place, so it must start as a new array or object
 - 1× src/value/delta/delta.ts:N: the type `_` is not supported yet
 
 ### upstream-elysia-backend
-- 5× src/utils.ts:N: the type `_` is not supported yet
+- 4× src/schema.ts:N: this code turns off compiler errors with a `_` comment
 - 3× src/sucrose.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types
-- 2× src/schema.ts:N: the type `_` is not supported yet
-- 2× node_modules/@sinclair/typebox/build/esm/type/schema/anyschema.d.mts:N: union members need a string `_` field
+- 3× src/utils.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types
+- 3× src/utils.ts:N: `_` is changed in place, but it may be shared with the caller
+- 2× src/adapter/utils.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types
 - 2× src/sucrose.ts:N: the type `_` is not supported yet
-- 1× src/adapter/bun/handler.ts:N: the type `_` is not supported yet
-- 1× src/types.ts:N: this type is not supported yet
-- 1× src/adapter/utils.ts:N: the type `_` is not supported yet
+- 1× src/adapter/bun/handler.ts:N: TypeScript error: Not all code paths return a value.
 - 1× src/adapter/utils.ts:N: assignment inside a nested function is not supported yet
-- 1× src/adapter/web-standard/handler.ts:N: the type `_` is not supported yet
+- 1× src/adapter/web-standard/handler.ts:N: this code turns off compiler errors with a `_` comment
 - 1× src/compose.ts:N: this code turns off compiler errors with a `_` comment
-- 1× src/types.ts:N: union members need a string `_` field
+- 1× node_modules/@sinclair/typebox/build/esm/type/schema/anyschema.d.mts:N: union members need a string `_` field
+- 1× src/schema.ts:N: `_` is changed in place, so it must start as a new array or object
 
 ## Latency
 
@@ -233,37 +219,37 @@ Bridge values are per function. Batch wall times are operational evidence, not p
 
 | Scope | n | Median s | p90 s | Max s |
 |---|---:|---:|---:|---:|
-| upstream-uniswap-liquidity-launcher translation batch | 20 | 2.29 | 9.599 | 11.063 |
-| upstream-uniswap-liquidity-launcher compile batch | 1 | 166.169 | 166.169 | 166.169 |
-| upstream-uniswap-liquidity-launcher bridge batch | 1 | 75.873 | 75.873 | 75.873 |
-| upstream-uniswap-liquidity-launcher Node batch | 1 | 0.507 | 0.507 | 0.507 |
-| upstream-uniswap-liquidity-launcher bridge/function | 1 | 66.7 | 66.7 | 66.7 |
-| upstream-remeda translation batch | 36 | 1.619 | 2.56 | 3.926 |
+| upstream-uniswap-liquidity-launcher translation batch | 4 | 3.107 | 3.922 | 3.922 |
+| upstream-uniswap-liquidity-launcher compile batch | 2 | 9.028 | 13.273 | 13.273 |
+| upstream-uniswap-liquidity-launcher bridge batch | 2 | 3.204 | 5.698 | 5.698 |
+| upstream-uniswap-liquidity-launcher Node batch | 2 | 3.78 | 4.474 | 4.474 |
+| upstream-uniswap-liquidity-launcher bridge/function | 1 | 4.3 | 4.3 | 4.3 |
+| upstream-remeda translation batch | 4 | 2.274 | 3.027 | 3.027 |
 | upstream-remeda compile batch | 0 | None | None | None |
 | upstream-remeda bridge batch | 0 | None | None | None |
 | upstream-remeda Node batch | 0 | None | None | None |
 | upstream-remeda bridge/function | 0 | None | None | None |
-| overlay-uniswap-sdk translation batch | 1 | 0.436 | 0.436 | 0.436 |
-| overlay-uniswap-sdk compile batch | 1 | 7.178 | 7.178 | 7.178 |
-| overlay-uniswap-sdk bridge batch | 1 | 5.25 | 5.25 | 5.25 |
-| overlay-uniswap-sdk Node batch | 1 | 5.656 | 5.656 | 5.656 |
-| overlay-uniswap-sdk bridge/function | 3 | 4.3 | 4.3 | 4.3 |
-| overlay-remeda-purry translation batch | 1 | 0.382 | 0.382 | 0.382 |
-| overlay-remeda-purry compile batch | 1 | 1.147 | 1.147 | 1.147 |
-| overlay-remeda-purry bridge batch | 1 | 5.13 | 5.13 | 5.13 |
-| overlay-remeda-purry Node batch | 1 | 10.069 | 10.069 | 10.069 |
-| overlay-remeda-purry bridge/function | 2 | 2.75 | 4.2 | 4.2 |
-| synthetic-ledger-control translation batch | 1 | 0.792 | 0.792 | 0.792 |
-| synthetic-ledger-control compile batch | 1 | 1.53 | 1.53 | 1.53 |
-| synthetic-ledger-control bridge batch | 1 | 3.393 | 3.393 | 3.393 |
-| synthetic-ledger-control Node batch | 1 | 7.267 | 7.267 | 7.267 |
-| synthetic-ledger-control bridge/function | 3 | 2.3 | 2.4 | 2.4 |
-| upstream-typebox-validation translation batch | 36 | 2.217 | 3.061 | 8.639 |
+| overlay-uniswap-sdk translation batch | 1 | 0.755 | 0.755 | 0.755 |
+| overlay-uniswap-sdk compile batch | 1 | 40.455 | 40.455 | 40.455 |
+| overlay-uniswap-sdk bridge batch | 1 | 6.769 | 6.769 | 6.769 |
+| overlay-uniswap-sdk Node batch | 1 | 17.051 | 17.051 | 17.051 |
+| overlay-uniswap-sdk bridge/function | 3 | 5.6 | 5.6 | 5.6 |
+| overlay-remeda-purry translation batch | 1 | 1.622 | 1.622 | 1.622 |
+| overlay-remeda-purry compile batch | 1 | 20.517 | 20.517 | 20.517 |
+| overlay-remeda-purry bridge batch | 1 | 81.226 | 81.226 | 81.226 |
+| overlay-remeda-purry Node batch | 1 | 19.523 | 19.523 | 19.523 |
+| overlay-remeda-purry bridge/function | 2 | 72.55 | 78.2 | 78.2 |
+| synthetic-ledger-control translation batch | 1 | 0.942 | 0.942 | 0.942 |
+| synthetic-ledger-control compile batch | 1 | 3.263 | 3.263 | 3.263 |
+| synthetic-ledger-control bridge batch | 1 | 6.371 | 6.371 | 6.371 |
+| synthetic-ledger-control Node batch | 1 | 14.238 | 14.238 | 14.238 |
+| synthetic-ledger-control bridge/function | 3 | 5.1 | 5.2 | 5.2 |
+| upstream-typebox-validation translation batch | 4 | 2.393 | 3.58 | 3.58 |
 | upstream-typebox-validation compile batch | 0 | None | None | None |
 | upstream-typebox-validation bridge batch | 0 | None | None | None |
 | upstream-typebox-validation Node batch | 0 | None | None | None |
 | upstream-typebox-validation bridge/function | 0 | None | None | None |
-| upstream-elysia-backend translation batch | 36 | 2.188 | 3.704 | 8.467 |
+| upstream-elysia-backend translation batch | 4 | 2.134 | 2.701 | 2.701 |
 | upstream-elysia-backend compile batch | 0 | None | None | None |
 | upstream-elysia-backend bridge batch | 0 | None | None | None |
 | upstream-elysia-backend Node batch | 0 | None | None | None |
@@ -285,7 +271,7 @@ Intervals are Wilson 95% intervals for the frozen hash sample treated as a simpl
 
 | Workload | Translated/sample (95% Wilson) | Bridge-proved/sample | Node rows compared/sample |
 |---|---|---|---|
-| upstream-uniswap-liquidity-launcher | 1/32 [0.005, 0.157] | 1/32 [0.005, 0.157] | 0/32 [0.000, 0.107] |
+| upstream-uniswap-liquidity-launcher | 2/32 [0.017, 0.202] | 1/32 [0.005, 0.157] | 2/32 [0.017, 0.202] |
 | upstream-remeda | 0/32 [0.000, 0.107] | 0/32 [0.000, 0.107] | 0/32 [0.000, 0.107] |
 | overlay-uniswap-sdk | 3/3 [0.439, 1.000] | 2/3 [0.208, 0.939] | 3/3 [0.439, 1.000] |
 | overlay-remeda-purry | 3/3 [0.439, 1.000] | 0/3 [0.000, 0.561] | 3/3 [0.439, 1.000] |
