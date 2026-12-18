@@ -10,9 +10,9 @@
   "node_timeout": 300,
   "host_timeout": 7200,
   "proofci": {
-    "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
-    "image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7",
-    "image_digest": "sha256:e32e9d4555956b3f63c2c4b23aab3708ff5b4ffee1f9ce7a3d911509c117aad7"
+    "revision": "e3779c7ce0f990b12d6267465bba2d6fd4626ce0",
+    "image": "ghcr.io/nhestrompia/proofci-toolchain@sha256:63ade29ef36d60907204d507967a108dffb7e41aa93b1464e655a9044b47e124",
+    "image_digest": "sha256:63ade29ef36d60907204d507967a108dffb7e41aa93b1464e655a9044b47e124"
   },
   "workloads": [
     {
@@ -64,7 +64,7 @@
       "adoption": "overlay",
       "source": {
         "type": "proofci-example",
-        "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+        "revision": "e3779c7ce0f990b12d6267465bba2d6fd4626ce0",
         "path": "examples/ts-real",
         "package": ".",
         "exclude": [],
@@ -80,7 +80,7 @@
       "adoption": "overlay",
       "source": {
         "type": "proofci-example",
-        "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+        "revision": "e3779c7ce0f990b12d6267465bba2d6fd4626ce0",
         "path": "examples/ts-remeda",
         "package": ".",
         "exclude": ["^src/internal/"],
@@ -96,7 +96,7 @@
       "adoption": "synthetic-fixture",
       "source": {
         "type": "proofci-example",
-        "revision": "33f3ea0bee8f2c195d0d075f095d9c3c79efaf91",
+        "revision": "e3779c7ce0f990b12d6267465bba2d6fd4626ce0",
         "path": "examples/ts-bank",
         "package": ".",
         "exclude": []

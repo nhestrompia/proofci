@@ -22,12 +22,10 @@ Dependency installation uses the locked npm or bun lockfile in a private copied 
 
 ## Commands
 
-Validate the checked-in artifact without measuring:
+Validate the checked-in artifact without measuring. With no paths, `check` uses the checked-in lock and evidence:
 
 ```sh
-python3 typescript/survey/scorecard.py check \
-  --lock typescript/survey/scorecard.lock.json \
-  --evidence typescript/survey/evidence/typescript-scorecard.json
+python3 typescript/survey/scorecard.py check
 ```
 
 Append new workloads after editing `scorecard.config.json`:
@@ -41,6 +39,19 @@ python3 typescript/survey/scorecard.py expand \
   --repo-root . \
   --reason "why this corpus extension is comparable"
 ```
+
+Compare two scorecard artifacts without rerunning measurement:
+
+```sh
+python3 typescript/survey/scorecard.py compare \
+  --before typescript/survey/evidence/typescript-scorecard.json \
+  --after path/to/new-typescript-scorecard.json \
+  --json path/to/comparison.json \
+  --markdown path/to/comparison.md \
+  --fail-on-regression
+```
+
+The comparison validates both artifact schemas, discloses revision, image, digest, lock, denominator and frozen-sample changes, and reports exact per-function stage transitions. A transition from `yes` to `no`, `timeout` or `unavailable` is a regression. A transition from `yes` to `skipped` or `unadopted` is reported separately as inconclusive evidence loss and does not trip the regression gate. The gate also fails when any comparable Node input newly disagrees, including on a newly compared function. JSON and Markdown output are deterministic for identical inputs.
 
 The expansion command can take hours because bridge budgets are real measurement budgets. It is intentionally absent from default pull-request CI. Regenerating derived summaries without measurement is allowed only after evidence validation:
 
