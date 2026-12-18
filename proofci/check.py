@@ -24,8 +24,8 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import (bridge, claims, extract, lean, manifest as manifest_mod, mutants as mutants_mod,
-              mutation, next_actions, replay as replay_mod, resources, statements, typescript)
+from . import (bridge, claims, contract, extract, lean, manifest as manifest_mod, mutants as mutants_mod,
+              mutation, next_actions, quality, replay as replay_mod, resources, statements, typescript)
 
 VERIFIED = "verified"
 UNPROVEN = "unproven"
@@ -77,6 +77,9 @@ class Outcome:
     scope: str = None               # "example" when the statement applies the function to fixed arguments only
     inputs: str = None              # "integers" when the generated inputs are safe integers only (Js.Num)
     excluded: list = None           # boundary inputs a hypothesis rules out, as "name = value"
+    mutants_tested: int = 0         # conclusive behavioural mutants judged against this theorem
+    mutants_killed: int = 0         # of those, rejected by this theorem
+    mutants_survived: int = 0       # of those, still accepted by this theorem
     infrastructure: bool = False    # the guarantee is unjudged because tooling failed, not because of the code
     proof_cause: dict = None        # the proof-build failure this guarantee was attributed to, when known
 
@@ -105,6 +108,8 @@ class Report:
     strength_required: bool = False                  # from the policy's `require_strength`: escapes block
     general_required: bool = False                   # from the policy's `require_general`: example-scope guarantees block
     fractional_required: bool = False                   # from the policy's `require_fractional`: integer-modelled guarantees block
+    bridge_required: object = False                      # from the policy's `require_bridge`: functions needing a formal bridge
+    proofs_text: str = ""                               # candidate proof text, for transparent quality evidence only
     proof_diagnostics: dict = None                    # proof-build failure attribution, when proofs do not elaborate
 
     @property
@@ -128,7 +133,7 @@ class Report:
                 and not (self.fractional_required and any(o.inputs == "integers" for o in self.outcomes)))
 
     def to_json(self):
-        return next_actions.attach({
+        raw = {
             "version": 1,
             "passed": self.passed,
             "language": self.language,
@@ -154,10 +159,13 @@ class Report:
             "require_strength": self.strength_required,
             "require_general": self.general_required,
             "require_fractional": self.fractional_required,
+            "require_bridge": list(self.bridge_required) if isinstance(self.bridge_required, tuple) else self.bridge_required,
             "proof_diagnostics": self.proof_diagnostics,
             "notes": self.notes,
             "timings_seconds": self.timings,
-        })
+        }
+        data = next_actions.attach(raw)
+        return quality.attach(data, proofs_text=self.proofs_text)
 
 
 UNKNOWN_PROOF_REFERENCE = re.compile(r"\bunknown\s+(?:identifier|constant)\s+`([^`]+)`", re.I)
@@ -652,6 +660,11 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
     report.strength_required = getattr(active, "require_strength", False)
     report.general_required = getattr(active, "require_general", False)
     report.fractional_required = getattr(active, "require_fractional", False)
+    report.bridge_required = getattr(active, "require_bridge", False)
+    try:
+        report.proofs_text = contract.read_repo_files(head_checkout, active.lean).get("ProofsAll.lean", "")
+    except OSError:
+        report.proofs_text = ""
 
     outcomes = {}
     for target, guarantee in active.guarantees():
@@ -1371,10 +1384,12 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             if suspects:
                 defs = {o.function: lean_names.get(o.function, lean_function(o.function)) for o in suspects}
                 skipped = []
+                planted_details = {}
                 escaped, planted = mutation.check(ws, work, module_text, inputs, defs,
                                                   PARALLEL_JUDGES, suspects, verified,
                                                   sigs=extraction.signatures,
-                                                  deadline=deadline, skipped=skipped)
+                                                  deadline=deadline, skipped=skipped,
+                                                  details=planted_details)
                 for function, count in sorted(collections.Counter(skipped).items()):
                     report.notes.append(f"the mutation budget (PROOFCI_MUTATION_BUDGET) ran out "
                                         f"before {count} planted defects in `{function}` were tried")
@@ -1403,6 +1418,29 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 report.notes.append(f"planted {total} defects in the translated code to test the "
                                     "verified guarantees")
         for o in verified:
+            # Structured evidence feeds contract quality directly. Committed
+            # mutants and the planted sweep both count; only conclusive
+            # behavioural mutants do. A mutant killed only by another theorem
+            # is tested here, but survived rather than killed for this theorem.
+            for m in report.mutants:
+                if m.get("function") != o.function or m.get("outcome") not in (mutants_mod.KILLED, mutants_mod.SURVIVED):
+                    continue
+                o.mutants_tested += 1
+                killers = m.get("killed_by")
+                if m.get("outcome") == mutants_mod.SURVIVED:
+                    o.mutants_survived += 1
+                elif not isinstance(killers, list) or not killers or o.theorem in killers:
+                    o.mutants_killed += 1
+                else:
+                    # Another theorem rejected it. For this theorem's quality
+                    # evidence it is still a survivor: the mutant is exactly a
+                    # behavioural defect this statement did not constrain.
+                    o.mutants_survived += 1
+            planted_row = planted_details.get((o.function, o.theorem)) if "planted_details" in locals() else None
+            if planted_row:
+                o.mutants_tested += planted_row["tested"]
+                o.mutants_killed += planted_row["killed"]
+                o.mutants_survived += planted_row["survived"]
             short = o.function.split("::")[-1]
             for m in committed_escapes.get(o.theorem, []):
                 if m.get("outcome") == mutants_mod.SURVIVED:

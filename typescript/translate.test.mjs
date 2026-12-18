@@ -1177,7 +1177,7 @@ const ROLES = [{ value: "a" }, { value: "b" }];
 const NAMES = ROLES.map(r => r.value);
 export function f(r: string): boolean { return NAMES.includes(r); }
 `);
-  assert.ok(records().some(t => t.kind === "record" && t.fields[0].name === "value"));
+  assert.ok(records.some(t => t.kind === "record" && t.fields[0].name === "value"));
 });
 
 test("switch on a string, number or field runs its tests in order", () => {

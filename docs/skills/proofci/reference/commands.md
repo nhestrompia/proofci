@@ -49,8 +49,21 @@ proofci init --repo <dir> [--package <subdir> | --crate <subdir>] [--targets f.t
 # a stable `code`; `summary.by_code` counts them. Per-function: a refusal or a
 # file-level translator crash (`translator-crash`) blocks only the functions
 # that reach it. The JSON document goes to stdout; logs stay on stderr.
-# (exit 2 = fatal failure.)
+# (exit 2 = fatal failure.) The JSON also carries translated signature,
+# record and effect metadata; `suggest` consumes those types without
+# executing the package.
 proofci scan --repo <dir> [--package <subdir>] [--vendor <dir>] [--json]
+
+# Ranked advisory Lean guarantee candidates from translated signatures.
+# Read-only: nothing in proofci.yaml or proofci/*.lean changes. Without
+# --target it uses proofci.yaml targets, or scan-translated exports in an
+# unadopted repo. Review domain preconditions before adopting candidates.
+proofci suggest --repo <dir> [--target f.ts::fn ...] [--json]
+
+# Explain evidence without re-running the check: either a saved report or a
+# static read-only inspection of the adoption. `tested` remains differential
+# Node evidence, not a bridge proof. Invalid input exits 2.
+proofci explain [target-or-theorem] [--repo <dir> | --report report.json] [--json]
 
 # Fast iteration: translate + typecheck the contract, print Lean errors.
 # The emitted Lean view is also copied to <repo>/proofci/views/ when the repo
@@ -162,10 +175,19 @@ faster than `dev`): copy `proofci/Proofs.lean` + `Contract.lean` into the
    the code, not the goal.
 4. **State guarantees** in `proofci/Contract.lean` with `/--` doc comments,
    ending `:= by sorry`. Shapes: see contracts.md — the checker has opinions.
+   `proofci suggest --repo . --json` can supply ranked non-vacuous starting
+   statements. They are advisory and never written for you: inspect their
+   domain preconditions and strengthen them before adoption.
 5. **Prove** in `proofci/Proofs.lean`; iterate with `dev` / `lake env lean`.
 6. **Run `local`** and read the report. A first adoption reports
    `first_adoption: true` and blocks for maintainer approval in CI — locally
-   you read the report as usual.
+   you read the report as usual. `proofci explain --report report.json --json`
+   turns the evidence into a concise breakdown; `proofci explain --repo . --json`
+   statically inspects guarantees, proof placeholders, policy flags and contract
+   quality. Reports include transparent `quality` rows (`vacuous`, `weak`,
+   `adequate`, `strong`) with machine-readable signals: scope, bridge formality,
+   mutation kills, vacuity/triviality and proof placeholders — never an opaque
+   score. Zero mutant kills or example scope are warnings, not proof failures.
 7. **Try to break it**: flip a comparison in the source; the check must block.
 8. Commit `proofci.yaml`, `proofci/Contract.lean`, `proofci/Proofs.lean`,
    the code refactors, and `proofci/gaps.jsonl`.

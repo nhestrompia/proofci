@@ -192,7 +192,7 @@ class TsPlantTest(unittest.TestCase):
         kinds = [k for k, line, src, _ in mutation.plant(text, "f")]
         self.assertTrue(all("src:" not in s for _, _, s, _ in mutation.plant(text, "f")))
 
-    def run_check(self):
+    def run_check(self, details=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "Model.lean").write_text(TS_VIEW)
@@ -205,12 +205,20 @@ class TsPlantTest(unittest.TestCase):
                  patch.object(lean, "clone", return_value=ws), \
                  patch.object(lean, "_lake", return_value=sandbox.Result(0, "", False)):
                 return mutation.check(ws, root, TS_VIEW, {"f": [["x"]]},
-                                      {"f": "src.api.filterSubset"}, 1, [o], [o])
+                                      {"f": "src.api.filterSubset"}, 1, [o], [o], details=details)
 
     def test_check_planted_counts_per_function(self):
         _, planted = self.run_check()
         self.assertEqual(set(planted), {"f"})
         self.assertGreater(planted["f"], 0)
+
+    def test_check_records_theorem_specific_mutation_evidence(self):
+        details = {}
+        self.run_check(details=details)
+        row = details[("f", "t")]
+        self.assertGreater(row["tested"], 0)
+        self.assertEqual(row["killed"], 0)
+        self.assertEqual(row["survived"], row["tested"])
 
     def test_check_with_no_inputs_plants_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:

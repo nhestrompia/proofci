@@ -18,7 +18,13 @@ in a repository, paste the block below into that repository's `AGENTS.md`:
 - `proofci capabilities --json` lists the supported and refused language constructs and the CLI's
   machine-readable commands. Add `--query <text>` to look up one construct or refusal code.
 - `proofci scan --repo . --json` lists which exported functions translate; each refusal
-  carries a `hint` — the smallest rewrite the translator accepts.
+  carries a `hint` — the smallest rewrite the translator accepts. The scan also carries the
+  translated signature metadata used for contract authoring.
+- `proofci suggest --repo . [--target file.ts::fn] --json` proposes ranked, advisory Lean
+  guarantee candidates from translated signatures. It never writes files; review every domain
+  precondition before adopting a candidate.
+- `proofci explain --report report.json --json` explains a check report; `proofci explain --repo . --json`
+  statically explains configured guarantees, proof placeholders, policy flags and contract quality.
 - `proofci dev --repo . --json` iterates on proofs: Lean errors with file/line.
 - `proofci local --repo .` runs the real CI check in the toolchain image before
   you open a pull request; the JSON report goes to stdout.
@@ -76,6 +82,8 @@ proofci doctor [--repo <dir>] [--image <image>] [--json]
 proofci capabilities [--language all|typescript|rust] [--category all|supported|refused|effect|commands] [--query <text>] [--json]
 proofci init --repo <dir> [--package <subdir> | --crate <subdir>] [--targets f.ts::fn,...|crate::fn,...] [--limit N] [--preview] [--vendor <dir>] [--work-dir <dir>] [--json]
 proofci scan --repo <dir> [--package <subdir>] [--vendor <dir>] [--work-dir <dir>] [--json]
+proofci suggest --repo <dir> [--target f.ts::fn ...] [--vendor <dir>] [--work-dir <dir>] [--json]
+proofci explain [target|guarantee|theorem] [--repo <dir> | --report report.json] [--json]
 proofci local --repo <dir> [--path <subdir>] [--base <ref>] [--policy base|head] [--image <tag>] [--scan [--package <subdir>]] [--json] [--fetch]
 proofci local --repo <dir> --replay <payload> --base <sha> --head <sha> [--path <subdir>] [--image <tag>] [--fetch]
 proofci dev  --repo <dir> --json
@@ -157,6 +165,53 @@ creating or modifying anything. `--json` prints the document to stdout
 (`language`, `module`, `targets`, `files`, Rust discovery diagnostics, `next`);
 the human summary goes to stderr. Errors exit 2.
 
+## `proofci suggest` — advisory guarantee candidates
+
+`suggest` reads the scan's translated signature metadata and ranks non-vacuous
+Lean 4 guarantee candidates: totality on a reviewed domain, numeric bounds,
+conservation and exact totals, output presence for `Option`, guard soundness,
+record-field preservation, and unary same-type idempotency. Each candidate has
+`id`, `title`, `category`, `strength` (`high`/`medium`/`low`), `rationale`,
+`contract_lean`, `proof_sketch_lean`, `likely_catches` and `advisory: true`.
+
+The command is strictly read-only: it never edits `proofci.yaml`,
+`Contract.lean` or `Proofs.lean`. Candidates are hypotheses about intent, not
+proofs. In particular, review domain preconditions (`0 ≤ amount.val`,
+`rateBps.val ≤ 10000`, balance coverage, ordering bounds) before copying a
+statement into `Contract.lean`. The generator refuses tautologies (`True`,
+`x = x`) and never emits the `theorem ... : False := by sorry` scaffold as a
+suggestion.
+
+## `proofci explain` and contract quality
+
+`explain --report report.json` explains verification evidence already produced
+by `check`/`local`: status, proof obligations, scope, assumptions, mutation
+evidence, counterexamples/replay rows, next actions, and bridge status. The
+wording is exact: `tested` means differential Node comparisons ran; it is not a
+formal bridge proof. `require_bridge` is reported when the policy requires the
+stronger proof.
+
+`explain --repo <dir>` does static read-only inspection instead: configured
+targets, the statements present in `Contract.lean`, `sorry`/`admit`/`axiom`
+placeholders in proofs, policy flags, missing contract theorems, and the next
+command to run. An optional positional target, guarantee, function or theorem
+filters both modes. Invalid arguments, a missing manifest/report, or malformed
+report JSON exit 2.
+
+Contract quality is transparent evidence, not a score. Each guarantee carries
+`quality` with a grade and machine-readable `signals`; the report also has
+`contract_quality.counts` and per-guarantee rows. Grades mean:
+
+- `vacuous`: `False`/`True`/reflexive tautologies, impossible hypotheses, or
+  verifier-reported vacuity.
+- `weak`: fixed-example scope, zero killed behavioural mutants after mutation
+  ran, a proof placeholder, or missing verification evidence. This is a warning,
+  not itself a proof failure.
+- `adequate`: a general non-trivial statement with formal-bridge or differential
+  evidence, and mutant kills or explicit `mutation_not_run` evidence.
+- `strong`: a general non-trivial statement with a formal bridge (or Rust formal
+  extraction), non-vacuity evidence, and at least one behavioural mutant killed.
+
 ## `proofci scan` — the fast pass
 
 Translates every exported function in the package and prints:
@@ -177,8 +232,10 @@ Translates every exported function in the package and prints:
 }
 ```
 
-Every exported function gets an entry: it either translates or is refused.
-`reason` is the unsupported construct with its file and line; `hint` is the
+Every exported function gets an entry: it either translates or is refused. The
+document also carries `signatures` (translated parameter/result shapes and Lean
+names), plus record/effect metadata when present; `suggest` consumes these types
+and never executes the package. `reason` is the unsupported construct with its file and line; `hint` is the
 "How to fix" line the report shows (from `typescript/hints.mjs`), and is absent
 when there is no suggested rewrite. A refusal only blocks the functions that
 reach the unsupported construct — an unsupported type or file never hides the
@@ -254,7 +311,7 @@ The object `check` and `local` print (`base` is added by `local` only):
 | `passed` | `true` only when every guarantee verified and every bridge check passed |
 | `base` | The commit `local` checked out as the trusted base |
 | `language`, `policy_source`, `policy_changes`, `policy_approvers` | As in CI |
-| `guarantees[]` | `target`, `guarantee`, `function`, `theorem`, `status` (`VERIFIED`, `UNPROVEN`, `UNSUPPORTED`, `CONTRACT_STALE`, `ERROR`), `reason`, `hint`, `bridge`, `claim`, `previous_claim`, `statement`, `statement_view` (the statement rendered in the target's own syntax — `raw Lean:` prefixed when it cannot be rendered faithfully), `hypotheses`, `scope` (`example` when the statement checks only literal inputs), `inputs` (`integers` when number inputs are modelled as safe-integer `Js.Num`), `excluded` (boundary inputs the hypotheses rule out, as `"name = value"` strings), `infrastructure` (`true` when the guarantee is unjudged because tooling failed — Node crashed or timed out — shown in the report as an infrastructure failure, still failing closed), `warnings`, `errors` (structured Lean errors, see below) |
+| `guarantees[]` | `target`, `guarantee`, `function`, `theorem`, `status` (`VERIFIED`, `UNPROVEN`, `UNSUPPORTED`, `CONTRACT_STALE`, `ERROR`), `reason`, `hint`, `bridge`, `claim`, `previous_claim`, `statement`, `statement_view` (the statement rendered in the target's own syntax — `raw Lean:` prefixed when it cannot be rendered faithfully), `hypotheses`, `scope` (`example` when the statement checks only literal inputs), `inputs` (`integers` when number inputs are modelled as safe-integer `Js.Num`), `excluded` (boundary inputs the hypotheses rule out, as `"name = value"` strings), `infrastructure` (`true` when the guarantee is unjudged because tooling failed — Node crashed or timed out — shown in the report as an infrastructure failure, still failing closed), `warnings`, `mutants_tested`/`mutants_killed`/`mutants_survived` (conclusive behavioural mutation counts for this theorem), `quality` (contract-quality grade, severity, exact signals and explanation), `errors` (structured Lean errors, see below) |
 | `invalid_contract` | `true` when an approved contract is missing a required `/--` doc comment; blocks like a failed guarantee |
 | `downgrades[]` | Functions proved on the base branch but not proved now; an entry the policy's `accept_downgrades` didn't accept blocks the run |
 | `stale_accepts[]` | `accept_downgrades` entries that name no downgrade here |
@@ -267,6 +324,8 @@ The object `check` and `local` print (`base` is added by `local` only):
 | `escapes[]` | Verified guarantees a planted defect still passed; each names `guarantee`, `theorem`, `function`, `accepts` (one plain sentence per mutant: what the guarantee would also accept) |
 | `mutants[]` | TypeScript only: committed mutants (`<lean dir>/mutants/<module path>/<function>/<name>.ts`), one entry each: `mutant` (`<file>::<function>/<name>`), `function`, `name`, `file`, `origin` (`base` or `head`), `outcome` (`killed`, `survived`, `equivalent`, `invalid`, `skipped`, `error`), `reason`, `code` (`mutant-invalid` when invalid), `ts` (TypeScript `file:line` of the changed line) and `src` (that line), `killed_by` (the function's verified guarantee theorems that reject it), `budget` (`true` when skipped because `PROOFCI_MUTATION_BUDGET` ran out), `infrastructure` (`true` for `error`), `blocking` (a crash, or a base mutant not killed — including one skipped for budget). A survived mutant also appears in `escapes[]` |
 | `mutant_counts` | Counts of `mutants[]` per `outcome` |
+| `contract_quality` | Transparent contract-quality summary: `counts` by grade and one row per guarantee. Each row repeats the target/theorem and carries `grade`, `severity`, machine-readable `signals` (scope, bridge formality, mutation counts, vacuity/triviality and proof-placeholder evidence) and a human explanation |
+| `require_bridge` | `true`, or the functions for which the active policy requires a formal bridge proof rather than differential Node evidence |
 | `require_strength` | `true` when the active policy blocks on `escapes` |
 | `require_general` | `true` when the active policy blocks on `example`-scoped guarantees |
 | `functions[]` | Per translated function: `function`, `status` (`proved`, `tested`, `failed`), `reason`, `hint`, `warnings` (e.g. nothing in the repository imports the function, or the target is not exported), `node_cases` (Node comparisons that ran and agreed; `0` means none ran), `node` (cases by kind: `agree`, `differ`, `failed`, `skipped`), `not_compared` (why no comparison ran, when `node_cases` is 0 — a `tested` function with it set is reported as *not compared with Node*, never as tested), `assumptions` (assumed outside calls, declared effects and services the view relies on) |

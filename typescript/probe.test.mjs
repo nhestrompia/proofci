@@ -44,6 +44,17 @@ test("non-exported functions are not targets", () => {
   assert.deepEqual(functions, []);
 });
 
+test("TypeScript extension variants are scanned", () => {
+  const { functions } = runFiles([
+    ["src/a.tsx", "export function tsxTarget(n: number): number { return n }\n"],
+    ["src/b.mts", "export function mtsTarget(n: number): number { return n }\n"],
+    ["src/c.cts", "export function ctsTarget(n: number): number { return n }\n"],
+  ]);
+  assert.deepEqual(functions.map(f => f.function).sort(),
+    ["src/a.tsx::tsxTarget", "src/b.mts::mtsTarget", "src/c.cts::ctsTarget"]);
+  assert.ok(functions.every(f => f.translated));
+});
+
 test("one statement can export several functions", () => {
   const { functions } = run(
     "export const one = (n: number): number => n, two = (n: number): number => n\n"

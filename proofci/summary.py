@@ -647,6 +647,37 @@ def _claims(report):
     return lines
 
 
+def _quality(report, compact=False):
+    """Compact, auditable contract-quality evidence.
+
+    This section stays deliberately small: the JSON report carries the complete
+    per-signal evidence, while the job/comment view only points at the rows that
+    need review. In particular it must not crowd out proof goals in the bounded
+    pull-request comment.
+    """
+    block = report.get("contract_quality") or {}
+    rows = block.get("guarantees") or []
+    if not rows:
+        return []
+    counts = block.get("counts") or {}
+    order = ("strong", "adequate", "weak", "vacuous")
+    total = ", ".join(f"{counts.get(grade, 0)} {grade}" for grade in order)
+    lines = ["", "### Contract quality", "",
+             f"{total}. Exact grade signals are in the JSON report."]
+    if compact:
+        return lines
+    shown = rows[:5]
+    for row in shown:
+        name = f"{row.get('target')}/{row.get('guarantee')}"
+        why = _comment_text(row.get("explanation") or "")[:180]
+        lines.append(f"- `{_table(name)}` — **{row.get('grade')}**: {why}")
+    if len(rows) > len(shown):
+        lines.append(f"- … and {len(rows) - len(shown)} more in the JSON report")
+    if any(row.get("grade") == "vacuous" for row in rows):
+        lines.append("`vacuous` means the statement cannot constrain the implementation as written.")
+    return lines
+
+
 _MUTANT_RESULT = {
     "killed": "killed",
     "survived": "survived — the proofs still build",
@@ -815,7 +846,7 @@ def _verdict(report, trusted_context=None):
     return verdict
 
 
-def markdown(report, trusted_context=None):
+def markdown(report, trusted_context=None, compact_quality=False):
     lines = ["## ProofCI", "", _verdict(report, trusted_context), ""]
     lines += _reviewer_summary(report, trusted_context)
     lines += _next_actions(report)
@@ -847,6 +878,7 @@ def markdown(report, trusted_context=None):
             f"`{_table(g['function'])}` | `{_table(g['theorem'])}` | "
             f"{'yes' if g['required'] else 'no'} | {_status(g)} |")
     lines += _claims(report)
+    lines += _quality(report, compact=compact_quality)
     lines += _proof_maintenance(report)
     lines += _functions(report)
     lines += _downgrades(report)
@@ -989,7 +1021,7 @@ def comment(report, summary_url, marker=COMMENT_MARKER, trusted_context=None):
     structured fields; a report-supplied command string is never echoed.
     """
     safe = _sanitize(copy.deepcopy(report))
-    text = markdown(safe, trusted_context)
+    text = markdown(safe, trusted_context, compact_quality=True)
     _, _, text = text.partition("\n\n")
     first, _, rest = text.partition("\n")
     text = (first + f" {marker}\n\n"
