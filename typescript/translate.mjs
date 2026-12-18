@@ -415,7 +415,11 @@ export class Translator {
     if (COMPILER_SWITCH.test(text)) throw this.fail(node, "this code turns off compiler errors with a `@ts-` comment");
     const relaxed = this.lenient.getSourceFile(file.fileName);
     const problems = [...this.lenient.getSyntacticDiagnostics(relaxed), ...this.lenient.getSemanticDiagnostics(relaxed)]
-      .filter(d => d.start !== undefined && d.start >= node.getFullStart() && d.start < node.end);
+      .filter(d => d.start !== undefined && d.start >= node.getFullStart() && d.start < node.end)
+      // TS2493 is already a fail-closed tuple bounds error. Let translation reach the
+      // element access so it can report the stable tuple-specific refusal instead of a
+      // compiler-version-dependent diagnostic.
+      .filter(d => d.code !== 2493);
     if (problems.length) {
       const first = problems[0];
       const line = file.getLineAndCharacterOfPosition(first.start).line + 1;
@@ -477,8 +481,12 @@ export class Translator {
     if (type.flags & TypeFlags.StringLike) return "Js.Str";
     if (bignumberTypeOf(ts, type, this.checker)) { this.bignumberVersion(node); return "Js.Dec"; }
     if (this.checker.isArrayType(type)) return `(List ${this.type(this.checker.getTypeArguments(type)[0], node)})`;
+    if (this.checker.isTupleType(type)) return this.tupleType(type, node);
     const collection = this.collection(type);
     if (collection) {
+      if (this.checker.isTupleType(collection.args[0])) {
+        throw this.fail(node, "tuple keys are not supported because JavaScript compares object keys by identity");
+      }
       const [key, value] = collection.args.map(arg => this.type(arg, node));
       const keyed = ["Js.Num", "Js.Str", "Bool", "Int"].includes(key) || this.shape(collection.args[0])?.kind === "enum";
       if (!keyed) throw this.fail(node, "only numbers, strings, booleans and string-literal unions can be keys for now");
@@ -938,6 +946,36 @@ export class Translator {
     return { kind: name_.replace("Readonly", ""), args: this.checker.getTypeArguments(type) };
   }
 
+  // The element types of a fixed-length tuple. Optional, rest and variadic
+  // elements make the runtime length or presence of slots data-dependent, so
+  // they stay outside the product representation.
+  fixedTuple(type, node) {
+    if (!this.checker.isTupleType(type)) return undefined;
+    const target = type.target ?? {};
+    const flags = target.elementFlags ?? [];
+    if (target.hasRestElement || flags.some(flag => flag & (ts.ElementFlags.Rest | ts.ElementFlags.Variadic))) {
+      throw this.fail(node, "rest and variadic tuple elements are not supported");
+    }
+    if (flags.some(flag => flag & ts.ElementFlags.Optional)) {
+      throw this.fail(node, "optional tuple elements are not supported");
+    }
+    const elements = this.checker.getTypeArguments(type).slice(0, target.fixedLength ?? flags.length);
+    if (elements.length !== flags.length || flags.some(flag => flag !== ts.ElementFlags.Required)) {
+      throw this.fail(node, "this tuple shape is not supported yet");
+    }
+    return elements;
+  }
+
+  // A fixed tuple is a right-nested Lean product. The degenerate cases erase
+  // their wrapper: `readonly []` carries no data (`Unit`), and a 1-tuple is its
+  // element. Tuple length and indexing are static, so the erasure is invisible.
+  tupleType(type, node) {
+    const elements = this.fixedTuple(type, node).map(element => this.type(element, node));
+    if (!elements.length) return "Unit";
+    if (elements.length === 1) return elements[0];
+    return `(${elements.join(" × ")})`;
+  }
+
   // `Record<string, V>` or `{ [k: string]: V }` with no other members: the value type `V`.
   dictRecord(type) {
     if (!type || !(type.flags & ts.TypeFlags.Object) || this.checker.isArrayType(type) || this.checker.isTupleType(type) || this.collection(type)) return undefined;
@@ -1010,6 +1048,12 @@ export class Translator {
 
   describe(type, node) {
     const lean = this.type(type, node);
+    // A tuple is a source-level array even when its Lean product erases a
+    // degenerate wrapper (`Unit` for `[]`, the element for `[A]`). Input
+    // generation must receive that source shape; `term` performs the erasure.
+    if (this.checker.isTupleType(type)) {
+      return { kind: "tuple", elements: this.fixedTuple(type, node).map(element => this.describe(element, node)) };
+    }
     if (lean === "Js.Handle") return { kind: "handle", name: this.handleOf(type) ?? type.symbol?.name ?? "object" };
     if (lean === "Js.Num") return { kind: "number" };
     if (lean === "Js.Dbl") return { kind: "double" };
@@ -2209,6 +2253,21 @@ export class Scope {
     return this.checker.isArrayType(this.typeOf(node));
   }
 
+  // The source type is decisive here, not the Lean representation: a
+  // 1-tuple erases to its element and an empty tuple to `Unit`, but at runtime
+  // both are still objects.
+  isTupleType(type) {
+    if (!type) return false;
+    const bare = this.nullable(type) ? this.checker.getNonNullableType(type) : type;
+    return this.checker.isTupleType(bare);
+  }
+
+  mentionsTuple(type) {
+    if (!type) return false;
+    if (this.checker.isTupleType(type)) return true;
+    return Boolean(type.isUnion?.() && type.types.some(part => this.mentionsTuple(part)));
+  }
+
   isString(node) { return (this.typeOf(node).flags & ts.TypeFlags.StringLike) !== 0; }
 
   isCollection(node) { return Boolean(this.t.collection(this.typeOf(node))); }
@@ -2337,6 +2396,10 @@ export class Scope {
     if (!declaration || this.isModuleLevel(declaration)) throw this.t.fail(target, "assignment to module-level state");
     if (method && !ts.isIdentifier(target)) throw this.t.fail(target, "changing a nested array is not supported yet");
     if (root !== target || method) {
+      if ((ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target))
+          && this.checker.isTupleType(this.typeOf(unwrap(target.expression)))) {
+        throw this.t.fail(target, "mutation of a fixed tuple is not supported");
+      }
       if (ts.isPropertyAccessExpression(target) && !ts.isIdentifier(unwrap(target.expression))) throw this.t.fail(target, "writing to a nested field is not supported yet");
       if (ts.isElementAccessExpression(target) && !ts.isIdentifier(unwrap(target.expression))) throw this.t.fail(target, "writing to a nested element is not supported yet");
       this.owned.add(symbol);
@@ -2362,6 +2425,13 @@ export class Scope {
       prologue.push(`let ${this.rebind(symbol, env)} ← match ${argument} with`, "  | some value => Result.ok value",
         "  | none => do", ...inner.map(l => `    ${l}`), `    Result.ok ${fallback}`);
       return `(${argument} : (Option ${this.t.type(type, p)}))`;
+    }
+    if (ts.isArrayBindingPattern(p.name) && !p.initializer) {
+      if (!this.checker.isTupleType(type)) throw this.t.fail(p, "array destructuring is only supported on fixed-length tuples");
+      const argument = `arg${index}`;
+      this.taken.add(argument);
+      this.tupleBindings(p.name, argument, type, env, prologue);
+      return `(${argument} : ${this.t.type(type, p)})`;
     }
     if (!ts.isObjectBindingPattern(p.name) || p.initializer) throw this.t.fail(p, "this parameter shape is not supported yet");
     this.refuseHandle(p, p);
@@ -3090,7 +3160,17 @@ export class Scope {
         lines.push(`let ${this.rebind(symbol, next, svc?.entry ? { service: svc.tag.name } : {})} ← Result.ok (${value})`);
         continue;
       }
-      if (!ts.isObjectBindingPattern(declaration.name)) throw this.t.fail(declaration, "array destructuring is not supported yet");
+      if (ts.isArrayBindingPattern(declaration.name)) {
+        this.refuseHandle(declaration.initializer, declaration);
+        const tupleType = this.typeOf(declaration.initializer);
+        if (!this.checker.isTupleType(tupleType)) {
+          throw this.t.fail(declaration, "array destructuring is only supported on fixed-length tuples");
+        }
+        const source = this.expression(declaration.initializer, next, lines);
+        this.tupleBindings(declaration.name, source, tupleType, next, lines);
+        continue;
+      }
+      if (!ts.isObjectBindingPattern(declaration.name)) throw this.t.fail(declaration, "array destructuring is only supported on fixed-length tuples");
       this.refuseHandle(declaration.initializer, declaration);
       this.leanOf(this.typeOf(declaration.initializer), declaration);
       for (const element of declaration.name.elements) {
@@ -3106,6 +3186,28 @@ export class Scope {
       }
     }
     return [...lines, ...this.block(rest, flow, next)];
+  }
+
+  tupleBindings(pattern, source, tupleType, env, lines) {
+    const elements = this.t.fixedTuple(tupleType, pattern);
+    pattern.elements.forEach((element, index) => {
+      if (ts.isOmittedExpression(element)) return;
+      if (element.dotDotDotToken) throw this.t.fail(element, "rest tuple destructuring is not supported");
+      if (element.initializer) throw this.t.fail(element, "default values in tuple destructuring are not supported");
+      if (element.propertyName) throw this.t.fail(element, "this tuple destructuring shape is not supported yet");
+      if (index >= elements.length) throw this.t.fail(element, `tuple destructuring index ${index} is outside the fixed tuple length ${elements.length}`);
+      const type = elements[index];
+      const projected = this.tupleProjection(source, index, elements.length);
+      if (ts.isIdentifier(element.name)) {
+        lines.push(`let ${this.rebind(this.symbol(element.name), env)} ← Result.ok (${projected})`);
+        return;
+      }
+      if (ts.isArrayBindingPattern(element.name) && this.checker.isTupleType(type)) {
+        this.tupleBindings(element.name, projected, type, env, lines);
+        return;
+      }
+      throw this.t.fail(element, "only names, holes and nested fixed-tuple patterns are supported in tuple destructuring");
+    });
   }
 
   // `let x;` and `let x: T;`. Until it is assigned the variable holds `undefined`, which the
@@ -3173,6 +3275,9 @@ export class Scope {
     const callee = unwrap(node.expression);
     if (!ts.isPropertyAccessExpression(callee) || !MUTATING.has(callee.name.text)) return false;
     if (this.isCollection(callee.expression)) return this.collectionWrite(callee, node, env, lines);
+    if (this.checker.isTupleType(this.typeOf(callee.expression))) {
+      throw this.t.fail(node, "mutation of a fixed tuple is not supported");
+    }
     if (!this.isArray(callee.expression)) return false;
     const receiver = unwrap(callee.expression);
     const symbol = this.symbol(receiver);
@@ -3224,6 +3329,7 @@ export class Scope {
       return;
     }
     if (ts.isElementAccessExpression(target)) {
+      if (this.checker.isTupleType(this.typeOf(owner))) throw this.t.fail(target, "mutation of a fixed tuple is not supported");
       const item = this.checker.getTypeArguments(this.checker.getApparentType(this.typeOf(owner)))[0];
       const value = this.convert(node.right, item, env, lines);
       const index = this.numeric(target.argumentExpression, env, lines);
@@ -3863,8 +3969,33 @@ export class Scope {
 
   arrayLiteral(node, target, env, lines) {
     const type = this.nullable(target) ? this.checker.getNonNullableType(target) : target;
-    if (!this.checker.isArrayType(type)) throw this.t.fail(node, "tuples are not supported yet");
+    if (this.checker.isTupleType(type)) return this.tupleLiteral(node, type, env, lines);
+    if (!this.checker.isArrayType(type)) throw this.t.fail(node, "this array literal has no array or fixed-tuple type");
     return this.arrayItems(node, this.checker.getTypeArguments(type)[0], type, env, lines);
+  }
+
+  tupleLiteral(node, type, env, lines) {
+    const elements = this.t.fixedTuple(type, node);
+    if (node.elements.length !== elements.length) {
+      throw this.t.fail(node, "a fixed-tuple literal must write exactly the tuple's elements");
+    }
+    const parts = node.elements.map((element, index) => {
+      if (ts.isOmittedExpression(element) || ts.isSpreadElement(element)) {
+        throw this.t.fail(element, "holes and spreads are not supported in a fixed-tuple literal");
+      }
+      return this.convert(element, elements[index], env, lines);
+    });
+    if (!parts.length) return "()";
+    if (parts.length === 1) return parts[0];
+    return `(${parts.join(", ")})`;
+  }
+
+  tupleProjection(value, index, length) {
+    if (length === 1) return value;
+    const atomic = /^[A-Za-z_][A-Za-z0-9_.']*$|^«[^»]+»(?:\.[A-Za-z0-9_']+)*$/.test(value) || value.startsWith("(");
+    const root = atomic ? value : `(${value})`;
+    if (index === 0) return `${root}.1`;
+    return `${root}${".2".repeat(index)}${index === length - 1 ? "" : ".1"}`;
   }
 
   arrayItems(node, item, type, env, lines) {
@@ -3998,6 +4129,23 @@ export class Scope {
     if (ts.isPropertyAccessExpression(node)) return this.property(node, env, lines);
     if (ts.isArrayLiteralExpression(node)) return this.arrayLiteral(node, this.typeOf(node), env, lines);
     if (ts.isElementAccessExpression(node)) {
+      const rawType = this.typeOf(node.expression);
+      const tupleType = this.checker.getNonNullableType(rawType);
+      if (this.checker.isTupleType(tupleType)) {
+        if (node.questionDotToken) throw this.t.fail(node, "`?.[]` on a tuple is not supported yet");
+        const elements = this.t.fixedTuple(tupleType, node.expression);
+        const indexNode = unwrap(node.argumentExpression);
+        if (!ts.isNumericLiteral(indexNode) || !/^\d+$/.test(indexNode.text)) {
+          throw this.t.fail(node.argumentExpression, "tuple indexes must be integer literals");
+        }
+        const index = Number(indexNode.text);
+        if (!Number.isSafeInteger(index) || index >= elements.length) {
+          throw this.t.fail(node.argumentExpression, `tuple index ${indexNode.text} is outside the fixed tuple length ${elements.length}`);
+        }
+        const raw = this.expression(node.expression, env, lines);
+        const value = this.nullable(rawType) ? this.bind(`Js.unwrap ${raw}`, lines) : raw;
+        return this.tupleProjection(value, index, elements.length);
+      }
       if (this.isString(node.expression)) return `(Js.charAt? ${this.expression(node.expression, env, lines)} ${this.numIndex(node.argumentExpression, env, lines)})`;
       if (this.isDict(node.expression)) {
         if (node.questionDotToken) throw this.t.fail(node, "`?.[]` on a record of dynamic keys is not supported yet");
@@ -4156,6 +4304,7 @@ export class Scope {
 
   // Whether a named value of this type counts as true.
   truthiness(value, type, node) {
+    if (this.isTupleType(type)) throw this.t.fail(node, "this value is always truthy, so the test does nothing");
     const lean = this.leanOf(type, node);
     if (lean === "Js.Str") return `${value} ≠ []`;
     if (lean === "Js.Num") return `${value}.val ≠ 0`; // NaN never reaches here
@@ -4408,7 +4557,16 @@ export class Scope {
       const bare = this.checker.getNonNullableType(this.typeOf(object));
       const unwrapped = this.bind(`Js.unwrap ${value}`, lines);
       if (node.name.text === "length" && (bare.flags & ts.TypeFlags.StringLike || this.checker.isArrayType(bare))) return this.bind(`Js.${this.t.doubles ? "Dbl." : ""}len ${unwrapped}`, lines);
+      if (node.name.text === "length" && this.checker.isTupleType(bare)) return this.t.number(this.t.fixedTuple(bare, object).length, node);
       return `${unwrapped}.${name(node.name.text)}`;
+    }
+    if (this.checker.isTupleType(this.typeOf(object))) {
+      const elements = this.t.fixedTuple(this.typeOf(object), object);
+      if (node.name.text === "length") {
+        this.expression(object, env, lines);
+        return this.t.number(elements.length, node);
+      }
+      throw this.t.fail(node, `\`.${node.name.text}\` is not supported on tuples yet`);
     }
     if (this.isString(object) && node.name.text === "length") return this.bind(`Js.${this.t.doubles ? "Dbl." : ""}len ${this.expression(object, env, lines)}`, lines);
     if (this.isCollection(object) && node.name.text === "size") return this.bind(`Js.${this.t.doubles ? "Dbl." : ""}len ${this.expression(object, env, lines)}`, lines);
@@ -4551,6 +4709,13 @@ export class Scope {
     if (!wantApp && ts.isPropertyAccessExpression(callee) && callee.name.text === "pipe" && this.effMode && this.t.effectOf(this.typeOf(callee.expression), callee.expression)) {
       return this.bind(this.pipeFold(callee.expression, [...node.arguments], env, lines), lines);
     }
+    if (ts.isPropertyAccessExpression(callee) && MUTATING.has(callee.name.text)
+        && this.checker.isTupleType(this.typeOf(callee.expression))) {
+      throw this.t.fail(node, "mutation of a fixed tuple is not supported");
+    }
+    if (ts.isPropertyAccessExpression(callee) && this.checker.isTupleType(this.typeOf(callee.expression))) {
+      throw this.t.fail(node, `\`.${callee.name.text}\` is not supported on tuples yet`);
+    }
     if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "Promise" && !this.isLocal(callee.expression)) {
       throw this.t.fail(node, `\`Promise.${callee.name.text}\` is not supported yet`);
     }
@@ -4570,7 +4735,7 @@ export class Scope {
       if (node.arguments.length !== 1 || !this.isDict(node.arguments[0])) {
         throw this.t.fail(node, `\`Object.${method}\` is only supported on records of dynamic keys (\`Record<string, V>\`)`);
       }
-      if (method === "entries") throw this.t.fail(node, "`Object.entries` returns tuples, which are not supported yet");
+      if (method === "entries") throw this.t.fail(node, "`Object.entries` is not supported yet");
       return `(List.map Prod.${method === "keys" ? "fst" : "snd"} ${this.expression(node.arguments[0], env, lines)})`;
     }
     const dec = this.decCall(callee, node, env, lines);
@@ -6485,6 +6650,7 @@ export class Scope {
 
   // Objects, arrays and enumerations are truthy whatever they hold: no tag is empty.
   alwaysTruthy(type, node) {
+    if (this.isTupleType(type)) return true;
     const lean = this.leanOf(type, node);
     if (!lean || ["Js.Num", "Js.Str", "Bool", "Int", "Unit"].includes(lean)) return false;
     return !type.isUnion() || !this.nullable(type);
@@ -6492,6 +6658,7 @@ export class Scope {
 
   // A test on an optional value, by what its inner value's truth depends on.
   present(value, inner, node) {
+    if (this.isTupleType(inner)) return `Option.isSome ${value} = true`;
     const lean = this.leanOf(inner, node);
     if (lean === "Js.Str") return `Js.truthyStr ${value} = true`;
     if (lean === "Js.Num") return `Js.truthyNum ${value} = true`;
@@ -6577,6 +6744,9 @@ export class Scope {
   equality(node, env, lines) {
     const left = unwrap(node.left), right = unwrap(node.right);
     if (this.isNull(left) || this.isNull(right)) return this.missing(node, env, lines);
+    if (this.mentionsTuple(this.typeOf(left)) || this.mentionsTuple(this.typeOf(right))) {
+      throw this.t.fail(node, "`===`/`!==` on a tuple compares object identity, not value — compare elements instead");
+    }
     if (this.isDec(left) || this.isDec(right)) {
       throw this.t.fail(node, "`===`/`!==` on a `BigNumber` compares object identity, not value — use `isEqualTo`/`isNotEqualTo` instead");
     }

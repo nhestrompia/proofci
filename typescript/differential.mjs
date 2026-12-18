@@ -42,8 +42,10 @@ const recurs = type => type.kind === "recursive"
   || ["dict", "map"].includes(type.kind) && recurs(type.value)
   || type.kind === "union" && type.options.some(recurs)
   || type.kind === "record" && type.fields.some(f => recurs(f.type))
+  || type.kind === "tuple" && type.elements.some(recurs)
   || type.kind === "tagged" && type.variants.some(v => v.fields.some(f => recurs(f.type)));
 const mustRecur = type => type.kind === "recursive"
+  || type.kind === "tuple" && type.elements.some(mustRecur)
   || type.kind === "record" && type.fields.some(f => !f.omittable && mustRecur(f.type))
   || type.kind === "union" && type.options.every(mustRecur)
   || type.kind === "tagged" && type.variants.every(v => v.fields.some(f => mustRecur(f.type)));
@@ -67,6 +69,7 @@ const collectInputGraph = type => {
         break;
       case "union": item.options.forEach(walk); break;
       case "array": case "set": walk(item.item); break;
+      case "tuple": item.elements.forEach(walk); break;
       case "optional": walk(item.inner); break;
       case "map": walk(item.key); walk(item.value); break;
       case "dict": walk(item.value); break;
@@ -85,6 +88,7 @@ const finiteInhabitantProblem = type => {
       case "recursive": return inhabited.get(item.lean) ?? false;
       case "union": return item.options.some(evalType);
       case "record": return item.fields.every(f => f.omittable || evalType(f.type));
+      case "tuple": return item.elements.every(evalType);
       case "tagged": return item.variants.some(v => v.fields.every(f => evalType(f.type)));
       case "array": case "set": case "map": case "dict": case "optional": return true;
       default: return true;
@@ -206,7 +210,7 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
     work = 0;
     try { return makeValue(type); } finally { generating = false; }
   };
-  const expansionCost = type => type.kind === "recursive" || ["array", "map", "dict", "set", "record", "tagged"].includes(type.kind) ? 1 : 0;
+  const expansionCost = type => type.kind === "recursive" || ["array", "map", "dict", "set", "record", "tagged", "tuple"].includes(type.kind) ? 1 : 0;
   const cheapest = types => types.reduce((best, type) => expansionCost(type) < expansionCost(best) ? type : best, types[0]);
   const makeValue = type => {
     work += 1;
@@ -226,6 +230,7 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
       case "dict": return Object.fromEntries(Array.from({ length: exhausted || deep(type.value) ? 0 : small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [pick(KEYS), value(type.value)]));
       case "set": return new Set(Array.from({ length: exhausted || deep(type.item) ? 0 : small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => value(type.item)));
       case "array": return Array.from({ length: exhausted || deep(type.item) || next() < (small ? 0.6 : 0.15) ? 0 : Math.floor(next() * (depth ? 4 : small ? 2 : 7)) }, () => value(type.item));
+      case "tuple": return type.elements.map(value);
       case "optional": return next() < 0.45 || exhausted || deep(type.inner)
         ? (type.both ? (next() < 0.5 ? null : undefined) : type.nothing === "null" ? null : undefined)
         : value(type.inner);
@@ -328,6 +333,14 @@ export function term(type, value, defs = new Map()) {
       if (!Array.isArray(value)) return undefined;
       const parts = value.map(item => at(type.item, item));
       return parts.includes(undefined) ? undefined : `[${parts.join(", ")}]`;
+    }
+    case "tuple": {
+      if (!Array.isArray(value) || value.length !== type.elements.length) return undefined;
+      const parts = type.elements.map((element, index) => at(element, value[index]));
+      if (parts.includes(undefined)) return undefined;
+      if (!parts.length) return "()";
+      if (parts.length === 1) return parts[0];
+      return `(${parts.join(", ")})`;
     }
     case "optional": {
       if (value === (type.nothing === "null" ? null : undefined) || (type.both && value == null)) return "none";
@@ -1745,6 +1758,7 @@ function emptied(type, value, random) {
   switch (type.kind) {
     case "string": return random() < 0.25 ? "" : value;
     case "array": return value.map(item => emptied(type.item, item, random));
+    case "tuple": return type.elements.map((element, index) => emptied(element, value[index], random));
     case "optional": return value == null ? value : emptied(type.inner, value, random);
     case "record": return Object.fromEntries(type.fields.map(f => [f.name, emptied(f.type, value[f.name], random)]));
     case "dict": return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, emptied(type.value, v, random)]));
@@ -1915,6 +1929,7 @@ function materialize(BN, type, v) {
   switch (type.kind) {
     case "decimal": return typeof v === "string" ? new BN(v) : v;
     case "array": return v.map(x => materialize(BN, type.item, x));
+    case "tuple": return type.elements.map((element, index) => materialize(BN, element, v[index]));
     case "set": return new Set([...v].map(x => materialize(BN, type.item, x)));
     case "map": return new Map([...v].map(([k, x]) => [k, materialize(BN, type.value, x)]));
     case "dict": return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, materialize(BN, type.value, x)]));
@@ -2500,8 +2515,11 @@ function paramKinds(fn) {
     if (t.kind === ts.SyntaxKind.BigIntKeyword) return { kind: "bigint" };
     if (t.kind === ts.SyntaxKind.StringKeyword) return { kind: "string" };
     if (ts.isArrayTypeNode(t)) return { kind: "array", item: describe(t.elementType) };
+    if (ts.isTupleTypeNode(t)) return { kind: "tuple", elements: t.elements.map(describe) };
     if (ts.isTypeOperatorNode(t) && ts.isArrayTypeNode(t.type))
       return { kind: "array", item: describe(t.type.elementType) };        // readonly T[]
+    if (ts.isTypeOperatorNode(t) && ts.isTupleTypeNode(t.type))
+      return { kind: "tuple", elements: t.type.elements.map(describe) };   // readonly [A, B]
     if (ts.isTypeReferenceNode(t) && ["Array", "ReadonlyArray"].includes(t.typeName.getText()))
       return { kind: "array", item: describe(t.typeArguments?.[0]) };
     if (ts.isUnionTypeNode(t)) {
@@ -2543,6 +2561,11 @@ function edgeValues(type, generate) {
       return [...(type.both ? [null, undefined] : [type.nothing === "undefined" ? undefined : null]),
         ...edgeValues(type.inner, generate).slice(0, 2)];
     case "array": return [[], edgeValues(type.item, generate).slice(0, 1)];
+    case "tuple":
+      return [type.elements.map(element => {
+        const edges = edgeValues(element, generate);
+        return edges.length ? edges[0] : generate(element);
+      })];
     case "record": {
       // Generating once registers the record (and the types it nests) so a
       // recursive field below resolves instead of throwing in the generator.
@@ -2894,6 +2917,20 @@ function inputDescriber(checker) {
   const bad = (type, detail) => ({ unsupported: `has the type \`${inputTypeName(checker, type)}\`, which has no input generator — ${detail}` });
   const unsupportedType = type => bad(type, "it is outside the generated input types");
 
+  const fixedTuple = type => {
+    if (!checker.isTupleType(type)) return null;
+    const target = type.target ?? {};
+    const flags = target.elementFlags ?? [];
+    if (target.hasRestElement || flags.some(flag => flag & (ts.ElementFlags.Rest | ts.ElementFlags.Variadic)))
+      return { unsupported: "rest and variadic tuple elements are not supported" };
+    if (flags.some(flag => flag & ts.ElementFlags.Optional))
+      return { unsupported: "optional tuple elements are not supported" };
+    const elements = checker.getTypeArguments(type).slice(0, target.fixedLength ?? flags.length);
+    if (elements.length !== flags.length || flags.some(flag => flag !== ts.ElementFlags.Required))
+      return { unsupported: "this tuple shape is not supported yet" };
+    return { elements };
+  };
+
   const objectShapeProblem = type => {
     if (type.objectFlags & ts.ObjectFlags.Class) return "class instances have no plain-object input generator";
     if (type.objectFlags & (ts.ObjectFlags.Mapped | ts.ObjectFlags.ReverseMapped | ts.ObjectFlags.Tuple))
@@ -3009,6 +3046,17 @@ function inputDescriber(checker) {
       const item = describe(itemType, node, depth + 1);
       return item.unsupported ? bad(type, `array item ${item.unsupported}`) : { kind: "array", item };
     }
+    if (checker.isTupleType(type)) {
+      const tuple = fixedTuple(type);
+      if (tuple.unsupported) return bad(type, tuple.unsupported);
+      const elements = [];
+      for (const [index, elementType] of tuple.elements.entries()) {
+        const described = describe(elementType, node, depth + 1);
+        if (described.unsupported) return bad(type, `tuple element ${index} ${described.unsupported}`);
+        elements.push(described);
+      }
+      return { kind: "tuple", elements };
+    }
     if (flags & ts.TypeFlags.Object) return describeRecord(type, node, depth);
     return unsupportedType(type);
   };
@@ -3026,9 +3074,17 @@ function exportParams(fn, checker = null) {
       const item = syntaxDescribe(t.elementType);
       return item.unsupported ? item : { kind: "array", item };
     }
+    if (ts.isTupleTypeNode(t)) {
+      const elements = t.elements.map(syntaxDescribe);
+      return elements.some(element => element.unsupported) ? { unsupported: "has an unsupported tuple element type" } : { kind: "tuple", elements };
+    }
     if (ts.isTypeOperatorNode(t) && ts.isArrayTypeNode(t.type)) {
       const item = syntaxDescribe(t.type.elementType);
       return item.unsupported ? item : { kind: "array", item };
+    }
+    if (ts.isTypeOperatorNode(t) && ts.isTupleTypeNode(t.type)) {
+      const elements = t.type.elements.map(syntaxDescribe);
+      return elements.some(element => element.unsupported) ? { unsupported: "has an unsupported tuple element type" } : { kind: "tuple", elements };
     }
     if (ts.isTypeReferenceNode(t) && ["Array", "ReadonlyArray"].includes(t.typeName.getText())
         && t.typeArguments?.length === 1) {
