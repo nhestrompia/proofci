@@ -124,7 +124,7 @@ export const setHas = (s: Set<string>, k: string): boolean => s.has(k);
 export const optional = (a?: number): number => (a === undefined ? 1 : a + 1);
 export const defaulted = (a: number = 5, b: number = a + 1): number => a * b;
 export const destructured = ({ x, y: z }: { x: number; y: number }): number => x - z;
-export const anyNull = (a: number | null): number => (a == null ? 0 : a);
+export const anyNull = (a: number | null | undefined): number => (a == null ? 0 : a);
 export const orElse = (a: number | null, b: number): number => (a ?? b) + 1;
 export const truthyNumber = (a: number): 1 | 2 => (a ? 1 : 2);
 export const truthyText = (a: string): 1 | 2 => (a ? 1 : 2);
