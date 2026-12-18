@@ -2761,8 +2761,8 @@ test("the pinned Effect runtime comparison covers success, typed failure, histor
     imports: result.imports, effects: result.effectList, effectsUsed: result.effects, cases: 40 });
   assert.deepEqual(skipped, []);
   const lean = readFileSync(join(out, "Differential.lean"), "utf8");
-  assert.ok((lean.match(/Js\.agreeAsync/g) ?? []).length > 0, lean);
-  assert.ok((lean.match(/Js\.agreeDefectAsync/g) ?? []).length >= 2, `defect cases missing`);
+  assert.ok((lean.match(/ProofciDifferential\.agreeAsync/g) ?? []).length > 0, lean);
+  assert.ok((lean.match(/ProofciDifferential\.agreeDefectAsync/g) ?? []).length >= 2, `defect cases missing`);
   assert.match(lean, /Js\.Settled\.failed \(Proofci\.Effects\.Failure\.LoadError/);
   assert.match(lean, /match e0 with \| ⟨Proofci\.Effects\.Op\.getCount, a, _⟩/);
 });
@@ -2801,7 +2801,7 @@ test("a private `service:` tag is exposed to the Node run, which provides its st
   };
   const replay = await replayOf(false);
   // Every case asked the stand-in: without it the run dies at `yield* ReplayStore`.
-  assert.equal((replay.match(/#eval Js\.agree\w*Async "\d+" .*Op\.replayStoreSeen/g) ?? []).length, 6, replay);
+  assert.equal((replay.match(/#eval ProofciDifferential\.agree\w*Async "\d+" .*Op\.replayStoreSeen/g) ?? []).length, 6, replay);
   // The same cases, settled the same way, as with the tag exported.
   assert.equal(replay, await replayOf(true));
 });
@@ -2815,5 +2815,5 @@ test("a `service:` tag the run can't load skips the target instead of running it
     imports: result.imports, effects: result.effectList, services, effectsUsed: result.effects, cases: 8 });
   assert.equal(skipped.length, 1);
   assert.match(skipped[0], /consumeProofJti: the `service:` tag `src\/replayStore\.ts::NoSuchTag` could not be loaded/);
-  assert.doesNotMatch(readFileSync(join(out, "Differential.lean"), "utf8"), /#eval Js\.agree/);
+  assert.doesNotMatch(readFileSync(join(out, "Differential.lean"), "utf8"), /#eval ProofciDifferential\.agree/);
 });

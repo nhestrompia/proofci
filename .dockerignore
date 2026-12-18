@@ -17,6 +17,8 @@ docs/skills/proofci/*
 !typescript/translate.mjs
 !typescript/probe.mjs
 !typescript/differential.mjs
+!typescript/shrink-core.mjs
+!typescript/shrink-driver.mjs
 !typescript/effect.mjs
 !typescript/remeda.mjs
 !typescript/paths.mjs

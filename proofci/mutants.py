@@ -217,7 +217,7 @@ def _one(m, ctx, index, deadline):
         head.checkout, ctx.package_rel, ctx.package_rel, sub / "node", extraction, [m.function],
         literals=ctx.literals, broad=False,
         base_prepared=(head.checkout, list(getattr(head, "binds", ()) or ())),
-        deadline=deadline)
+        deadline=deadline, shrink={"maxSteps": 0, "timeoutMs": 0})
     compared = next((e for e in entries if e["function"] == m.function), None)
     if compared is None:
         return _entry(m, EQUIVALENT, "behaves like the code on every generated input", **where)

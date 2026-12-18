@@ -105,6 +105,7 @@ class Report:
     behavior: list = field(default_factory=list)     # TypeScript only: functions behaving differently from the base
     behavior_summary: dict = None                     # TypeScript only: exact required/broad comparison totals
     reproductions: list = field(default_factory=list)  # TypeScript only: exact replay evidence for behaviour differences
+    counterexample_minimization: dict = field(default_factory=dict)  # TypeScript model disagreements: shrink metadata by function
     strength_required: bool = False                  # from the policy's `require_strength`: escapes block
     general_required: bool = False                   # from the policy's `require_general`: example-scope guarantees block
     fractional_required: bool = False                   # from the policy's `require_fractional`: integer-modelled guarantees block
@@ -165,6 +166,8 @@ class Report:
             "timings_seconds": self.timings,
         }
         data = next_actions.attach(raw)
+        if self.counterexample_minimization:
+            data["counterexample_minimization"] = self.counterexample_minimization
         return quality.attach(data, proofs_text=self.proofs_text)
 
 
@@ -994,6 +997,7 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 return report
             if disagreements:
                 report.disagreements = disagreements
+                report.counterexample_minimization = detail.get("minimization", {})
                 reason = ("ProofCI's model of this code disagrees with Node, so a proof about it would mean "
                           "nothing; please report it. First disagreement: " + disagreements[0])
                 for o in pending:
@@ -1067,10 +1071,13 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                         token = replay_mod.encode(payload)
                         if len(token) > replay_mod.MAX_TOKEN // 2:
                             raise replay_mod.ReplayError("the recorded input or effect trace is too large for a copyable command")
-                        report.reproductions.append({
+                        reproduction = {
                             "function": entry["function"], "payload": token,
                             "input": evidence.get("inputText"), "baseOutcome": evidence.get("baseOutcome"),
-                            "headOutcome": evidence.get("headOutcome")})
+                            "headOutcome": evidence.get("headOutcome")}
+                        if isinstance(evidence.get("minimization"), dict):
+                            reproduction["minimization"] = evidence["minimization"]
+                        report.reproductions.append(reproduction)
                     except Exception as error:
                         report.reproductions.append({
                             "function": entry["function"], "error": "exact replay evidence could not be embedded: "

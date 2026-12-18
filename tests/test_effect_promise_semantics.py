@@ -162,21 +162,21 @@ class EffectPromiseSemantics(unittest.TestCase):
             self.assertEqual((int(summary.group(1)), int(summary.group(2))), (11, 0), notes[-1])
 
             generated = (batch / "differential" / "Differential.lean").read_text()
-            self.assertEqual(generated.count("Js.agreeAsync"), 9)
-            self.assertEqual(generated.count("Js.agreeDefectAsync"), 2)
+            self.assertEqual(generated.count("ProofciDifferential.agreeAsync"), 9)
+            self.assertEqual(generated.count("ProofciDifferential.agreeDefectAsync"), 2)
             self.assertIn("Js.Settled.failed (Proofci.Effects.Failure.LoadError", generated)
             self.assertIn("Proofci.Effects.Failure.MediaFileStatError", generated)
             # The first rejection in `sequential` has exactly one history event: the second
             # operation is not invoked after the typed failure.
-            case_five = next(line for line in generated.splitlines() if 'Js.agreeAsync "5"' in line)
+            case_five = next(line for line in generated.splitlines() if 'ProofciDifferential.agreeAsync "5"' in line)
             self.assertIn("| [e0] =>", case_five)
             self.assertNotIn("| [e0, e1] =>", case_five)
             # Constructing an effect and not returning it records no operation at all.
-            case_six = next(line for line in generated.splitlines() if 'Js.agreeAsync "6"' in line)
+            case_six = next(line for line in generated.splitlines() if 'ProofciDifferential.agreeAsync "6"' in line)
             self.assertIn("| [] => true", case_six)
             # A synchronous throw from the operation itself is still one recorded call;
             # `tryPromise` maps it onto the typed failure channel.
-            case_ten = next(line for line in generated.splitlines() if 'Js.agreeAsync "10"' in line)
+            case_ten = next(line for line in generated.splitlines() if 'ProofciDifferential.agreeAsync "10"' in line)
             self.assertIn("| [e0] =>", case_ten)
             self.assertIn("[115, 121, 110, 99, 32, 116, 104, 114, 111, 119]", case_ten)
 
