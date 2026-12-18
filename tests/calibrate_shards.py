@@ -278,7 +278,7 @@ def calibrate(inputs, weights_path, arch_fallback=None, aggregation="median", pr
     seconds = dict(data.get("seconds") or {})
     measured_names = sorted({name for profile in observations.values() for name in profile})
     for name in measured_names:
-        values = [by_arch[arch][name] for arch in sorted(observations) if name in by_arch[arch]]
+        values = [by_arch[arch][name] for arch in sorted(by_arch) if name in by_arch[arch]]
         seconds[name] = _weight_value(statistics.median(values))
 
     live = set(SCENARIOS)
@@ -359,6 +359,8 @@ def _parse_capacities(raw, count):
         raise InputError("capacities must be comma-separated numbers") from error
     if len(capacities) != count:
         raise InputError("capacities must contain one positive value per shard")
+    for index, value in enumerate(capacities, 1):
+        _positive_number(value, f"capacity #{index}")
     return capacities
 
 
@@ -532,6 +534,10 @@ def main(argv=None):
         parser.error("choose exactly one mode: --inputs or --audit")
     try:
         if args.audit:
+            if args.max_skew is not None:
+                _positive_number(args.max_skew, "max-skew")
+            if args.fail_on_skew is not None:
+                _positive_number(args.fail_on_skew, "fail-on-skew")
             arch = args.arch or normalize_arch()
             report = audit(args.weights, arch, args.shards, args.jobs,
                            capacities_raw=args.capacities, pins_raw=args.pin,

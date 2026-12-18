@@ -344,6 +344,34 @@ class RunnerTimingOutputTests(unittest.TestCase):
             self.assertEqual(data["scenarios"]["gamma"]["status"], "error")
             self.assertIsInstance(data["scenarios"]["alpha"]["seconds"], float)
 
+    def test_incremental_single_arch_calibration_preserves_cross_arch_median(self):
+        with TemporaryDirectory() as tmp:
+            weights = Path(tmp) / "weights.json"
+            weights.write_text(json.dumps({
+                "schema": "proofci-scenario-weights-v1",
+                "seconds": {"alpha": 100},
+                "by_arch": {"amd64": {"alpha": 100}},
+                "source": "seed",
+            }))
+            timing = Path(tmp) / "timing-arm64-1-of-1.json"
+            timing.write_text(json.dumps({
+                "schema": "proofci-scenario-timing-v1",
+                "arch": "arm64",
+                "shard": 1,
+                "total_shards": 1,
+                "jobs": 2,
+                "scenarios": {"alpha": {"seconds": 40.0, "status": "passed"}},
+            }))
+            updated, _ = calibrate_shards.calibrate([timing], weights)
+            self.assertEqual(updated["by_arch"]["amd64"]["alpha"], 100)
+            self.assertEqual(updated["by_arch"]["arm64"]["alpha"], 40)
+            self.assertEqual(updated["seconds"]["alpha"], 70)
+
+    def test_non_positive_skew_or_capacity_exits_two(self):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(calibrate_shards.main(["--audit", "--shards", "2", "--capacities", "1,0"]), 2)
+            self.assertEqual(calibrate_shards.main(["--audit", "--shards", "2", "--fail-on-skew", "0"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
