@@ -709,8 +709,9 @@ def _verdict(report, trusted_context=None):
         example = [g for g in report["guarantees"] if g.get("scope") == "example"]
         if example:
             plural = len(example) > 1
+            scoped = ", ".join(f"`{g['target']}/{g['guarantee']}`" for g in example)
             verdict += (f" {len(example)} guarantee{'s' if plural else ''} "
-                        f"({', '.join(f'`{g['target']}/{g['guarantee']}`' for g in example)}) check "
+                        f"({scoped}) check "
                         "one fixed input only: see the scope labels — set `require_general` in "
                         "`proofci.yaml` to block on this.")
         integers = [g for g in report["guarantees"] if g.get("inputs") == "integers"]
@@ -748,9 +749,9 @@ def _verdict(report, trusted_context=None):
     example = [g for g in report["guarantees"] if g.get("scope") == "example"]
     if example and report.get("require_general"):
         plural = len(example) > 1
+        scoped = ", ".join(f"`{g['target']}/{g['guarantee']}`" for g in example)
         reasons.append(f"{len(example)} guarantee{'s' if plural else ''} "
-                       f"({', '.join(f'`{g['target']}/{g['guarantee']}`' for g in example)}) check "
-                       "one fixed input only — `require_general` is set")
+                       f"({scoped}) check one fixed input only — `require_general` is set")
     proved = [d["function"] for d in report.get("downgrades") or []
               if not d["accepted"] and d["was"] == "proved"]
     unknown = [d["function"] for d in report.get("downgrades") or []

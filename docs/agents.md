@@ -13,6 +13,10 @@ in a repository, paste the block below into that repository's `AGENTS.md`:
   per target, which fails until a real statement replaces it), `proofci/Proofs.lean` and the
   CI workflow. It never overwrites files. TypeScript targets are `file::fn` (or ranked by
   default); Rust targets are explicit `crate::function` paths in one library crate.
+- `proofci doctor --repo . --json` checks the host, Docker sandbox and adoption files without
+  changing anything. Exit 0 means no error-severity check failed; warnings are allowed.
+- `proofci capabilities --json` lists the supported and refused language constructs and the CLI's
+  machine-readable commands. Add `--query <text>` to look up one construct or refusal code.
 - `proofci scan --repo . --json` lists which exported functions translate; each refusal
   carries a `hint` — the smallest rewrite the translator accepts.
 - `proofci dev --repo . --json` iterates on proofs: Lean errors with file/line.
@@ -63,10 +67,13 @@ with a hint — see `reference/typescript-subset.md`).
 ## Commands
 
 Install the CLI once from a ProofCI checkout (`pip install /path/to/proofci`,
-needs Python ≥ 3.11 and PyYAML); without installing, run
-`PYTHONPATH=/path/to/proofci python3 -P -m proofci` from the checkout instead.
+needs Python ≥ 3.10). Without installing, run
+`PYTHONPATH=/path/to/proofci python3 -P -m proofci` from the checkout instead;
+that direct form needs PyYAML, plus tomli on Python 3.10.
 
 ```sh
+proofci doctor [--repo <dir>] [--image <image>] [--json]
+proofci capabilities [--language all|typescript|rust] [--category all|supported|refused|effect|commands] [--query <text>] [--json]
 proofci init --repo <dir> [--package <subdir> | --crate <subdir>] [--targets f.ts::fn,...|crate::fn,...] [--limit N] [--preview] [--vendor <dir>] [--work-dir <dir>] [--json]
 proofci scan --repo <dir> [--package <subdir>] [--vendor <dir>] [--work-dir <dir>] [--json]
 proofci local --repo <dir> [--path <subdir>] [--base <ref>] [--policy base|head] [--image <tag>] [--scan [--package <subdir>]] [--json] [--fetch]
@@ -79,6 +86,32 @@ proofci gaps [<gaps.jsonl> ...]
 repository — one JSON object per refusal/workaround/stuck proof, see the skill)
 into a table ranked by time lost, so the constructs to design around (or fix
 next) are visible across repositories.
+
+## `proofci doctor` — machine readiness
+
+`proofci doctor` is read-only. It checks the Python and git environment, CPU
+architecture, the packaged seccomp profile, the Docker binary and daemon, and
+whether the selected toolchain image already exists locally. It never pulls an
+image, runs repository code, or invokes a package manager. With `--repo`, it
+also validates `proofci.yaml`, the contract and proof files, the lockfile, and
+the security-sensitive shape of `.github/workflows/proofci.yml`. An unadopted
+repository is a warning with the exact `proofci init` command for a detected
+TypeScript or Rust project.
+
+With `--json`, stdout is a versioned document with `checks` and bounded
+`next_actions`. Exit 0 means no error-severity check failed. Exit 1 means at
+least one error-severity check failed. Exit 2 means the command line or `--repo`
+path is invalid.
+
+## `proofci capabilities` — capability discovery
+
+`proofci capabilities` reads the checked-in `docs/skills/proofci/constructs.json`
+and the translator's own `typescript/effect.mjs` tables. It does not scan a
+repository or start Docker. The JSON document lists the CLI commands, their
+purpose and `--json` support, TypeScript's supported and refused constructs,
+and the supported and refused Effect producers and combinators. `--language`,
+`--category`, and `--query` narrow the document. If the capability data is
+missing or malformed, the command fails closed with exit 2.
 
 ## `proofci init` — onboarding a repository
 

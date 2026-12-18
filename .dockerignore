@@ -1,5 +1,12 @@
 *
 !proofci
+!docs
+docs/*
+!docs/skills
+docs/skills/*
+!docs/skills/proofci
+docs/skills/proofci/*
+!docs/skills/proofci/constructs.json
 !action/seccomp.json
 !toolchain/prune.py
 !toolchain/runtime_prune.py
