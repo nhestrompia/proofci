@@ -6,6 +6,7 @@ import { realpathSync } from "node:fs";
 import { createHazards } from "../../typescript/hazard.mjs";
 import { parseRegex } from "../../typescript/regex.mjs";
 import { remedaHelperFile } from "../../typescript/remeda.mjs";
+import { effectMember, effectTypeOf, isEffectPackage } from "../../typescript/effect.mjs";
 
 const OPS = { "+": "add", "-": "sub", "*": "mul", "<": "lt", "<=": "le", ">": "gt", ">=": "ge", "===": "eq", "!==": "ne", "/": "div", "%": "rem" };
 const lean = s => JSON.stringify(s);
@@ -119,7 +120,8 @@ export function lower(root, targets, { paths, eff } = {}) {
   function lowerFn(decl) {
     const key = fnKey(decl);
     decls.set(key, decl);
-    const asyncMode = Boolean(eff) && isAsyncDecl(decl);
+    const effectMode = Boolean(eff) && Boolean(effectTypeOf(checker.getReturnTypeOfSignature(checker.getSignatureFromDeclaration(decl))));
+    const asyncMode = Boolean(eff) && (isAsyncDecl(decl) || effectMode);
     if (asyncMode) {
       // Trusted: the sequential reading of an async function is only right if nothing in the process
       // can change what it reads after an await. One rule, shared with the translator.
@@ -148,7 +150,9 @@ export function lower(root, targets, { paths, eff } = {}) {
     const isFnExpr = n => ts.isArrowFunction(n) || ts.isFunctionExpression(n);
     const isInlineCb = n => {
       const c = n.parent;
-      if (!ts.isCallExpression(c) || c.arguments[0] !== n || !ts.isPropertyAccessExpression(c.expression)) return false;
+      if (!ts.isCallExpression(c) || !ts.isPropertyAccessExpression(c.expression)) return false;
+      if ([...c.arguments].includes(n) && ["map", "flatMap", "catchTag"].includes(effectMember(ts, checker, c.expression) ?? "")) return true;
+      if (c.arguments[0] !== n) return false;
       const m = c.expression.name.text;
       return (HOF[m] || m === "flatMap" || m === "reduce" || m === "forEach") && checker.isArrayType(checker.getTypeAtLocation(c.expression.expression));
     };
@@ -333,6 +337,31 @@ export function lower(root, targets, { paths, eff } = {}) {
       }
       return undefined;
     };
+    // A `new TaggedError({ ... })` value as the record the typed failure encoding reads.
+    const taggedErrorTag = e => {
+      if (!ts.isNewExpression(e)) return undefined;
+      const t = checker.getTypeAtLocation(e);
+      const prop = t.getProperty?.("_tag");
+      if (!prop) return undefined;
+      const pt = checker.getTypeOfSymbolAtLocation(prop, e);
+      return pt.isStringLiteral?.() ? pt.value : undefined;
+    };
+    const taggedErrorRecord = e => {
+      const tag = taggedErrorTag(e);
+      if (!tag) throw new Error("a failure that isn't a `TaggedError` object");
+      const fields = [`("_tag", .lit (.str ${UNITS(tag)}))`];
+      const arg = e.arguments?.[0];
+      if (e.arguments?.length > 1) throw new Error("a `TaggedError` with extra constructor arguments");
+      if (arg) {
+        if (!ts.isObjectLiteralExpression(arg)) throw new Error("a `TaggedError` whose fields aren't an object literal");
+        for (const p of arg.properties) {
+          if (ts.isShorthandPropertyAssignment(p)) fields.push(`(${lean(p.name.text)}, .var ${lean(scope.get(checker.getShorthandAssignmentValueSymbol(p)))})`);
+          else if (ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) fields.push(`(${lean(p.name.text)}, ${E(p.initializer)})`);
+          else throw new Error("a `TaggedError` field shape");
+        }
+      }
+      return `.record [${fields.join(", ")}]`;
+    };
     const awaitTemps = new Map();    // await expression -> the variable that holds its result
     const catchVars = new Set();     // symbols of `catch (e)` variables
     let awaitCount = 0;
@@ -392,6 +421,7 @@ export function lower(root, targets, { paths, eff } = {}) {
         const copies = [...(e.__const ?? [])].map(c => `(${lean(c.name)}, ${E(ts.factory.createIdentifier(c.name) && idOf(c))})`);
         return `.closure ${lean(name)} (.record [("__up", .var "__scope")${copies.length ? ", " : ""}${copies.join(", ")}])`;
       }
+      if (ts.isNewExpression(e) && taggedErrorTag(e)) return taggedErrorRecord(e);
       if (ts.isNewExpression(e) && isSet(checker.getTypeAtLocation(e))) {
         if (!e.arguments?.length) return ".array []";
         if (e.arguments.length === 1 && checker.isArrayType(checker.getTypeAtLocation(e.arguments[0]))) return `.prim .setOf [${E(e.arguments[0])}]`;
@@ -905,6 +935,172 @@ export function lower(root, targets, { paths, eff } = {}) {
       }
       throw new Error(`async statement: ${s.getText().slice(0, 40)}`);
     };
+    // --- Effect chains: compile the cold `Effect` value into the statements of its one run.
+    // An alias (`const e = …`) is remembered as syntax, not as a value: constructing an Effect
+    // does nothing, and the supported functions here return the effect rather than yielding it.
+    const effectAliases = new Map();
+    let effTempCount = 0;
+    const effTmp = () => {
+      let n = `__eff${effTempCount++}`, i = 1;
+      while (taken.has(n)) n = `__eff${effTempCount++}_${i++}`;
+      taken.add(n);
+      return n;
+    };
+    const alist = xs => `[${xs.join(", ")}]`;
+    const unwrapEff = n => { while (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n) || ts.isSatisfiesExpression(n)) n = n.expression; return n; };
+    const isEffectValue = n => Boolean(effectTypeOf(checker.getTypeAtLocation(n)));
+    const bindOnce = id => {
+      const sym = checker.getSymbolAtLocation(id);
+      if (scope.has(sym)) return scope.get(sym);
+      return bind(id);
+    };
+    const pipeFunction = callee => {
+      if (!ts.isIdentifier(callee)) return false;
+      const site = checker.getSymbolAtLocation(callee)?.declarations?.[0];
+      if (!ts.isImportSpecifier(site)) return false;
+      if ((site.propertyName ?? site.name).text !== "pipe") return false;
+      return isEffectPackage(site.parent.parent.parent.moduleSpecifier.text);
+    };
+    const effectBody = fn => {
+      if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) throw new Error("an Effect callback that isn't written in place");
+      if (!ts.isBlock(fn.body)) return fn.body;
+      if (fn.body.statements.length === 1 && ts.isReturnStatement(fn.body.statements[0]) && fn.body.statements[0].expression) return fn.body.statements[0].expression;
+      throw new Error("an Effect callback whose body isn't a single return");
+    };
+    const callbackParam = fn => {
+      if (fn.parameters.length !== 1 || !ts.isIdentifier(fn.parameters[0].name) || fn.parameters[0].initializer) throw new Error("an Effect callback with this parameter shape");
+      return bindOnce(fn.parameters[0].name);
+    };
+    const compileEffect = node => {
+      node = unwrapEff(node);
+      if (ts.isIdentifier(node)) {
+        const sym = resolve(node);
+        if (effectAliases.has(sym)) return compileEffect(effectAliases.get(sym));
+        throw new Error(`an Effect value that isn't a pipe chain or constructor: ${node.getText()}`);
+      }
+      if (ts.isConditionalExpression(node)) {
+        const yes = compileEffect(node.whenTrue), no = compileEffect(node.whenFalse);
+        return out => [`.ite (${E(node.condition)}) ${alist(yes(out))} ${alist(no(out))}`];
+      }
+      if (!ts.isCallExpression(node)) throw new Error(`an Effect expression: ${node.getText()}`);
+      const callee = unwrapEff(node.expression);
+      const member = effectMember(ts, checker, callee);
+      if (member === "succeed" && node.arguments.length === 1) {
+        const value = node.arguments[0];
+        return out => [`.stmt (.set ${lean(out)} (${E(value)}))`];
+      }
+      if ((member === "fail" || member === "failTagged") && node.arguments.length === 1) {
+        const error = node.arguments[0];
+        return out => [`.effFail (${E(error)})`];
+      }
+      const combinators = new Set(["map", "flatMap", "catchTag"]);
+      if (member && combinators.has(member) && node.arguments.length && isEffectValue(unwrapEff(node.arguments[0]))) {
+        return applyStage(compileEffect(node.arguments[0]), member, [...node.arguments].slice(1), node);
+      }
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === "pipe" && isEffectValue(callee.expression)) {
+        return compilePipe(callee.expression, [...node.arguments], node);
+      }
+      if (pipeFunction(callee) && node.arguments.length >= 1) {
+        return compilePipe(node.arguments[0], [...node.arguments].slice(1), node);
+      }
+      throw new Error(`an Effect expression: ${node.getText()}`);
+    };
+    const compilePipe = (first, stages, at) => {
+      if (!isEffectValue(first)) throw new Error("`pipe` here applies to an Effect");
+      let acc = compileEffect(first);
+      for (const stage of stages) {
+        const snode = unwrapEff(stage);
+        if (!ts.isCallExpression(snode)) throw new Error(`an Effect pipe stage: ${stage.getText()}`);
+        const member = effectMember(ts, checker, unwrapEff(snode.expression));
+        if (!member) throw new Error(`an Effect pipe stage: ${stage.getText()}`);
+        acc = applyStage(acc, member, [...snode.arguments], snode);
+      }
+      return acc;
+    };
+    const syncCallback = (fn, input, out) => {
+      const param = callbackParam(fn);
+      const lines = [`.stmt (.set ${lean(param)} (.var ${lean(input)}))`];
+      if (!ts.isBlock(fn.body)) {
+        lines.push(`.stmt (.set ${lean(out)} (${E(fn.body)}))`);
+        return lines;
+      }
+      const statements = [...fn.body.statements];
+      const last = statements.pop();
+      if (!last || !ts.isReturnStatement(last) || !last.expression) throw new Error("a `map` callback whose body doesn't end in a return");
+      for (const st of statements) {
+        if (!ts.isVariableStatement(st) && !ts.isExpressionStatement(st)) throw new Error("a `map` callback with this statement shape");
+        const part = [];
+        S(st, part);
+        for (const c of part) lines.push(`.stmt (${c})`);
+      }
+      lines.push(`.stmt (.set ${lean(out)} (${E(last.expression)}))`);
+      return lines;
+    };
+    function applyStage(input, member, args, at) {
+      if (member === "map" && args.length === 1) {
+        const fn = unwrapEff(args[0]);
+        return out => {
+          const x = effTmp();
+          return [...input(x), ...syncCallback(fn, x, out)];
+        };
+      }
+      if (member === "flatMap" && args.length === 1) {
+        const fn = unwrapEff(args[0]);
+        const body = effectBody(fn);
+        return out => {
+          const x = effTmp();
+          const param = callbackParam(fn);
+          return [...input(x), `.stmt (.set ${lean(param)} (.var ${lean(x)}))`, ...compileEffect(body)(out)];
+        };
+      }
+      if (member === "catchTag" && args.length === 2 && ts.isStringLiteralLike(unwrapEff(args[0]))) {
+        const tag = unwrapEff(args[0]).text;
+        const fn = unwrapEff(args[1]);
+        const body = effectBody(fn);
+        const param = callbackParam(fn);
+        return out => [`.catchTag ${UNITS(tag)} ${alist(input(out))} ${lean(param)} ${alist(compileEffect(body)(out))}`];
+      }
+      throw new Error(`an unsupported Effect combinator in a bridge: ${at.getText()}`);
+    }
+    const ES = (s, out) => {
+      if (ts.isBlock(s)) { for (const c of s.statements) ES(c, out); return; }
+      if (ts.isVariableStatement(s)) {
+        const decls = [...s.declarationList.declarations];
+        const effects = decls.map(d => d.initializer && isEffectValue(d.initializer));
+        if (effects.some(Boolean)) {
+          if (!effects.every(Boolean) || decls.length !== 1) throw new Error("an Effect binding mixed with plain declarations");
+          const d = decls[0];
+          if (!ts.isIdentifier(d.name)) throw new Error("this Effect declaration pattern");
+          if (!(d.parent.flags & ts.NodeFlags.Const)) throw new Error("a mutable binding of an Effect");
+          effectAliases.set(checker.getSymbolAtLocation(d.name), unwrapEff(d.initializer));
+          return;
+        }
+        const part = [];
+        S(s, part);
+        for (const c of part) out.push(`.stmt (${c})`);
+        return;
+      }
+      if (ts.isReturnStatement(s)) {
+        if (!s.expression) throw new Error("an Effect function must return an Effect");
+        const result = effTmp();
+        out.push(...compileEffect(s.expression)(result), `.ret (.var ${lean(result)})`);
+        return;
+      }
+      if (ts.isIfStatement(s)) {
+        const yes = [], no = [];
+        ES(s.thenStatement, yes);
+        if (s.elseStatement) ES(s.elseStatement, no);
+        out.push(`.ite (${E(s.expression)}) ${alist(yes)} ${alist(no)}`);
+        return;
+      }
+      if (ts.isExpressionStatement(s) && !isEffectValue(s.expression)) {
+        const part = [];
+        S(s, part);
+        for (const c of part) out.push(`.stmt (${c})`);
+        return;
+      }
+      throw new Error(`Effect statement: ${s.getText().slice(0, 60)}`);
+    };
     if (decl.__env) params.unshift("__env");
     if (decl.__this) params.unshift("this");
     const body = [...prelude];
@@ -913,7 +1109,8 @@ export function lower(root, targets, { paths, eff } = {}) {
     if (asyncMode) {
       const abody = [];
       for (const c of body) abody.push(`.stmt (${c})`);
-      AS(ts.isBlock(decl.body) ? decl.body : ts.factory.createReturnStatement(decl.body), abody);
+      if (effectMode) ES(ts.isBlock(decl.body) ? decl.body : ts.factory.createReturnStatement(decl.body), abody);
+      else AS(ts.isBlock(decl.body) ? decl.body : ts.factory.createReturnStatement(decl.body), abody);
       done.set(key, `${[...loops].reverse().map(l => `${l}\n\n`).join("")}def ${key} : AFn := { params := [${params.map(lean).join(", ")}], body := [\n    ${abody.join(",\n    ")}] }`);
       return;
     }

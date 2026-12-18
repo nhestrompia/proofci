@@ -271,6 +271,57 @@ class TsPlantTest(unittest.TestCase):
         self.assertIn("t", escaped)
 
 
+class EffectPlantTest(unittest.TestCase):
+    VIEW = '''\
+def effectFlow : Proofci.Effects.Eff Js.Num := do
+  (((fun m => Js.Eff.map m (fun n => Result.ok n))) ((fun m => m >>= fun n => Js.Eff.pure n) ((fun m => Js.Eff.catchTag m (fun (e : Failure) => match e with | .LoadError x => some (Js.Eff.pure n))) (Js.Eff.fail err))))
+  .catchTag [76, 111, 97, 100, 69, 114, 114, 111, 114] "e" []
+
+def plain : Result Js.Num := do
+  Result.ok (Js.lit (1))
+'''
+
+    def test_effect_structural_mutants_are_deterministic_and_local(self):
+        first = mutation.plant(self.VIEW, "effectFlow", limit=40)
+        second = mutation.plant(self.VIEW, "effectFlow", limit=40)
+        kinds = {kind for kind, _, _, _ in first}
+        self.assertIn("catchTag-wrong-tag", kinds)
+        self.assertIn("drop-map", kinds)
+        self.assertIn("drop-flatMap", kinds)
+        self.assertEqual(first, second)
+        self.assertEqual(len({text for _, _, _, text in first}), len(first))
+        wrong_tag = next(text for kind, _, _, text in first if kind == "catchTag-wrong-tag")
+        self.assertIn("catchTag m (fun (e : Failure) => match e with | .LoadError x => none)", wrong_tag)
+        self.assertIn(".catchTag [76, 111, 97, 100, 69, 114, 114, 111, 114]", wrong_tag)
+        for _, _, _, text in first:
+            self.assertTrue(text.endswith("def plain : Result Js.Num := do\n  Result.ok (Js.lit (1))\n"))
+
+    def test_effect_mutants_are_bounded(self):
+        mutants = mutation.plant(self.VIEW, "effectFlow", limit=5)
+        self.assertLessEqual(len(mutants), 11)
+
+    def test_promise_recovery_mutant_is_deterministic_and_local(self):
+        source = '''\
+def promiseFlow : Proofci.Effects.Eff Js.Num := do
+  Js.Eff.tryCatch (Js.Eff.pure (Js.lit (1))) (fun e => Js.Eff.fail (mapError e))
+
+def unrelated : Result Js.Num := do
+  Result.ok (Js.lit (2))
+'''
+        first = mutation.plant(source, "promiseFlow", limit=40)
+        second = mutation.plant(source, "promiseFlow", limit=40)
+        self.assertIn("promise-recovery-to-die", {kind for kind, _, _, _ in first})
+        self.assertEqual(first, second)
+        for _, _, _, text in first:
+            self.assertTrue(text.endswith("def unrelated : Result Js.Num := do\n  Result.ok (Js.lit (2))\n"))
+
+    def test_effect_mutants_need_matching_constructs(self):
+        kinds = {kind for kind, _, _, _ in mutation.plant(TS_VIEW, "src.api.active", limit=40)}
+        self.assertNotIn("catchTag-wrong-tag", kinds)
+        self.assertNotIn("drop-map", kinds)
+        self.assertNotIn("drop-flatMap", kinds)
+
+
 class FailedDeclarationsTest(unittest.TestCase):
     def test_maps_error_lines_to_declarations(self):
         import tempfile

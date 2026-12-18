@@ -267,7 +267,7 @@ def Spec (m : Eff W ε α) (o : W.Oracle) (h : W.Hist) (Q : Settled α ε → W.
   ∀ r h', m o h = ok (r, h') → Q r h'
 
 @[simp] theorem pure_run (a : α) (o : W.Oracle) (h : W.Hist) :
-    (pure a : Eff W ε α) o h = ok (.fulfilled a, h) := rfl
+    (Eff.pure a : Eff W ε α) o h = ok (.fulfilled a, h) := rfl
 
 @[simp] theorem throw_run (e : Exn) (o : W.Oracle) (h : W.Hist) :
     (throw e : Eff W ε α) o h = ok (.rejected e, h) := rfl
@@ -302,9 +302,9 @@ theorem callSettled_run (op : W.Op) (arg : W.Arg op) (o : W.Oracle) (h : W.Hist)
   apply funext; intro o; apply funext; intro h
   rw [bind_run]; simp
 
-@[simp] theorem pure_bind_eff (a : α) (f : α → Eff W ε β) : ((pure a : Eff W ε α) >>= f) = f a := by
+@[simp] theorem pure_bind_eff (a : α) (f : α → Eff W ε β) : ((Eff.pure a : Eff W ε α) >>= f) = f a := by
   apply funext; intro o; apply funext; intro h
-  rw [bind_run]; simp
+  rw [bind_run, pure_run]; simp
 
 @[simp] theorem throw_bind (e : Exn) (f : α → Eff W ε β) :
     ((throw e : Eff W ε α) >>= f) = (throw e : Eff W ε β) := by
@@ -323,6 +323,16 @@ theorem tryCatch_run (b : Eff W ε α) (k : Exn → Eff W ε α) (o : W.Oracle) 
       | .failed e => ok (.failed e, h')
       | .fulfilled a => ok (.fulfilled a, h')
       | .rejected e => k e o h') := by unfold tryCatch; rfl
+
+theorem catchTag_run (b : Eff W ε α) (k : ε → Option (Eff W ε α)) (o : W.Oracle) (h : W.Hist) :
+    (catchTag b k) o h = (do
+      let (r, h') ← b o h
+      match r with
+      | .failed e =>
+        match k e with
+        | some m => m o h'
+        | none => ok (r, h')
+      | x => ok (r, h')) := by unfold catchTag; rfl
 
 theorem catchFail_run (b : Eff W ε α) (k : ε → Eff W ε₂ α) (o : W.Oracle) (h : W.Hist) :
     (catchFail b k) o h = (do

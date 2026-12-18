@@ -54,8 +54,10 @@ inductive AStmt where
   | forOf (x : String) (e : Expr) (body : List AStmt)
   | whileL (c : Expr) (body step : List AStmt)
   | tryCatch (body : List AStmt) (x : String) (handler : List AStmt)
+  | catchTag (tag : List Nat) (body : List AStmt) (x : String) (handler : List AStmt)
   | tryFinally (body fin : List AStmt)
   | throw (e : Expr)
+  | effFail (e : Expr)
   | ret (e : Expr)
   | brk
   | cont
@@ -101,6 +103,16 @@ def readData : Nat → Heap → Val → Data
 def rejection (h : Heap) (nm msg : List Nat) : Val × Heap :=
   alloc h (.obj [("name", .leaf (.str nm)), ("message", .leaf (.str msg))])
 
+/-- The `_tag` of a tagged error object on the heap, if this value is one. Typed Effect
+failures carry such an object; ordinary `Error` rejections never do. -/
+def tagOf (h : Heap) : Val → Option (List Nat)
+  | .ref l => match h[l]? with
+    | some (.record fs) => match fs.lookup "_tag" with
+      | some (.str tag) => some tag
+      | _ => none
+    | _ => none
+  | _ => none
+
 mutual
 
 def aexec : Nat → Prog → AProg → Oracle → AS → AStmt → AOut
@@ -145,7 +157,15 @@ def aexec : Nat → Prog → AProg → Oracle → AS → AStmt → AOut
       | .stuck => .stuck
     | .whileL c body step => awhile f p a o c body step s
     | .tryCatch body x h => match aexecList f p a o s body with
-      | .thrown v r => aexecList f p a o ⟨{ r.st with env := r.st.env.put x v }, r.hist⟩ h
+      | .thrown v r => match tagOf r.st.heap v with
+        | some _ => .thrown v r
+        | none => aexecList f p a o ⟨{ r.st with env := r.st.env.put x v }, r.hist⟩ h
+      | other => other
+    | .catchTag tag body x h => match aexecList f p a o s body with
+      | .thrown v r =>
+        if tagOf r.st.heap v = some tag then
+          aexecList f p a o ⟨{ r.st with env := r.st.env.put x v }, r.hist⟩ h
+        else .thrown v r
       | other => other
     | .tryFinally body fin => match aexecList f p a o s body with
       | .ok r s' => match aexecList f p a o s' fin with
@@ -156,6 +176,10 @@ def aexec : Nat → Prog → AProg → Oracle → AS → AStmt → AOut
         | other => other
       | .stuck => .stuck
     | .throw e => match eval f p s.st e with
+      | .ok v st => .thrown v ⟨st, s.hist⟩
+      | .thrown v st => .thrown v ⟨st, s.hist⟩
+      | .stuck => .stuck
+    | .effFail e => match eval f p s.st e with
       | .ok v st => .thrown v ⟨st, s.hist⟩
       | .thrown v st => .thrown v ⟨st, s.hist⟩
       | .stuck => .stuck
