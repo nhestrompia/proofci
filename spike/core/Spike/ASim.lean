@@ -90,6 +90,47 @@ theorem try_bind_eff {m : Js.Eff W ε α} {f : α → Js.Eff W ε β} {k : Js.Ex
     subst hkr hkh
     exact .inr (.inr ⟨e, h₂, hm, rfl⟩)
 
+/-- `catchTag` followed by a bind, read as one control-flow step: a success continues, a
+matching typed failure enters the handler and then continues, and a non-matching one propagates. -/
+theorem catchTag_bind_inv {body : Js.Eff W ε α} {handler : ε → Option (Js.Eff W ε α)} {cont : α → Js.Eff W ε β} {o h r h'}
+    (hr : ((catchTag body handler) >>= cont) o h = ok (r, h')) :
+    (∃ x h₀, body o h = ok (.fulfilled x, h₀) ∧ cont x o h₀ = ok (r, h')) ∨
+    (∃ e h₀ m, body o h = ok (.failed e, h₀) ∧ handler e = some m ∧ (m >>= cont) o h₀ = ok (r, h')) ∨
+    (∃ e h₀, body o h = ok (.failed e, h₀) ∧ handler e = none ∧ r = .failed e ∧ h' = h₀) ∨
+    (∃ e h₀, body o h = ok (.rejected e, h₀) ∧ r = .rejected e ∧ h' = h₀) := by
+  rw [bind_run] at hr
+  obtain ⟨⟨r₁, h₁⟩, hc, hk⟩ := Core.bind_eq hr
+  rw [catchTag_run] at hc
+  obtain ⟨⟨r₀, h₀⟩, hb, hs⟩ := Core.bind_eq hc
+  cases r₀ with
+  | fulfilled x =>
+    have hs' : (ok (.fulfilled x, h₀) : Result (Js.Settled α ε × W.Hist)) = ok (r₁, h₁) := hs
+    simp only [ok.injEq, Prod.mk.injEq] at hs'
+    obtain ⟨rfl, rfl⟩ := hs'
+    exact .inl ⟨x, h₀, hb, hk⟩
+  | rejected e =>
+    have hs' : (ok (.rejected e, h₀) : Result (Js.Settled α ε × W.Hist)) = ok (r₁, h₁) := hs
+    simp only [ok.injEq, Prod.mk.injEq] at hs'
+    obtain ⟨rfl, rfl⟩ := hs'
+    have hk' : (ok (.rejected e, h₀) : Result (Js.Settled β ε × W.Hist)) = ok (r, h') := hk
+    simp only [ok.injEq, Prod.mk.injEq] at hk'
+    exact .inr (.inr (.inr ⟨e, h₀, hb, hk'.1.symm, hk'.2.symm⟩))
+  | failed e =>
+    cases hm : handler e with
+    | some m =>
+      have hs' : m o h₀ = ok (r₁, h₁) := by simpa [hm] using hs
+      have hmc : (m >>= cont) o h₀ = ok (r, h') := by
+        rw [bind_run, hs']
+        simpa using hk
+      exact .inr (.inl ⟨e, h₀, m, hb, hm, hmc⟩)
+    | none =>
+      have hs' : (ok (.failed e, h₀) : Result (Js.Settled α ε × W.Hist)) = ok (r₁, h₁) := by simpa [hm] using hs
+      simp only [ok.injEq, Prod.mk.injEq] at hs'
+      obtain ⟨rfl, rfl⟩ := hs'
+      have hk' : (ok (.failed e, h₀) : Result (Js.Settled β ε × W.Hist)) = ok (r, h') := hk
+      simp only [ok.injEq, Prod.mk.injEq] at hk'
+      exact .inr (.inr (.inl ⟨e, h₀, hb, hm, hk'.1.symm, hk'.2.symm⟩))
+
 theorem bind_lift {m : Result α} {f : α → Js.Eff W ε β} {o h r h'} (hr : ((liftM m : Js.Eff W ε α) >>= f) o h = ok (r, h')) :
     ∃ a, m = ok a ∧ f a o h = ok (r, h') := by
   rw [bind_run, lift_run] at hr
@@ -122,6 +163,10 @@ theorem ite_bind {c : Prop} [Decidable c] (m n : Js.Eff W ε α) (f : α → Js.
 
 theorem lift_ok_run (v : α) (o : W.Oracle) (h : W.Hist) : (liftM (ok v : Result α) : Js.Eff W ε α) o h = ok (.fulfilled v, h) := by
   rw [lift_run]; simp
+
+/-- A `map` callback's `do let x ← m; ok x` collapses: the Result-monad bind of a pure
+re-wrapping is the identity, so the lifted arithmetic stands alone for `bind_lift` to read. -/
+theorem result_bind_ok {α'} (m : Result α') : (m >>= fun x => Result.ok x) = m := bind_pure m
 
 end Js.Eff
 
@@ -175,6 +220,10 @@ theorem AOk1.throw {s e v st} (h : Evals p s.st e v st) : AOk1 p a o s (.throw e
   obtain ⟨F, hF⟩ := h
   exact ⟨F + 1, fun f hf => by obtain ⟨g, rfl, hg⟩ := succ_of_le hf; simp only [aexec, hF g hg]⟩
 
+theorem AOk1.effFail {s e v st} (h : Evals p s.st e v st) : AOk1 p a o s (.effFail e) (.thrown v ⟨st, s.hist⟩) := by
+  obtain ⟨F, hF⟩ := h
+  exact ⟨F + 1, fun f hf => by obtain ⟨g, rfl, hg⟩ := succ_of_le hf; simp only [aexec, hF g hg]⟩
+
 theorem AOk1.ite_true {s c t e v st out} (hc : Evals p s.st c v st) (ht : truthy v = true)
     (hb : AOk p a o ⟨st, s.hist⟩ t out) : AOk1 p a o s (.ite c t e) out := by
   obtain ⟨F, hF⟩ := hc
@@ -214,13 +263,52 @@ theorem AOk1.await_reject {s x op args vs st n m} (he : EvalsL p s.st args vs st
     simp only [aexec, hF g hg, ho]⟩
 
 theorem AOk1.tryCatch_thrown {s body x h v r out} (hb : AOk p a o s body (.thrown v r))
+    (ht : tagOf r.st.heap v = none)
     (hh : AOk p a o ⟨{ r.st with env := r.st.env.put x v }, r.hist⟩ h out) :
     AOk1 p a o s (.tryCatch body x h) out := by
   obtain ⟨F, hF⟩ := hb
   obtain ⟨G, hG⟩ := hh
   exact ⟨F + G + 1, fun f hf => by
     obtain ⟨g, rfl, hg⟩ := succ_of_le hf
-    simp only [aexec, hF g (by omega), hG g (by omega)]⟩
+    simp only [aexec, hF g (by omega), ht, hG g (by omega)]⟩
+
+/-- A typed Effect failure is not a JavaScript exception: an ordinary `try/catch` passes it on. -/
+theorem AOk1.tryCatch_pass {s body x h v r} (hb : AOk p a o s body (.thrown v r))
+    (ht : tagOf r.st.heap v ≠ none) :
+    AOk1 p a o s (.tryCatch body x h) (.thrown v r) := by
+  obtain ⟨F, hF⟩ := hb
+  exact ⟨F + 1, fun f hf => by
+    obtain ⟨g, rfl, hg⟩ := succ_of_le hf
+    simp only [aexec, hF g (by omega)]
+    cases htag : tagOf r.st.heap v with
+    | none => exact (ht htag).elim
+    | some tag => rfl⟩
+
+theorem AOk1.catchTag_thrown {s tag body x h v r out} (hb : AOk p a o s body (.thrown v r))
+    (ht : tagOf r.st.heap v = some tag)
+    (hh : AOk p a o ⟨{ r.st with env := r.st.env.put x v }, r.hist⟩ h out) :
+    AOk1 p a o s (.catchTag tag body x h) out := by
+  obtain ⟨F, hF⟩ := hb
+  obtain ⟨G, hG⟩ := hh
+  exact ⟨F + G + 1, fun f hf => by
+    obtain ⟨g, rfl, hg⟩ := succ_of_le hf
+    simp only [aexec, hF g (by omega), ht, ↓reduceIte, hG g (by omega)]⟩
+
+theorem AOk1.catchTag_pass {s tag body x h v r} (hb : AOk p a o s body (.thrown v r))
+    (ht : tagOf r.st.heap v ≠ some tag) :
+    AOk1 p a o s (.catchTag tag body x h) (.thrown v r) := by
+  obtain ⟨F, hF⟩ := hb
+  exact ⟨F + 1, fun f hf => by
+    obtain ⟨g, rfl, hg⟩ := succ_of_le hf
+    simp only [aexec, hF g (by omega)]
+    split <;> rename_i heq <;> simp_all⟩
+
+theorem AOk1.catchTag_ok {s tag body x h c r} (hb : AOk p a o s body (.ok c r)) :
+    AOk1 p a o s (.catchTag tag body x h) (.ok c r) := by
+  obtain ⟨F, hF⟩ := hb
+  exact ⟨F + 1, fun f hf => by
+    obtain ⟨g, rfl, hg⟩ := succ_of_le hf
+    simp only [aexec, hF g hg]⟩
 
 theorem AOk1.tryCatch_ok {s body x h c r} (hb : AOk p a o s body (.ok c r)) :
     AOk1 p a o s (.tryCatch body x h) (.ok c r) := by
@@ -285,7 +373,7 @@ def AnsRel {α} [TyRep α] : Js.Answer α → Ans → Prop
   | _, _ => False
 
 section Rel
-variable {W : Js.World} [R : ∀ op, TyRep (W.Res op)] (opName : W.Op → String) {ε : Type}
+variable {W : Js.World} [R : ∀ op, TyRep (W.Res op)] (opName : W.Op → String) {ε : Type} [TyRep ε]
   (ArgOK : (op : W.Op) → W.Arg op → List Data → Prop)
 
 def EvRel (ev : W.Event) (ce : Event) : Prop :=
@@ -344,6 +432,7 @@ A proof walks the statements in order. `Run s k out` runs the frames `k`: a bloc
 inductive Frame where
   | block (xs : List AStmt)
   | catch (x : String) (h : List AStmt)
+  | catchTag (tag : List Nat) (x : String) (h : List AStmt)
 
 variable {p : Prog} {a : AProg} {o : Oracle}
 
@@ -352,15 +441,26 @@ inductive Run (p : Prog) (a : AProg) (o : Oracle) : AS → List Frame → AOut �
   | done (s) : Run p a o s [] (.ok .normal s)
   | block {s xs k mid out} : AOk p a o s xs mid → Cont p a o mid k out → Run p a o s (.block xs :: k) out
   | pass {s x h k out} : Run p a o s k out → Run p a o s (.catch x h :: k) out
+  | passTag {s tag x h k out} : Run p a o s k out → Run p a o s (.catchTag tag x h :: k) out
 
 inductive Cont (p : Prog) (a : AProg) (o : Oracle) : AOut → List Frame → AOut → Prop
   | normal {s k out} : Run p a o s k out → Cont p a o (.ok .normal s) k out
   | top {m} : m.exits → Cont p a o m [] m
   | skip {m xs k out} : m.exits → Cont p a o m k out → Cont p a o m (.block xs :: k) out
-  | caught {v r x h k out} : Run p a o ⟨{ r.st with env := r.st.env.put x v }, r.hist⟩ (.block h :: k) out →
+  | caught {v r x h k out} : tagOf r.st.heap v = none →
+      Run p a o ⟨{ r.st with env := r.st.env.put x v }, r.hist⟩ (.block h :: k) out →
       Cont p a o (.thrown v r) (.catch x h :: k) out
+  | skipTagged {v r x h k out} : tagOf r.st.heap v ≠ none → Cont p a o (.thrown v r) k out →
+      Cont p a o (.thrown v r) (.catch x h :: k) out
+  | caughtTag {v r tag x h k out} : tagOf r.st.heap v = some tag →
+      Run p a o ⟨{ r.st with env := r.st.env.put x v }, r.hist⟩ (.block h :: k) out →
+      Cont p a o (.thrown v r) (.catchTag tag x h :: k) out
+  | skipTag {v r tag x h k out} : tagOf r.st.heap v ≠ some tag → Cont p a o (.thrown v r) k out →
+      Cont p a o (.thrown v r) (.catchTag tag x h :: k) out
   | skipCatch {c r x h k out} : (AOut.ok c r).exits → Cont p a o (.ok c r) k out →
       Cont p a o (.ok c r) (.catch x h :: k) out
+  | skipCatchTag {c r tag x h k out} : (AOut.ok c r).exits → Cont p a o (.ok c r) k out →
+      Cont p a o (.ok c r) (.catchTag tag x h :: k) out
 end
 
 theorem Run.top {s body out} (h : Run p a o s [.block body] out) : AOk p a o s body out := by
@@ -407,6 +507,9 @@ theorem AW.nil {s k Q} (h : AW p a o s k Q) : AW p a o s (.block [] :: k) Q :=
 theorem AW.pass {s x h k Q} (hw : AW p a o s k Q) : AW p a o s (.catch x h :: k) Q :=
   let ⟨out, hr, hq⟩ := hw; ⟨out, .pass hr, hq⟩
 
+theorem AW.passTag {s tag x h k Q} (hw : AW p a o s k Q) : AW p a o s (.catchTag tag x h :: k) Q :=
+  let ⟨out, hr, hq⟩ := hw; ⟨out, .passTag hr, hq⟩
+
 theorem AW.step {s s₁ c xs k Q} (hc : AOk1 p a o s c (.ok .normal s₁)) (h : AW p a o s₁ (.block xs :: k) Q) :
     AW p a o s (.block (c :: xs) :: k) Q := by
   obtain ⟨out, hr, hq⟩ := h
@@ -418,13 +521,27 @@ theorem AW.exit {s m c xs k Q} (hc : AOk1 p a o s c m) (hx : m.exits) (h : ∃ o
     AW p a o s (.block (c :: xs) :: k) Q :=
   let ⟨out, hk, hq⟩ := h; ⟨out, .block (AOk.cons_exit hc hx) hk, hq⟩
 
+/-- An exiting outcome reaches through a block frame; the frame is only bookkeeping. -/
+theorem Cont.stripBlock {m xs k out} (hx : m.exits) (h : Cont p a o m (.block xs :: k) out) : Cont p a o m k out := by
+  cases h with
+  | normal _ => simp [AOut.exits] at hx
+  | skip _ hk => exact hk
+
 theorem Cont.toTop {m} {Q : AOut → Prop} (hx : m.exits) (hq : Q m) : ∃ out, Cont p a o m [] out ∧ Q out := ⟨m, .top hx, hq⟩
 theorem Cont.toSkip {m xs k} {Q : AOut → Prop} (hx : m.exits) (h : ∃ out, Cont p a o m k out ∧ Q out) :
     ∃ out, Cont p a o m (.block xs :: k) out ∧ Q out := let ⟨out, hk, hq⟩ := h; ⟨out, .skip hx hk, hq⟩
-theorem Cont.toCatch {v r x h k} {Q : AOut → Prop} (hw : AW p a o ⟨{ r.st with env := r.st.env.put x v }, r.hist⟩ (.block h :: k) Q) :
-    ∃ out, Cont p a o (.thrown v r) (.catch x h :: k) out ∧ Q out := let ⟨out, hr, hq⟩ := hw; ⟨out, .caught hr, hq⟩
+theorem Cont.toCatch {v r x h k} {Q : AOut → Prop} (ht : tagOf r.st.heap v = none) (hw : AW p a o ⟨{ r.st with env := r.st.env.put x v }, r.hist⟩ (.block h :: k) Q) :
+    ∃ out, Cont p a o (.thrown v r) (.catch x h :: k) out ∧ Q out := let ⟨out, hr, hq⟩ := hw; ⟨out, .caught ht hr, hq⟩
+theorem Cont.toCatchTag {v r tag x h k} {Q : AOut → Prop} (ht : tagOf r.st.heap v = some tag) (hw : AW p a o ⟨{ r.st with env := r.st.env.put x v }, r.hist⟩ (.block h :: k) Q) :
+    ∃ out, Cont p a o (.thrown v r) (.catchTag tag x h :: k) out ∧ Q out := let ⟨out, hr, hq⟩ := hw; ⟨out, .caughtTag ht hr, hq⟩
+theorem Cont.toSkipTagged {v r x h k} {Q : AOut → Prop} (ht : tagOf r.st.heap v ≠ none) (hk : ∃ out, Cont p a o (.thrown v r) k out ∧ Q out) :
+    ∃ out, Cont p a o (.thrown v r) (.catch x h :: k) out ∧ Q out := let ⟨out, hr, hq⟩ := hk; ⟨out, .skipTagged ht hr, hq⟩
+theorem Cont.toSkipTag {v r tag x h k} {Q : AOut → Prop} (ht : tagOf r.st.heap v ≠ some tag) (hk : ∃ out, Cont p a o (.thrown v r) k out ∧ Q out) :
+    ∃ out, Cont p a o (.thrown v r) (.catchTag tag x h :: k) out ∧ Q out := let ⟨out, hr, hq⟩ := hk; ⟨out, .skipTag ht hr, hq⟩
 theorem Cont.toSkipCatch {c r x h k} {Q : AOut → Prop} (hx : (AOut.ok c r).exits) (hw : ∃ out, Cont p a o (.ok c r) k out ∧ Q out) :
     ∃ out, Cont p a o (.ok c r) (.catch x h :: k) out ∧ Q out := let ⟨out, hk, hq⟩ := hw; ⟨out, .skipCatch hx hk, hq⟩
+theorem Cont.toSkipCatchTag {c r tag x h k} {Q : AOut → Prop} (hx : (AOut.ok c r).exits) (hw : ∃ out, Cont p a o (.ok c r) k out ∧ Q out) :
+    ∃ out, Cont p a o (.ok c r) (.catchTag tag x h :: k) out ∧ Q out := let ⟨out, hk, hq⟩ := hw; ⟨out, .skipCatchTag hx hk, hq⟩
 
 /-- A branch runs as a block of its own, then the rest. -/
 theorem AW.ite_true {s c t e xs k Q v st} (hc : Evals p s.st c v st) (ht : truthy v = true)
@@ -465,19 +582,49 @@ theorem AW.tryCatch {s body x h xs k Q} (hw : AW p a o s (.block body :: .catch 
       | pass hr =>
         cases hr with
         | block hb2 hk2 => exact ⟨out, .block (AOk.cons_normal (AOk1.tryCatch_ok hb) hb2) hk2, hq⟩
-    | caught hr =>
+    | caught ht hr =>
       cases hr with
       | block hb2 hk3 =>
-        have h1 := AOk1.tryCatch_thrown hb hb2
+        have h1 := AOk1.tryCatch_thrown hb ht hb2
         cases hk3 with
         | normal hr3 =>
           cases hr3 with
           | block hb3 hk4 => exact ⟨out, .block (AOk.cons_normal h1 hb3) hk4, hq⟩
         | skip hx3 hk4 => exact ⟨out, .block (AOk.cons_exit h1 hx3) hk4, hq⟩
+    | skipTagged ht hk2 =>
+      exact ⟨out, .block (AOk.cons_exit (AOk1.tryCatch_pass hb ht) trivial) (Cont.stripBlock trivial hk2), hq⟩
     | skipCatch hx2 hk3 =>
       cases hk3 with
       | normal _ => simp [AOut.exits] at hx2
       | skip hx3 hk4 => exact ⟨out, .block (AOk.cons_exit (AOk1.tryCatch_ok hb) hx3) hk4, hq⟩
+
+
+/-- `Effect.catchTag`: the body runs as a block with its typed-error handler waiting under it. -/
+theorem AW.catchTag {s tag body x h xs k Q} (hw : AW p a o s (.block body :: .catchTag tag x h :: .block xs :: k) Q) :
+    AW p a o s (.block (.catchTag tag body x h :: xs) :: k) Q := by
+  obtain ⟨out, hr, hq⟩ := hw
+  cases hr with
+  | block hb hk =>
+    cases hk with
+    | normal hr =>
+      cases hr with
+      | passTag hr =>
+        cases hr with
+        | block hb2 hk2 => exact ⟨out, .block (AOk.cons_normal (AOk1.catchTag_ok hb) hb2) hk2, hq⟩
+    | caughtTag ht hr =>
+      cases hr with
+      | block hb2 hk3 =>
+        have h1 := AOk1.catchTag_thrown hb ht hb2
+        cases hk3 with
+        | normal hr3 =>
+          cases hr3 with
+          | block hb3 hk4 => exact ⟨out, .block (AOk.cons_normal h1 hb3) hk4, hq⟩
+        | skip hx3 hk4 => exact ⟨out, .block (AOk.cons_exit h1 hx3) hk4, hq⟩
+    | skipTag ht hk2 => exact ⟨out, .block (AOk.cons_exit (AOk1.catchTag_pass hb ht) trivial) (Cont.stripBlock trivial hk2), hq⟩
+    | skipCatchTag hx2 hk3 =>
+      cases hk3 with
+      | normal _ => simp [AOut.exits] at hx2
+      | skip hx3 hk4 => exact ⟨out, .block (AOk.cons_exit (AOk1.catchTag_ok hb) hx3) hk4, hq⟩
 
 /-! ## Steps with typed values -/
 
@@ -501,8 +648,16 @@ theorem AW.throw {s e xs k Q} {va : Js.Exn} (he : SimE p s.st e va)
   obtain ⟨v, s2, hev, hext, hrep⟩ := he s.st (Ext.refl _)
   exact AW.exit (AOk1.throw hev) trivial (h v s2 hext.2 hext.1 hrep)
 
+/-- `Effect.fail` throws its typed error object into the same control channel; only `catchTag` frames handle it. -/
+theorem AW.effFail {s e xs k Q ε} [TyRep ε] {va : ε} (he : SimE p s.st e va)
+    (h : ∀ v st', s.st.heap <+: st'.heap → st'.env = s.st.env → rep st'.heap va v →
+      ∃ out, Cont p a o (.thrown v ⟨st', s.hist⟩) k out ∧ Q out) :
+    AW p a o s (.block (.effFail e :: xs) :: k) Q := by
+  obtain ⟨v, s2, hev, hext, hrep⟩ := he s.st (Ext.refl _)
+  exact AW.exit (AOk1.effFail hev) trivial (h v s2 hext.2 hext.1 hrep)
+
 section Rel
-variable {W : Js.World} [R : ∀ op, TyRep (W.Res op)] {opName : W.Op → String} {ε : Type}
+variable {W : Js.World} [R : ∀ op, TyRep (W.Res op)] {opName : W.Op → String} {ε : Type} [TyRep ε]
   {ArgOK : (op : W.Op) → W.Arg op → List Data → Prop} {ov : W.Oracle}
 
 theorem AW.await_val (hO : ORel opName ArgOK ov o) {s : AS} {hv} (hH : HRel opName ArgOK hv s.hist)
@@ -540,9 +695,9 @@ theorem AW.await_rej (hO : ORel opName ArgOK ov o) {s : AS} {hv} (hH : HRel opNa
   exact AW.exit h1 trivial (h v s₁ ⟨by rw [henv, hx.1], hx.2.trans hp⟩ hrep hH1)
 
 /-- How a run of the view and a run of Core end alike: the same value or the same error, and related histories. -/
-def ARes {α} [TyRep α] (h0 : Heap) (r : Js.Settled α ε) (hv : W.Hist) : AOut → Prop
+def ARes {α} [TyRep α] [TyRep ε] (h0 : Heap) (r : Js.Settled α ε) (hv : W.Hist) : AOut → Prop
   | .ok (.ret v) s => (match r with | .fulfilled x => rep s.st.heap x v | .rejected _ | .failed _ => False) ∧ HRel opName ArgOK hv s.hist ∧ h0 <+: s.st.heap
-  | .thrown v s => (match r with | .rejected e => rep s.st.heap e v | .fulfilled _ | .failed _ => False) ∧ HRel opName ArgOK hv s.hist ∧ h0 <+: s.st.heap
+  | .thrown v s => (match r with | .rejected e => rep s.st.heap e v | .failed e => rep s.st.heap e v | .fulfilled _ => False) ∧ HRel opName ArgOK hv s.hist ∧ h0 <+: s.st.heap
   | _ => False
 
 /-- The arguments of an awaited call evaluate to data the view's argument stands for. -/
@@ -601,12 +756,14 @@ theorem Cont.ret_any {v} {s : AS} {Q : AOut → Prop} (hq : Q (.ok (.ret v) s)) 
   | [] => Cont.toTop trivial hq
   | .block _ :: k => Cont.toSkip trivial (Cont.ret_any hq k)
   | .catch _ _ :: k => Cont.toSkipCatch trivial (Cont.ret_any hq k)
+  | .catchTag _ _ _ :: k => Cont.toSkipCatchTag trivial (Cont.ret_any hq k)
 
-/-- Frames with no `catch`. -/
+/-- Frames with no catcher. -/
 def NoCatch : List Frame → Prop
   | [] => True
   | .block _ :: k => NoCatch k
   | .catch _ _ :: _ => False
+  | .catchTag _ _ _ :: _ => False
 
 omit R in
 theorem Cont.thrown_top {v} {s : AS} {Q : AOut → Prop} (hq : Q (.thrown v s)) :
@@ -631,6 +788,11 @@ theorem AW.throw_top {s : AS} {H h0} (hH : HRel opName ArgOK H s.hist) (hb : Bas
     (he : SimE p s.st e X) (hk : NoCatch k) :
     AW p a o s (.block (.throw e :: xs) :: k) (ARes (ε := ε) (α := α) (opName := opName) (ArgOK := ArgOK) h0 (.rejected X) H) :=
   AW.throw he fun _ _ hp _ hrep => Cont.thrown_top ⟨hrep, hH, hb.trans hp⟩ k hk
+
+theorem AW.effFail_top {s : AS} {H h0} (hH : HRel opName ArgOK H s.hist) (hb : Base h0 s.st) {e xs k α} [TyRep α] {X : ε}
+    (he : SimE p s.st e X) (hk : NoCatch k) :
+    AW p a o s (.block (.effFail e :: xs) :: k) (ARes (ε := ε) (α := α) (opName := opName) (ArgOK := ArgOK) h0 (.failed X) H) :=
+  AW.effFail he fun _ _ hp _ hrep => Cont.thrown_top ⟨hrep, hH, hb.trans hp⟩ k hk
 
 /-- `await` on a function of the package that returns. -/
 theorem AW.fn_val {s : AS} {hv} (hH : HRel opName ArgOK hv s.hist) {x g args xs k Q fn α} [TyRep α]
@@ -721,10 +883,17 @@ theorem AW.ite_neg {s : AS} {hv} (hH : HRel opName ArgOK hv s.hist) {c t e xs k 
 
 /-- A throw caught: the handler sees the thrown value under its name. -/
 theorem Cont.catch' {v} {r : AS} {hv} (hH : HRel opName ArgOK hv r.hist) {x h k Q α} [TyRep α] {va : α}
-    (hrep : rep r.st.heap va v)
+    (hrep : rep r.st.heap va v) (ht : tagOf r.st.heap v = none)
     (hw : ∀ s₂ : AS, Upd r.st s₂.st x → V s₂.st x va → HRel opName ArgOK hv s₂.hist → AW p a o s₂ (.block h :: k) Q) :
     ∃ out, Cont p a o (.thrown v r) (.catch x h :: k) out ∧ Q out :=
-  Cont.toCatch (hw _ ⟨List.prefix_refl _, fun y hy => by simp [Env.put, hy]⟩ ⟨v, by simp [Env.put], hrep⟩ hH)
+  Cont.toCatch ht (hw _ ⟨List.prefix_refl _, fun y hy => by simp [Env.put, hy]⟩ ⟨v, by simp [Env.put], hrep⟩ hH)
+
+/-- A matching typed failure enters an Effect `catchTag` handler. -/
+theorem Cont.catchTag' {v} {r : AS} {hv} (hH : HRel opName ArgOK hv r.hist) {tag x h k Q α} [TyRep α] {va : α}
+    (hrep : rep r.st.heap va v) (ht : tagOf r.st.heap v = some tag)
+    (hw : ∀ s₂ : AS, Upd r.st s₂.st x → V s₂.st x va → HRel opName ArgOK hv s₂.hist → AW p a o s₂ (.block h :: k) Q) :
+    ∃ out, Cont p a o (.thrown v r) (.catchTag tag x h :: k) out ∧ Q out :=
+  Cont.toCatchTag ht (hw _ ⟨List.prefix_refl _, fun y hy => by simp [Env.put, hy]⟩ ⟨v, by simp [Env.put], hrep⟩ hH)
 
 end Rel
 
@@ -758,18 +927,29 @@ macro_rules | `(tactic| a_fnargs) => `(tactic| first
   | exact FnArgs.two (fun st v w hr0 hr1 => by a_fnrun) (by sim) (by sim))
 
 syntax "a_simp" : tactic
+syntax "a_tagmatch" : tactic
+syntax "a_tagskip" : tactic
 syntax "a_lift" : tactic
+syntax "a_failsim" : tactic
 set_option hygiene false in
-macro_rules | `(tactic| a_simp) => `(tactic| simp only [Js.Eff.liftM_ok_bind, Js.Eff.ite_run, Js.Eff.try_lift_ok, Js.Eff.try_ite, Js.Eff.try_throw, Js.Eff.ite_bind, Js.Eff.throw_bind, Js.Eff.pure_bind_eff, ite_true, ite_false] at hr)
+macro_rules | `(tactic| a_tagmatch) => `(tactic| fail "no typed-error tag rule")
+macro_rules | `(tactic| a_tagskip) => `(tactic| fail "no typed-error tag rule")
 set_option hygiene false in
-macro_rules | `(tactic| a_lift) => `(tactic| (rcases Js.Eff.bind_lift hr with ⟨_, _, hr⟩; try a_simp))
+macro_rules | `(tactic| a_failsim) => `(tactic| fail "no typed-error representation rule")
+set_option hygiene false in
+macro_rules | `(tactic| a_simp) => `(tactic| simp only [Js.Eff.map, Js.Eff.result_bind_ok, Js.Eff.liftM_ok_bind, Js.Eff.ite_run, Js.Eff.try_lift_ok, Js.Eff.try_ite, Js.Eff.try_throw, Js.Eff.ite_bind, Js.Eff.throw_bind, Js.Eff.fail_bind, Js.Eff.pure_bind_eff, ite_true, ite_false] at hr)
+set_option hygiene false in
+macro_rules | `(tactic| a_lift) => `(tactic| first
+  | (rcases Js.Eff.bind_lift hr with ⟨_, hm, hr⟩; vsplit hm; try a_simp)
+  | (rcases Js.Eff.lift_tail hr with ⟨_, hm, rfl, rfl⟩; vsplit hm))
+set_option hygiene false in
 macro_rules | `(tactic| a_view) => `(tactic| ((try a_simp); repeat a_lift))
 
 set_option hygiene false in
 macro_rules | `(tactic| a_thrown) => `(tactic| first
   | exact Cont.thrown_top ⟨hrep, hH, by assumption⟩ _ trivial
   | (repeat (apply Cont.toSkip trivial)
-     apply Cont.catch' opName ArgOK hH hrep
+     apply Cont.catch' opName ArgOK hH hrep (by simp [tagOf])
      intro s' hu hV hH; carry hu; clear hu))
 
 set_option hygiene false in
@@ -784,7 +964,52 @@ set_option hygiene false in
 macro_rules | `(tactic| astep) => `(tactic| first
   | apply AW.nil
   | apply AW.pass
+  | (show AW _ _ _ _ (.catchTag _ _ _ :: _) _
+     clear hr
+     have hr := hnext
+     clear hnext
+     a_view
+     apply AW.passTag)
+  | apply AW.passTag
   | apply AW.tryCatch
+  | (show AW _ _ _ _ (.block (.catchTag _ _ _ _ :: _) :: _) _
+     (rcases Js.Eff.catchTag_bind_inv hr with ⟨x, h₁, hr, hnext⟩ | ⟨e, h₁, m, hr, hm, hnext⟩ | ⟨e, h₁, hr, hm, rfl, rfl⟩ | ⟨e, h₁, hr, rfl, rfl⟩
+      all_goals a_view
+      all_goals apply AW.catchTag))
+  | (show AW _ _ _ _ (.block (.effFail _ :: _) :: _) _
+     -- The view's run says how `fail` ended. A fulfilled or rejected ending is impossible.
+     first
+     | (simp at hr; done)
+     | (simp at hr
+        -- `hX : X = e` ties the view's failure to the one `catchTag_bind_inv` named.
+        obtain ⟨hX, rfl⟩ := hr
+        first
+        -- The handler declined a failure it in fact matches: impossible.
+        | (simp [← hX] at hm; done)
+        | ((try (simp [← hX] at hm; subst hm))
+           apply AW.effFail (va := e) (by
+             apply SimE.conv ?_ hX
+             a_failsim)
+           intro v st' hp henv hrep
+           -- From here on the failure is the concrete value the generated tag rules read.
+           subst hX
+           have hB : Core.Base _ st' := List.IsPrefix.trans hB hp
+           -- A failure inside a branch first leaves the blocks that enclose it.
+           repeat (apply Cont.toSkip (by trivial))
+           first
+           | (apply Cont.catchTag' opName ArgOK (r := ⟨st', _⟩) hH hrep (by a_tagmatch)
+              intro s' hu hV hH
+              -- `carry` moves facts about the handler's starting state; restate `hB` for it.
+              have hB : Core.Base _ s'.st := List.IsPrefix.trans hB hu.1
+              carry hu
+              clear hu
+              clear hr
+              have hr := hnext
+              clear hnext
+              a_view)
+           | (apply Cont.toSkipTag (by a_tagskip)
+              repeat (apply Cont.toSkip (by trivial))
+              exact Cont.thrown_top ⟨hrep, hH, hB⟩ _ trivial))))
   | (show AW _ _ _ _ (.block (.stmt (.set _ _) :: _) :: _) _
      apply AW.set' opName ArgOK hH (by sim)
      intro s' hu hV hH; carry hu; clear hu)

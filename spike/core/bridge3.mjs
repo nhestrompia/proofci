@@ -477,6 +477,7 @@ export function recordRules(record, shapes, group) {
   const n = short(record.lean);
   const self = Boolean(group) || !record.params && JSON.stringify(record.fields).includes(`"kind":"recursive","lean":${q(record.lean)}`);
   const r = record.params ? { ...record, fields: record.declared, lean: `(${record.lean} ${record.params.join(" ")})` } : record;
+  const rt = record.params ? r.lean : `_root_.${r.lean}`;
   const instance = r.params ? r.params.map(p => `{${p} : Type} [TyRep ${p}]`).join(" ") : "";
   const tv = r.params ? r.params.map(p => `{${p} : Type} {_ : TyRep ${p}}`).join(" ") : "";
   const view = f => `(rep (α := ${leanType(f.type)}) h a.${f.lean} ((fs.lookup ${q(f.name)}).getD .undef))`;
@@ -502,11 +503,11 @@ theorem ${n}_opt_${i} ${tv} {p s o} {a : ${r.lean}} (h : SimE p s o a) : SimE (�
 macro_rules | \`(tactic| s_field) => \`(tactic| (apply ${n}_opt_${i}; sim'))`);
     // The same field read through an optional receiver: `x?.f` composes as `Option.bind`/`Option.map`,
     // so a nested chain is one lemma per link instead of a case split on every level.
-    if (f.type.kind === "optional") lines.push(`theorem ${n}_bind_${i} ${tv} {p s o} {a : Option ${r.lean}} (h : SimE (α := Option ${r.lean}) p s o a) :
+    if (f.type.kind === "optional") lines.push(`theorem ${n}_bind_${i} ${tv} {p s o} {a : Option (${rt})} (h : SimE (α := Option (${rt})) p s o a) :
     SimE (α := Opt .both ${leanType(f.type.inner)}) p s (.optField o ${q(f.name)}) (Option.bind a (fun x => x.${f.lean})) :=
   SimE.optField_bind h (fun x hx => ${n}_opt_${i} (SimE.unwrap' h hx))
 macro_rules | \`(tactic| s_field) => \`(tactic| (apply ${n}_bind_${i}; sim'))`);
-    else lines.push(`theorem ${n}_map_${i} ${tv} {p s o} {a : Option ${r.lean}} (h : SimE (α := Option ${r.lean}) p s o a) :
+    else lines.push(`theorem ${n}_map_${i} ${tv} {p s o} {a : Option (${rt})} (h : SimE (α := Option (${rt})) p s o a) :
     SimE (α := Opt .both ${leanType(f.type)}) p s (.optField o ${q(f.name)}) (Option.map (fun x => x.${f.lean}) a) :=
   SimE.optField_map h (fun x hx => ${n}_opt_${i} (SimE.unwrap' h hx))
 macro_rules | \`(tactic| s_field) => \`(tactic| (apply ${n}_map_${i}; sim'))`);

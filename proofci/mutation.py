@@ -31,7 +31,9 @@ DIRECT = os.environ.get("PROOFCI_MUTATION_DIRECT", "1") not in ("", "0", "false"
 MAX_INPUTS = 40
 BATCH = 16
 
-TOP_LEVEL = re.compile(r"^\S")
+# A declaration ends at the next line that starts at column zero. A closing
+# bracket there continues the expression above it, so it never ends one.
+TOP_LEVEL = re.compile(r"^(?![)\]}])\S")
 
 def _num_literal_bump(match):
     # Stay inside the safe-integer range: `Js.lit` returns `default` (val 0)
@@ -236,31 +238,75 @@ def _eff_mutants(lines, block):
     `(fun` to its match. A guarantee that says which failures are caught must
     notice the handler vanishing."""
     mutants = []
-    ops = "catchFail|catchTag|mapError|orDie|zipRight|zipLeft|zipWith"
+    ops = "catchFail|catchTag|mapError|orDie|zipRight|zipLeft|zipWith|map"
     for i in range(*block):
-        found = re.search(rf"\(fun (\w+) => Js\.Eff\.({ops}) \1", lines[i])
-        if not found:
-            continue
-        name, op = found.group(1), found.group(2)
-        depth, j, k, end = 0, i, found.start(), None
-        while j < block[1]:
-            for col, ch in enumerate(lines[j][k:]):
-                if ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                    if depth == 0:
-                        end = (j, k + col + 1)
-                        break
-            if end:
+        offset = 0
+        pattern = re.compile(rf"\(fun (\w+) => Js\.Eff\.({ops}) \1|\(fun (\w+) => (\w+) >>=")
+        while found := pattern.search(lines[i], offset):
+            name = found.group(1) or found.group(3)
+            op = found.group(2) or "flatMap"
+            depth, j, k, end = 0, i, found.start(), None
+            while j < block[1]:
+                for col, ch in enumerate(lines[j][k:]):
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                        if depth == 0:
+                            end = (j, k + col + 1)
+                            break
+                if end:
+                    break
+                j, k = j + 1, 0
+            if not end:
                 break
-            j, k = j + 1, 0
-        if not end:
+            jend, kend = end
+            span = (lines[i][found.start():kend] if jend == i else
+                    lines[i][found.start():] + "".join(lines[i + 1:jend]) + lines[jend][:kend])
+            # A bare `>>=` in a hand-written or unrelated Lean view is not an
+            # Effect stage. Only plant the structural mutant when its function
+            # body actually contains an Eff operation in the same closure.
+            if op == "flatMap" and "Js.Eff." not in span:
+                offset = kend if jend == i else len(lines[i])
+                continue
+            replacement = f"(fun {name} => {name})"
+            mutated = lines[:i] + [lines[i][:found.start()] + replacement + lines[jend][kend:]] + lines[jend + 1:]
+            mutants.append((f"drop-{op}", i + 1, replacement, "".join(mutated)))
+            if jend != i:
+                break
+            offset = kend
+    # Mutate the translated view's handler, never Core's numeric tag list.
+    # Replacing the returned recovery with `none` is type preserving and makes
+    # the failure pass through as if this handler did not recognize its tag.
+    for i in range(*block):
+        if lines[i].lstrip().startswith("--") or "Js.Eff.catchTag" not in lines[i]:
             continue
-        jend, kend = end
-        replacement = f"(fun {name} => {name})"
-        mutated = lines[:i] + [lines[i][:found.start()] + replacement + lines[jend][kend:]] + lines[jend + 1:]
-        mutants.append((f"drop-{op}", i + 1, replacement, "".join(mutated)))
+        for j in range(i, block[1]):
+            found = re.search(r"some\s+\(", lines[j])
+            if not found:
+                continue
+            depth, end = 0, None
+            for row in range(j, block[1]):
+                start = found.start() if row == j else 0
+                for col, ch in enumerate(lines[row][start:], start):
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                        if depth == 0:
+                            end = (row, col + 1)
+                            break
+                if end:
+                    break
+            if not end:
+                break
+            row, col = end
+            replacement = lines[j][:found.start()] + "none" + lines[row][col:]
+            mutated = lines[:j] + [replacement] + lines[row + 1:]
+            mutants.append(("catchTag-wrong-tag", j + 1, replacement.strip(), "".join(mutated)))
+            break
+        if mutants and mutants[-1][0] == "catchTag-wrong-tag":
+            break
     for i in range(*block):
         if lines[i].lstrip().startswith("--"):
             continue
@@ -274,6 +320,16 @@ def _eff_mutants(lines, block):
     for i in range(*block):
         if lines[i].lstrip().startswith("--"):
             continue
+        if "Js.Eff.tryCatch" in lines[i]:
+            for j in range(i, block[1]):
+                if "Js.Eff.fail" not in lines[j]:
+                    continue
+                mutated = lines[:]
+                mutated[j] = lines[j].replace("Js.Eff.fail", "Js.Eff.die", 1)
+                mutants.append(("promise-recovery-to-die", j + 1, mutated[j].strip(), "".join(mutated)))
+                break
+            if mutants and mutants[-1][0] == "promise-recovery-to-die":
+                break
         # A typed failure on a `_tag` the signature doesn't declare: rewrite the tag
         # literal inside `Js.Eff.fail` so model and Node disagree on the failure.
         if re.search(r"Js\.Eff\.fail.*js!\"", lines[i]):
@@ -312,9 +368,10 @@ def plant(text, name, limit=MAX_MUTANTS):
             seen.add(_unmarked(mutant[3]))
             unique.append(mutant)
     # Whole-result, call-span and trivial-implementation mutants don't fit a
-    # one-line substitution; they get their own slots so the line-mutation
-    # limit can't crowd them out.
-    for extra in _filter_mutants(lines, block) + _eff_mutants(lines, block) + _trivial_mutants(lines, block):
+    # one-line substitution. Keep a separate fixed structural budget so the
+    # total remains bounded even when a function has many combinators.
+    extras = _filter_mutants(lines, block) + _eff_mutants(lines, block) + _trivial_mutants(lines, block)
+    for extra in extras[:6]:
         if _unmarked(extra[3]) not in seen:
             seen.add(_unmarked(extra[3]))
             unique.append(extra)
@@ -427,11 +484,17 @@ def describe(kind, line, src, original, ts=None, sig=None):
     if kind == "negate-branch":
         return f"the `if`{on} were negated" if on else "the condition were negated"
     if kind.startswith("drop-"):
+        if kind in ("drop-map", "drop-flatMap"):
+            stage = "`map`" if kind == "drop-map" else "`flatMap`"
+            return f"the {stage} stage{on} were dropped" if on else f"the {stage} stage were dropped"
         ops = {"catchFail": "`catch*`", "catchTag": "`catchTag*`", "mapError": "`mapError`",
                "orDie": "`orDie`", "zipRight": "`zipRight`", "zipLeft": "`zipLeft`",
                "zipWith": "`zipWith`"}
         return f"the {ops.get(kind[5:], kind[5:])} handler{on} were dropped — failures pass through" if on \
             else f"the {ops.get(kind[5:], kind[5:])} handler were dropped — failures pass through"
+    if kind == "catchTag-wrong-tag":
+        return f"the `catchTag` handler{on} targeted a different error tag" if on \
+            else "the `catchTag` handler targeted a different error tag"
     if kind == "zip-pair-to-first":
         return f"`zip` kept only the first value{at}" if at else "`zip` kept only the first value"
     if kind == "negate-decide":

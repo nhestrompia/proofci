@@ -9,7 +9,66 @@ const q = JSON.stringify;
 const BASIC = new Set(["string", "number", "boolean", "void", "bigint", "enum"]);
 const encodable = t => BASIC.has(t.kind) || (t.kind === "optional" && encodable(t.inner)) || (t.kind === "array" && encodable(t.item))
   || (t.kind === "record" && !t.args && (t.declared ?? t.fields).every(f => encodable(f.type)))
-  || (t.kind === "tagged" && !t.args && t.variants.every(v => v.fields.every(f => encodable(f.type))));
+  || (t.kind === "tagged" && !t.args && t.variants.every(v => v.fields.every(f => encodable(f.type))))
+  || (t.kind === "effect" && encodable(t.value) && t.errors.every(e => e.fields.every(f => encodable(f.type))));
+const effectValue = t => t.kind === "effect" ? t.value : t;
+const errorRecord = e => ({ kind: "record", lean: e.lean, fields: [
+  { name: "_tag", lean: "«_tag»", optional: false, type: { kind: "string" } },
+  ...e.fields,
+] });
+
+// The typed failure channel. A variant is represented exactly as its record payload; the `_tag`
+// field is part of that record, so `catchTag` can read the same tag Core matches on.
+function failureRules(errors, typeText = "") {
+  const unique = [...new Map(errors.map(e => [e.ctor, e])).values()];
+  const short = n => n.replace(/[^A-Za-z0-9_]/g, "_");
+  const literalRule = e => {
+    const n = short(e.lean), want = JSON.stringify(["_tag", ...e.fields.map(f => f.name)]);
+    const ms = [...typeText.matchAll(new RegExp(`theorem ${n}_lit_(\\d+)[\\s\\S]*?\\.record \\[([^\\]]+)\\]`, "g"))];
+    const found = ms.find(m => JSON.stringify([...m[2].matchAll(/\("([^"]+)", e\d+\)/g)].map(k => k[1])) === want);
+    return `${n}_lit_${found ? found[1] : (ms[0]?.[1] ?? "0")}`;
+  };
+  const cases = unique.map(e => `  | .${e.ctor} x, v => rep (α := _root_.${e.lean}) h x v`).join("\n");
+  const mono = unique.map(e => `  | .${e.ctor} x, v, hr => mono hp hr`).join("\n");
+  const tagProofs = unique.map(e => `theorem Failure_${e.ctor}_tagOf {h : Heap} {x : _root_.${e.lean}} {v : Val}
+    (hr : rep h (Proofci.Effects.Failure.${e.ctor} x) v) : tagOf h v = some x.«_tag» := by
+  obtain ⟨l, fs, rfl, hl, htag${e.fields.length ? ", _" : ""}⟩ := hr
+  have hs : (fs.lookup "_tag").getD .undef = .str x.«_tag» := htag
+  cases hlook : fs.lookup "_tag" with
+  | none => simp [hlook] at hs
+  | some u =>
+    simp [hlook] at hs
+    subst u
+    simp [tagOf, hl, hlook]
+theorem Failure_${e.ctor}_tag_neq {h : Heap} {x : _root_.${e.lean}} {v : Val} {tag : List Nat}
+    (hr : rep h (Proofci.Effects.Failure.${e.ctor} x) v) (hne : x.«_tag» ≠ tag) : tagOf h v ≠ some tag := by
+  intro ht
+  have hx := Failure_${e.ctor}_tagOf hr
+  rw [hx] at ht
+  injection ht with hh
+  exact hne hh`).join("\n");
+  const tagTactics = `set_option hygiene false in
+macro_rules | \`(tactic| a_tagmatch) => \`(tactic| first
+${unique.map(e => `  | exact Failure_${e.ctor}_tagOf hrep`).join("\n")})
+set_option hygiene false in
+macro_rules | \`(tactic| a_tagskip) => \`(tactic| first
+${unique.map(e => `  | (apply Failure_${e.ctor}_tag_neq hrep; decide)`).join("\n")})
+set_option hygiene false in
+macro_rules | \`(tactic| a_failsim) => \`(tactic| first
+${unique.map(e => `  | (apply Failure_of_${e.ctor}; apply ${literalRule(e)} <;> sim)`).join("\n")})`;  const lift = unique.map(e => `theorem Failure_of_${e.ctor} {p s expr} {x : _root_.${e.lean}} (h : SimE p s expr x) :
+    SimE p s expr (Proofci.Effects.Failure.${e.ctor} x) := h
+macro_rules | \`(tactic| s_rec) => \`(tactic| (apply Failure_of_${e.ctor}; sim'))`).join("\n") + "\n" + tagProofs + "\n" + tagTactics;
+  if (!unique.length) return `def Failure_rep (h : Heap) : Proofci.Effects.Failure → Val → Prop := fun _ _ => False
+theorem Failure_rep_mono {h h' : Heap} (hp : h <+: h') (a : Proofci.Effects.Failure) (v : Val) :
+    Failure_rep h a v → Failure_rep h' a v := fun hr => hr
+instance : TyRep Proofci.Effects.Failure := ⟨Failure_rep, fun hp r => Failure_rep_mono hp _ _ r⟩`;
+  return `def Failure_rep (h : Heap) : Proofci.Effects.Failure → Val → Prop
+${cases}
+theorem Failure_rep_mono {h h' : Heap} (hp : h <+: h') : ∀ (a : Proofci.Effects.Failure) (v : Val), Failure_rep h a v → Failure_rep h' a v
+${mono}
+instance : TyRep Proofci.Effects.Failure := ⟨Failure_rep, fun hp r => Failure_rep_mono hp _ _ r⟩
+${lift}`;
+}
 
 // The encodings of the records, enums and tagged unions a function's values and answers use, as bridge3 writes them.
 function typeRules(view, lean, roots) {
@@ -91,7 +150,10 @@ export function generateAsync(root, target, paths, { viewSource, options } = {})
     if (e.params.length > 2) throw new Error(`an outside call with ${e.params.length} arguments has no bridge yet`);
     for (const t of [...e.params, e.returns]) if (!encodable(t)) throw new Error(`no async bridge for a ${t.kind} answer or argument yet`);
   }
-  const rules = typeRules(view, lean, [...sigs.flatMap(sig => [...sig.params, sig.result]), ...[...used.values()].flatMap(e => [...e.params, e.returns])]);
+  const errors = [...new Map(sigs.flatMap(sig => sig.result.kind === "effect" ? sig.result.errors : []).map(e => [e.ctor, e])).values()];
+  const errorTypes = errors.map(errorRecord);
+  const typeText = typeRules(view, lean, [...sigs.flatMap(sig => [...sig.params, effectValue(sig.result), ...(sig.result.kind === "effect" ? errorTypes.filter(t => sig.result.errors.some(e => e.lean === t.lean)) : [])]), ...[...used.values()].flatMap(e => [...e.params, e.returns])]);
+  const rules = typeText + "\n" + failureRules(errors, typeText);
   const argArms = arms(source, "Arg"), resArms = arms(source, "Res");
   const ids = new Map((options?.effects ?? []).map(e => [e.id.replace(/[^A-Za-z0-9_]/g, "_"), e.id]));
   const ops = [...argArms.keys()];
@@ -135,6 +197,20 @@ set_option hygiene false in
 macro_rules | \`(tactic| a_fnrun) => \`(tactic| exact ${key}_abridge hO ${sig.params.map((_, i) => `hr${i} `).join("")}hH heq st rfl)
 `;
   };
+  const opDefs = ops.length ? `def opName : ${W}.Op → String
+${opName.join("\n")}
+
+def ArgOK : (op : ${W}.Op) → ${W}.Arg op → List Data → Prop
+${argOK.join("\n")}
+
+instance resRep : ∀ op : ${W}.Op, TyRep (${W}.Res op)
+${resRep.join("\n")}` : `def opName : ${W}.Op → String
+  | x => nomatch x
+
+def ArgOK : (op : ${W}.Op) → ${W}.Arg op → List Data → Prop
+  | x => nomatch x
+
+instance resRep : ∀ op : ${W}.Op, TyRep (${W}.Res op) := fun x => nomatch x`;
   const text = `import Spike.ASim
 ${source.trimEnd()}
 
@@ -144,14 +220,7 @@ open Core Core.Async Gen TyRep
 
 ${rules}
 
-def opName : ${W}.Op → String
-${opName.join("\n")}
-
-def ArgOK : (op : ${W}.Op) → ${W}.Arg op → List Data → Prop
-${argOK.join("\n")}
-
-instance resRep : ∀ op : ${W}.Op, TyRep (${W}.Res op)
-${resRep.join("\n")}
+${opDefs}
 
 ${order.map((k, i) => theorem(k, sigs[i])).join("\n")}
 #print axioms ${key}_abridge

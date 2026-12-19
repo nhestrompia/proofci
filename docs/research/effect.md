@@ -381,7 +381,7 @@ would care about, in the `Js.Eff.Spec`/`ok (.failed …)` vocabulary.
 | 1. Syntax surface | `gen`/`yield*`/`fn`/`fnUntraced`/`pipe` (incl. `fn`'s curried combinator args, unused in t3code but one parse rule), `succeed`/`fail`/`sync`/`try`, `map`/`flatMap`/`andThen`/`tap`/`as`/`zip*`, `TaggedError` declarations, `catch*`/`orElse*`/`mapError`, `all`/`forEach` (sequential), `orDie`/`die`; `R = never` (no services). New `Settled.failed` case in `ProofciAsync.lean`. | ~1.5 wk |
 | 2. Services | `Context.Service`/`Context.Tag` policy entries (`service:`/`method:`), `yield* Tag`, `service`/`provideService`; service records as handles. | ~1 wk |
 | 3. Async inside Effect | `tryPromise`/`promise`/`try` mapped onto the existing oracle+`narrowed`; Node comparison via `runPromiseExit` + `Layer.succeed` stubs; `asynccheck`-style trace tests + mutants. | ~1 wk |
-| 4. Bridge | `AStmt` `failTagged`/`catchTag`, `ASim` rules for the gen-desugared bind chain; loops keep the `async` status quo. | ~1 wk |
+| 4. Bridge | `AStmt` `failTagged`/`catchTag`, `ASim` rules for the gen-desugared bind chain; loops keep the `async` status quo. | Complete for the covered chain shapes; see current evidence below. |
 | 5. Boundary (optional) | `Schema.decodeUnknown*`/`encode*` as trusted builtins or `effects` entries; `Option`/`Result` yieldables. | ~0.5 wk |
 
 **Out of scope** (and refused with hints): `Stream`, `Scope`/`acquireRelease`/
@@ -389,6 +389,26 @@ finalizers, `Ref`/`Deferred`/`Queue`/`Semaphore`/`PubSub`/`SubscriptionRef`/`Ato
 `Fiber`/`fork`/`race`/`timeout`/`sleep`, `Schedule`/`retry`/`repeat`, `Cause`/
 `catchCause`/`Exit` inspection, `Layer` internals, `run*` inside translated
 code, interruption semantics.
+
+### Formal bridge progress (Batch 5A)
+
+The pinned Lean image now proves the generated bridges for `succeed`/`map`,
+`flatMap`/`map`, and `flatMap` → `catchTag` recovery → `map`. It also proves
+the parameterised boolean case where `LoadError` is recovered and
+`OtherError` propagates. Each successful theorem reports only
+`[propext, Classical.choice, Quot.sound]`. Deterministic generated-view
+mutations that return the wrong recovery value or match the wrong error tag
+are rejected by the bridge proof.
+
+The larger numeric-parameter `conditional` case (conditional failure inside
+`flatMap`, then `catchTag` and `map`) exited 137 on both 12 GiB and 16 GiB
+container requests. Docker reports only 8,321,515,520 bytes (7.75 GiB) of
+total memory for this host, so those requests exceed the VM's actual capacity.
+The process was killed for memory; Lean did not report its 4,000,000 heartbeat
+limit. This does not establish whether the proof fits under a real 12 GiB
+budget, so the scale result remains inconclusive. The simpler
+boolean-parameter propagation case proves successfully. The fixture and
+regression command are in `tests/test_effect_bridges.py`.
 
 **Risks**
 

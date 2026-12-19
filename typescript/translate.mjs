@@ -5522,7 +5522,13 @@ export class Scope {
     switch (member) {
       case "succeed": {
         if (args.length !== 1) throw this.t.fail(node, "`Effect.succeed` takes one argument");
-        return `(Js.Eff.pure ${this.convert(args[0], this.effResultType ?? this.typeOf(args[0]), env, lines)})`;
+        // Keep the argument's synchronous arithmetic in the `Result` monad. In a `do` of
+        // `Eff` it would otherwise become a chain of trivially lifted binds, which both the
+        // kernel and the bridge tactic read one nested bind at a time.
+        const pureLines = [];
+        const value = this.convert(args[0], this.effResultType ?? this.typeOf(args[0]), env, pureLines);
+        if (!pureLines.length) return `(Js.Eff.pure ${value})`;
+        return `(liftM (do\n${pureLines.map(l => `    ${l}`).join("\n")}\n    Result.ok (${value})))`;
       }
       case "fail": {
         if (args.length !== 1) throw this.t.fail(node, "`Effect.fail` takes one argument");
@@ -5959,7 +5965,14 @@ export class Scope {
       const body = this.effectBodyLines(sub, fn_, inner);
       return `  | .${entry.ctor} ${v} => some (do\n${body.map(l => `    ${l}`).join("\n")})`;
     });
-    return [`(fun (e : Proofci.Effects.Failure) => match e with`, ...arms, "  | _ => none)"].join("\n");
+    const constructors = new Set([...this.t.failures.values()].map(item => item.ctor));
+    const wildcard = constructors.size > new Set(arms.map(arm => arm.match(/^  \| \.([^ ]+)/)?.[1]).filter(Boolean)).size
+      ? ["  | _ => none"] : [];
+    // Close on the last line rather than a bare `)` at column zero, which line-based
+    // declaration splitters would mistake for the start of a new command.
+    const lines = [`(fun (e : Proofci.Effects.Failure) => match e with`, ...arms, ...wildcard];
+    lines[lines.length - 1] += ")";
+    return lines.join("\n");
   }
 
   // `mapError`'s `e => E2`, a sync callback whose result becomes the failure channel's value.

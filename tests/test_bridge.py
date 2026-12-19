@@ -2,6 +2,7 @@
 `require_bridge` policy, and how the report words each status. No toolchain needed:
 Lean and the sandbox are replaced with canned output."""
 
+import json
 import sys
 import tempfile
 import unittest
@@ -128,6 +129,12 @@ class RunTests(unittest.TestCase):
         got = self.run_with(["a.ts::f"], extraction=fake_extraction(effects={"a.ts::f": ["getLink"]}))
         self.assertEqual(got["a.ts::f"].status, bridge.PROVED)
 
+    def test_an_effect_the_generator_cannot_encode_stays_tested(self):
+        got = self.run_with(["a.ts::f"], extraction=fake_extraction(effects={"a.ts::f": ["unsupported"]}),
+                            files={})
+        self.assertEqual(got["a.ts::f"].status, bridge.TESTED)
+        self.assertEqual(got["a.ts::f"].reason, "no encoding")
+
     def test_assumed_call_has_no_bridge(self):
         got = self.run_with(["a.ts::f"], extraction=fake_extraction(assumed={"a.ts::f": ["slug::slug"]}))
         self.assertEqual(got["a.ts::f"].status, bridge.TESTED)
@@ -182,6 +189,37 @@ class CheckOneAdmissionTests(unittest.TestCase):
         self.assertEqual(status, bridge.PROVED)
         self.assertNotIn("priority", run.call_args.kwargs)
         self.assertEqual(run.call_args.kwargs["timeout"], 120)
+
+
+class EffectGeneratorRoutingTests(unittest.TestCase):
+    def test_effect_targets_are_sent_to_the_abridge_generator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            view = root / "View.lean"
+            view.write_text("def view := 1\n")
+            extraction = fake_extraction(effects={"src/effect.ts::f": ["anEffect"]})
+            extraction.lean_file = view
+            extraction.checkout = root
+            extraction.root = root
+            extraction.policy = root
+            extraction.effect_entries = [{"id": "anEffect"}]
+            seen = {}
+
+            def invoke(argv, **kwargs):
+                seen["argv"] = argv
+                config = json.loads(Path(argv[-1]).read_text())
+                seen["config"] = config
+                return SimpleNamespace(status=0, output=json.dumps({"results": {
+                    "src/effect.ts::f": {"file": "B0.lean"}}}), timed_out=False, queued=False)
+
+            out = root / "out"
+            out.mkdir()
+            with mock.patch.object(bridge.sandbox, "run", side_effect=invoke):
+                files, reasons = bridge.generate(extraction, ["src/effect.ts::f"], out)
+            self.assertEqual(files, {"src/effect.ts::f": "B0.lean"})
+            self.assertEqual(reasons, {})
+            self.assertEqual(Path(seen["argv"][1]).name, "action_bridge.mjs")
+            self.assertEqual(seen["config"]["async"], ["src/effect.ts::f"])
 
 
 MANIFEST = b"""

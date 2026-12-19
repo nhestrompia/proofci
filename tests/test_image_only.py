@@ -17,6 +17,7 @@ class ImageOnlyRunnerTests(unittest.TestCase):
         required = set(image_only.REQUIRED_TESTS)
         self.assertIn("tests.test_effect_defects.EffectDefects.test_model_limit_before_a_node_defect_is_not_agreement", required)
         self.assertIn("tests.test_effect_promise_semantics.EffectPromiseSemantics.test_pinned_runtime_and_generated_lean_agree_on_scripted_worlds", required)
+        self.assertIn("tests.test_effect_bridges.EffectBridgeCases.test_pipe_cases_bridge_and_match_the_pinned_effect_runtime", required)
         self.assertIn("tests.test_replay_effect_errors.EffectErrorReplayTests.test_rejection_error_data_and_a_synchronous_throw_replay_exactly", required)
         self.assertIn("tests.test_models.DifferentialTests.test_models_agree_with_rust", required)
         self.assertIn("tests.test_js_numbers.Numbers.test_model_agrees_with_node", required)
@@ -50,8 +51,9 @@ class ImageOnlyRunnerTests(unittest.TestCase):
 
     def test_new_effect_tests_are_explicit_model_members_not_examples_by_position(self):
         promise = "tests.test_effect_promise_semantics.EffectPromiseSemantics.test_pinned_runtime_and_generated_lean_agree_on_scripted_worlds"
+        bridges = "tests.test_effect_bridges.EffectBridgeCases.test_pipe_cases_bridge_and_match_the_pinned_effect_runtime"
         replay = "tests.test_replay_effect_errors.EffectErrorReplayTests.test_rejection_error_data_and_a_synchronous_throw_replay_exactly"
-        for name in (promise, replay):
+        for name in (promise, bridges, replay):
             self.assertIn(name, image_only.MODEL_TESTS)
             self.assertIn(name, image_only.GROUP_TESTS["models"])
             self.assertNotIn(name, image_only.GROUP_TESTS["examples"])
