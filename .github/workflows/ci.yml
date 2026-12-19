@@ -353,7 +353,7 @@ jobs:
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             -e PROOFCI_PARALLEL_JUDGES="$judges" -e PROOFCI_PIPELINE_WORKERS="$pipeline" -e PROOFCI_BRIDGE_JOBS="$bridge_jobs" \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard ${{ matrix.shard }}/${{ matrix.count }} --jobs "$workers" \
+            --shard ${{ matrix.shard }}/${{ matrix.count }} --jobs "$workers" --arch ${{ matrix.arch }} \
             --capacities "${{ matrix.capacities }}" --pin ts-weak-guarantees:3 --output /scenarios &
           runner=$!
           set +e
@@ -494,7 +494,7 @@ jobs:
             -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 \
             -e PROOFCI_PARALLEL_JUDGES="$judges" -e PROOFCI_PIPELINE_WORKERS="$pipeline" -e PROOFCI_BRIDGE_JOBS="$bridge_jobs" \
             --entrypoint python3 proofci-toolchain:ci -m tests.run_scenarios \
-            --shard ${{ matrix.shard }}/${{ matrix.count }} --jobs "$workers" \
+            --shard ${{ matrix.shard }}/${{ matrix.count }} --jobs "$workers" --arch ${{ matrix.arch }} \
             --capacities "${{ matrix.capacities }}" --pin ts-weak-guarantees:3 --output /scenarios &
           runner=$!
           set +e

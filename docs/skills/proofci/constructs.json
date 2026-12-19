@@ -31,6 +31,26 @@
       "source": "export function f(value: number, min?: number): number { return (min !== undefined && value < min) ? min : value; }"
     },
     {
+      "construct": "typeof x === \"undefined\" narrowing on a typed parameter or local",
+      "source": "export function f(a?: number): number { if (typeof a === \"undefined\") return 0; return a + 1; }"
+    },
+    {
+      "construct": "defaulted parameters trigger on undefined, including nested null-capable defaults",
+      "source": "export function f(x: number | null, y: number | null = 5): number { return y === null ? 0 : x === null ? 1 : x + y; }"
+    },
+    {
+      "construct": "optional record field narrowed in one && condition",
+      "source": "interface A { x?: number; y: number } export function f(o: A): number { return o.x !== undefined && o.x > 0 ? o.x + o.y : o.y; }"
+    },
+    {
+      "construct": "optional-chain field narrowing establishes the object and field",
+      "source": "interface A { x?: number } export function f(o: A | undefined): number { return o?.x !== undefined && o.x > 0 ? o.x : 0; }"
+    },
+    {
+      "construct": "explicit undefined and optional undefined returns",
+      "source": "export function f(a: number): number | undefined { return a > 0 ? a : undefined; }"
+    },
+    {
       "construct": "?? and || fallbacks",
       "source": "export function f(a: number | null, b: number): number { return (a ?? b) || 7; }"
     },
@@ -56,6 +76,34 @@
       "construct": "arrays: length, indexing, map, filter, some, every, find, slice, includes, indexOf, join (strings only)",
       "source": "export function f(xs: number[]): string { const ys = xs.map(x => x + 1).filter(x => x > 2); if (ys.some(x => x === 3) && xs.every(x => x >= 0)) return `${xs.map(x => `${x}`).join(\",\")}:${ys.slice(0, 2).length}:${ys.find(x => x > 4) ?? 0}:${xs.indexOf(1)}`; return \"none\"; }",
       "bridge": "often STUCK — rewrites that worked: switch on the inductive over filter/includes/map chains; plain-field reads over ?. chains and record params"
+    },
+    {
+      "construct": "fixed readonly tuple parameter, static element access, and `.length`",
+      "source": "export function f(p: readonly [number, string]): number { return p[0] + p.length; }"
+    },
+    {
+      "construct": "3-tuple destructuring with holes",
+      "source": "export function f(p: readonly [number, string, boolean]): boolean { const [, , flag] = p; return flag; }"
+    },
+    {
+      "construct": "nested tuple destructuring",
+      "source": "export function f(p: readonly [number, readonly [string, boolean]]): boolean { const [, [, flag]] = p; return flag; }"
+    },
+    {
+      "construct": "tuple field in a record",
+      "source": "interface R { pair: readonly [number, string] } export function f(r: R): string { return r.pair[1]; }"
+    },
+    {
+      "construct": "`as const` tuple literal returned as a readonly tuple",
+      "source": "export function f(): readonly [number, string] { const p = [1, \"x\"] as const; return p; }"
+    },
+    {
+      "construct": "bigint tuple return",
+      "source": "export function f(a: bigint, b: bigint): readonly [bigint, bigint] { return [a / b, a % b]; }"
+    },
+    {
+      "construct": "1-tuple destructuring and empty-tuple `.length`",
+      "source": "export function f(one: readonly [number], empty: readonly []): number { const [x] = one; return x + empty.length; }"
     },
     {
       "construct": "strings: length, startsWith, includes, slice, trim, split, toUpperCase",
@@ -174,10 +222,31 @@
   "refused": [
     {
       "construct": "typeof type-guard",
-      "workaround": "drop the typeof test or test for null/undefined directly (`x == null`); the declared type already says it",
+      "workaround": "use `typeof x === \"undefined\"` only for a typed parameter or local whose type includes undefined; other primitive type guards have no translation — test nullishness directly (`x == null`) or drop the test",
       "source": "export function f(x: string | undefined): number { if (typeof x !== \"string\") return 0; return x.length; }",
       "reason": "`TypeOfExpression` is not supported",
       "code": "typeof-expression"
+    },
+    {
+      "construct": "strict nullish comparison on an optional parameter that also allows null",
+      "workaround": "use `??` or a loose `== null` test when both missing meanings are intentional, or split the parameter into types with one nullish value",
+      "source": "export function f(b?: number | null): number { return b === undefined ? 0 : 1; }",
+      "reason": "`===` can't tell `null` from `undefined` here",
+      "code": "null-check"
+    },
+    {
+      "construct": "a nullish literal returned into a type that allows both null and undefined",
+      "workaround": "give the result one nullish value (`T | null` or `T | undefined`); reading both-nullish inputs with `?.`, `??` or `== null` is supported",
+      "source": "export function f(): number | null | undefined { return null; }",
+      "reason": "the type allows both `null` and `undefined`, which `Option` cannot tell apart",
+      "code": "nullish-conflation"
+    },
+    {
+      "construct": "null passed into a defaulted parameter",
+      "workaround": "omit the argument or pass `undefined` for the default; pass `null` only to a parameter without a default",
+      "source": "function g(a: number, b: number | null = 1): number { return a; } export function f(a: number): number { return g(a, null); }",
+      "reason": "`null` argument where the parameter has a default",
+      "code": "default-null-argument"
     },
     {
       "construct": "assignment to an outer variable inside an `every`/`some` callback",
@@ -283,13 +352,6 @@
       "source": "export function f(...xs: number[]): number { return xs.length; }",
       "reason": "rest parameters are not supported",
       "code": "rest-parameters"
-    },
-    {
-      "construct": "tuple type",
-      "workaround": "use an interface with named fields",
-      "source": "export function f(p: [number, number]): number { return p[0]; }",
-      "reason": "is not supported yet",
-      "code": "type-tuple"
     },
     {
       "construct": "interface with a method member",
@@ -457,6 +519,97 @@
       "source": "import BigNumber from \"bignumber.js\"\nexport function f(a: BigNumber): BigNumber { return a.pow(0.5); }",
       "reason": "the `pow` exponent 0.5 is not an integer",
       "code": "bignumber-pow"
+    },
+    {
+      "construct": "tuple as a Map/Set key",
+      "workaround": "key the collection by a primitive (`id`, index or name), not by the tuple object",
+      "source": "export function f(m: Map<readonly [number], string>): number { return m.size; }",
+      "reason": "tuple keys are not supported because JavaScript compares object keys by identity",
+      "code": "tuple-key"
+    },
+    {
+      "construct": "strict equality between tuples",
+      "workaround": "compare the fixed elements or destructure both tuples; JavaScript `===` on arrays is object identity",
+      "source": "export function f(a: readonly [string], b: readonly [string]): boolean { return a === b; }",
+      "reason": "on a tuple compares object identity, not value",
+      "code": "tuple-identity"
+    },
+    {
+      "construct": "variadic/rest tuple element",
+      "workaround": "use fixed-length tuple elements only; move a variable-length tail into a separate array or use an interface",
+      "source": "export function f(p: [number, ...string[]]): number { return p[0]; }",
+      "reason": "rest and variadic tuple elements are not supported",
+      "code": "tuple-variadic"
+    },
+    {
+      "construct": "optional tuple element",
+      "workaround": "write every element, or use an interface with optional named fields",
+      "source": "export function f(p: [number, string?]): number { return p[0]; }",
+      "reason": "optional tuple elements are not supported",
+      "code": "tuple-optional-element"
+    },
+    {
+      "construct": "dynamic tuple index",
+      "workaround": "read with a literal index or destructure the tuple",
+      "source": "export function f(p: readonly [number, string], i: number): string { return p[i] as string; }",
+      "reason": "tuple indexes must be integer literals",
+      "code": "tuple-dynamic-index"
+    },
+    {
+      "construct": "out-of-bounds static tuple index",
+      "workaround": "read an index inside the tuple's arity, or destructure it",
+      "source": "export function f(p: readonly [number, string]): string { return p[5]!; }",
+      "reason": "outside the fixed tuple length",
+      "code": "tuple-index-out-of-range"
+    },
+    {
+      "construct": "optional indexing into a tuple",
+      "workaround": "tuples always have their fixed slots; narrow the tuple itself and read `pair[0]` plainly",
+      "source": "export function f(p: readonly [number, string] | null): number { return p?.[0] ?? 0; }",
+      "reason": "`?.[]` on a tuple is not supported yet",
+      "code": "tuple-optional-index"
+    },
+    {
+      "construct": "tuple element assignment",
+      "workaround": "build a new tuple and return it",
+      "source": "export function f(p: [number, string]): number { p[0] = 2; return p[0]; }",
+      "reason": "mutation of a fixed tuple is not supported",
+      "code": "tuple-mutation"
+    },
+    {
+      "construct": "tuple push/pop mutation",
+      "workaround": "tuples are fixed-length; build and return a new tuple or use an array outside the guaranteed core",
+      "source": "export function f(p: [number, string]): number { p.push(3); return p[0]; }",
+      "reason": "mutation of a fixed tuple is not supported",
+      "code": "tuple-mutation"
+    },
+    {
+      "construct": "tuple method call",
+      "workaround": "read the fixed elements or destructure them; tuple transformations are not modelled as array methods",
+      "source": "export function f(p: readonly [number, number]): number[] { return p.map(x => x + 1); }",
+      "reason": "`.map` is not supported on tuples yet",
+      "code": "tuple-method"
+    },
+    {
+      "construct": "rest tuple destructuring",
+      "workaround": "destructure the fixed slots; move a variable tail into a separate array",
+      "source": "export function f(p: readonly [number, string]): number { const [...rest] = p; return rest.length; }",
+      "reason": "rest tuple destructuring is not supported",
+      "code": "tuple-destructuring-rest"
+    },
+    {
+      "construct": "default value in tuple destructuring",
+      "workaround": "destructure plainly and apply the fallback afterwards",
+      "source": "export function f(p: readonly [number, string]): number { const [a = 1] = p; return a; }",
+      "reason": "default values in tuple destructuring are not supported",
+      "code": "tuple-destructuring-default"
+    },
+    {
+      "construct": "array destructuring of an ordinary array",
+      "workaround": "read array elements by index (`xs[0]`); destructuring is supported on fixed-length tuples",
+      "source": "export function f(xs: number[]): number | undefined { const [a] = xs; return a; }",
+      "reason": "array destructuring is only supported on fixed-length tuples",
+      "code": "array-destructuring"
     }
   ]
 }

@@ -15,6 +15,11 @@ import { protectedPaths } from "./paths.mjs";
 import { effectIntegrity } from "./effect.mjs";
 import { remedaHelperFile, remedaHelperFiles } from "./remeda.mjs";
 import { bignumberIntegrity } from "./bignumber.mjs";
+import {
+  collectInputGraph, constantValue, decodeValue, encodeValue, keyOk, makeError,
+  minimizeCounterexample, outcomeFailureClass, sameValue, show,
+} from "./shrink-core.mjs";
+export { decodeValue, encodeValue, keyOk, minimizeCounterexample, outcomeFailureClass, validValue } from "./shrink-core.mjs";
 
 const MAX = Number.MAX_SAFE_INTEGER;
 const DBL_EDGES = [NaN, Infinity, -Infinity, -0, 0.1, 0.2, 0.5, -0.5, 2 ** 53, 2 ** 53 - 1, -(2 ** 53), 5e-324,
@@ -42,39 +47,15 @@ const recurs = type => type.kind === "recursive"
   || ["dict", "map"].includes(type.kind) && recurs(type.value)
   || type.kind === "union" && type.options.some(recurs)
   || type.kind === "record" && type.fields.some(f => recurs(f.type))
+  || type.kind === "tuple" && type.elements.some(recurs)
   || type.kind === "tagged" && type.variants.some(v => v.fields.some(f => recurs(f.type)));
 const mustRecur = type => type.kind === "recursive"
+  || type.kind === "tuple" && type.elements.some(mustRecur)
   || type.kind === "record" && type.fields.some(f => !f.omittable && mustRecur(f.type))
   || type.kind === "union" && type.options.every(mustRecur)
   || type.kind === "tagged" && type.variants.every(v => v.fields.some(f => mustRecur(f.type)));
 // How deep a recursive value is generated: below this, a recursive field is empty where it can be.
 const DEPTH = 3;
-
-const collectInputGraph = type => {
-  const defs = new Map(), refs = new Set(), seen = new Set();
-  const walk = item => {
-    if (!item || typeof item !== "object" || seen.has(item)) return;
-    seen.add(item);
-    switch (item.kind) {
-      case "recursive": refs.add(item.lean); break;
-      case "record":
-        if (item.lean) defs.set(item.lean, item);
-        item.fields.forEach(f => walk(f.type));
-        break;
-      case "tagged":
-        if (item.lean) defs.set(item.lean, item);
-        item.variants.forEach(v => v.fields.forEach(f => walk(f.type)));
-        break;
-      case "union": item.options.forEach(walk); break;
-      case "array": case "set": walk(item.item); break;
-      case "optional": walk(item.inner); break;
-      case "map": walk(item.key); walk(item.value); break;
-      case "dict": walk(item.value); break;
-    }
-  };
-  walk(type);
-  return { defs, refs };
-};
 
 const finiteInhabitantProblem = type => {
   const { defs, refs } = collectInputGraph(type);
@@ -85,6 +66,7 @@ const finiteInhabitantProblem = type => {
       case "recursive": return inhabited.get(item.lean) ?? false;
       case "union": return item.options.some(evalType);
       case "record": return item.fields.every(f => f.omittable || evalType(f.type));
+      case "tuple": return item.elements.every(evalType);
       case "tagged": return item.variants.some(v => v.fields.every(f => evalType(f.type)));
       case "array": case "set": case "map": case "dict": case "optional": return true;
       default: return true;
@@ -103,13 +85,6 @@ const finiteInhabitantProblem = type => {
   if (bad.length || !evalType(type))
     return `the recursive input type has no finite inhabitant (${bad[0] ?? "the root type"} would need another recursive value at every end)`;
   return null;
-};
-
-const constantValue = type => {
-  if (type.of === "undefined") return undefined;
-  if (type.of === "null") return null;
-  if (type.of === "bigint") return BigInt(type.value);
-  return type.value;
 };
 
 // `small` generates boundary-shaped values (empty arrays and strings, 0/1,
@@ -132,7 +107,7 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
   const usableNumberLiterals = bounded ? numberLiterals.filter(x => Math.abs(x) <= BOUNDED_SCALAR_LIMIT) : numberLiterals;
   const stringLiterals = (literals.strings ?? []).filter(s => typeof s === "string");
   const number = () => {
-    if (small) return pick([0, 1, -1, 2]);
+    if (small) return smallChoice([0, 1, -1, 2]);
     const shape = next();
     if (bounded) {
       if (shape < 0.55) return Math.floor(next() * 2001) - 1000;
@@ -145,7 +120,7 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
     return Math.floor((next() - 0.5) * 2 * MAX);
   };
   const dbl = () => {
-    if (small) return pick([0, 1, -1, 0.5, -0]);
+    if (small) return smallChoice([0, 1, -1, 0.5, -0]);
     const shape = next();
     if (shape < 0.3) return number();
     if (shape < 0.5) return pick(bounded ? DBL_EDGES.filter(x => Number.isFinite(x) && Math.abs(x) <= BOUNDED_SCALAR_LIMIT) : DBL_EDGES);
@@ -153,7 +128,16 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
     return next() < 0.5 ? number() / 7 : (next() - 0.5) * (bounded ? BOUNDED_SCALAR_LIMIT : 1e308);
   };
   const defs = new Map();
-  let depth = 0;
+  let depth = 0, smallBits = 0;
+  // Deterministic small cases read successive seed bits for each choice, so a
+  // boundary value is not accidentally correlated with the optional/record
+  // presence decision that happens to use the same bit.
+  const smallValue = width => {
+    const value = Math.floor(seed / (2 ** smallBits)) % (2 ** width);
+    smallBits += width;
+    return value;
+  };
+  const smallChoice = list => list[smallValue(Math.max(1, Math.ceil(Math.log2(list.length)))) % list.length];
   const deep = type => depth >= DEPTH && recurs(type);
   // Hypotheses often equate two parts of the input (`a.type = b.type`,
   // `e.entity1.teamId = e.entity2.teamId`). Independent random values almost
@@ -206,7 +190,7 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
     work = 0;
     try { return makeValue(type); } finally { generating = false; }
   };
-  const expansionCost = type => type.kind === "recursive" || ["array", "map", "dict", "set", "record", "tagged"].includes(type.kind) ? 1 : 0;
+  const expansionCost = type => type.kind === "recursive" || ["array", "map", "dict", "set", "record", "tagged", "tuple"].includes(type.kind) ? 1 : 0;
   const cheapest = types => types.reduce((best, type) => expansionCost(type) < expansionCost(best) ? type : best, types[0]);
   const makeValue = type => {
     work += 1;
@@ -215,20 +199,29 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
       case "number": return pooled(type, () => usableNumberLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(usableNumberLiterals) : number());
       case "decimal": return pooled(type, decimal);
       case "double": return pooled(type, () => usableNumberLiterals.length && next() < 0.15 ? pick(usableNumberLiterals) : dbl());
-      case "boolean": return next() < 0.5;
+      case "boolean": return small ? smallChoice([true, false]) : next() < 0.5;
       case "bigint": return pooled(type, () => BigInt(number()) * (next() < 0.2 && !small && !bounded ? 1000000007n : 1n));
       case "void": return undefined;
       case "generic": return pooled({ kind: "number" }, number);
       case "string": return pooled(type, () => stringLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(stringLiterals)
-        : small ? pick(["", "a", "b"])
+        : small ? smallChoice(["", "a", "b"])
         : next() < 0.5 ? pick(TEXTS) : Array.from({ length: Math.floor(next() * 9) }, () => pick(UNITS)).join(""));
       case "map": return new Map(Array.from({ length: exhausted || deep(type.value) ? 0 : small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [value(type.key), value(type.value)]));
       case "dict": return Object.fromEntries(Array.from({ length: exhausted || deep(type.value) ? 0 : small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => [pick(KEYS), value(type.value)]));
       case "set": return new Set(Array.from({ length: exhausted || deep(type.item) ? 0 : small ? Math.floor(next() * 2) : Math.floor(next() * 5) }, () => value(type.item)));
       case "array": return Array.from({ length: exhausted || deep(type.item) || next() < (small ? 0.6 : 0.15) ? 0 : Math.floor(next() * (depth ? 4 : small ? 2 : 7)) }, () => value(type.item));
-      case "optional": return next() < 0.45 || exhausted || deep(type.inner)
-        ? (type.both ? (next() < 0.5 ? null : undefined) : type.nothing === "null" ? null : undefined)
-        : value(type.inner);
+      case "optional": {
+        const missing = type.both ? (next() < 0.5 ? null : undefined) : type.nothing === "null" ? null : undefined;
+        const present = () => value(type.inner);
+        // Nested Options use successive small-case seed bits, so the first
+        // deterministic cases cover present/missing combinations at every
+        // layer instead of correlating all layers on the same bit.
+        if (small && !type.both && !exhausted && !deep(type.inner)) {
+          return smallValue(1) ? missing : present();
+        }
+        return next() < 0.45 || exhausted || deep(type.inner) ? missing : present();
+      }
+      case "tuple": return type.elements.map(value);
       case "recursive": {
         depth += 1;
         try { return value(defs.get(type.lean)); } finally { depth -= 1; }
@@ -242,10 +235,24 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
         const arms = depth >= DEPTH && ends.length ? ends : type.options;
         return value(exhausted ? cheapest(arms) : pick(arms));
       }
-      case "record":
+      case "record": {
         defs.set(type.lean, type);
-        return Object.fromEntries(type.fields.flatMap(f => f.omittable
-          && (next() < 0.35 || exhausted || depth >= DEPTH && recurs(f.type)) ? [] : [[f.name, value(f.type)]]));
+        return Object.fromEntries(type.fields.flatMap(f => {
+          const cutOff = exhausted || depth >= DEPTH && recurs(f.type);
+          const mayPresentUndefined = f.omittable && f.type.kind === "optional" && f.type.presentUndefined !== false
+            && (f.type.both || f.type.nothing === "undefined");
+          const omission = small ? smallChoice(mayPresentUndefined ? [0, 1, 2, 3] : [0, 1]) : undefined;
+          const omit = small ? omission === 1 : next() < 0.35;
+          if (f.omittable && (cutOff || omit)) return [];
+          // Small cases cycle through present, omitted and — where the type admits
+          // it — a present `undefined`, rather than correlating the last two away.
+          if (small && mayPresentUndefined && omission === 2) return [[f.name, undefined]];
+          // The translator's exact-optional field encoding has no present-undefined
+          // input; behaviour signatures that do admit it leave the flag absent.
+          const presentType = f.omittable && f.type.kind === "optional" && f.type.presentUndefined === false ? f.type.inner : f.type;
+          return [[f.name, value(presentType)]];
+        }));
+      }
       case "tagged": {
         defs.set(type.lean, type);
         // The translator refuses a recursive type with no variant that ends.
@@ -263,10 +270,6 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
 }
 
 const KEYS = ["a", "b", "id", "name", "x1", "Key", "a b", "0", "12", "toString", "__proto__", "é"];
-const PROTO = new Set(["__proto__", "__class", "constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable",
-  "toLocaleString", "toString", "valueOf", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__"]);
-// The keys `Js.keyOk` allows in a record of dynamic keys.
-export const keyOk = k => k !== "" && /^[\x00-\x7f]*$/.test(k) && !/^[0-9]+$/.test(k) && !PROTO.has(k);
 
 // The Lean spelling of a JavaScript value, or undefined if it isn't of `type`.
 const onPath = new Set();
@@ -329,6 +332,14 @@ export function term(type, value, defs = new Map()) {
       const parts = value.map(item => at(type.item, item));
       return parts.includes(undefined) ? undefined : `[${parts.join(", ")}]`;
     }
+    case "tuple": {
+      if (!Array.isArray(value) || value.length !== type.elements.length) return undefined;
+      const parts = type.elements.map((element, index) => at(element, value[index]));
+      if (parts.includes(undefined)) return undefined;
+      if (!parts.length) return "()";
+      if (parts.length === 1) return parts[0];
+      return `(${parts.join(", ")})`;
+    }
     case "optional": {
       if (value === (type.nothing === "null" ? null : undefined) || (type.both && value == null)) return "none";
       const inner = at(type.inner, value);
@@ -368,115 +379,6 @@ export function term(type, value, defs = new Map()) {
   }
 }
 
-const show = (value, seen = new Set()) => {
-  if (value === undefined) return "undefined";
-  if (typeof value === "bigint") return `${value}n`;
-  if (typeof value === "number") {
-    if (Number.isNaN(value)) return "NaN";
-    if (value === Infinity) return "Infinity";
-    if (value === -Infinity) return "-Infinity";
-    if (Object.is(value, -0)) return "-0";
-    return JSON.stringify(value);
-  }
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (seen.has(value)) return "<cycle>";
-  seen.add(value);
-  try {
-    if (value instanceof Error) return show({ name: value.name, message: value.message }, seen);
-    if (Array.isArray(value)) return `[${value.map(item => show(item, seen)).join(",")}]`;
-    if (value instanceof Map) return show([...value], seen);
-    if (value instanceof Set) return show([...value], seen);
-    return `{${Object.entries(value).map(([key, item]) => `${JSON.stringify(key)}:${show(item, seen)}`).join(",")}}`;
-  } finally { seen.delete(value); }
-};
-
-// A JSON-safe, self-describing copy of a generated input or effect answer. The
-// report carries this as data; a replay decodes it back inside the sandbox.
-// Type tags keep `undefined`, bigint, NaN/infinities, -0, Map and Set exact,
-// which JSON itself cannot represent.
-const PROOFCI_VALUE = "__proofciValue";
-export const encodeValue = value => {
-  if (value === undefined) return { [PROOFCI_VALUE]: "undefined" };
-  if (typeof value === "bigint") return { [PROOFCI_VALUE]: "bigint", value: String(value) };
-  if (typeof value === "number") {
-    if (Object.is(value, -0)) return { [PROOFCI_VALUE]: "number", value: "-0" };
-    if (!Number.isFinite(value)) return { [PROOFCI_VALUE]: "number", value: String(value) };
-    return value;
-  }
-  if (value === null || typeof value !== "object") return value;
-  if (value instanceof Error) return { [PROOFCI_VALUE]: "error", value: [value.name, value.message] };
-  if (value._isBigNumber === true) return { [PROOFCI_VALUE]: "decimal", value: value.toString() };
-  if (Array.isArray(value)) return value.map(encodeValue);
-  if (value instanceof Map) return { [PROOFCI_VALUE]: "map", value: [...value].map(([k, v]) => [encodeValue(k), encodeValue(v)]) };
-  if (value instanceof Set) return { [PROOFCI_VALUE]: "set", value: [...value].map(encodeValue) };
-  // Ordinary objects are entry lists, never key/value objects: a legitimate
-  // input can itself contain `__proofciValue`, `__proto__`, `constructor`, or
-  // another object-system key, and the encoding must not change its prototype
-  // or mistake that data for one of the tags above.
-  return {
-    [PROOFCI_VALUE]: "object",
-    value: Object.entries(value).map(([key, item]) => [key, encodeValue(item)]),
-  };
-};
-const malformedEncoded = () => { throw new Error("malformed encoded replay value"); };
-export const decodeValue = value => {
-  if (Array.isArray(value)) return value.map(decodeValue);
-  if (value === null || typeof value !== "object") return value;
-  if (!Object.prototype.hasOwnProperty.call(value, PROOFCI_VALUE)) {
-    // Compatibility with reports written before ordinary objects gained the
-    // explicit "object" tag. Object.fromEntries keeps `__proto__` as data.
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, decodeValue(item)]));
-  }
-  const tag = value[PROOFCI_VALUE];
-  if (tag === "undefined") {
-    if (Object.keys(value).length !== 1) malformedEncoded();
-    return undefined;
-  }
-  if (Object.keys(value).length !== 2 || !Object.prototype.hasOwnProperty.call(value, "value")) malformedEncoded();
-  if (tag === "bigint") return BigInt(value.value);
-  if (tag === "number") {
-    if (!["-0", "NaN", "Infinity", "-Infinity"].includes(value.value)) malformedEncoded();
-    return value.value === "-0" ? -0 : Number(value.value);
-  }
-  // A decimal is replayed as its literal string and materialized from the
-  // parameter type below, exactly like generated decimal inputs.
-  if (tag === "decimal") return value.value;
-  if (tag === "map") return new Map(value.value.map(([k, v]) => [decodeValue(k), decodeValue(v)]));
-  if (tag === "set") return new Set(value.value.map(decodeValue));
-  if (tag === "error") {
-    if (!Array.isArray(value.value) || value.value.length !== 2 || value.value.some(v => typeof v !== "string")) malformedEncoded();
-    return makeError(value.value[0], value.value[1]);
-  }
-  if (tag === "object") return Object.fromEntries(value.value.map(([key, item]) => [key, decodeValue(item)]));
-  malformedEncoded();
-};
-// Structural equality over the exact values JSON encoding can carry. `Object.is`
-// keeps NaN and the sign of zero distinct; Map/Set iteration order and object
-// key order are observable JavaScript behaviour, so they count too.
-const sameValue = (a, b, depth = 0) => {
-  if (Object.is(a, b)) return true;
-  if (depth > 40 || a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
-  if (a instanceof Error || b instanceof Error) {
-    return a instanceof Error && b instanceof Error && a.name === b.name && a.message === b.message;
-  }
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return Array.isArray(a) && Array.isArray(b) && a.length === b.length
-      && a.every((item, index) => sameValue(item, b[index], depth + 1));
-  }
-  if (a instanceof Map || b instanceof Map) {
-    if (!(a instanceof Map) || !(b instanceof Map) || a.size !== b.size) return false;
-    const aa = [...a], bb = [...b];
-    return aa.length === bb.length && aa.every(([key, item], index) =>
-      sameValue(key, bb[index][0], depth + 1) && sameValue(item, bb[index][1], depth + 1));
-  }
-  if (a instanceof Set || b instanceof Set) {
-    if (!(a instanceof Set) || !(b instanceof Set) || a.size !== b.size) return false;
-    const aa = [...a], bb = [...b];
-    return aa.length === bb.length && aa.every((item, index) => sameValue(item, bb[index], depth + 1));
-  }
-  const ak = Object.keys(a), bk = Object.keys(b);
-  return ak.length === bk.length && ak.every((key, index) => key === bk[index] && sameValue(a[key], b[key], depth + 1));
-};
 // Exact trace equality for replay. Declared effect calls must have the same
 // answer and event-loop timing; strict undeclared calls carry no answer or
 // timing, but their identity and arguments are still observable trace data.
@@ -1724,16 +1626,6 @@ function chance(seed) {
 const MESSAGES = ["boom", "", "database down", "x y"];
 // A rejection is an Error, or sometimes one of the built-in subclasses code tells apart with `instanceof`.
 const ERRORS = ["Error", "Error", "TypeError", "RangeError"];
-// The kind is report-controlled when replaying. Never index the whole
-// global object with it: only the error constructors the generator itself
-// uses are legitimate evidence.
-const ERROR_CONSTRUCTORS = { Error, TypeError, RangeError };
-const makeError = (kind, message) => {
-  const Constructor = Object.hasOwn(ERROR_CONSTRUCTORS, kind) ? ERROR_CONSTRUCTORS[kind] : Error;
-  const error = new Constructor(message);
-  if (!Object.hasOwn(ERROR_CONSTRUCTORS, kind)) error.name = String(kind);
-  return error;
-};
 const rejectionError = answer => answer.reject instanceof Error
   ? makeError(answer.reject.name, answer.reject.message)
   : makeError(answer.kind, answer.reject);
@@ -1745,6 +1637,7 @@ function emptied(type, value, random) {
   switch (type.kind) {
     case "string": return random() < 0.25 ? "" : value;
     case "array": return value.map(item => emptied(type.item, item, random));
+    case "tuple": return type.elements.map((element, index) => emptied(element, value[index], random));
     case "optional": return value == null ? value : emptied(type.inner, value, random);
     case "record": return Object.fromEntries(type.fields.map(f => [f.name, emptied(f.type, value[f.name], random)]));
     case "dict": return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, emptied(type.value, v, random)]));
@@ -1915,6 +1808,7 @@ function materialize(BN, type, v) {
   switch (type.kind) {
     case "decimal": return typeof v === "string" ? new BN(v) : v;
     case "array": return v.map(x => materialize(BN, type.item, x));
+    case "tuple": return type.elements.map((element, index) => materialize(BN, element, v[index]));
     case "set": return new Set([...v].map(x => materialize(BN, type.item, x)));
     case "map": return new Map([...v].map(([k, x]) => [k, materialize(BN, type.value, x)]));
     case "dict": return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, materialize(BN, type.value, x)]));
@@ -2027,7 +1921,28 @@ function tagClassOf(mod, tag) {
   return mod?.[`__proofci_${tag}`] ?? mod?.[tag] ?? mod?.default?.[tag];
 }
 
-export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, services = [], effectsUsed = {}, effectCases = {} }) {
+// Trailing optional parameters can be left off a JavaScript call entirely.
+// The input value `undefined` and a shorter argument list mean the same thing
+// there, but the comparison exercises both spellings because runtimes,
+// transpilers and variadic wrappers often expose the difference through
+// `arguments.length`. Early deterministic cases cover one omission and one
+// explicit `undefined`; later cases come from the ordinary generator.
+export function trailingOptionalInputs(inputs, params, index) {
+  let trailing = 0;
+  for (let i = params.length - 1; i >= 0; i--) {
+    if (params[i].kind !== "optional" || (params[i].nothing !== "undefined" && !params[i].omittable)) break;
+    trailing++;
+  }
+  if (!trailing) return inputs;
+  const out = inputs.slice();
+  if (index === 1) out.length -= 1;
+  else if (index === 3) {
+    for (let i = params.length - trailing; i < params.length; i++) out[i] = undefined;
+  }
+  return out;
+}
+
+export async function differential({ root, out, module, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, services = [], effectsUsed = {}, effectCases = {}, inputCases = {} }) {
   const compiled = join(out, "js");
   // A call on an object (`Class#method`) has no declaration to replace: the object is the stand-in.
   const named = effects.filter(e => e.call.includes("::"));
@@ -2039,14 +1954,73 @@ export async function differential({ root, out, module, signatures, files, impor
   const isolated = compile(root, files, imports, compiled, named.filter(e => !ambiguous.has(e.call.split("::").at(-1))), needs, serviceTags(services));
   const leanOut = openSync(join(out, "Differential.lean"), "w");
   const emit = line => writeSync(leanOut, line + "\n");
-  [`import ${module}`, ...(signatures && Object.values(signatures).some(s => s.async) ? ["import ProofciAsync"] : []),
+  const comparesAsync = signatures && Object.values(signatures).some(s => s.async);
+  [`import ${module}`, ...(comparesAsync ? ["import ProofciAsync"] : []),
     "open Aeneas Aeneas.Std Result", ""].forEach(emit);
+  // Classified verdicts for this generated comparison. They live outside
+  // `Js`: the imported runtime already declares `Js.agree` and Lean forbids
+  // re-declaring it. The result line keeps its exact legacy shape; the
+  // separate class line is data for minimization and is ignored by older
+  // replay parsers.
+  emit(`namespace ProofciDifferential
+
+def proofciPrintDiffer (label cls : String) : IO Unit := do
+  IO.println s!"PROOFCI_DIFF differ {label}"
+  IO.println s!"PROOFCI_DIFF_CLASS {label} {cls}"
+
+def agree {α} [DecidableEq α] (label : String) (r : Result α) (expected : Option α) (threw : Bool) : IO Unit :=
+  match r.match with
+  | .ok v =>
+    if some v = expected then
+      IO.println s!"PROOFCI_DIFF agree {label}"
+    else if threw then
+      proofciPrintDiffer label "return-vs-throw"
+    else
+      proofciPrintDiffer label "value-mismatch"
+  | .vis (.fail .panic) _ =>
+    if threw then
+      IO.println s!"PROOFCI_DIFF agree {label}"
+    else
+      proofciPrintDiffer label "throw-vs-return"
+  | _ => IO.println s!"PROOFCI_DIFF failed {label}"
+`);
+  if (comparesAsync) emit(`
+def agreeAsync {W : Js.World} {α ε : Type} [DecidableEq α] [DecidableEq ε] (label : String)
+    (r : Result (Js.Settled α ε × W.Hist)) (expected : Option (Js.Settled α ε)) (trace : W.Hist → Bool) : IO Unit :=
+  match r.match with
+  | .ok (v, h) =>
+    let same : Bool := match v, expected with
+      | .fulfilled a, some (.fulfilled b) => decide (a = b)
+      | .failed e, some (.failed e') => decide (e = e')
+      | .rejected e, some (.rejected e') => decide (e = e')
+      | _, _ => false
+    if same && trace h then
+      IO.println s!"PROOFCI_DIFF agree {label}"
+    else if same then
+      proofciPrintDiffer label "trace-mismatch"
+    else if trace h then
+      proofciPrintDiffer label "value-mismatch"
+    else
+      proofciPrintDiffer label "value-and-trace-mismatch"
+  | _ => IO.println s!"PROOFCI_DIFF failed {label}"
+
+def agreeDefectAsync {W : Js.World} {α ε : Type} (label : String)
+    (r : Result (Js.Settled α ε × W.Hist)) : IO Unit :=
+  match r.match with
+  | .ok _ => proofciPrintDiffer label "return-vs-defect"
+  | .vis (.fail .assertionFailure) _ => IO.println s!"PROOFCI_DIFF agree {label}"
+  | _ => IO.println s!"PROOFCI_DIFF failed {label}"
+
+end ProofciDifferential
+`);
+  if (!comparesAsync) emit("end ProofciDifferential\n");
   const witnessOut = openSync(join(out, "inputs.json"), "w");
   const tsOut = openSync(join(out, "inputs-ts.json"), "w");
   writeSync(witnessOut, "{");
   writeSync(tsOut, "{");
   let openTarget = null;
-  const witness = (target, args, inputs) => {
+  const encodedCases = {};
+  const witness = (target, args, inputs, label, trace = null, overload = null) => {
     if (openTarget !== target) {
       writeSync(witnessOut, `${openTarget === null ? "" : "],"}${JSON.stringify(target)}:[`);
       writeSync(tsOut, `${openTarget === null ? "" : "],"}${JSON.stringify(target)}:[`);
@@ -2054,6 +2028,11 @@ export async function differential({ root, out, module, signatures, files, impor
     } else writeSync(witnessOut, ","), writeSync(tsOut, ",");
     writeSync(witnessOut, JSON.stringify(args));
     writeSync(tsOut, JSON.stringify(show(inputs)));
+    (encodedCases[target] ??= {})[label] = {
+      inputs: inputs.map(encodeValue),
+      ...(trace ? { trace: encodeTrace(trace) } : {}),
+      ...(overload === null ? {} : { overload }),
+    };
   };
   const skipped = [];
   const labels = [];
@@ -2123,10 +2102,15 @@ export async function differential({ root, out, module, signatures, files, impor
         continue;
       }
       let unmodelled = 0;
-      const scripted = effectCases[target];
+      const encodedScript = (inputCases[target] ?? []).filter(entry => entry.overload === undefined || entry.overload === null);
+      const scripted = effectCases[target] ?? (encodedScript.length ? encodedScript.map(entry => ({
+        inputs: entry.inputs.map(decodeValue),
+        trace: entry.trace === undefined ? null : entry.trace,
+      })) : undefined);
       const total = scripted ? scripted.length : cases;
       for (let index = 0; index < total; index += 1) {
-        const inputs = scripted ? scripted[index].inputs : signature.params.map(valueFor(index));
+        const generated = signature.params.map(valueFor(index));
+        const inputs = scripted ? scripted[index].inputs : trailingOptionalInputs(generated, signature.params, index);
         const script = scripted?.[index].trace;
         const { outcome, trace } = await runAsync(fn, structuredClone(inputs).map(argV), effects, seed * 1000 + index, false, effectNs, targetServices, script);
         let expected;
@@ -2143,18 +2127,19 @@ export async function differential({ root, out, module, signatures, files, impor
         labels.push(`${target} ${show(inputs)}`);
         const label = labels.length - 1;
         if (args.includes(undefined) || !run) { emit(`#eval IO.println "PROOFCI_DIFF failed ${label}"`); continue; }
-        witness(target, args, inputs);
+        witness(target, args, inputs, label, trace);
         const model = `(_root_.${signature.lean} ${typeArgs}${args.join(" ")} ${run.oracle} ([] : Proofci.Effects.world.Hist))`;
         if (expected === "defect") {
-          emit(`#eval Js.agreeDefectAsync "${label}" ${model}`);
+          emit(`#eval ProofciDifferential.agreeDefectAsync "${label}" ${model}`);
         } else if (expected === "undeclared") {
           // Node failed on a `_tag` the signature doesn't declare: the model can't agree.
           emit(`#eval IO.println "PROOFCI_DIFF differ ${label}"`);
+          emit(`#eval IO.println "PROOFCI_DIFF_CLASS ${label} undeclared-effect"`);
         } else if (expected === "unmodelled") {
           unmodelled++;
           emit(`#eval IO.println "PROOFCI_DIFF skipped ${label}"`);
         } else {
-          emit(`#eval Js.agreeAsync "${label}" ${model} ${expected === undefined ? "none" : `(some ${expected})`} ${run.trace}`);
+          emit(`#eval ProofciDifferential.agreeAsync "${label}" ${model} ${expected === undefined ? "none" : `(some ${expected})`} ${run.trace}`);
         }
       }
       // A target whose cases all left Node's outcome unmodelled compared nothing — that
@@ -2166,8 +2151,14 @@ export async function differential({ root, out, module, signatures, files, impor
       }
       continue;
     }
-    for (let index = 0; index < cases; index += 1) {
-      const inputs = signature.params.map(valueFor(index));
+    const hasInputScript = Object.prototype.hasOwnProperty.call(inputCases, target);
+    const mainInputScript = hasInputScript
+      ? (inputCases[target] ?? []).filter(entry => entry.overload === undefined || entry.overload === null)
+      : null;
+    const mainTotal = mainInputScript ? mainInputScript.length : cases;
+    for (let index = 0; index < mainTotal; index += 1) {
+      const inputs = mainInputScript ? mainInputScript[index].inputs.map(decodeValue)
+        : trailingOptionalInputs(signature.params.map(valueFor(index)), signature.params, index);
       const jsInputs = structuredClone(inputs).map(argV);
       let expected, threw = false;
       try {
@@ -2177,18 +2168,24 @@ export async function differential({ root, out, module, signatures, files, impor
       }
       const args = signature.params.map((type, i) => term(type, inputs[i]));
       labels.push(`${target} ${show(inputs)}`);
-      if (args.includes(undefined)) { emit(`#eval IO.println "PROOFCI_DIFF failed ${labels.length - 1}"`); continue; }
-      witness(target, args, inputs);
-      emit(`#eval Js.agree "${labels.length - 1}" (_root_.${signature.lean} ${typeArgs}${args.join(" ")}) `
+      const label = labels.length - 1;
+      if (args.includes(undefined)) { emit(`#eval IO.println "PROOFCI_DIFF failed ${label}"`); continue; }
+      witness(target, args, inputs, label);
+      emit(`#eval ProofciDifferential.agree "${label}" (_root_.${signature.lean} ${typeArgs}${args.join(" ")}) `
         + (expected === undefined ? "none" : `(some ${expected})`) + ` ${threw}`);
     }
     // Each declared overload form (`{lean, curried, params, result}`) is a
     // second way to call the same function: `f(extras…)(data)` for a `purry`
     // data-last overload. The input list is extras then data; `curried` splits
     // it between the two Node applications, while the model takes them all.
-    for (const alt of signature.overloads ?? []) {
-      for (let index = 0; index < cases; index += 1) {
-        const inputs = alt.params.map(valueFor(index));
+    for (const [overloadIndex, alt] of (signature.overloads ?? []).entries()) {
+      const overloadInputScript = hasInputScript
+        ? (inputCases[target] ?? []).filter(entry => entry.overload === overloadIndex)
+        : null;
+      const overloadTotal = overloadInputScript ? overloadInputScript.length : cases;
+      for (let index = 0; index < overloadTotal; index += 1) {
+        const inputs = overloadInputScript ? overloadInputScript[index].inputs.map(decodeValue)
+          : trailingOptionalInputs(alt.params.map(valueFor(index)), alt.params, index);
         let expected, threw = false;
         try {
           const jsInputs = structuredClone(inputs).map((v, i) => BN ? materialize(BN, alt.params[i], v) : v);
@@ -2199,9 +2196,10 @@ export async function differential({ root, out, module, signatures, files, impor
         }
         const args = alt.params.map((type, i) => term(type, inputs[i]));
         labels.push(`${target} ${show(inputs)}`);
-        if (args.includes(undefined)) { emit(`#eval IO.println "PROOFCI_DIFF failed ${labels.length - 1}"`); continue; }
-        witness(target, args, inputs);
-        emit(`#eval Js.agree "${labels.length - 1}" (_root_.${alt.lean} ${typeArgs}${args.join(" ")}) `
+        const label = labels.length - 1;
+        if (args.includes(undefined)) { emit(`#eval IO.println "PROOFCI_DIFF failed ${label}"`); continue; }
+        witness(target, args, inputs, label, null, overloadIndex);
+        emit(`#eval ProofciDifferential.agree "${label}" (_root_.${alt.lean} ${typeArgs}${args.join(" ")}) `
           + (expected === undefined ? "none" : `(some ${expected})`) + ` ${threw}`);
       }
     }
@@ -2210,6 +2208,7 @@ export async function differential({ root, out, module, signatures, files, impor
   writeSync(tsOut, `${openTarget === null ? "" : "]"}}`);
   closeSync(leanOut); closeSync(witnessOut); closeSync(tsOut);
   writeFileSync(join(out, "cases.json"), JSON.stringify(labels));
+  writeFileSync(join(out, "inputs-encoded.json"), JSON.stringify(encodedCases));
   return { skipped };
 }
 
@@ -2500,8 +2499,11 @@ function paramKinds(fn) {
     if (t.kind === ts.SyntaxKind.BigIntKeyword) return { kind: "bigint" };
     if (t.kind === ts.SyntaxKind.StringKeyword) return { kind: "string" };
     if (ts.isArrayTypeNode(t)) return { kind: "array", item: describe(t.elementType) };
+    if (ts.isTupleTypeNode(t)) return { kind: "tuple", elements: t.elements.map(describe) };
     if (ts.isTypeOperatorNode(t) && ts.isArrayTypeNode(t.type))
       return { kind: "array", item: describe(t.type.elementType) };        // readonly T[]
+    if (ts.isTypeOperatorNode(t) && ts.isTupleTypeNode(t.type))
+      return { kind: "tuple", elements: t.type.elements.map(describe) };   // readonly [A, B]
     if (ts.isTypeReferenceNode(t) && ["Array", "ReadonlyArray"].includes(t.typeName.getText()))
       return { kind: "array", item: describe(t.typeArguments?.[0]) };
     if (ts.isUnionTypeNode(t)) {
@@ -2543,11 +2545,19 @@ function edgeValues(type, generate) {
       return [...(type.both ? [null, undefined] : [type.nothing === "undefined" ? undefined : null]),
         ...edgeValues(type.inner, generate).slice(0, 2)];
     case "array": return [[], edgeValues(type.item, generate).slice(0, 1)];
+    case "tuple":
+      return [type.elements.map(element => {
+        const edges = edgeValues(element, generate);
+        return edges.length ? edges[0] : generate(element);
+      })];
     case "record": {
       // Generating once registers the record (and the types it nests) so a
       // recursive field below resolves instead of throwing in the generator.
       generate(type);
-      const present = type.fields.map(f => [f.name, edgeValues(f.type, generate)[0]]);
+      const present = type.fields.map(f => {
+        const edgeType = f.omittable && f.type.kind === "optional" && f.type.presentUndefined === false ? f.type.inner : f.type;
+        return [f.name, edgeValues(edgeType, generate)[0]];
+      });
       const full = Object.fromEntries(present);
       if (!type.fields.some(f => f.omittable)) return [full];
       const requiredOnly = Object.fromEntries(present.filter(([name]) => !type.fields.find(f => f.name === name).omittable));
@@ -2894,6 +2904,20 @@ function inputDescriber(checker) {
   const bad = (type, detail) => ({ unsupported: `has the type \`${inputTypeName(checker, type)}\`, which has no input generator — ${detail}` });
   const unsupportedType = type => bad(type, "it is outside the generated input types");
 
+  const fixedTuple = type => {
+    if (!checker.isTupleType(type)) return null;
+    const target = type.target ?? {};
+    const flags = target.elementFlags ?? [];
+    if (target.hasRestElement || flags.some(flag => flag & (ts.ElementFlags.Rest | ts.ElementFlags.Variadic)))
+      return { unsupported: "rest and variadic tuple elements are not supported" };
+    if (flags.some(flag => flag & ts.ElementFlags.Optional))
+      return { unsupported: "optional tuple elements are not supported" };
+    const elements = checker.getTypeArguments(type).slice(0, target.fixedLength ?? flags.length);
+    if (elements.length !== flags.length || flags.some(flag => flag !== ts.ElementFlags.Required))
+      return { unsupported: "this tuple shape is not supported yet" };
+    return { elements };
+  };
+
   const objectShapeProblem = type => {
     if (type.objectFlags & ts.ObjectFlags.Class) return "class instances have no plain-object input generator";
     if (type.objectFlags & (ts.ObjectFlags.Mapped | ts.ObjectFlags.ReverseMapped | ts.ObjectFlags.Tuple))
@@ -3009,6 +3033,17 @@ function inputDescriber(checker) {
       const item = describe(itemType, node, depth + 1);
       return item.unsupported ? bad(type, `array item ${item.unsupported}`) : { kind: "array", item };
     }
+    if (checker.isTupleType(type)) {
+      const tuple = fixedTuple(type);
+      if (tuple.unsupported) return bad(type, tuple.unsupported);
+      const elements = [];
+      for (const [index, elementType] of tuple.elements.entries()) {
+        const described = describe(elementType, node, depth + 1);
+        if (described.unsupported) return bad(type, `tuple element ${index} ${described.unsupported}`);
+        elements.push(described);
+      }
+      return { kind: "tuple", elements };
+    }
     if (flags & ts.TypeFlags.Object) return describeRecord(type, node, depth);
     return unsupportedType(type);
   };
@@ -3026,9 +3061,17 @@ function exportParams(fn, checker = null) {
       const item = syntaxDescribe(t.elementType);
       return item.unsupported ? item : { kind: "array", item };
     }
+    if (ts.isTupleTypeNode(t)) {
+      const elements = t.elements.map(syntaxDescribe);
+      return elements.some(element => element.unsupported) ? { unsupported: "has an unsupported tuple element type" } : { kind: "tuple", elements };
+    }
     if (ts.isTypeOperatorNode(t) && ts.isArrayTypeNode(t.type)) {
       const item = syntaxDescribe(t.type.elementType);
       return item.unsupported ? item : { kind: "array", item };
+    }
+    if (ts.isTypeOperatorNode(t) && ts.isTupleTypeNode(t.type)) {
+      const elements = t.type.elements.map(syntaxDescribe);
+      return elements.some(element => element.unsupported) ? { unsupported: "has an unsupported tuple element type" } : { kind: "tuple", elements };
     }
     if (ts.isTypeReferenceNode(t) && ["Array", "ReadonlyArray"].includes(t.typeName.getText())
         && t.typeArguments?.length === 1) {
@@ -3179,7 +3222,7 @@ const exitOutcome = ({ outcome, trace }, effectNs) => JSON.stringify({
 // parameter types, never the Lean translation). A difference on those is reported as
 // tested-on-generated-inputs, not proved; `budget` (seconds) bounds the whole run and
 // `maxExports` the number of non-target exports compared.
-export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, broadOnly = false, budget = 90, maxExports = 50, basePackagesMissing = false, services = [], effectsUsed = {}, skip = [], replay = null }) {
+export async function equivalence({ root, out, base, repository, baseRepository, signatures, files, imports = {}, cases = 200, effects = [], literals = {}, broad = true, broadOnly = false, budget = 90, maxExports = 50, basePackagesMissing = false, services = [], effectsUsed = {}, skip = [], replay = null, shrink = {} }) {
   // Only a real directory at that path is skipped: a symlink there could point
   // the skip at package code.
   skippedDirs = new Set([repository, baseRepository].filter(repo => repo && existsSync(repo)).flatMap(repo => {
@@ -3616,28 +3659,10 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     let attempted = 0;
     let uncomparableSeen = false;
     let timeoutStreak = 0;
-    // Boundary inputs first: a change that only differs at an edge (a `0` where the
-    // old guard was falsy) must not depend on the generator drawing it.
-    const inputs_ = replaying ? [] : [...edgeInputs(signature.params, value)];
-    for (let index = 0; index < (replaying ? 1 : cases + inputs_.length); index += 1) {
-      // A broad function gets the time that is left; a target always runs.
-      if (entry.broad && Date.now() > deadline) {
-        // A difference already found keeps its evidence; only a clean run so
-        // far is reported as skipped.
-        if (!count) {
-          coverage.skipped += 1;
-          results[target] = { state: "skipped", broad: true, code: "behavior-budget",
-            reason: "ran out of the comparison time budget" };
-        }
-        break;
-      }
-      const inputs = replaying ? replay.input.map(decodeValue)
-        : index < inputs_.length ? inputs_[index] : signature.params.map(value);
-      attempted += 1;
+    const evaluateInputs = async (inputs, caseSeed, replayScripts = null) => {
       let headText, baseText, baseRun, headRun;
-      let uncomparablePair = false;
+      let effectTimedOut = false;
       if (signature.async) {
-        const caseSeed = seed * 1000 + index;
         // The effect world is a process-global stand-in; the two runs must not overlap.
         // Services each side's world provides: identical missing-service defects would
         // compare equal whatever the code after the lookup changed. Only the services
@@ -3677,21 +3702,17 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         // service the base lacks is itself the difference (the base dies at the
         // lookup, as it really would), not a comparison that can't run.
         const headMissing = needed.some(svc => !headServices.find(p => p.id === svc.id)?.tagClass);
-        if (headMissing) {
-          results[target] = uncompared(`${target}: a declared service's tag class could not be loaded`);
-          continue;
-        }
+        if (headMissing) return { headMissing };
         baseRun = await runAsync(baseFn, structuredClone(inputs).map(argV(baseBN)), effects, caseSeed, true, baseEffectNs, baseServices,
-          replaying ? replay.baseTrace : null);
+          replayScripts?.base ?? null);
         headRun = await runAsync(headFn, structuredClone(inputs).map(argV(sharedBN)), effects, caseSeed, true, effectNs, headServices,
-          replaying ? replay.headTrace : null);
+          replayScripts?.head ?? null);
         baseText = baseRun.outcome.exit !== undefined ? exitOutcome(baseRun, baseEffectNs) : asyncOutcome(baseRun);
         headText = headRun.outcome.exit !== undefined ? exitOutcome(headRun, effectNs) : asyncOutcome(headRun);
       } else {
         // A caller can return a promise without `async` on its signature: settle it,
         // or the two handles compare equal whatever they resolve to.
         lastBase = lastHead = undefined;
-        let effectTimedOut = false;
         const outcome = async (fn, set, ns) => {
           try {
             const v = fn(...structuredClone(inputs).map(argV(fn === baseFn ? baseBN : sharedBN)));
@@ -3733,41 +3754,78 @@ export async function equivalence({ root, out, base, repository, baseRepository,
         };
         baseText = await outcome(baseFn, v => { lastBase = v; }, baseEffectNs);
         headText = await outcome(headFn, v => { lastHead = v; }, effectNs);
-        // An Effect that never settled can't be compared: identical "uncomparable"
-        // texts must not pass a required target as equal.
-        if (effectTimedOut) {
-          // A broad export drops the timed-out input and keeps testing — a
-          // later input can still prove a change. Inputs that keep timing out
-          // (a zero-argument export always pending) end the export's run early
-          // so they can't starve the exports still waiting: the export is
-          // listed as not compared. A required target that never settles is
-          // fail-closed: its run cannot be trusted.
-          if (entry.broad) {
-            timeoutStreak += 1;
-            uncomparableSeen = true;
-            // An export with no parameters gets the same input every time, so a
-            // third timeout proves the rest and ends the run early — an
-            // always-pending zero-arg export can't starve the ones still
-            // waiting. Parametrized exports keep testing: a different input can
-            // still settle and prove a change, and the deadline bounds the rest.
-            if (timeoutStreak >= 3 && !signature.params.length) break;
-            continue;
-          }
-          if (!count) results[target] = uncompared(`${target}: the returned Effect did not settle`);
-          break;
-        } else if (entry.broad) timeoutStreak = 0;
       }
       // A broad export whose return can't be compared (a function, a class
       // instance) can't be told apart — whether the texts match or not — when
       // the outcomes are the same kind (both `returned`, both `fulfilled`).
       // That input is dropped from the comparison; a different kind (a success
       // next to a failure) or a later comparable pair still proves a change.
-      if (entry.broad && !signature.async
+      const uncomparablePair = Boolean(entry.broad && !signature.async
         && (!comparableValue(lastHead) || !comparableValue(lastBase))
-        && baseText.split(" ")[0] === headText.split(" ")[0]) {
-        uncomparablePair = true;
+        && baseText.split(" ")[0] === headText.split(" ")[0]);
+      return { baseText, headText, baseRun, headRun, effectTimedOut, uncomparablePair };
+    };
+    const verdictFor = comparison => {
+      if (!comparison || comparison.headMissing || comparison.effectTimedOut || comparison.uncomparablePair)
+        return { differs: false, class: "evaluation-error" };
+      const differs = comparison.baseText !== comparison.headText;
+      return {
+        differs,
+        class: differs ? outcomeFailureClass(comparison.baseText, comparison.headText) : "same",
+        baseText: comparison.baseText, headText: comparison.headText,
+        baseRun: comparison.baseRun, headRun: comparison.headRun,
+      };
+    };
+    // Boundary inputs first: a change that only differs at an edge (a `0` where the
+    // old guard was falsy) must not depend on the generator drawing it.
+    const inputs_ = replaying ? [] : [...edgeInputs(signature.params, value)];
+    for (let index = 0; index < (replaying ? 1 : cases + inputs_.length); index += 1) {
+      // A broad function gets the time that is left; a target always runs.
+      if (entry.broad && Date.now() > deadline) {
+        // A difference already found keeps its evidence; only a clean run so
+        // far is reported as skipped.
+        if (!count) {
+          coverage.skipped += 1;
+          results[target] = { state: "skipped", broad: true, code: "behavior-budget",
+            reason: "ran out of the comparison time budget" };
+        }
+        break;
       }
-      if (uncomparablePair) { uncomparableSeen = true; continue; }
+      const inputs = replaying ? replay.input.map(decodeValue)
+        : index < inputs_.length ? inputs_[index] : signature.params.map(value);
+      attempted += 1;
+      const caseSeed = seed * 1000 + index;
+      const comparison = await evaluateInputs(inputs, caseSeed,
+        replaying ? { base: replay.baseTrace, head: replay.headTrace } : null);
+      if (comparison.headMissing) {
+        results[target] = uncompared(`${target}: a declared service's tag class could not be loaded`);
+        continue;
+      }
+      const { baseText, headText, baseRun, headRun } = comparison;
+      // An Effect that never settled can't be compared: identical "uncomparable"
+      // texts must not pass a required target as equal.
+      if (comparison.effectTimedOut) {
+        // A broad export drops the timed-out input and keeps testing — a
+        // later input can still prove a change. Inputs that keep timing out
+        // (a zero-argument export always pending) end the export's run early
+        // so they can't starve the exports still waiting: the export is
+        // listed as not compared. A required target that never settles is
+        // fail-closed: its run cannot be trusted.
+        if (entry.broad) {
+          timeoutStreak += 1;
+          uncomparableSeen = true;
+          // An export with no parameters gets the same input every time, so a
+          // third timeout proves the rest and ends the run early — an
+          // always-pending zero-arg export can't starve the ones still
+          // waiting. Parametrized exports keep testing: a different input can
+          // still settle and prove a change, and the deadline bounds the rest.
+          if (timeoutStreak >= 3 && !signature.params.length) break;
+          continue;
+        }
+        if (!count) results[target] = uncompared(`${target}: the returned Effect did not settle`);
+        break;
+      } else if (entry.broad && !signature.async) timeoutStreak = 0;
+      if (comparison.uncomparablePair) { uncomparableSeen = true; continue; }
       if (replaying) {
         replayResult = {
           target, input: replay.input, inputText: show(inputs), reproduced: baseText !== headText,
@@ -3779,12 +3837,56 @@ export async function equivalence({ root, out, base, repository, baseRepository,
       }
       if (baseText === headText) continue;
       count += 1;
-      if (differences.length < 5) differences.push(`${target}(${inputs.map(text_).join(", ")}) — base ${baseText}, pull request ${headText}`);
+      let reportInputs = inputs, reportBaseText = baseText, reportHeadText = headText;
+      let reportBaseRun = baseRun, reportHeadRun = headRun, minimization = null;
+      if (!evidence.length && !replaying && (shrink.maxSteps ?? 40) > 0) {
+        const failureClass = outcomeFailureClass(baseText, headText);
+        const remainingMs = Math.max(0, deadline - Date.now());
+        let minimized = null, minimizationError = null;
+        try {
+          minimized = await minimizeCounterexample({
+            params: signature.params,
+            inputs,
+            failureClass,
+            maxSteps: shrink.maxSteps ?? 40,
+            timeoutMs: Math.min(shrink.timeoutMs ?? 1000, entry.broad ? 250 : 1000, remainingMs),
+            waveSize: shrink.waveSize ?? 32,
+            evaluate: async candidate => verdictFor(await evaluateInputs(candidate, caseSeed)),
+          });
+        } catch (error) {
+          minimizationError = error instanceof Error ? error.message : String(error);
+        }
+        minimization = {
+          minimized: minimized?.minimized === true,
+          shrink_steps: minimized?.steps ?? 0,
+          failure_class: failureClass,
+          ...(minimized?.timed_out ? { timed_out: true } : {}),
+          ...(minimized?.exhausted ? { budget_exhausted: true } : {}),
+          ...(minimizationError ? { evaluation_error: minimizationError.slice(0, 300) } : {}),
+          ...(minimized?.minimized ? (() => {
+            const originalArgs = inputs.map(encodeValue);
+            const originalText = show(inputs);
+            return {
+              ...(JSON.stringify(originalArgs).length <= 2000 ? { original_args: originalArgs } : {}),
+              original_input_text: originalText.length <= 500 ? originalText : `${originalText.slice(0, 497)}...`,
+            };
+          })() : {}),
+        };
+        if (minimized?.minimized) {
+          reportInputs = minimized.inputs;
+          reportBaseText = minimized.verdict.baseText ?? baseText;
+          reportHeadText = minimized.verdict.headText ?? headText;
+          reportBaseRun = minimized.verdict.baseRun ?? baseRun;
+          reportHeadRun = minimized.verdict.headRun ?? headRun;
+        }
+      }
+      if (differences.length < 5) differences.push(`${target}(${reportInputs.map(text_).join(", ")}) — base ${reportBaseText}, pull request ${reportHeadText}`);
       if (!evidence.length) {
         evidence.push({
-          input: inputs.map(encodeValue), inputText: show(inputs), signature,
-          baseOutcome: baseText, headOutcome: headText,
-          ...(signature.async && baseRun && headRun ? { baseTrace: encodeTrace(baseRun.trace), headTrace: encodeTrace(headRun.trace) } : {}),
+          input: reportInputs.map(encodeValue), inputText: show(reportInputs), signature,
+          baseOutcome: reportBaseText, headOutcome: reportHeadText,
+          ...(minimization ? { minimization } : {}),
+          ...(signature.async && reportBaseRun && reportHeadRun ? { baseTrace: encodeTrace(reportBaseRun.trace), headTrace: encodeTrace(reportHeadRun.trace) } : {}),
         });
       }
     }

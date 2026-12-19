@@ -24,8 +24,8 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import (bridge, claims, extract, lean, manifest as manifest_mod, mutants as mutants_mod,
-              mutation, next_actions, replay as replay_mod, resources, statements, typescript)
+from . import (bridge, claims, contract, extract, lean, manifest as manifest_mod, mutants as mutants_mod,
+              mutation, next_actions, quality, replay as replay_mod, resources, statements, typescript)
 
 VERIFIED = "verified"
 UNPROVEN = "unproven"
@@ -77,6 +77,9 @@ class Outcome:
     scope: str = None               # "example" when the statement applies the function to fixed arguments only
     inputs: str = None              # "integers" when the generated inputs are safe integers only (Js.Num)
     excluded: list = None           # boundary inputs a hypothesis rules out, as "name = value"
+    mutants_tested: int = 0         # conclusive behavioural mutants judged against this theorem
+    mutants_killed: int = 0         # of those, rejected by this theorem
+    mutants_survived: int = 0       # of those, still accepted by this theorem
     infrastructure: bool = False    # the guarantee is unjudged because tooling failed, not because of the code
     proof_cause: dict = None        # the proof-build failure this guarantee was attributed to, when known
 
@@ -102,10 +105,14 @@ class Report:
     behavior: list = field(default_factory=list)     # TypeScript only: functions behaving differently from the base
     behavior_summary: dict = None                     # TypeScript only: exact required/broad comparison totals
     reproductions: list = field(default_factory=list)  # TypeScript only: exact replay evidence for behaviour differences
+    counterexample_minimization: dict = field(default_factory=dict)  # TypeScript model disagreements: shrink metadata by function
     strength_required: bool = False                  # from the policy's `require_strength`: escapes block
     general_required: bool = False                   # from the policy's `require_general`: example-scope guarantees block
     fractional_required: bool = False                   # from the policy's `require_fractional`: integer-modelled guarantees block
+    bridge_required: object = False                      # from the policy's `require_bridge`: functions needing a formal bridge
+    proofs_text: str = ""                               # candidate proof text, for transparent quality evidence only
     proof_diagnostics: dict = None                    # proof-build failure attribution, when proofs do not elaborate
+    assurance_context: dict = None                  # internal base/head manifest and contract facts used by to_json
 
     @property
     def passed(self):
@@ -128,7 +135,8 @@ class Report:
                 and not (self.fractional_required and any(o.inputs == "integers" for o in self.outcomes)))
 
     def to_json(self):
-        return next_actions.attach({
+        guarantees = [o.__dict__ | {"errors": lean.structured_errors(o.reason)} for o in self.outcomes]
+        raw = {
             "version": 1,
             "passed": self.passed,
             "language": self.language,
@@ -136,7 +144,8 @@ class Report:
             "policy_changes": self.policy_changes,
             "invalid_contract": self.invalid_contract,
             "policy_approvers": None if self.policy_approvers is None else list(self.policy_approvers),
-            "guarantees": [o.__dict__ | {"errors": lean.structured_errors(o.reason)} for o in self.outcomes],
+            "guarantees": guarantees,
+            "assurance_delta": assurance_delta(self, guarantees),
             "disagreements": self.disagreements,
             "functions": [f.entry() for f in self.functions],
             "bridge_summary": {status: sum(f.status == status for f in self.functions)
@@ -154,10 +163,221 @@ class Report:
             "require_strength": self.strength_required,
             "require_general": self.general_required,
             "require_fractional": self.fractional_required,
+            "require_bridge": list(self.bridge_required) if isinstance(self.bridge_required, tuple) else self.bridge_required,
             "proof_diagnostics": self.proof_diagnostics,
             "notes": self.notes,
             "timings_seconds": self.timings,
+        }
+        data = next_actions.attach(raw)
+        if self.counterexample_minimization:
+            data["counterexample_minimization"] = self.counterexample_minimization
+        return quality.attach(data, proofs_text=self.proofs_text)
+
+
+def _split_gid(gid):
+    target, _, guarantee = gid.rpartition("/")
+    return target, guarantee
+
+
+def _normal_require_bridge(value):
+    if isinstance(value, list):
+        return False if not value else sorted(value)
+    return value
+
+
+def _policy_delta(base_summary, head_summary):
+    """A deliberately conservative comparison of assurance-relevant policy fields.
+
+    Proof shape is not something a diff can decide, so only enforcement posture is
+    directional here. Unknown semantic changes are reported as ``changed`` rather
+    than pretending a theorem diff proves strengthening or weakening.
+    """
+    if not base_summary or not head_summary:
+        return {"posture": "not_compared", "details": []}
+    details = []
+
+    def add(field, base, head, direction):
+        details.append({"field": field, "base": base, "head": head, "direction": direction})
+
+    for field in ("require_strength", "require_general", "require_fractional"):
+        before, after = bool(base_summary.get(field)), bool(head_summary.get(field))
+        if before != after:
+            add(field, before, after, "tightened" if after else "relaxed")
+
+    before, after = (_normal_require_bridge(base_summary.get("require_bridge")),
+                     _normal_require_bridge(head_summary.get("require_bridge")))
+    if before != after:
+        # `True` means every function, so it is stricter than any list.
+        if after is True and before is not True:
+            direction = "tightened"
+        elif before is True and after is not True:
+            direction = "relaxed"
+        elif before is False and after:
+            direction = "tightened"
+        elif before and after is False:
+            direction = "relaxed"
+        elif isinstance(before, list) and isinstance(after, list) and set(after) > set(before):
+            direction = "tightened"
+        elif isinstance(before, list) and isinstance(after, list) and set(after) < set(before):
+            direction = "relaxed"
+        else:
+            direction = "changed"
+        add("require_bridge", before, after, direction)
+
+    before, after = base_summary.get("behavior", "report"), head_summary.get("behavior", "report")
+    if before != after:
+        order = {"report": 0, "block": 1}
+        add("behavior", before, after, "tightened" if order.get(after, 0) > order.get(before, 0) else "relaxed")
+
+    for field in ("accept_downgrades", "accept_changes"):
+        before, after = set(base_summary.get(field) or ()), set(head_summary.get(field) or ())
+        if before != after:
+            added, removed = sorted(after - before), sorted(before - after)
+            if added and removed:
+                direction = "mixed"
+            elif added:
+                direction = "relaxed"
+            else:
+                direction = "tightened"
+            add(field, sorted(before), sorted(after), direction)
+
+    directions = {d["direction"] for d in details}
+    if not details:
+        posture = "unchanged"
+    elif directions == {"tightened"}:
+        posture = "tightened"
+    elif directions == {"relaxed"}:
+        posture = "relaxed"
+    elif directions <= {"tightened", "relaxed"}:
+        posture = "mixed"
+    elif directions == {"changed"}:
+        posture = "changed"
+    else:
+        posture = "mixed"
+    return {"posture": posture, "details": details}
+
+
+def assurance_delta(report, guarantees):
+    """Structured base-vs-PR assurance comparison, deterministic and additive.
+
+    The comparison uses only facts already produced by the check. It never infers
+    that a changed proposition is logically stronger or weaker: theorem and
+    statement diffs are labelled ``changed`` unless their enforcement direction is
+    explicit (for example required becoming optional).
+    """
+    context = report.assurance_context or {}
+    base_summary = context.get("base")
+    head_summary = context.get("head")
+    first_adoption = bool(report.first_adoption or context.get("first_adoption"))
+    if first_adoption:
+        status = "initial_adoption"
+    elif base_summary and not head_summary:
+        status = "not_compared"
+    elif not base_summary or not head_summary:
+        status = "baseline_unavailable"
+    else:
+        status = "compared"
+
+    # A first-adoption run may internally use an empty synthetic manifest to
+    # enforce the candidate's policy. It is still not evidence about a base:
+    # every head guarantee is new, and policy posture stays uncompared.
+    base_items = {} if first_adoption else (base_summary or {}).get("guarantees") or {}
+    head_items = (head_summary or {}).get("guarantees") or {}
+    outcomes = {f"{g.get('target')}/{g.get('guarantee')}": g for g in guarantees}
+    added, removed, modified = [], [], []
+    unchanged = 0
+
+    def base_entry(gid, spec):
+        target, guarantee = _split_gid(gid)
+        return {"target": target, "guarantee": guarantee, "function": spec.get("function"),
+                "theorem": spec.get("theorem"), "required": bool(spec.get("required"))}
+
+    for gid in sorted(head_items):
+        head = head_items[gid]
+        outcome = outcomes.get(gid) or {}
+        if gid not in base_items:
+            item = base_entry(gid, head)
+            item.update({"status": outcome.get("status"), "claim": outcome.get("claim")})
+            added.append(item)
+            continue
+        base = base_items[gid]
+        kinds = []
+        if base.get("theorem") != head.get("theorem"):
+            kinds.append("theorem_changed")
+        if bool(base.get("required")) != bool(head.get("required")):
+            kinds.append("required_changed" if head.get("required") else "optional_changed")
+        base_contract = (context.get("base_contract") or {}).get(base.get("theorem")) or {}
+        head_contract = (context.get("head_contract") or {}).get(head.get("theorem")) or {}
+        if (base_contract.get("statement") is not None and head_contract.get("statement") is not None
+                and base_contract.get("statement") != head_contract.get("statement")):
+            kinds.append("statement_changed")
+        if (base_contract.get("claim") is not None and head_contract.get("claim") is not None
+                and base_contract.get("claim") != head_contract.get("claim")):
+            kinds.append("claim_changed")
+        if outcome.get("previous_claim") is not None and outcome.get("previous_claim") != outcome.get("claim"):
+            if "claim_changed" not in kinds:
+                kinds.append("claim_changed")
+        if not kinds:
+            unchanged += 1
+            continue
+        direction = "changed"
+        if kinds == ["required_changed"]:
+            direction = "strengthened_enforcement"
+        elif kinds == ["optional_changed"]:
+            direction = "weakened_enforcement"
+        item = base_entry(gid, head)
+        item.update({
+            "base_theorem": base.get("theorem"), "base_required": bool(base.get("required")),
+            "change": direction, "kinds": sorted(set(kinds)), "status": outcome.get("status"),
+            "claim": outcome.get("claim"), "previous_claim": outcome.get("previous_claim"),
         })
+        modified.append(item)
+
+    for gid in sorted(set(base_items) - set(head_items)):
+        removed.append(base_entry(gid, base_items[gid]))
+
+    counted = {}
+    for outcome in guarantees:
+        key = str(outcome.get("status") or "unknown").replace("-", "_")
+        counted[key] = counted.get(key, 0) + 1
+    verification = {key: counted.pop(key, 0) for key in ("verified", "unproven", "unsupported")}
+    verification.update({key: counted[key] for key in sorted(counted)})
+
+    functions = [f.entry() if hasattr(f, "entry") else f for f in report.functions]
+    bridges = {name: sum(f.get("status") == name for f in functions) for name in ("proved", "tested", "failed")}
+    bridges["not_compared"] = sum(f.get("status") == "tested" and bool(f.get("not_compared")) for f in functions)
+    # `not_compared` is a more precise state than `tested`: neither the bridge
+    # proof nor the Node comparison ran. Keep the posture counts disjoint.
+    bridges["tested"] -= bridges["not_compared"]
+    bridges["downgrades"] = [
+        {"function": d.get("function"), "was": d.get("was"), "now": d.get("now"), "accepted": bool(d.get("accepted"))}
+        for d in sorted(report.downgrades, key=lambda d: d.get("function") or "")
+    ]
+
+    mutant_counts = mutants_mod.counts(report.mutants) if hasattr(report, "mutants") else {}
+    mutation_summary = {
+        "killed": mutant_counts.get("killed", 0),
+        "survived": mutant_counts.get("survived", 0),
+        "escaped": len(report.escapes or []),
+        "not_run": sum(mutant_counts.get(name, 0) for name in ("skipped", "error", "invalid")),
+    }
+    if report.language != "typescript":
+        mutation_summary["not_run"] = len(guarantees)
+
+    return {
+        "status": status,
+        "guarantees": {
+            "added": added,
+            "removed": removed,
+            "modified": modified,
+            "unchanged": unchanged,
+        },
+        "verification": verification,
+        "bridges": bridges,
+        "policy": ({"posture": "not_compared", "details": []} if first_adoption
+                   else _policy_delta(base_summary, head_summary)),
+        "mutation": mutation_summary,
+    }
 
 
 UNKNOWN_PROOF_REFERENCE = re.compile(r"\bunknown\s+(?:identifier|constant)\s+`([^`]+)`", re.I)
@@ -652,6 +872,28 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
     report.strength_required = getattr(active, "require_strength", False)
     report.general_required = getattr(active, "require_general", False)
     report.fractional_required = getattr(active, "require_fractional", False)
+    report.bridge_required = getattr(active, "require_bridge", False)
+    try:
+        report.proofs_text = contract.read_repo_files(head_checkout, active.lean).get("ProofsAll.lean", "")
+    except OSError:
+        report.proofs_text = ""
+
+    def contract_facts(checkout, manifest):
+        try:
+            return claims.theorems(_contract_text(checkout, manifest.lean))
+        except (OSError, UnicodeDecodeError):
+            return {}
+
+    report.assurance_context = {
+        "first_adoption": report.first_adoption,
+        # First adoption uses an empty synthetic manifest to run the candidate's
+        # checks, but it is not a baseline: never compare policy or contracts
+        # against defaults ProofCI invented.
+        "base": None if report.first_adoption else (base.summary() if base is not None else None),
+        "head": head.summary() if head is not None else None,
+        "base_contract": {} if report.first_adoption else (contract_facts(base_checkout, base) if base is not None else {}),
+        "head_contract": contract_facts(head_checkout, head) if head is not None else {},
+    }
 
     outcomes = {}
     for target, guarantee in active.guarantees():
@@ -981,6 +1223,7 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 return report
             if disagreements:
                 report.disagreements = disagreements
+                report.counterexample_minimization = detail.get("minimization", {})
                 reason = ("ProofCI's model of this code disagrees with Node, so a proof about it would mean "
                           "nothing; please report it. First disagreement: " + disagreements[0])
                 for o in pending:
@@ -1054,10 +1297,13 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                         token = replay_mod.encode(payload)
                         if len(token) > replay_mod.MAX_TOKEN // 2:
                             raise replay_mod.ReplayError("the recorded input or effect trace is too large for a copyable command")
-                        report.reproductions.append({
+                        reproduction = {
                             "function": entry["function"], "payload": token,
                             "input": evidence.get("inputText"), "baseOutcome": evidence.get("baseOutcome"),
-                            "headOutcome": evidence.get("headOutcome")})
+                            "headOutcome": evidence.get("headOutcome")}
+                        if isinstance(evidence.get("minimization"), dict):
+                            reproduction["minimization"] = evidence["minimization"]
+                        report.reproductions.append(reproduction)
                     except Exception as error:
                         report.reproductions.append({
                             "function": entry["function"], "error": "exact replay evidence could not be embedded: "
@@ -1371,10 +1617,12 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
             if suspects:
                 defs = {o.function: lean_names.get(o.function, lean_function(o.function)) for o in suspects}
                 skipped = []
+                planted_details = {}
                 escaped, planted = mutation.check(ws, work, module_text, inputs, defs,
                                                   PARALLEL_JUDGES, suspects, verified,
                                                   sigs=extraction.signatures,
-                                                  deadline=deadline, skipped=skipped)
+                                                  deadline=deadline, skipped=skipped,
+                                                  details=planted_details)
                 for function, count in sorted(collections.Counter(skipped).items()):
                     report.notes.append(f"the mutation budget (PROOFCI_MUTATION_BUDGET) ran out "
                                         f"before {count} planted defects in `{function}` were tried")
@@ -1403,6 +1651,29 @@ def _check_impl(base_checkout: Path, head_checkout: Path, policy="base", work_di
                 report.notes.append(f"planted {total} defects in the translated code to test the "
                                     "verified guarantees")
         for o in verified:
+            # Structured evidence feeds contract quality directly. Committed
+            # mutants and the planted sweep both count; only conclusive
+            # behavioural mutants do. A mutant killed only by another theorem
+            # is tested here, but survived rather than killed for this theorem.
+            for m in report.mutants:
+                if m.get("function") != o.function or m.get("outcome") not in (mutants_mod.KILLED, mutants_mod.SURVIVED):
+                    continue
+                o.mutants_tested += 1
+                killers = m.get("killed_by")
+                if m.get("outcome") == mutants_mod.SURVIVED:
+                    o.mutants_survived += 1
+                elif not isinstance(killers, list) or not killers or o.theorem in killers:
+                    o.mutants_killed += 1
+                else:
+                    # Another theorem rejected it. For this theorem's quality
+                    # evidence it is still a survivor: the mutant is exactly a
+                    # behavioural defect this statement did not constrain.
+                    o.mutants_survived += 1
+            planted_row = planted_details.get((o.function, o.theorem)) if "planted_details" in locals() else None
+            if planted_row:
+                o.mutants_tested += planted_row["tested"]
+                o.mutants_killed += planted_row["killed"]
+                o.mutants_survived += planted_row["survived"]
             short = o.function.split("::")[-1]
             for m in committed_escapes.get(o.theorem, []):
                 if m.get("outcome") == mutants_mod.SURVIVED:

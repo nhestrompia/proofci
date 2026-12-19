@@ -10,16 +10,46 @@ import argparse
 import json
 import os
 import sys
-import tempfile
 from pathlib import Path
 
-from . import check as check_mod
-from . import manifest, next_actions, replay as replay_mod, sandbox, typescript
-from .summary import markdown
+
+def __getattr__(name):
+    """Load the command implementation modules only when their command runs.
+
+    `capabilities` must answer quickly on a clean machine. Importing the proof
+    pipeline eagerly costs tens of milliseconds (and pulls in the TOML/YAML
+    stack) before the parser can even dispatch, so these compatibility aliases
+    are lazy. Tests and callers can still patch `cli.check_mod` or
+    `cli.typescript`: reading the attribute performs and caches the import.
+    """
+    if name == "check_mod":
+        from . import check as module
+    elif name == "markdown":
+        from .summary import markdown as module
+    elif name == "manifest":
+        from . import manifest as module
+    elif name == "next_actions":
+        from . import next_actions as module
+    elif name == "sandbox":
+        from . import sandbox as module
+    elif name == "typescript":
+        from . import typescript as module
+    elif name == "replay_mod":
+        from . import replay as module
+    else:
+        raise AttributeError(name)
+    globals()[name] = module
+    return module
+
+
+def _implementation(name):
+    """A command module, respecting test doubles installed on this module."""
+    return getattr(sys.modules[__name__], name)
 
 
 def trusted_replay_context():
     """Validated runner-owned facts from the environment, or why they cannot be used."""
+    replay_mod = _implementation("replay_mod")
     base = os.environ.get("PROOFCI_REPLAY_BASE")
     head = os.environ.get("PROOFCI_REPLAY_HEAD")
     image = os.environ.get("PROOFCI_REPLAY_IMAGE")
@@ -46,6 +76,8 @@ def attach_replay_commands(data):
     itself validates. A malformed or missing pin means no command, never a
     best-effort shell string.
     """
+    next_actions = _implementation("next_actions")
+    replay_mod = _implementation("replay_mod")
     data.pop("replay_context", None)
     data.pop("replay_context_error", None)
     for item in data.get("reproductions") or []:
@@ -69,7 +101,7 @@ def attach_replay_commands(data):
     return next_actions.attach(data)
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(prog="proofci")
     sub = parser.add_subparsers(dest="command", required=True)
     c = sub.add_parser("check", help="verify guarantees of a candidate commit")
@@ -146,15 +178,62 @@ def main(argv=None):
                    help="validate and print the planned scaffold without writing anything")
     i.add_argument("--json", action="store_true",
                    help="print the JSON document to stdout; the human summary stays on stderr")
+    su = sub.add_parser("suggest", help="ranked advisory Lean guarantee candidates from translated TypeScript signatures")
+    su.add_argument("--repo", type=Path, default=Path("."), help="checkout (proofci.yaml optional; its targets are used)")
+    su.add_argument("--target", action="append", default=[],
+                    help="TypeScript target file.ts::function; repeat or comma-separate (uses proofci.yaml targets without it)")
+    su.add_argument("--vendor", type=Path, help="packages installed by `proofci fetch`")
+    su.add_argument("--work-dir", type=Path)
+    su.add_argument("--json", action="store_true", help="print the machine-readable advisory document")
+    ex = sub.add_parser("explain", help="explain a check report or statically inspect a repo's guarantees")
+    ex.add_argument("target", nargs="?", help="target, guarantee, function, or theorem to focus on")
+    ex.add_argument("--repo", type=Path, default=Path("."), help="checkout with proofci.yaml (used without --report)")
+    ex.add_argument("--report", type=Path, help="JSON report written by `proofci check` or printed by `proofci local`")
+    ex.add_argument("--json", action="store_true", help="print the structured explanation as JSON")
     g = sub.add_parser("gaps", help="aggregate proofci/gaps.jsonl logs from one or more repos into a ranked table")
     g.add_argument("files", nargs="*", type=Path,
                    help="gaps.jsonl files, one per repo (default: proofci/gaps.jsonl)")
     g.add_argument("--json", action="store_true", help="print the ranked rows as JSON instead of a table")
+    doc = sub.add_parser("doctor", help="read-only diagnostics for host, toolchain and repository readiness")
+    doc.add_argument("--repo", type=Path, default=None, help="repository checkout to inspect (host-only when omitted)")
+    doc.add_argument("--image", default=None,
+                     help="toolchain image reference to inspect locally (default $PROOFCI_IMAGE or proofci-toolchain:dev)")
+    doc.add_argument("--json", action="store_true", help="print the machine-readable diagnostic document")
+    cap = sub.add_parser("capabilities", help="list machine-readable language, construct and command capabilities")
+    cap.add_argument("--language", choices=("all", "typescript", "rust"), default="all")
+    cap.add_argument("--category", choices=("all", "supported", "refused", "effect", "commands"), default="all")
+    cap.add_argument("--query", default=None, help="case-insensitive construct, code or reason substring")
+    cap.add_argument("--json", action="store_true", help="print the machine-readable capability document")
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "doctor":
+        from . import doctor
+        return doctor.run(args.repo, image=args.image, as_json=args.json)
+
+    if args.command == "capabilities":
+        from . import capabilities
+        try:
+            return capabilities.run(args.language, args.category, args.query, as_json=args.json)
+        except capabilities.CapabilitiesError as error:
+            print(f"proofci: {error}", file=sys.stderr)
+            return 2
 
     if args.command == "gaps":
         from . import gaps
         return gaps.run(args.files, as_json=args.json)
+
+    import tempfile
+
+    check_mod = _implementation("check_mod")
+    manifest = _implementation("manifest")
+    replay_mod = _implementation("replay_mod")
+    sandbox = _implementation("sandbox")
+    typescript = _implementation("typescript")
 
     if args.command == "local":
         from . import local
@@ -216,6 +295,24 @@ def main(argv=None):
                 print(f"proofci: could not write {error.filename}: {error.strerror}", file=sys.stderr)
                 return 2
         return 0
+
+    if args.command == "suggest":
+        from . import suggest
+        try:
+            return suggest.run(args.repo, targets=args.target, as_json=args.json,
+                               work_dir=args.work_dir, vendor=args.vendor)
+        except (check_mod.ConfigError, manifest.ManifestError, sandbox.SandboxUnavailable,
+                check_mod.extract.Unsupported, FileNotFoundError, ValueError) as error:
+            print(f"proofci: {error}", file=sys.stderr)
+            return 2
+
+    if args.command == "explain":
+        from . import explain
+        try:
+            return explain.run(args.target, repo=args.repo, report=args.report, as_json=args.json)
+        except (OSError, ValueError) as error:
+            print(f"proofci: {error}", file=sys.stderr)
+            return 2
 
     if args.command == "init":
         from . import init
@@ -280,7 +377,8 @@ def main(argv=None):
     render_context = {"policy": args.policy, "policy_approved": approved}
     if context is not None:
         render_context.update(context)
-    text = markdown(data, render_context)
+    markdown_render = _implementation("markdown")
+    text = markdown_render(data, render_context)
     print(text)
     try:
         if args.report:

@@ -71,6 +71,32 @@ def _case_labels(path):
     return labels, None
 
 
+def _run_model_replay(out, ws, timeout, deadline=None):
+    """Run one generated Lean comparison in the same sandbox shape as the main replay."""
+    binary = shutil.which("lean")
+    lean_path = lean.cached_lean_path(ws) if binary else None
+    if binary and lean_path:
+        return sandbox.run([binary, str(out / "Differential.lean")], readable=[ws.root, out],
+                           writable=[], cwd=ws.root, timeout=timeout, deadline=deadline,
+                           env={"LEAN_PATH": lean_path, "PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+    return sandbox.run(["lake", "env", "lean", str(out / "Differential.lean")], readable=[ws.root, out],
+                       writable=[ws.root / ".lake"], cwd=ws.root, timeout=timeout, deadline=deadline)
+
+
+def _replay_verdict_classes(output, expected):
+    """Best-effort failure-class lines emitted beside exact legacy verdict lines."""
+    pattern = re.compile(r"PROOFCI_DIFF_CLASS (0|[1-9][0-9]*) ([A-Za-z0-9_-]+)")
+    classes = {}
+    for line in output.splitlines():
+        match = pattern.fullmatch(line)
+        if match is None:
+            continue
+        index = int(match.group(1))
+        if index < expected:
+            classes[index] = match.group(2)
+    return classes
+
+
 def _replay_events(output, expected):
     """Parse replay markers as (case index, outcome), or return one bounded validation error."""
     events = []
@@ -1034,6 +1060,237 @@ def _references(text):
     return found
 
 
+def _run_input_case_batch(config_data, checkout, extraction, node_args, target, entries, batch_out, priority, timeout):
+    """Run the ordinary sandboxed Node comparison for one encoded input wave."""
+    batch_out.mkdir(parents=True, exist_ok=True)
+    data = dict(config_data)
+    data["out"] = str(batch_out)
+    data["signatures"] = {target: config_data["signatures"][target]}
+    data["cases"] = len(entries)
+    data["effectCases"] = {}
+    data["inputCases"] = {target: entries}
+    path = batch_out / "config.json"
+    path.write_text(json.dumps(data))
+    program = support_dir() / "differential.mjs"
+    return sandbox.run(["node", *node_args, str(program), str(path)],
+                       readable=[checkout, program.parent],
+                       binds=getattr(extraction, "binds", ()), writable=[batch_out], cwd=batch_out,
+                       timeout=max(1, min(60, timeout)), deadline=time.monotonic() + timeout, priority=priority)
+
+
+def _evaluate_input_case_batch(config_data, checkout, extraction, node_args, ws, target, entries,
+                               batch_out, priority, timeout):
+    """Evaluate one shrink wave with one Node invocation and one Lean invocation."""
+    deadline = time.monotonic() + timeout
+    node = _run_input_case_batch(config_data, checkout, extraction, node_args, target, entries,
+                                 batch_out, priority, timeout)
+    if node.status != 0 or node.timed_out:
+        return None, _node_failure(node)
+    if not node.output_complete:
+        return None, "the Node comparison output exceeded the bounded capture"
+    replay = _run_model_replay(batch_out, ws, timeout, deadline=deadline)
+    if replay.timed_out:
+        return None, f"replaying a minimization wave did not finish in {timeout} seconds"
+    if replay.status != 0:
+        return None, _replay_infra(f"replaying a minimization wave exited with status {replay.status}", replay.output)
+    if not getattr(replay, "output_complete", True):
+        return None, _replay_infra("replaying a minimization wave produced more output than the bounded capture",
+                                   replay.output)
+    labels, labels_error = _case_labels(batch_out / "cases.json")
+    if labels_error:
+        return None, labels_error
+    if len(labels) != len(entries):
+        return None, "a minimization wave replay produced the wrong number of cases"
+    events, events_error = _replay_events(replay.output, len(labels))
+    if events_error:
+        return None, _replay_infra(f"a minimization wave replay is invalid: {events_error}", replay.output)
+    classes = _replay_verdict_classes(replay.output, len(labels))
+    by_index = dict(events)
+    verdicts = []
+    for index in range(len(entries)):
+        kind = by_index.get(index)
+        if kind is None:
+            return None, "a minimization wave replay omitted a case"
+        verdicts.append({
+            "kind": kind,
+            "differs": kind == "differ",
+            "class": classes.get(index, kind if kind != "differ" else "unclassified"),
+            "label": labels[index] if index < len(labels) else None,
+        })
+    return verdicts, None
+
+
+def _run_shrink_driver(driver, directory, request, priority, timeout=10):
+    """Run the trusted deterministic shrink controller; it evaluates no candidate code."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "request.json"
+    path.write_text(json.dumps(request))
+    result = sandbox.run(["node", str(driver), str(path)], readable=[driver.parent], writable=[directory],
+                         cwd=directory, timeout=max(0.1, min(10, timeout)), priority=priority)
+    if result.status != 0 or result.timed_out:
+        return None, _node_failure(result)
+    try:
+        return json.loads(result.output.splitlines()[-1]), None
+    except (IndexError, ValueError):
+        return None, "the deterministic shrink controller produced malformed output"
+
+
+def _minimize_differential_case(target, signature, original_label, encoded_entry, initial_class,
+                                config_data, checkout, extraction, node_args, ws, out, priority,
+                                timeout, options):
+    """Minimize one verified model disagreement through the deterministic controller.
+
+    Every accepted candidate has been replayed under both Node and the Lean model.
+    A candidate counts only when its classifier is byte-for-byte the original
+    disagreement class; all evaluation errors degrade to the original input.
+    """
+    failure_class = initial_class
+    original = {
+        "label": original_label,
+        "input": encoded_entry.get("inputs"),
+        "minimized": False,
+        "shrink_steps": 0,
+        "failure_class": failure_class,
+    }
+    if not failure_class or not isinstance(encoded_entry.get("inputs"), list):
+        return {**original, "evaluation_error": "the original disagreement had no exact failure class"}
+    overload = encoded_entry.get("overload")
+    params = signature.get("params") or []
+    if isinstance(overload, int) and not isinstance(overload, bool):
+        try:
+            params = signature.get("overloads", [])[overload].get("params") or []
+        except (IndexError, AttributeError, TypeError):
+            return {**original, "evaluation_error": "the recorded overload form is malformed"}
+    cache = {}
+    in_flight = 0
+    labels_by_key = {}
+    fallback = None
+    input_key = None
+    completed = False
+    timed_out = False
+    evaluation_error = None
+    max_steps = int(options.get("maxSteps", 40))
+    deadline = time.monotonic() + max(0, int(options.get("timeoutMs", 1000))) / 1000
+    driver = support_dir() / "shrink-driver.mjs"
+    driver_dir = out / "shrink-control" / re.sub(r"[^A-Za-z0-9_.-]", "_", target)
+    rounds = 0
+    while rounds <= max_steps + 1:
+        if time.monotonic() >= deadline:
+            timed_out = True
+            break
+        request = {
+            "params": params,
+            "input": encoded_entry["inputs"],
+            "failureClass": failure_class,
+            "cache": cache,
+            # The latest wave's verdicts have not yet been consumed by the
+            # controller. Its deterministic re-run must be allowed to reach
+            # that wave again; cached verdicts themselves do not spend budget.
+            "evaluatedCount": len(cache) - in_flight,
+            "maxSteps": max_steps,
+            "waveSize": options.get("waveSize", 8),
+        }
+        control, control_error = _run_shrink_driver(driver, driver_dir, request, priority,
+                                                        max(0.1, deadline - time.monotonic()))
+        if control_error:
+            evaluation_error = control_error
+            break
+        input_key = input_key or control.get("inputKey")
+        if input_key:
+            labels_by_key.setdefault(input_key, original_label)
+        result = control.get("result") or {}
+        if result.get("key"):
+            fallback = result
+        unknown = sorted(control.get("requests") or [], key=lambda item: item.get("order", 0))
+        if not unknown:
+            completed = True
+            break
+        first = unknown[0]
+        if first.get("kind") == "batch":
+            wave = first.get("wave")
+            selected = [item for item in unknown if item.get("kind") == "batch" and item.get("wave") == wave]
+        else:
+            selected = [first]
+        selected = [item for item in selected
+                    if isinstance(item.get("key"), str) and isinstance(item.get("input"), list)
+                    and item["key"] not in cache]
+        if not selected:
+            evaluation_error = "the deterministic shrink controller did not make progress"
+            break
+        remaining_steps = max_steps - len(cache)
+        if remaining_steps <= 0:
+            break
+        # A wave is batched so Lean is invoked once, but the evaluation cap is
+        # still exact: a wave may never carry the count past max_steps. A
+        # truncated suffix is simply requested again on the deterministic
+        # continuation until the cap is reached.
+        selected = selected[:remaining_steps]
+        entries = []
+        for item in selected:
+            entry = {"inputs": item["input"]}
+            if "trace" in encoded_entry:
+                entry["trace"] = encoded_entry["trace"]
+            if "overload" in encoded_entry:
+                entry["overload"] = encoded_entry["overload"]
+            entries.append(entry)
+        if time.monotonic() >= deadline:
+            timed_out = True
+            break
+        batch_out = out / "shrink-waves" / re.sub(r"[^A-Za-z0-9_.-]", "_", target) / str(rounds)
+        budget_remaining = deadline - time.monotonic()
+        wave_timeout = max(0.1, min(timeout, budget_remaining))
+        verdicts, batch_error = _evaluate_input_case_batch(
+            config_data, checkout, extraction, node_args, ws, target, entries, batch_out, priority, wave_timeout)
+        if batch_error:
+            # A wave killed by the shrink budget's own clock is the wall-clock
+            # guard firing, not an infrastructure error: the last verified
+            # input still stands, and only further shrinkage was unaffordable.
+            if budget_remaining <= timeout and "did not finish" in batch_error:
+                timed_out = True
+            else:
+                evaluation_error = batch_error
+            break
+        for item, verdict in zip(selected, verdicts):
+            cache[item["key"]] = {"differs": verdict["differs"], "class": verdict["class"]}
+            if verdict.get("label"):
+                labels_by_key[item["key"]] = verdict["label"]
+        in_flight = len(selected)
+        rounds += 1
+        if len(cache) >= max_steps:
+            # Let the controller consume the now-complete cache once more; it
+            # may already have reached the best input exactly at the cap.
+            if rounds > max_steps:
+                break
+    final = fallback or {}
+    final_key = final.get("key") or input_key
+    final_input = final.get("input") if isinstance(final.get("input"), list) else encoded_entry["inputs"]
+    minimized = bool(final_key and input_key and final_key != input_key)
+    label = labels_by_key.get(final_key)
+    if label is None:
+        label = original_label if not minimized else f"{target} {final_input}"
+    metadata = {
+        "label": label,
+        "input": final_input,
+        "minimized": minimized,
+        "shrink_steps": len(cache),
+        "failure_class": failure_class,
+    }
+    if timed_out:
+        metadata["timed_out"] = True
+    if len(cache) >= max_steps or final.get("exhausted"):
+        metadata["budget_exhausted"] = True
+    if evaluation_error:
+        metadata["evaluation_error"] = evaluation_error[:300]
+    if not completed and not timed_out and not evaluation_error and len(cache) < max_steps:
+        metadata["budget_exhausted"] = True
+    if minimized:
+        original_args = encoded_entry["inputs"]
+        if len(json.dumps(original_args, separators=(",", ":"), ensure_ascii=True)) <= 2000:
+            metadata["original_args"] = original_args
+        metadata["original_input_text"] = original_label[len(target) + 1:][:500]
+    return metadata
+
+
 def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, cases=None, timeout=300, detail=None,
                  literals=None, witness_ready=None, model_ready=None, priority=True, effect_cases=None):
     """Compare the translated functions with Node on generated inputs.
@@ -1075,13 +1332,14 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
         return [], skipped, None
     if cases is None:  # each case takes about 8 ms to replay
         cases = max(25, min(200, MAX_CASES // max(len(signatures), 1)))
-    config = out / "config.json"
-    config.write_text(json.dumps({
+    config_data = {
         "root": str(checkout / package_rel), "out": str(out), "module": extraction.module, "cases": cases,
         "signatures": signatures, "files": extraction.files,
         "imports": extraction.imports, "effects": extraction.effect_list or [],
         "services": extraction.service_list or [], "effectsUsed": extraction.effects or {},
-        "literals": literals or {}, "effectCases": effect_cases or {}}))
+        "literals": literals or {}, "effectCases": effect_cases or {}}
+    config = out / "config.json"
+    config.write_text(json.dumps(config_data))
     program = support_dir() / "differential.mjs"
     # PROOFCI_NODE_HEAP (megabytes) is the only Node flag the comparison may take; anything
     # else NODE_OPTIONS could carry never reaches the sandbox.
@@ -1111,15 +1369,7 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
     notes = skipped + [f"not compared with Node: {item}" for item in left_out]
     if model_ready is not None:
         model_ready.wait()
-    binary = shutil.which("lean")
-    lean_path = lean.cached_lean_path(ws) if binary else None
-    if binary and lean_path:
-        replay = sandbox.run([binary, str(out / "Differential.lean")], readable=[ws.root, out],
-                             writable=[], cwd=ws.root, timeout=timeout,
-                             env={"LEAN_PATH": lean_path, "PATH": os.environ.get("PATH", "/usr/bin:/bin")})
-    else:
-        replay = sandbox.run(["lake", "env", "lean", str(out / "Differential.lean")], readable=[ws.root, out],
-                             writable=[ws.root / ".lake"], cwd=ws.root, timeout=timeout)
+    replay = _run_model_replay(out, ws, timeout)
     if replay.timed_out:
         return [], notes, f"replaying the comparison did not finish in {timeout} seconds"
     if replay.status != 0:
@@ -1156,8 +1406,46 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
     for target, results in per_function.items():
         if not any(results.values()) and not detail["skipped"].get(target, "").strip():
             return [], notes, f"no comparison cases or skip reason for {_preview(target)}"
-    disagreements = [labels[index] for index in disagreement_indexes]
-    detail["differ"] = sorted({label.split(" ", 1)[0] for label in disagreements})
+    replacement_labels = {}
+    minimizations = {}
+    if disagreement_indexes:
+        try:
+            encoded_cases = json.loads((out / "inputs-encoded.json").read_text())
+        except (OSError, ValueError, RecursionError):
+            encoded_cases = {}
+        verdict_classes = _replay_verdict_classes(replay.output, expected)
+        shrink_options = _shrink_options()
+        if not os.environ.get("PROOFCI_SHRINK_MS"):
+            # A model-vs-Node candidate wave is a compiler invocation, unlike
+            # the in-process behaviour-equivalence probe. Keep the same hard
+            # cap, but use a realistic default for one bounded minimization.
+            shrink_options["timeoutMs"] = 8000
+        shrink_deadline = time.monotonic() + shrink_options["timeoutMs"] / 1000
+        minimized_targets = set()
+        for index in disagreement_indexes:
+            target = owner(index)
+            if target in minimized_targets or target not in signatures:
+                continue
+            minimized_targets.add(target)
+            entry = (encoded_cases.get(target) or {}).get(str(index))
+            if not isinstance(entry, dict):
+                minimizations[target] = {
+                    "minimized": False, "shrink_steps": 0,
+                    "evaluation_error": "the original counterexample was not recorded in a replayable encoding",
+                }
+                continue
+            remaining = max(0, int((shrink_deadline - time.monotonic()) * 1000))
+            options = dict(shrink_options, timeoutMs=remaining)
+            metadata = _minimize_differential_case(
+                target, signatures[target], labels[index], entry, verdict_classes.get(index),
+                config_data, checkout, extraction, node_args, ws, out, priority, timeout, options)
+            minimizations[target] = {key: value for key, value in metadata.items() if key not in ("label", "input")}
+            if metadata.get("label") and metadata["label"] != labels[index]:
+                replacement_labels[index] = metadata["label"]
+    if minimizations:
+        detail["minimization"] = minimizations
+    disagreements = [replacement_labels.get(index, labels[index]) for index in disagreement_indexes]
+    detail["differ"] = sorted({owner(index) for index in disagreement_indexes if owner(index)})
     detail["cases"].update(per_function)
     notes.append(f"compared with Node: {counts['agree']} results agree, "
                  f"{counts['failed']} inputs left the safe-integer model"
@@ -1166,6 +1454,29 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
 
 
 NODE_COMPARISON_TIMEOUT = 120
+
+
+def _bounded_integer_env(name, default, upper):
+    try:
+        value = int(os.environ.get(name) or default)
+    except (TypeError, ValueError):
+        return default
+    return max(0, min(upper, value))
+
+
+def _shrink_options(overrides=None):
+    options = {
+        "maxSteps": _bounded_integer_env("PROOFCI_SHRINK_STEPS", 40, 200),
+        "timeoutMs": _bounded_integer_env("PROOFCI_SHRINK_MS", 1000, 10000),
+        "waveSize": _bounded_integer_env("PROOFCI_SHRINK_WAVE", 8, 64),
+    }
+    if overrides:
+        for key, upper in (("maxSteps", 200), ("timeoutMs", 10000)):
+            if isinstance(overrides.get(key), int) and not isinstance(overrides.get(key), bool):
+                options[key] = max(0, min(upper, overrides[key]))
+        if isinstance(overrides.get("waveSize"), int) and not isinstance(overrides.get("waveSize"), bool):
+            options["waveSize"] = max(1, min(64, overrides["waveSize"]))
+    return options
 
 
 def _comparison_process(config, out, checkout, base_staged, extraction, base_binds, program, node_args, timeout,
@@ -1373,7 +1684,7 @@ def _comparison_totals(entries, required_counts, required_failure, required_ran,
 
 def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, work: Path, extraction,
                 functions, cases=None, literals=None, block=False, vendor_dir=None, broad=True,
-                base_prepared=None, skip=(), replay=None, deadline=None):
+                base_prepared=None, skip=(), replay=None, deadline=None, shrink=None):
     """Run each of `functions` (PR targets the protected base already had) in Node,
     base version against PR version, on the same generated inputs.
 
@@ -1473,6 +1784,7 @@ def equivalence(base_checkout: Path, package_rel: str, base_package_rel: str, wo
         "services": extraction.service_list or [],
         "effectsUsed": extraction.effects or {},
         "literals": literals or {}, "skip": list(skip), "replay": replay,
+        "shrink": _shrink_options(shrink),
         "budget": int(os.environ.get("PROOFCI_BEHAVIOR_BUDGET") or 90)}
     program = support_dir() / "differential.mjs"
     heap = os.environ.get("PROOFCI_NODE_HEAP") or ""

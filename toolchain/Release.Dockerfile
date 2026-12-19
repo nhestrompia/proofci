@@ -29,5 +29,6 @@ COPY spike/core/lower.mjs spike/core/bridge3.mjs spike/core/abridge.mjs spike/co
 RUN chmod -R a+rX /opt/proofci/spike /opt/proofci/lean-runtime-cache
 COPY proofci /opt/proofci/proofci
 COPY action/seccomp.json /opt/proofci/action/seccomp.json
-COPY typescript/translate.mjs typescript/probe.mjs typescript/differential.mjs typescript/effect.mjs typescript/remeda.mjs typescript/paths.mjs typescript/hazard.mjs typescript/narrow.mjs typescript/hints.mjs typescript/regex.mjs typescript/mutant.mjs typescript/lean-tokens.json typescript/effect-4.1.5.manifest.json typescript/remeda-2.62.4.manifest.json typescript/bignumber.mjs typescript/bignumber-11.1.5.manifest.json /opt/proofci/typescript/
+COPY docs/skills/proofci/constructs.json /opt/proofci/docs/skills/proofci/constructs.json
+COPY typescript/translate.mjs typescript/probe.mjs typescript/differential.mjs typescript/shrink-core.mjs typescript/shrink-driver.mjs typescript/effect.mjs typescript/remeda.mjs typescript/paths.mjs typescript/hazard.mjs typescript/narrow.mjs typescript/hints.mjs typescript/regex.mjs typescript/mutant.mjs typescript/lean-tokens.json typescript/effect-4.1.5.manifest.json typescript/remeda-2.62.4.manifest.json typescript/bignumber.mjs typescript/bignumber-11.1.5.manifest.json /opt/proofci/typescript/
 USER 1000:1000

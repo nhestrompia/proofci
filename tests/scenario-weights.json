@@ -187,5 +187,6 @@
   "weaken-policy": 47,
   "workspace-member": 53
  },
+ "by_arch": {},
  "source": "run 47527012581 attempts 1-2 amd64+arm64 scenario logs; maximum parallel-shard wall seconds including co-runner contention"
 }

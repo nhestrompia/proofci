@@ -43,13 +43,44 @@ Design around them when a guarantee must reach `verified`.
 - `??`, `?.`, `||`, `&&`; `===`/`!==`/`==`/`!=` null/undefined narrowing,
   including a check and its narrowed use in one `&&`/`||`/ternary condition
   (`min !== undefined && v < min`, `a != null && b != null ? a + b : 0`,
-  `!(min === undefined || v >= min)`).
+  `!(min === undefined || v >= min)`). `typeof x === "undefined"` and
+  `typeof x !== "undefined"` narrow a statically typed parameter or local.
+  Field checks narrow the field (`obj.x !== undefined && obj.x > 0`), and
+  `obj?.x !== undefined` establishes both the object and the field.
+  Truthiness follows JavaScript: for `number | undefined` or
+  `string | undefined`, `if (x)`/`x ? … : …` still treats `0` and `""` as
+  falsy, not just as present.
   ⚠ bridge: `?.` chains and optional fields often STUCK — prefer `=== null`
   narrowing with named reads.
+- Optional parameters and fields: `x?: T`, `x: T | undefined`, and a default
+  parameter `x: T = value`. A default is selected exactly when the argument is
+  `undefined` or omitted, never when it is `null`, `0` or `false`; a nullable
+  default such as `x: number | null = 5` keeps the outer argument presence and
+  the inner `null` as separate options. An optional field in a translated
+  interface uses exact-optional input generation: cases cover the key's
+  presence and absence, while a present `undefined` key is outside that input
+  domain. An optional field whose own value type is already nullish is refused
+  rather than collapsing two missing meanings.
+- Explicit `undefined` results (`return undefined`, a `undefined` return type)
+  and `T | undefined` results are supported. A union containing both `null`
+  and `undefined` is refused: one Lean `Option` cannot preserve that three-way
+  distinction. A `?` parameter such as `b?: number | null` is accepted only in
+  the restricted collapsed form already used for optional parameters — loose
+  nullish behaviour (`??`, truthiness, loose `== null`) is supported, while a
+  strict `=== null`/`=== undefined` comparison is refused rather than guessed.
 - Arrays: `length`, `[i]`, `push` (on a fresh copy), `map`, `filter`, `reduce`,
   `find`, `some`, `every`, `slice`, `includes`, `indexOf`, `join` (strings only).
   ⚠ bridge: `filter(...).includes().map()`-style chains often STUCK — rewrite
   as `switch` on the inductive (proved in ~5 s vs the 120 s cap).
+- Fixed-length tuples: `readonly [A, B]` and `[A, B]`, tuple literals and
+  `as const` literals typed at the fixed tuple, static reads `pair[0]`,
+  destructuring `const [a, b] = pair` (holes and nested fixed-tuple patterns
+  included), `.length`, tuple parameters/results and tuple fields in records.
+  Lean represents them as products; empty tuples erase to `Unit` and 1-tuples
+  erase to their element. Tuple methods, writes, dynamic indexes, optional
+  elements and rest/variadic elements stay refused. Tuples cannot be `Map`/`Set`
+  keys or `===` operands: JavaScript compares array objects by identity, while
+  the Lean product is a value.
 - Strings: `length`, `[i]`, `slice`, `startsWith`, `includes`, `split`, `trim`,
   `replace` (string arg), templates, `toUpperCase`/`toLowerCase` (ASCII).
 - Numbers: `+ - * / %` (`/` only where the quotient is whole, else Dbl mode),
@@ -144,7 +175,9 @@ named class/interface; `other` means the reason text carries the detail.
 
 | Code | Refused | Rewrite |
 |---|---|---|
-| `typeof-expression` | `typeof x === "string"` guard | Test for `null`/`undefined` (`x == null`); the declared type already says it. |
+| `typeof-expression` | `typeof x === "string"` guard | Only `typeof x === "undefined"` / `!== "undefined"` on a typed parameter or local is supported. Test other nullish cases directly (`x == null`); primitive type guards stay refused. |
+| `nullish-conflation` | A `null` or `undefined` literal written into a type that allows both (`return null` from `(): T | null | undefined`) | Give the result one nullish value (`T | null` or `T | undefined`). Reading both-nullish inputs with `?.`, `??` or `== null` is supported; only strict tests and nullish literals are refused. |
+| `default-null-argument` | `null` passed where the parameter has a default | Omit the argument or pass `undefined` for the default; pass `null` only to a parameter without a default. |
 | `null-check` | A null check the narrowing can't place (e.g. remembered in a variable `const ok = x !== undefined && …`) | Test `x` where it's used — `if (a === null) return …; if (b === null) return …` |
 | `assignment-in-array-callback` | Assignment to an outer variable inside `every`/`some`/`map` callbacks | `const bad = !xs.every(x => …)`, a `for...of` loop, `forEach`, or `reduce` to carry the running value. |
 | `throw-argument-call`, `throw-argument-write`, `throw-argument-coercion` | Call, write or object coercion inside `throw new ...` arguments | Compute the message first (`const m = f(xs)`), then `throw new Error(m)`. |
@@ -160,7 +193,13 @@ named class/interface; `other` means the reason text carries the detail.
 | `record-literal` | `Record`/`Map` lookup into a module const map | Inline the literal, or `switch` returning per-case literals. |
 | `type-named` | `NoInfer<T>`, `z.infer`, schema-derived types | Write the resolved type out by hand. |
 | `type-named` | Class/library object param, method calls | Pass the plain fields in an interface; no methods outside `async` handles. |
-| `rest-parameters`, `type-tuple`, `not-plain-field` | Rest params `...xs`, tuples, method members in interfaces | Array param; named-field interface; plain fields only. |
+| `rest-parameters`, `not-plain-field` | Rest params `...xs`, method members in interfaces | Array param; plain fields only. |
+| `tuple-variadic`, `tuple-optional-element` | `[number, ...string[]]`, `[number, string?]` | Fixed required tuple elements only (`readonly [A, B]`); move a variable tail to a separate array or use an interface. |
+| `tuple-dynamic-index`, `tuple-index-out-of-range` | `pair[i]`, `pair[5]` outside the arity | Literal in-range reads (`pair[0]`) or destructuring. |
+| `tuple-mutation` | `pair[0] = x`, `pair.push(x)` | Build and return a new tuple; mutation is not modelled. |
+| `tuple-identity`, `tuple-key` | `a === b` on tuples; tuple `Map`/`Set` keys | Compare fixed elements or key by a primitive; JavaScript uses object identity. |
+| `tuple-method`, `tuple-optional-index` | `pair.map(...)`, `pair?.[0]` | Read fixed elements or destructure after narrowing the tuple itself. |
+| `tuple-destructuring-rest`, `tuple-destructuring-default` | `const [...rest] = pair`, `const [a = x] = pair` | Destructure the fixed slots plainly; apply fallbacks afterwards. |
 | `unknown-callee` | `JSON.*`, `Object`/`Reflect` reflection, `console.*`, `crypto`, `Math.random`, `Date.now` | No rewrite — keep them out of guaranteed functions; `console.log` can be an `assumes` entry in practice. |
 | `math-member` | `Math.pow` and unmodelled `Math.*` | Inline literal arithmetic (`a * a * a`; `quota * 8 / 10` for `Math.ceil(q*0.8)`). |
 | *(translates)* | `filter(...).includes().map()` over literal lists | The generated bridge proof goes STUCK — rewrite as `switch` on the inductive returning literals (proved in ~5 s vs timeout). |

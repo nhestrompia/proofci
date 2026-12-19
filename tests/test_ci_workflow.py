@@ -219,6 +219,7 @@ class WorkflowShapeTests(unittest.TestCase):
             self.assertIn("workers=4", scenario_command)
             self.assertIn('--jobs "$workers"', scenario_command)
             self.assertIn('--shard ${{ matrix.shard }}/${{ matrix.count }}', scenario_command)
+            self.assertIn('--arch ${{ matrix.arch }}', scenario_command)
             self.assertIn('--capacities "${{ matrix.capacities }}" --pin ts-weak-guarantees:3', scenario_command)
             self.assertIn('-e PROOFCI_PARALLEL_JUDGES="$judges"', scenario_command)
             self.assertIn('inner=$((lanes / 2))', scenario_command)
@@ -227,6 +228,10 @@ class WorkflowShapeTests(unittest.TestCase):
             self.assertIn('pipeline=2', scenario_command)
             self.assertIn('-e PROOFCI_PIPELINE_WORKERS="$pipeline"', scenario_command)
             self.assertIn('-e PROOFCI_BRIDGE_JOBS="$bridge_jobs"', scenario_command)
+            upload = next(step for step in self.workflow["jobs"][job_name]["steps"] if step.get("name") == "Scenario reports")
+            self.assertEqual(upload["if"], "always()")
+            self.assertEqual(upload["with"]["name"], "scenario-reports-${{ matrix.arch }}-${{ matrix.shard }}")
+            self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/scenarios/")
 
     def test_verification_image_cache_reuses_only_narrow_trusted_inputs(self):
         dockerfile = (ROOT / "toolchain" / "Release.Dockerfile").read_text()

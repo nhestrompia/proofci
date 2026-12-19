@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import site
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,7 @@ SECCOMP_CANDIDATES = (
     Path(__file__).resolve().parent / "seccomp.json",
     Path("/opt/proofci/action/seccomp.json"),
     Path(sys.prefix) / "proofci-runtime" / "action" / "seccomp.json",
+    Path(site.getuserbase()) / "proofci-runtime" / "action" / "seccomp.json",
 )
 
 

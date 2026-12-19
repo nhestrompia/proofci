@@ -1,5 +1,12 @@
 *
 !proofci
+!docs
+docs/*
+!docs/skills
+docs/skills/*
+!docs/skills/proofci
+docs/skills/proofci/*
+!docs/skills/proofci/constructs.json
 !action/seccomp.json
 !toolchain/prune.py
 !toolchain/runtime_prune.py
@@ -10,6 +17,8 @@
 !typescript/translate.mjs
 !typescript/probe.mjs
 !typescript/differential.mjs
+!typescript/shrink-core.mjs
+!typescript/shrink-driver.mjs
 !typescript/effect.mjs
 !typescript/remeda.mjs
 !typescript/paths.mjs

@@ -148,18 +148,31 @@ export const HINTS = [
   [/the type `(any|unknown)(\[\])?`/, "write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls"],
   [/the type `Record</, "use `Record<string, V>` (string keys), or an interface with named fields"],
   [/record of dynamic keys whose values may be `null`/, "leave missing entries out of the record instead of storing `undefined` (`k in r` tells them apart)"],
+  [/the type allows both `null` and `undefined`/, "return or pass a value whose type has one nullish value (`T | null` or `T | undefined`); a caller can tell `null` from `undefined`, but the model holds both as one `none`"],
+  [/`null` argument where the parameter has a default/, "omit the argument or pass `undefined` for the default; pass `null` only to a parameter without a default"],
+  [/a defaulted parameter whose type is only `undefined`/, "give the default a value type (`x: number = 0`), or make the parameter optional without a default (`x?: number`)"],
+  [/`typeof x === \"undefined\"` is only supported on a parameter or local variable/, "test a parameter or local variable directly, or use `x === undefined` where its type includes `undefined`"],
+  [/`typeof x === \"undefined\"` is only supported where `x`'s type includes `undefined`/, "remove the test (it is always false for this type), or declare the value with `T | undefined`"],
+  [/`typeof x === \"undefined\"` does not narrow a value already typed `undefined`/, "remove the test; the value is already known to be `undefined`"],
+  [/`typeof x === \"undefined\"` can't tell `null` from `undefined`/, "use a type with one nullish value (`T | null` or `T | undefined`), or use a loose `== null` test when both missing meanings are intentional"],
+  [/this optional chain can't be null here/, "remove the nullish test; the chain's type says it can't produce that value"],
+  [/where the type's nullish value is/, "use the nullish value the type declares (`null` for `T | null`, `undefined` for `T | undefined`)"],
+  [/where the type doesn't allow it/, "use the nullish value the type declares, or widen the type to allow the value being written"],
+  [/a value that may be `null` or `undefined` can't be used where only one nullish value is allowed/, "narrow or split the value before the call so each use has one nullish meaning"],
+  [/an argument that may be `undefined` can't be represented against this defaulted parameter/, "narrow the argument before the call, or change the defaulted parameter's type to match the argument"],
+  [/exactly one side of a null check must be the nullish literal/, "write the check as `x === null`, `x !== undefined`, `x == null` or the matching negation"],
   [/record of dynamic keys that holds itself/, "give the nested level named fields, or use a `Map<string, V>`"],
   [/records with number or symbol keys/, "key the record by strings (`Record<string, V>`, `String(n)` as the key), or use a `Map<number, V>`"],
   [/a record of dynamic keys is only read and written with string keys/, "convert the key to a string first (`r[String(k)]`)"],
   [/`\?\.\[\]` on a record of dynamic keys/, "check the record first (`r === undefined ? d : r[k]`)"],
   [/a record of dynamic keys is only built empty/, "start from `{}` or `{ ...r }` and set the keys one by one (`out[k] = v`)"],
-  [/`Object\.entries` returns tuples/, "loop over `Object.keys(r)` and read `r[k]`"],
+  [/`Object\.entries` is not supported yet/, "loop over `Object.keys(r)` and read `r[k]`"],
   [/`Object\.\w+` is only supported on records of dynamic keys/, "declare the value as `Record<string, V>`, or read its fields by name"],
   [/`in` is only supported on records of dynamic keys/, "compare the field with `undefined`, or declare the value as `Record<string, V>`"],
   [/the type `(Partial|Required|Readonly|Pick|Omit|NonNullable|ReturnType|Parameters|Awaited|Exclude|Extract)</, "write the fields out as an interface (`?:` for optional ones) instead of the utility type"],
   [/the type `\w+\.(infer|input|output)</, "write the type out as an interface and use it instead of the type inferred from the schema"],
   [/the type `(object|\{\})`/, "write an interface with the fields the code reads"],
-  [/the type `\[/, "use an interface with named fields instead of the tuple"],
+  [/the type `\[/, "use fixed-length tuples (`readonly [A, B]`) with static reads and destructuring, or use an interface with named fields; optional, rest and variadic tuple elements stay refused"],
   [/the type `[^`]*=>/, FUNCTION],
   [/the type `[^`]*\|/, TAGGED],
   [/the type `/, ctx => namedTypeHint(ctx) ?? TYPES],
@@ -293,7 +306,24 @@ export const HINTS = [
 
   // values and expressions
   [/is used as a `/, "write the target type where the value is created (`const c: B = { ... }`)"],
-  [/tuples are not supported yet/, "use an interface with named fields instead of the tuple"],
+  [/tuple keys are not supported because JavaScript compares object keys by identity/, "key the `Map` or `Set` by a primitive (`id`, index or name), not by the tuple object"],
+  [/on a tuple compares object identity/, "compare the fixed elements (`a[0] === b[0] && a[1] === b[1]`) or destructure both tuples; JavaScript `===` on arrays is object identity"],
+  [/rest and variadic tuple elements are not supported/, "use fixed-length tuple elements only (`readonly [A, B]`); move a variable-length tail into a separate array or use an interface"],
+  [/optional tuple elements are not supported/, "write every element (`[A, B]`), or use an interface with optional named fields"],
+  [/tuple indexes must be integer literals/, "read the element with a literal index (`pair[0]`) or destructure the tuple (`const [a, b] = pair`)"],
+  [/tuple index .* is outside the fixed tuple length/, "read an index inside the tuple's arity, or destructure the tuple"],
+  [/mutation of a fixed tuple is not supported/, "build a new tuple (`const next: readonly [A, B] = [value, pair[1]]`) and return it"],
+  [/rest tuple destructuring is not supported/, "destructure the fixed slots (`const [a, b] = pair`); move a variable tail into a separate array"],
+  [/default values in tuple destructuring are not supported/, "destructure the fixed slots plainly and apply the fallback afterwards (`const a = x ?? fallback`)"],
+  [/tuple destructuring index .* is outside the fixed tuple length/, "destructure only slots inside the tuple's arity"],
+  [/this tuple destructuring shape is not supported yet|only names, holes and nested fixed-tuple patterns are supported in tuple destructuring/, "use names, holes and nested fixed-tuple patterns only (`const [, b] = pair`)"],
+  [/array destructuring is only supported on fixed-length tuples/, "read array elements by index (`xs[0]`); destructuring is only supported on fixed-length tuples"],
+  [/a fixed-tuple literal must write exactly the tuple's elements/, "write exactly one expression for every tuple element"],
+  [/holes and spreads are not supported in a fixed-tuple literal/, "write every tuple element out literally"],
+  [/this array literal has no array or fixed-tuple type/, "write the array or tuple type where the literal is created (`const p: readonly [number, string] = [1, \"x\"]`)"],
+  [/`\?\.\[\]` on a tuple is not supported yet/, "tuples always have their fixed slots; read the element plainly (`pair[0]`)"],
+  [/is not supported on tuples yet/, "read tuple elements with a literal index or destructure them; tuple methods stay refused"],
+  [/this tuple shape is not supported yet/, "use fixed required elements only; labels and `readonly` are accepted, optional/rest/variadic elements are not"],
   [/arrays with holes/, "write every element out"],
   [/only arrays and sets can be spread/, "spread only arrays and sets (`[...xs]`), or list the elements"],
   [/only an empty `new Map\(\)`/, "start with `new Map()` and `set` the entries in a loop"],
@@ -516,6 +546,8 @@ const NAMED_TYPES = new Set([
 // first line; add new refusals to this list rather than letting them fall
 // through to the text-slug or `other` fallbacks.
 const FIXED_STRING_CODES = [
+  [/the type allows both `null` and `undefined`/, "nullish-conflation"],
+  [/`null` argument where the parameter has a default/, "default-null-argument"],
   [/rest parameters are not supported/, "rest-parameters"],
   [/reading a module-level `let` or `var`/, "module-level-mutable"],
   [/`\[\]` is only supported on arrays/, "index-non-array"],
@@ -565,6 +597,23 @@ const FIXED_STRING_CODES = [
   [/`pow` exponent .* is not an integer/, "bignumber-pow"],
   [/`pow` exponent must be an integer|non-integer exponent/, "bignumber-pow"],
   [/the `BigNumber\.\w+` (static|method) (is not supported yet|takes)|the `MathBN\.\w+` method|the `new BigNumber` constructor|a `BigNumber` argument|a `bignumber\.js` rounding mode|on a `BigNumber`|on `BigNumber` values|the `bignumber\.js` \w+ must be an integer/, "bignumber-method"],
+  [/tuple keys are not supported because JavaScript compares object keys by identity/, "tuple-key"],
+  [/on a tuple compares object identity/, "tuple-identity"],
+  [/rest and variadic tuple elements are not supported/, "tuple-variadic"],
+  [/optional tuple elements are not supported/, "tuple-optional-element"],
+  [/tuple indexes must be integer literals/, "tuple-dynamic-index"],
+  [/tuple index .* is outside the fixed tuple length/, "tuple-index-out-of-range"],
+  [/mutation of a fixed tuple is not supported/, "tuple-mutation"],
+  [/rest tuple destructuring is not supported/, "tuple-destructuring-rest"],
+  [/default values in tuple destructuring are not supported/, "tuple-destructuring-default"],
+  [/tuple destructuring index .* is outside the fixed tuple length/, "tuple-destructuring-out-of-range"],
+  [/this tuple destructuring shape is not supported yet|only names, holes and nested fixed-tuple patterns are supported in tuple destructuring/, "tuple-destructuring-shape"],
+  [/array destructuring is only supported on fixed-length tuples/, "array-destructuring"],
+  [/a fixed-tuple literal must write exactly the tuple's elements/, "tuple-literal-shape"],
+  [/holes and spreads are not supported in a fixed-tuple literal/, "tuple-literal-shape"],
+  [/`\?\.\[\]` on a tuple is not supported yet/, "tuple-optional-index"],
+  [/is not supported on tuples yet/, "tuple-method"],
+  [/this tuple shape is not supported yet/, "type-tuple"],
   [/^translator crash: /, "translator-crash"],
   // Overloads and remeda's `purry` dispatch
   [/is overloaded and this call resolves to its implementation signature/, "ambiguous-overload"],
@@ -586,7 +635,10 @@ export function refusalCode(reason) {
   if (/TypeScript error:/.test(text)) return "compile-error";
   if (/outside the translated package/.test(text)) return "outside-package";
   if (/must write out their types|add .*:(?: parameter|return) types/.test(text)) return "missing-types";
-  if (/null check/.test(text)) return "null-check";
+  for (const [pattern, code] of FIXED_STRING_CODES) {
+    if (pattern.test(text)) return code;
+  }
+  if (/null check|can't tell `null` from `undefined`/.test(text)) return "null-check";
   if (/\?\.|\?\?/.test(text)) return "optional-chain";
   // Reasons that name a variable or member map to stable codes — renaming the
   // parameter must not move the same refusal into another bucket.
@@ -596,9 +648,6 @@ export function refusalCode(reason) {
   if (/returns nothing/.test(text)) return "returns-nothing";
   const construct = /^`(\.?\w+)` (?:is not supported yet|is only supported|returns nothing|cannot|can't|is changed|is used)/.exec(text)?.[1];
   if (construct) return slug(construct.replace(/^\./, "method-"));
-  for (const [pattern, code] of FIXED_STRING_CODES) {
-    if (pattern.test(text)) return code;
-  }
   if (/not supported yet/.test(text)) {
     const code = "unsupported-" + slug(text.replace(/`[^`]*`/g, "_").replace(/\d+/g, "N")
       .replace(/-is-not-supported-yet$/, "")).slice(0, 60).replace(/-+$/g, "");

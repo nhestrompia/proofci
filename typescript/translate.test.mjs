@@ -103,6 +103,67 @@ test("names Lean reserves are escaped", () => {
   emits("interface A { to: number } export function f(a: A) { return a.to; }", "a.«to»");
 });
 
+test("fixed tuples translate to Lean products with static projections", () => {
+  emits("export function f(p: readonly [number, string]): number { return p[0] + p.length; }",
+    "(p : (Js.Num × Js.Str))", "Js.add p.1 (Js.lit (2))");
+  emits("export function f(p: [number, string, boolean]): boolean { return p[2]; }",
+    "(p : (Js.Num × Js.Str × Bool))", "Result.ok p.2.2");
+  emits("export function f(p: readonly [number, string]): readonly [string, number] { const [a, b] = p; return [b, a]; }",
+    "let a ← Result.ok (p.1)", "let b ← Result.ok (p.2)", "Result.ok (b, a)");
+  emits("export function f(p: readonly [number, readonly [string, boolean]]): boolean { const [, [, flag]] = p; return flag; }",
+    "(p : (Js.Num × (Js.Str × Bool)))", "let flag ← Result.ok (p.2.2)");
+  emits("interface R { pair: readonly [number, string] } export function f(r: R): string { return r.pair[1]; }",
+    "Result.ok r.pair.2");
+  emits("export function f(): readonly [number, string] { const p = [1, \"x\"] as const; return p; }",
+    "Result.ok p", "((Js.lit (1)), (js!\"x\"))");
+});
+
+test("empty and one-element fixed tuples erase their degenerate product wrappers", () => {
+  emits("export function f(p: readonly []): number { return p.length; }", "(p : Unit)", "Js.lit (0)");
+  const one = run("export function f(p: readonly [number]): number { const [x] = p; return x + p.length; }");
+  assert.deepEqual(one.failures, {});
+  assert.ok(one.source.includes("(p : Js.Num)"), one.source);
+  assert.ok(one.source.includes("let x ← Result.ok (p)"), one.source);
+  // Runtime input generation still needs the source-level one-element array;
+  // only the Lean representation erases the wrapper.
+  assert.deepEqual(one.signatures["a.ts::f"].params, [{ kind: "tuple", elements: [{ kind: "number" }] }]);
+});
+
+test("bigint tuples translate in parameters and results", () => {
+  const result = run("export function f(a: bigint, b: bigint): readonly [bigint, bigint] { return [a / b, a % b]; }");
+  assert.deepEqual(result.failures, {});
+  assert.ok(result.source.includes("Result (Int × Int)"), result.source);
+  assert.deepEqual(result.signatures["a.ts::f"].result, {
+    kind: "tuple", elements: [{ kind: "bigint" }, { kind: "bigint" }],
+  });
+});
+
+test("unsupported tuple shapes, indexing, mutation and destructuring stay refused", () => {
+  rejects("export function f(p: [number, ...string[]]): number { return p[0]; }", /rest and variadic tuple elements are not supported/);
+  rejects("export function f(p: [number, string?]): number { return p[0]; }", /optional tuple elements are not supported/);
+  rejects("export function f(p: readonly [number, string], i: number): string { return p[i] as string; }", /tuple indexes must be integer literals/);
+  rejects("export function f(p: readonly [number, string]): string { return p[5]!; }", /outside the fixed tuple length 2/);
+  rejects("export function f(p: [number, string]): number { p[0] = 2; return p[0]; }", /mutation of a fixed tuple is not supported/);
+  rejects("export function f(p: [number, string]): number { p.push(3); return p[0]; }", /mutation of a fixed tuple is not supported/);
+  rejects("export function f(p: readonly [number, string]): number { const [...rest] = p; return rest.length; }", /rest tuple destructuring is not supported/);
+  rejects("export function f(p: readonly [number, string]): number { const [a = 1] = p; return a; }", /default values in tuple destructuring are not supported/);
+  rejects("export function f(p: [number, string]): number { return p.pop() as number; }", /mutation of a fixed tuple is not supported/);
+  rejects("export function f(p: readonly [number, number]): number[] { return p.map(x => x + 1); }", /`\.map` is not supported on tuples yet/);
+  rejects("export function f(p: readonly [number, string] | null): number { return p?.[0] ?? 0; }", /`\?\.\[\]` on a tuple is not supported yet/);
+  rejects("export function f(p: readonly [{ x: number }]): number { const [{ x }] = p; return x; }", /only names, holes and nested fixed-tuple patterns are supported/);
+  rejects("export function f(a: readonly [string], b: readonly [string]): boolean { return a === b; }", /on a tuple compares object identity, not value/);
+  rejects("export function f(a: readonly [string], b: readonly [string]): boolean { return a !== b; }", /on a tuple compares object identity, not value/);
+  rejects("export function f(p: readonly [number]): number { return p ? 1 : 0; }", /always truthy/);
+  emits("export function f(p: readonly [number] | null): boolean { return Boolean(p); }", "Option.isSome");
+  emits("export function f(p: readonly [number] | null): boolean { return p !== null; }", "Option.isNone");
+  emits("export function f(p: readonly [number] | null): boolean { return p !== null && p[0] > 0; }", "match p with", "| some p_1 =>");
+  // JavaScript keys objects by identity. A tuple erased to a primitive or
+  // structural Lean product would silently turn that into value equality.
+  rejects("export function f(m: Map<readonly [number], string>): number { return m.size; }", /tuple keys are not supported because JavaScript compares object keys by identity/);
+  rejects("export function f(s: Set<readonly [readonly [number]]>): number { return s.size; }", /tuple keys are not supported because JavaScript compares object keys by identity/);
+  emits("export function f(m: Map<number, string>): number { return m.size; }", "def a.f");
+});
+
 test("nullable values narrow through a match", () => {
   emits("export function f(a: number | null) { if (a === null) return 0; return a; }", "match a with", "| some a_1 =>");
   emits("export function f(a: number): number | null { return a; }", "Result.ok (some a)");
@@ -132,9 +193,9 @@ test("`as` and `satisfies` are accepted where the value converts, refused otherw
   // `{size: number}` is assignable but is no collection shape the model knows.
   rejects("export function f() { const s = new Set([1]) as { size: number }; return s.size; }", /assertion on a literal/);
   rejects("export function f(x?: number) { return (x as number | null) ?? 0; }", /trade `null` for `undefined`/);
-  rejects("export function f(x: number | null | undefined) { return (x as number | undefined) ?? 0; }", /trade `null` for `undefined`/);
+  rejects("export function f(x: number | null) { return (x as number | undefined) ?? 0; }", /trade `null` for `undefined`/);
   emits("export function f(x?: number) { return (x as number | undefined) ?? 0; }", "def a.f");
-  emits("export function f(x?: number) { return (x satisfies number | null | undefined) ?? 0; }", "def a.f");
+  emits("export function f(x?: number) { return (x satisfies number | undefined) ?? 0; }", "def a.f");
 });
 
 test("assignment to an outer variable inside `every`/`some` is refused", () => {
@@ -146,7 +207,6 @@ test("assignment to an outer variable inside `every`/`some` is refused", () => {
 test("types the model can't represent exactly are rejected", () => {
   const cases = [
     ["export function f(a: symbol) { return 1; }", /type `symbol`/],
-    ["export function f(a: [number, number]) { return 1; }", /not supported/],
     ["interface A { x: number; g(): void } export function f(a: A) { return 1; }", /plain field/],
     ["export function f(...a: number[]) { return 1; }", /rest parameters/],
   ];
@@ -182,8 +242,8 @@ test("a generic type is one structure with parameters, or one per use when it ca
   assert.deepEqual(tagged.failures, {}, tagged.source);
   const described = tagged.signatures["a.ts::f"].params[0];
   assert.deepEqual([described.kind, described.args, described.variants[0].fields[0].type], ["tagged", [{ kind: "number" }], { kind: "number" }]);
-  // A parameter the declaration already lets be missing: a nullable argument gets a copy with the flat type.
-  emits("interface S<T> { v?: T } export function f(s: S<number | undefined>) { return s.v === undefined; }", "structure a.S_", "v : (Option Js.Num)");
+  // A missing key and a present `undefined` are one `none`; `=== undefined` cannot tell them apart either.
+  emits("interface S<T> { v?: T } export function f(s: S<number | undefined>) { return s.v === undefined; }", "v : (Option Js.Num)");
   emits("interface S<T> { v?: T } export function f(s: S<number>) { return s.v === undefined; }", "(s : (_root_.a.S Js.Num))");
   emits("interface S<T> { v?: T } export function f<T extends {}>(s: S<T>) { return s.v === undefined; }", "(s : (_root_.a.S T))");
   rejects("interface S<T> { v?: T } export function f<T>(s: S<T>) { return s.v === undefined; }", /wrapped twice/);
@@ -522,6 +582,40 @@ test("parameters can be optional, defaulted or destructured", () => {
   emits("function g(a: number, b = 1) { return a + b; } export function f(a: number) { return g(a) + g(a, 2); }", "none", "(some ");
 });
 
+test("undefined parameters, defaults and returns keep JavaScript's boundary", () => {
+  emits("export function f(a?: number): number { if (typeof a === \"undefined\") return 0; return a + 1; }", "match a with", "| some a_1 =>");
+  emits("export function f(a?: number): number { return typeof a !== \"undefined\" && a > 0 ? a + 1 : 0; }", "match a with", "a_1.val > 0");
+  emits("export function f(x: boolean | null, y: boolean | null = true): number { return y === null ? 0 : x === null ? 1 : y ? 2 : 3; }", "if y_1 = true then");
+  emits("function g(a: number, b: number | null = 1): number { return b === null ? 0 : a; } export function f(x?: number): number { return g(1, x); }", "Option.map (fun value => some value)");
+  emits("export function f(a: number): undefined { return undefined; }", "Result Unit", "Result.ok ()");
+  emits("export function f(a: number): number | undefined { return a > 0 ? a : undefined; }", "Result (Option Js.Num)", "Result.ok none");
+
+  const nested = run("export function f(x: number | null, y: number | null = 5): number { return y === null ? 0 : x === null ? 1 : x + y; }");
+  assert.deepEqual(nested.failures, {}, nested.source);
+  assert.deepEqual(nested.signatures["a.ts::f"].params[1], {
+    kind: "optional", nothing: "undefined",
+    inner: { kind: "optional", nothing: "null", both: false, inner: { kind: "number" } },
+  });
+  assert.ok(nested.source.includes("(y_arg : (Option (Option Js.Num)))"), nested.source);
+  assert.ok(nested.source.includes("Result.ok (some (Js.lit (5)))"), nested.source);
+
+  const nullableOptional = run("export function f(b?: number | null): number { return b ?? 0; }");
+  assert.deepEqual(nullableOptional.failures, {}, nullableOptional.source);
+  assert.equal(nullableOptional.signatures["a.ts::f"].params[0].both, true);
+  rejects("export function f(b?: number | null): number { return b === undefined ? 0 : 1; }", /tell `null` from `undefined`|cannot tell apart/);
+  rejects("export function f(b?: number | null): number { return typeof b === \"undefined\" ? 0 : 1; }", /can't tell `null` from `undefined`/);
+  emits("export function f(a: undefined): boolean { return typeof a === \"undefined\"; }", "true = true");
+  emits("export function f(a: undefined): boolean { return typeof a !== \"undefined\"; }", "false = true");
+  rejects("export function f(a?: number): number { if (a !== undefined && typeof a === \"undefined\") return 0; return a ?? 1; }", /type includes `undefined`/);
+});
+
+test("optional field and chain narrowing use the narrowed value", () => {
+  emits("interface A { x?: number; y: number } export function f(o: A): number { return o.x !== undefined && o.x > 0 ? o.x + o.y : o.y; }", "match o.x with", "tmp2.val > 0");
+  emits("interface A { x?: number } export function f(o: A | undefined): number { return o?.x !== undefined && o.x > 0 ? o.x : 0; }", "Option.bind o", "Js.unwrap o");
+  emits("interface A { x?: number } export function f(o: A | undefined): number { if (o !== undefined) { return o?.x !== undefined ? o.x + 1 : 0; } return -1; }", "match o with", "match o_1.x with");
+  emits("export function f(b: boolean, a?: number): number { const o: { x?: number } = { x: a }; if (o.x !== undefined) { if (b) o.x = undefined; return o.x === undefined ? 0 : o.x + 1; } return 2; }", "match o_2.x with");
+});
+
 test("a null-capable argument into a defaulted parameter is refused; `f.last` data keeps `null`", () => {
   // `undefined` does take the JavaScript default, so it stays supported.
   emits("function g(a: number, b: number | null = 1) { return a; } export function f(a: number) { return g(a, undefined); }", "none");
@@ -607,8 +701,9 @@ test("null checks in their other spellings", () => {
   emits("interface A { x: number } export function f(a: A | null) { if (!a) return 0; return a.x; }", "match a with");
   emits("interface A { x: number } export function f(a: A | null) { if (a !== null && a.x > 0) { return a.x; } return 0; }", "match a with");
   emits("interface A { x: number } export function f(a: A | null) { if (a === null || a.x > 0) { return 1; } return a.x; }", "match a with");
-  emits("export function f(a: number | null | undefined) { return a == null ? 0 : a; }");
-  rejects("export function f(a: number | null | undefined) { return a === null ? 0 : 1; }", /tell `null` from `undefined`/);
+  // Both nullish values are one `none`: loose tests read it exactly, strict ones are refused where used.
+  emits("export function f(a: number | null | undefined) { return a == null ? 0 : a; }", "match a with");
+  rejects("export function f(a: number | null | undefined) { return a === null ? 0 : 1; }", /can't tell `null` from `undefined`/);
   emits("export function f(a: string | null) { return a ? 1 : 0; }", "Js.truthyStr a = true", "Js.unwrap a");
 });
 
@@ -661,8 +756,8 @@ test("null tests work anywhere, and still tell null from undefined", () => {
   emits("export function f(a: number | null) { const b = a === null; return b; }", "Option.isNone a = true");
   emits("export function f(a: number | undefined) { return a !== undefined; }", "¬(Option.isNone a = true)");
   emits("export function f(a: number | null | undefined) { return a == null; }", "Option.isNone a = true");
-  emits("export function f(a: number | null | undefined) { return a != null; }", "¬(Option.isNone a = true)");
-  rejects("export function f(a: number | null | undefined) { return a === null; }", /tell `null` from `undefined`/);
+  emits("export function f(a: number | null | undefined) { return a != null; }", "Option.isNone a = true");
+  rejects("export function f(a: number | null | undefined) { return a === null; }", /can't tell `null` from `undefined`/);
   rejects("export function f(a: number | undefined) { const b = (a as unknown) === null; return b; }", /assertion|null check/);
   rejects("export function f(a: number) { return a == 1; }", /operator/);
 });
@@ -672,7 +767,7 @@ test("equality on optional values", () => {
   emits("export function f(a: string | null, b: string) { return a === b; }", "a = some b");
   emits("export function f(a?: string, b?: string) { return a === b; }", "a = b");
   rejects("export function f(a: string | null, b?: string) { return a === b; }", /only supported/);
-  rejects("export function f(a: string | null | undefined, b: string | null | undefined) { return a === b; }", /only supported/);
+  rejects("export function f(a: string | null | undefined, b: string | null | undefined) { return a === b; }", /`===` is only supported/);
   emits(`type M = "a" | "b"; export function f(a: M, b: M) { return a === b; }`, "a = b");
   emits("export function f(a: 'x' | 'y', b: number) { return (a as string) === String(b); }", "a = (Js.numStr b)");
   rejects("export function f(a: string | null, b: number) { return (a as number | null) === b; }", /used as|supported/);
@@ -848,7 +943,7 @@ test("the Node comparison covers nullable type arguments and the copy for a wrap
   writeFileSync(join(repo, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true } }));
   writeFileSync(join(repo, "a.ts"), `interface Box<T> { value: T }
 interface Slot<T> { v?: T }
-export function f(b: Box<number | null>, s: Slot<number | undefined>): number {
+export function f(b: Box<number | null>, s: Slot<number>): number {
   if (b.value === null) return s.v === undefined ? 0 : 1;
   return b.value;
 }
@@ -856,14 +951,14 @@ export function f(b: Box<number | null>, s: Slot<number | undefined>): number {
   const result = translate({ root: repo, module: "M", targets: ["a.ts::f"] });
   assert.deepEqual(result.failures, {}, result.source);
   assert.ok(result.source.includes("(b : (_root_.a.Box (Option Js.Num)))"), result.source);
-  assert.match(result.source, /structure a\.Slot_\w+ where\n  v : \(Option Js\.Num\)/);
+  assert.match(result.source, /structure a\.Slot \(T : Type\) where\n  v : \(Option T\)/);
   const out = join(dir, "nullable-args-out");
   mkdirSync(out);
   await differential({ root: repo, out, module: "M", signatures: result.signatures, files: result.files, imports: result.imports, cases: 40 });
   const replay = readFileSync(join(out, "Differential.lean"), "utf8");
   assert.equal(replay.match(/#eval/g).length, 40);
   assert.match(replay, /Box\.mk none/);
-  assert.match(replay, /Slot_\w+\.mk none/);
+  assert.match(replay, /Slot\.mk none/);
 });
 
 test("the Node comparison covers mutually recursive functions over a recursive union", async () => {
@@ -1084,7 +1179,7 @@ test("a template prints optional values, enums and unions of literals", () => {
   emits(`${kind}export function f(a?: K) { return \`<\${a}>\`; }`, "Js.showUndef", ".toJsStr a");
   emits(`${kind}export function f(a: K) { return a === "x" ? \`\${a}\` : "n"; }`, ".toJsStr a");
   emits("export function f(n: number) { return `${n === 1 ? '' : 's'}`; }", "if n.val = 1");
-  rejects("export function f(a: string | null | undefined) { return `<${a}>`; }", /isn't known which word prints/);
+  rejects("export function f(a: string | null | undefined) { return `<${a}>`; }", /can't go in a template/);
   rejects("export function f(a: { x: number }) { return `<${a}>`; }", /can go in a template/);
 });
 
@@ -1143,7 +1238,7 @@ const ROLES = [{ value: "a" }, { value: "b" }];
 const NAMES = ROLES.map(r => r.value);
 export function f(r: string): boolean { return NAMES.includes(r); }
 `);
-  assert.ok(records().some(t => t.kind === "record" && t.fields[0].name === "value"));
+  assert.ok(records.some(t => t.kind === "record" && t.fields[0].name === "value"));
 });
 
 test("switch on a string, number or field runs its tests in order", () => {
@@ -1284,10 +1379,10 @@ test("a failed target with a writable signature keeps that exact stub type", () 
 
 test("an unsupported generic argument erases the stub type without caching a weakened outer type", () => {
   const result = runBatch([
-    ["src/calls.ts", "export type Abi = readonly [{ readonly type: \"event\"; readonly name: \"Approval\" }]\n"
+    ["src/calls.ts", "export type Abi = readonly [{ readonly type: \"event\"; readonly payload: unknown }]\n"
       + "export interface Call<TAbi> { address: string; abi: TAbi; functionName: string }\n"
       + "export function bad(token: string): Call<Abi> {\n"
-      + "  return { address: token, abi: [{ type: \"event\", name: \"Approval\" }] as const, functionName: \"x\" };\n"
+      + "  return { address: token, abi: [{ type: \"event\", payload: null }] as const, functionName: \"x\" };\n"
       + "}\n"],
     ["src/good.ts", "export function good(x: number): number { return x + 1; }\n"],
   ], ["src/good.ts::good", "src/calls.ts::bad"]);
@@ -1978,7 +2073,7 @@ test("records of dynamic keys", () => {
   emits("export function f(xs: string[]): number[] { const out: Record<string, number> = {}; for (const x of xs) { out[x] = 1; } return Object.values(out); }", "List.map Prod.snd");
   emits("export function f(xs: string[], k: string): boolean { const out: Record<string, number> = {}; for (const x of xs) { out[x] = 1; } return k in out; }", "Js.recHas");
   rejects("export function f(xs: string[]): number[][] { const out: Record<string, number[]> = {}; for (const x of xs) { out[x] = []; } return Object.values(out); }", /changed in place/);
-  rejects("export function f(r: Record<string, number>): number { return Object.entries(r).length; }", /returns tuples/);
+  rejects("export function f(r: Record<string, number>): number { return Object.entries(r).length; }", /`Object.entries` is not supported yet/);
   rejects("export function f(r: Record<string, number>): void { r.a = 1; }", /may be shared with the caller/);
   rejects("export function f(r: Record<string, number>, k: number): number { return r[k] ?? 0; }", /string keys/);
   rejects("export function f(r: Record<string, number>): Record<string, number> { return { a: 1, ...r }; }", /built empty/);
@@ -2021,7 +2116,7 @@ test("library models: at, lastIndexOf, repeat, flat, flatMap and findIndex", () 
   emits("export function f(a: number[][]): number[] { return a.flat(); }", "Js.flat a");
   emits("export function f(a: number[]): number[] { return a.flatMap(x => [x, x]); }", "Js.map", "Js.flat");
   emits("export function f(a: number[]): number { return a.findIndex(x => x > 2); }", "Js.findIndex");
-  rejects("export function f(a: (number | null)[]): number | null | undefined { return a.at(0); }", /may hold/);
+  rejects("export function f(a: (number | null)[]): number | null | undefined { return a.at(0); }", /`at` on an array that may hold/);
   rejects("export function f(a: number[]): number[] { return a.flatMap(x => x + 1); }", /returns an array/);
   rejects("export function f(a: number[]): number { return a.lastIndexOf(1, 2); }", /start index/);
   rejects("export function f(a: number[][][]): number[] { return a.flat(2); }", /without a depth/);
@@ -2727,8 +2822,8 @@ test("the pinned Effect runtime comparison covers success, typed failure, histor
     imports: result.imports, effects: result.effectList, effectsUsed: result.effects, cases: 40 });
   assert.deepEqual(skipped, []);
   const lean = readFileSync(join(out, "Differential.lean"), "utf8");
-  assert.ok((lean.match(/Js\.agreeAsync/g) ?? []).length > 0, lean);
-  assert.ok((lean.match(/Js\.agreeDefectAsync/g) ?? []).length >= 2, `defect cases missing`);
+  assert.ok((lean.match(/ProofciDifferential\.agreeAsync/g) ?? []).length > 0, lean);
+  assert.ok((lean.match(/ProofciDifferential\.agreeDefectAsync/g) ?? []).length >= 2, `defect cases missing`);
   assert.match(lean, /Js\.Settled\.failed \(Proofci\.Effects\.Failure\.LoadError/);
   assert.match(lean, /match e0 with \| ⟨Proofci\.Effects\.Op\.getCount, a, _⟩/);
 });
@@ -2767,7 +2862,7 @@ test("a private `service:` tag is exposed to the Node run, which provides its st
   };
   const replay = await replayOf(false);
   // Every case asked the stand-in: without it the run dies at `yield* ReplayStore`.
-  assert.equal((replay.match(/#eval Js\.agree\w*Async "\d+" .*Op\.replayStoreSeen/g) ?? []).length, 6, replay);
+  assert.equal((replay.match(/#eval ProofciDifferential\.agree\w*Async "\d+" .*Op\.replayStoreSeen/g) ?? []).length, 6, replay);
   // The same cases, settled the same way, as with the tag exported.
   assert.equal(replay, await replayOf(true));
 });
@@ -2781,5 +2876,20 @@ test("a `service:` tag the run can't load skips the target instead of running it
     imports: result.imports, effects: result.effectList, services, effectsUsed: result.effects, cases: 8 });
   assert.equal(skipped.length, 1);
   assert.match(skipped[0], /consumeProofJti: the `service:` tag `src\/replayStore\.ts::NoSuchTag` could not be loaded/);
-  assert.doesNotMatch(readFileSync(join(out, "Differential.lean"), "utf8"), /#eval Js\.agree/);
+  assert.doesNotMatch(readFileSync(join(out, "Differential.lean"), "utf8"), /#eval ProofciDifferential\.agree/);
+});
+
+test("tuple `.length` still evaluates its receiver expression", () => {
+  const source = `
+    function makePair(n: number): readonly [number, number] {
+      if (n < 0) throw new Error("neg");
+      return [n, n + 1];
+    }
+    export function f(n: number): number {
+      return makePair(n).length;
+    }
+  `;
+  const result = run(source);
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /makePair n/);
 });

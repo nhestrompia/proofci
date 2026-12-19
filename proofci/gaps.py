@@ -55,6 +55,7 @@ REFUSAL_CODES = frozenset({
     "throw-argument-coercion", "throw-error-class",
     # Documented kebab-case construct codes (docs/skills/proofci/constructs.json)
     "in", "typeof-expression",
+    "nullish-conflation", "default-null-argument",
     # Effect (`effect` package) refused families
     "effect", "effect-services", "effect-version", "effect-stream", "effect-concurrency",
     "effect-requirements", "effect-service-undeclared", "effect-service-method",
@@ -68,6 +69,12 @@ REFUSAL_CODES = frozenset({
     "ambiguous-overload", "lazy-dispatch", "purry-dispatch",
     # `bignumber.js` / `MathBN` (Js.Dec)
     "bignumber-version", "bignumber-config", "bignumber-pow", "bignumber-method",
+    # Fixed-length tuples and array destructuring
+    "tuple-key", "tuple-identity", "tuple-variadic", "tuple-optional-element", "tuple-dynamic-index",
+    "tuple-index-out-of-range", "tuple-mutation", "tuple-destructuring-rest",
+    "tuple-destructuring-default", "tuple-destructuring-out-of-range",
+    "tuple-destructuring-shape", "array-destructuring", "tuple-literal-shape",
+    "tuple-optional-index", "tuple-method",
 })
 REFUSAL_PREFIXES = ("type-", "unsupported-", "method-")
 

@@ -73,6 +73,20 @@ const ONE = ts.factory.createNumericLiteral(1); // the step of `++` and `--`
 
 const isUpdate = node => node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken;
 
+// The type with only `undefined` removed (unlike `getNonNullableType`, this keeps `null`).
+const withoutUndefined = (checker, type) => {
+  if (type.flags & ts.TypeFlags.Undefined) return undefined;
+  if (!type.isUnion()) return type;
+  const parts = type.types.filter(t => !(t.flags & ts.TypeFlags.Undefined));
+  if (parts.length === type.types.length) return type;
+  return parts.length ? checker.getUnionType(parts) : undefined;
+};
+
+// Whether a union mentions both nullish values.
+const hasNullAndUndefined = type => type.isUnion()
+  && type.types.some(t => t.flags & ts.TypeFlags.Null)
+  && type.types.some(t => t.flags & ts.TypeFlags.Undefined);
+
 const MUTATING = new Set(["push", "pop", "shift", "unshift", "reverse", "sort", "splice", "fill", "copyWithin", "set", "add", "delete", "clear"]);
 
 // Primitive-preserving operators in the positive error-initialization grammar.
@@ -415,7 +429,11 @@ export class Translator {
     if (COMPILER_SWITCH.test(text)) throw this.fail(node, "this code turns off compiler errors with a `@ts-` comment");
     const relaxed = this.lenient.getSourceFile(file.fileName);
     const problems = [...this.lenient.getSyntacticDiagnostics(relaxed), ...this.lenient.getSemanticDiagnostics(relaxed)]
-      .filter(d => d.start !== undefined && d.start >= node.getFullStart() && d.start < node.end);
+      .filter(d => d.start !== undefined && d.start >= node.getFullStart() && d.start < node.end)
+      // TS2493 is already a fail-closed tuple bounds error. Let translation reach the
+      // element access so it can report the stable tuple-specific refusal instead of a
+      // compiler-version-dependent diagnostic.
+      .filter(d => d.code !== 2493);
     if (problems.length) {
       const first = problems[0];
       const line = file.getLineAndCharacterOfPosition(first.start).line + 1;
@@ -473,12 +491,16 @@ export class Translator {
     if (type.flags & TypeFlags.NumberLike) return this.doubles ? "Js.Dbl" : "Js.Num";
     if (type.flags & TypeFlags.BooleanLike) return "Bool";
     if (type.flags & TypeFlags.BigIntLike) return "Int";
-    if (type.flags & TypeFlags.Void) return "Unit";
+    if (type.flags & (TypeFlags.Void | TypeFlags.Undefined)) return "Unit";
     if (type.flags & TypeFlags.StringLike) return "Js.Str";
     if (bignumberTypeOf(ts, type, this.checker)) { this.bignumberVersion(node); return "Js.Dec"; }
     if (this.checker.isArrayType(type)) return `(List ${this.type(this.checker.getTypeArguments(type)[0], node)})`;
+    if (this.checker.isTupleType(type)) return this.tupleType(type, node);
     const collection = this.collection(type);
     if (collection) {
+      if (this.checker.isTupleType(collection.args[0])) {
+        throw this.fail(node, "tuple keys are not supported because JavaScript compares object keys by identity");
+      }
       const [key, value] = collection.args.map(arg => this.type(arg, node));
       const keyed = ["Js.Num", "Js.Str", "Bool", "Int"].includes(key) || this.shape(collection.args[0])?.kind === "enum";
       if (!keyed) throw this.fail(node, "only numbers, strings, booleans and string-literal unions can be keys for now");
@@ -938,6 +960,36 @@ export class Translator {
     return { kind: name_.replace("Readonly", ""), args: this.checker.getTypeArguments(type) };
   }
 
+  // The element types of a fixed-length tuple. Optional, rest and variadic
+  // elements make the runtime length or presence of slots data-dependent, so
+  // they stay outside the product representation.
+  fixedTuple(type, node) {
+    if (!this.checker.isTupleType(type)) return undefined;
+    const target = type.target ?? {};
+    const flags = target.elementFlags ?? [];
+    if (target.hasRestElement || flags.some(flag => flag & (ts.ElementFlags.Rest | ts.ElementFlags.Variadic))) {
+      throw this.fail(node, "rest and variadic tuple elements are not supported");
+    }
+    if (flags.some(flag => flag & ts.ElementFlags.Optional)) {
+      throw this.fail(node, "optional tuple elements are not supported");
+    }
+    const elements = this.checker.getTypeArguments(type).slice(0, target.fixedLength ?? flags.length);
+    if (elements.length !== flags.length || flags.some(flag => flag !== ts.ElementFlags.Required)) {
+      throw this.fail(node, "this tuple shape is not supported yet");
+    }
+    return elements;
+  }
+
+  // A fixed tuple is a right-nested Lean product. The degenerate cases erase
+  // their wrapper: `readonly []` carries no data (`Unit`), and a 1-tuple is its
+  // element. Tuple length and indexing are static, so the erasure is invisible.
+  tupleType(type, node) {
+    const elements = this.fixedTuple(type, node).map(element => this.type(element, node));
+    if (!elements.length) return "Unit";
+    if (elements.length === 1) return elements[0];
+    return `(${elements.join(" × ")})`;
+  }
+
   // `Record<string, V>` or `{ [k: string]: V }` with no other members: the value type `V`.
   dictRecord(type) {
     if (!type || !(type.flags & ts.TypeFlags.Object) || this.checker.isArrayType(type) || this.checker.isTupleType(type) || this.collection(type)) return undefined;
@@ -1010,6 +1062,12 @@ export class Translator {
 
   describe(type, node) {
     const lean = this.type(type, node);
+    // A tuple is a source-level array even when its Lean product erases a
+    // degenerate wrapper (`Unit` for `[]`, the element for `[A]`). Input
+    // generation must receive that source shape; `term` performs the erasure.
+    if (this.checker.isTupleType(type)) {
+      return { kind: "tuple", elements: this.fixedTuple(type, node).map(element => this.describe(element, node)) };
+    }
     if (lean === "Js.Handle") return { kind: "handle", name: this.handleOf(type) ?? type.symbol?.name ?? "object" };
     if (lean === "Js.Num") return { kind: "number" };
     if (lean === "Js.Dbl") return { kind: "double" };
@@ -1037,8 +1095,10 @@ export class Translator {
     const shape = this.shape(type);
     const fields = owner => this.fields(owner, node).map(f => {
       const described = this.describe(f.type, f.node);
-      const optional = (f.optional ?? f.node.questionToken) && described.kind !== "optional";
-      return { name: f.name, lean: name(f.name), type: optional ? { kind: "optional", nothing: "undefined", inner: described } : described };
+      const omittable = Boolean(f.optional ?? f.node.questionToken);
+      const optional = omittable && described.kind !== "optional";
+      return { name: f.name, lean: name(f.name), ...(omittable ? { omittable: true } : {}),
+        type: optional ? { kind: "optional", nothing: "undefined", inner: described, presentUndefined: false } : described };
     });
     if (shape.kind === "enum") return { kind: "enum", lean: shape.lean, tags: shape.tags.map(t => ({ tag: t, lean: ctor(t) })) };
     // A type met again inside itself is a reference to the enclosing description, or was cut to a handle
@@ -1388,8 +1448,12 @@ export class Translator {
       name: declaration.name.text,
       lean: this.functions.get(declaration).lean,
       params: call.parameters.map(p => {
-        const described = this.describe(this.checker.getTypeAtLocation(p), p);
-        return p.initializer && described.kind !== "optional" ? { kind: "optional", nothing: "undefined", inner: described } : described;
+        const declared = this.checker.getTypeAtLocation(p);
+        const collapsible = !p.initializer && p.questionToken && hasNullAndUndefined(declared);
+        const bodyType = p.initializer || collapsible ? withoutUndefined(this.checker, declared) ?? declared : declared;
+        const described = this.describe(bodyType, p);
+        if (collapsible) { described.both = true; described.omittable = true; }
+        return p.initializer ? { kind: "optional", nothing: "undefined", inner: described } : described;
       }),
       result: effT ? { kind: "effect", value: this.describe(effT.a, fn), errors: this.failureDescribes(effT.e, fn) }
         : this.describe(this.isAsync(fn) ? this.promised(written, fn) : written, fn),
@@ -1412,8 +1476,11 @@ export class Translator {
     const lean = info.lean;
     const data = inner.getParameters()[0];
     const described = (type, node) => {
-      const d = this.describe(type, node);
-      return node.initializer && d.kind !== "optional" ? { kind: "optional", nothing: "undefined", inner: d } : d;
+      const collapsible = !node.initializer && node.questionToken && hasNullAndUndefined(type);
+      const bodyType = node.initializer || collapsible ? withoutUndefined(this.checker, type) ?? type : type;
+      const d = this.describe(bodyType, node);
+      if (collapsible) { d.both = true; d.omittable = true; }
+      return node.initializer ? { kind: "optional", nothing: "undefined", inner: d } : d;
     };
     return {
       lean: `${lean}.last`,
@@ -2209,6 +2276,21 @@ export class Scope {
     return this.checker.isArrayType(this.typeOf(node));
   }
 
+  // The source type is decisive here, not the Lean representation: a
+  // 1-tuple erases to its element and an empty tuple to `Unit`, but at runtime
+  // both are still objects.
+  isTupleType(type) {
+    if (!type) return false;
+    const bare = this.nullable(type) ? this.checker.getNonNullableType(type) : type;
+    return this.checker.isTupleType(bare);
+  }
+
+  mentionsTuple(type) {
+    if (!type) return false;
+    if (this.checker.isTupleType(type)) return true;
+    return Boolean(type.isUnion?.() && type.types.some(part => this.mentionsTuple(part)));
+  }
+
   isString(node) { return (this.typeOf(node).flags & ts.TypeFlags.StringLike) !== 0; }
 
   isCollection(node) { return Boolean(this.t.collection(this.typeOf(node))); }
@@ -2337,6 +2419,10 @@ export class Scope {
     if (!declaration || this.isModuleLevel(declaration)) throw this.t.fail(target, "assignment to module-level state");
     if (method && !ts.isIdentifier(target)) throw this.t.fail(target, "changing a nested array is not supported yet");
     if (root !== target || method) {
+      if ((ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target))
+          && this.checker.isTupleType(this.typeOf(unwrap(target.expression)))) {
+        throw this.t.fail(target, "mutation of a fixed tuple is not supported");
+      }
       if (ts.isPropertyAccessExpression(target) && !ts.isIdentifier(unwrap(target.expression))) throw this.t.fail(target, "writing to a nested field is not supported yet");
       if (ts.isElementAccessExpression(target) && !ts.isIdentifier(unwrap(target.expression))) throw this.t.fail(target, "writing to a nested element is not supported yet");
       this.owned.add(symbol);
@@ -2347,7 +2433,9 @@ export class Scope {
   // at the top of the function, in `prologue`.
   parameter(p, index, prologue, env) {
     if (p.dotDotDotToken) throw this.t.fail(p, "rest parameters are not supported yet");
-    const type = this.checker.getTypeAtLocation(p);
+    const declared = this.checker.getTypeAtLocation(p);
+    const collapsible = !p.initializer && p.questionToken && hasNullAndUndefined(declared);
+    const type = p.initializer || collapsible ? this.withoutUndefined(declared) : declared;
     if (ts.isIdentifier(p.name)) {
       const symbol = this.symbol(p.name);
       local(p.name.text);
@@ -2355,6 +2443,7 @@ export class Scope {
         this.taken.add(this.rebind(symbol, env));
         return `(${this.current(symbol, env)} : ${this.t.type(type, p)})`;
       }
+      if (!type) throw this.t.fail(p, "a defaulted parameter whose type is only `undefined` is not supported");
       const argument = `${p.name.text}_arg`;
       this.taken.add(argument);
       const inner = [];
@@ -2362,6 +2451,13 @@ export class Scope {
       prologue.push(`let ${this.rebind(symbol, env)} ← match ${argument} with`, "  | some value => Result.ok value",
         "  | none => do", ...inner.map(l => `    ${l}`), `    Result.ok ${fallback}`);
       return `(${argument} : (Option ${this.t.type(type, p)}))`;
+    }
+    if (ts.isArrayBindingPattern(p.name) && !p.initializer) {
+      if (!this.checker.isTupleType(type)) throw this.t.fail(p, "array destructuring is only supported on fixed-length tuples");
+      const argument = `arg${index}`;
+      this.taken.add(argument);
+      this.tupleBindings(p.name, argument, type, env, prologue);
+      return `(${argument} : ${this.t.type(type, p)})`;
     }
     if (!ts.isObjectBindingPattern(p.name) || p.initializer) throw this.t.fail(p, "this parameter shape is not supported yet");
     this.refuseHandle(p, p);
@@ -2535,6 +2631,10 @@ export class Scope {
       throw error;
     }
   }
+  withoutUndefined(type) {
+    return withoutUndefined(this.checker, type);
+  }
+
   // Which nullish values a type allows.
   nothing(type) {
     const kinds = type.isUnion() ? type.types.filter(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) : [];
@@ -2543,7 +2643,8 @@ export class Scope {
   }
   isBoolean(node) { return (this.typeOf(node).flags & ts.TypeFlags.BooleanLike) !== 0; }
   isBigInt(node) {
-    return (this.typeOf(node).flags & ts.TypeFlags.BigIntLike) !== 0;
+    const type = this.typeOf(node);
+    return (type.flags & ts.TypeFlags.BigIntLike) !== 0 || (type.isUnion() && type.types.every(t => t.flags & ts.TypeFlags.BigIntLike));
   }
   isUndefined(node) {
     return ts.isIdentifier(node) && node.text === "undefined" && !this.symbol(node)?.valueDeclaration;
@@ -2552,6 +2653,41 @@ export class Scope {
   isNull(node) {
     node = unwrap(node);
     return node.kind === ts.SyntaxKind.NullKeyword || this.isUndefined(node);
+  }
+
+  typeHasUndefined(type) {
+    return Boolean(type.flags & ts.TypeFlags.Undefined)
+      || (type.isUnion() && type.types.some(t => t.flags & ts.TypeFlags.Undefined));
+  }
+
+  // `typeof x === "undefined"` (or `!==`), where `x` is an identifier.
+  typeofUndefinedTest(node) {
+    node = unwrap(node);
+    if (!ts.isBinaryExpression(node)) return undefined;
+    const op = node.operatorToken.kind;
+    if (op !== ts.SyntaxKind.EqualsEqualsEqualsToken && op !== ts.SyntaxKind.ExclamationEqualsEqualsToken) return undefined;
+    const left = unwrap(node.left), right = unwrap(node.right);
+    const typeOf = ts.isTypeOfExpression(left) ? left : ts.isTypeOfExpression(right) ? right : undefined;
+    const literal = typeOf === left ? right : left;
+    if (!typeOf || !ts.isStringLiteralLike(literal) || literal.text !== "undefined") return undefined;
+    const subject = unwrap(typeOf.expression);
+    if (!ts.isIdentifier(subject)) return undefined;
+    return { subject, equal: op === ts.SyntaxKind.EqualsEqualsEqualsToken };
+  }
+
+  checkTypeofUndefined(test, node) {
+    const symbol = this.symbol(test.subject);
+    const declaration = symbol?.valueDeclaration;
+    if (!declaration || this.isModuleLevel(declaration) || this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) {
+      throw this.t.fail(node, `\`typeof x === "undefined"\` is only supported on a parameter or local variable`);
+    }
+    const type = this.typeOf(test.subject);
+    if (!this.typeHasUndefined(type)) {
+      throw this.t.fail(node, `\`typeof x === "undefined"\` is only supported where \`x\`'s type includes \`undefined\``);
+    }
+    if (this.nothing(type) === "both") {
+      throw this.t.fail(node, `\`typeof x === "undefined"\` can't tell \`null\` from \`undefined\` here; use a type with one nullish value`);
+    }
   }
 
   // The declared type of a variable, ignoring narrowing.
@@ -3090,7 +3226,17 @@ export class Scope {
         lines.push(`let ${this.rebind(symbol, next, svc?.entry ? { service: svc.tag.name } : {})} ← Result.ok (${value})`);
         continue;
       }
-      if (!ts.isObjectBindingPattern(declaration.name)) throw this.t.fail(declaration, "array destructuring is not supported yet");
+      if (ts.isArrayBindingPattern(declaration.name)) {
+        this.refuseHandle(declaration.initializer, declaration);
+        const tupleType = this.typeOf(declaration.initializer);
+        if (!this.checker.isTupleType(tupleType)) {
+          throw this.t.fail(declaration, "array destructuring is only supported on fixed-length tuples");
+        }
+        const source = this.expression(declaration.initializer, next, lines);
+        this.tupleBindings(declaration.name, source, tupleType, next, lines);
+        continue;
+      }
+      if (!ts.isObjectBindingPattern(declaration.name)) throw this.t.fail(declaration, "array destructuring is only supported on fixed-length tuples");
       this.refuseHandle(declaration.initializer, declaration);
       this.leanOf(this.typeOf(declaration.initializer), declaration);
       for (const element of declaration.name.elements) {
@@ -3106,6 +3252,28 @@ export class Scope {
       }
     }
     return [...lines, ...this.block(rest, flow, next)];
+  }
+
+  tupleBindings(pattern, source, tupleType, env, lines) {
+    const elements = this.t.fixedTuple(tupleType, pattern);
+    pattern.elements.forEach((element, index) => {
+      if (ts.isOmittedExpression(element)) return;
+      if (element.dotDotDotToken) throw this.t.fail(element, "rest tuple destructuring is not supported");
+      if (element.initializer) throw this.t.fail(element, "default values in tuple destructuring are not supported");
+      if (element.propertyName) throw this.t.fail(element, "this tuple destructuring shape is not supported yet");
+      if (index >= elements.length) throw this.t.fail(element, `tuple destructuring index ${index} is outside the fixed tuple length ${elements.length}`);
+      const type = elements[index];
+      const projected = this.tupleProjection(source, index, elements.length);
+      if (ts.isIdentifier(element.name)) {
+        lines.push(`let ${this.rebind(this.symbol(element.name), env)} ← Result.ok (${projected})`);
+        return;
+      }
+      if (ts.isArrayBindingPattern(element.name) && this.checker.isTupleType(type)) {
+        this.tupleBindings(element.name, projected, type, env, lines);
+        return;
+      }
+      throw this.t.fail(element, "only names, holes and nested fixed-tuple patterns are supported in tuple destructuring");
+    });
   }
 
   // `let x;` and `let x: T;`. Until it is assigned the variable holds `undefined`, which the
@@ -3173,6 +3341,9 @@ export class Scope {
     const callee = unwrap(node.expression);
     if (!ts.isPropertyAccessExpression(callee) || !MUTATING.has(callee.name.text)) return false;
     if (this.isCollection(callee.expression)) return this.collectionWrite(callee, node, env, lines);
+    if (this.checker.isTupleType(this.typeOf(callee.expression))) {
+      throw this.t.fail(node, "mutation of a fixed tuple is not supported");
+    }
     if (!this.isArray(callee.expression)) return false;
     const receiver = unwrap(callee.expression);
     const symbol = this.symbol(receiver);
@@ -3224,6 +3395,7 @@ export class Scope {
       return;
     }
     if (ts.isElementAccessExpression(target)) {
+      if (this.checker.isTupleType(this.typeOf(owner))) throw this.t.fail(target, "mutation of a fixed tuple is not supported");
       const item = this.checker.getTypeArguments(this.checker.getApparentType(this.typeOf(owner)))[0];
       const value = this.convert(node.right, item, env, lines);
       const index = this.numeric(target.argumentExpression, env, lines);
@@ -3232,7 +3404,8 @@ export class Scope {
     }
     const property = this.checker.getPropertyOfType(this.typeOf(owner), target.name.text);
     const slot = this.checker.getTypeOfSymbolAtLocation(property, property.valueDeclaration);
-    const value = this.convert(node.right, slot, env, lines);
+    const declared = property.flags & ts.SymbolFlags.Optional ? this.optionalSlot(slot) : slot;
+    const value = this.convert(node.right, declared, env, lines);
     lines.push(`let ${this.rebind(symbol, env)} ← Result.ok ({ ${current} with ${name(target.name.text)} := ${value} } : ${this.t.type(this.typeOf(owner), owner)})`);
   }
 
@@ -3593,6 +3766,19 @@ export class Scope {
     }
     const truthy = this.truthyNarrowing(test, env);
     if (truthy) return truthy;
+    const typeofTest = this.typeofUndefinedTest(test);
+    if (typeofTest) {
+      this.checkTypeofUndefined(typeofTest, test);
+      const symbol = this.symbol(typeofTest.subject);
+      const allowed = this.typeOf(typeofTest.subject);
+      if (!allowed.isUnion()) throw this.t.fail(test, `\`typeof x === "undefined"\` does not narrow a value already typed \`undefined\``);
+      const lean = this.current(symbol, env);
+      return arm => {
+        const next = new Map(env);
+        const inner = this.rebind(symbol, next, { present: true });
+        return [`match ${lean} with`, "| none =>", ...this.indent(arm(typeofTest.equal, env)), `| some ${inner} =>`, ...this.indent(arm(!typeofTest.equal, next))];
+      };
+    }
     if (!ts.isBinaryExpression(test)) return undefined;
     const op = test.operatorToken.kind;
     const equal = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken;
@@ -3601,8 +3787,10 @@ export class Scope {
     const [variable, other] = this.isNull(test.right) ? [unwrap(test.left), test.right] : [unwrap(test.right), test.left];
     if (!this.isNull(other)) return undefined;
     if (this.isFieldPath(variable)) return this.narrowField(variable, other, op, equal, env);
+    const chained = this.narrowOptionalField(variable, other, op, equal, env);
+    if (chained) return chained;
     if (this.regexMatch(variable)) return undefined;
-    if (!ts.isIdentifier(variable)) throw this.t.fail(test, "only a variable or field can be tested against null for now");
+    if (!ts.isIdentifier(variable)) return undefined;
     const symbol = this.symbol(variable);
     // `===` tells null from undefined, and a type only ever allows one of them
     // here, so testing for the other one is always false.
@@ -3627,7 +3815,7 @@ export class Scope {
   truthyNarrowing(test, env) {
     const field = ts.isPropertyAccessExpression(test) && this.isFieldPath(test);
     if (!ts.isIdentifier(test) && !field) return undefined;
-    const declared = ts.isIdentifier(test) ? this.declaredType(this.symbol(test), test) : this.typeOf(test);
+    const declared = this.typeOf(test);
     if (!declared.isUnion() || !this.nullable(declared)) return undefined;
     const lines = [];
     const value = this.expression(test, env, lines);
@@ -3653,7 +3841,54 @@ export class Scope {
     return ts.isIdentifier(owner) || this.isFieldPath(owner);
   }
 
-  fieldKey(node) { return `field:${unwrap(node).getText()}`; }
+  fieldKey(node) {
+    const path = n => {
+      n = unwrap(n);
+      if (ts.isIdentifier(n)) return n.text;
+      if (ts.isPropertyAccessExpression(n)) {
+        const base = path(n.expression);
+        return base ? `${base}.${n.name.text}` : undefined;
+      }
+      return undefined;
+    };
+    const key = path(node);
+    return key ? `field:${key}` : `field:${unwrap(node).getText()}`;
+  }
+
+  // `obj?.field !== undefined` establishes both that `obj` is present and that
+  // its field is. The chain's flattened value is matched once; on the present
+  // path the object unwrap cannot fail, and direct `obj.field` reads use the
+  // narrowed field binding.
+  narrowOptionalField(field, other, op, equal, env) {
+    field = unwrap(field);
+    if (!ts.isPropertyAccessExpression(field) || !field.questionDotToken) return undefined;
+    const object = unwrap(field.expression);
+    if (!ts.isIdentifier(object) || !this.symbol(object)) return undefined;
+    const objectType = this.typeOf(object);
+    if (!this.nullable(objectType)) return this.narrowField(field, other, op, equal, env);
+
+    const strict = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken;
+    const declared = this.typeOf(field);
+    const kinds = declared.isUnion() ? declared.types.filter(t => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) : [];
+    const wanted = this.isUndefined(unwrap(other)) ? ts.TypeFlags.Undefined : ts.TypeFlags.Null;
+    if (!kinds.length) throw this.t.fail(field, "this optional chain can't be null here");
+    if (strict && !kinds.some(t => t.flags & wanted)) throw this.t.fail(field, "this null check is always false, because the type allows the other nullish value");
+    if (strict && kinds.length > 1) throw this.t.fail(field, "`===` can't tell `null` from `undefined` here; use `== null`");
+
+    const lines = [];
+    const value = this.expression(field, env, lines);
+    if (lines.length) throw this.t.fail(field, "this null check is not supported yet");
+    const symbol = this.symbol(object);
+    const objectValue = this.current(symbol, env);
+    return arm => {
+      const next = new Map(env);
+      const objectLean = this.rebind(symbol, next, { present: true });
+      const fresh = this.fresh();
+      next.set(`field:${object.text}.${field.name.text}`, { lean: fresh });
+      return [`match ${value} with`, "| none =>", ...this.indent(arm(equal, env)), `| some ${fresh} =>`,
+        ...this.indent([`let ${objectLean} ← Js.unwrap ${objectValue}`, ...arm(!equal, next)])];
+    };
+  }
 
   narrowField(field, other, op, equal, env) {
     const strict = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken;
@@ -3805,7 +4040,14 @@ export class Scope {
       throw this.t.fail(node, "an `Effect` can't be used as a value — `yield*` it, `pipe` it, or `return` it");
     }
     if (this.isNull(node)) {
-      if (!this.nullable(target)) throw this.t.fail(node, "`null` where the type doesn't allow it");
+      const undefinedValue = this.isUndefined(node);
+      if (undefinedValue && target.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void)) return "()";
+      const kind = this.nothing(target);
+      if (!kind) throw this.t.fail(node, `\`${undefinedValue ? "undefined" : "null"}\` where the type doesn't allow it`);
+      if (kind === "both") throw this.t.fail(node, "the type allows both `null` and `undefined`, which `Option` cannot tell apart");
+      if ((undefinedValue ? "undefined" : "null") !== kind) {
+        throw this.t.fail(node, `\`${undefinedValue ? "undefined" : "null"}\` where the type's nullish value is \`${kind}\``);
+      }
       return "none";
     }
     if (ts.isObjectLiteralExpression(node)) return this.wrapIf(target, this.record(node, target, env, lines), node);
@@ -3830,6 +4072,12 @@ export class Scope {
         const declared = this.declaredType(symbol, node);
         if (this.t.literalTags(declared) && this.t.type(declared, node) !== this.t.type(fromType, node)) fromType = declared;
       }
+    }
+    // A collapsed `null | undefined` value must not be laundered into a slot
+    // where only one of those values is representable: the Lean encodings can
+    // be the same even though the JavaScript meanings differ.
+    if (this.nothing(fromType) === "both" && this.nothing(target) !== "both") {
+      throw this.t.fail(node, "a value that may be `null` or `undefined` can't be used where only one nullish value is allowed");
     }
     const from = this.t.type(fromType, node);
     const to = this.t.type(target, node);
@@ -3863,8 +4111,33 @@ export class Scope {
 
   arrayLiteral(node, target, env, lines) {
     const type = this.nullable(target) ? this.checker.getNonNullableType(target) : target;
-    if (!this.checker.isArrayType(type)) throw this.t.fail(node, "tuples are not supported yet");
+    if (this.checker.isTupleType(type)) return this.tupleLiteral(node, type, env, lines);
+    if (!this.checker.isArrayType(type)) throw this.t.fail(node, "this array literal has no array or fixed-tuple type");
     return this.arrayItems(node, this.checker.getTypeArguments(type)[0], type, env, lines);
+  }
+
+  tupleLiteral(node, type, env, lines) {
+    const elements = this.t.fixedTuple(type, node);
+    if (node.elements.length !== elements.length) {
+      throw this.t.fail(node, "a fixed-tuple literal must write exactly the tuple's elements");
+    }
+    const parts = node.elements.map((element, index) => {
+      if (ts.isOmittedExpression(element) || ts.isSpreadElement(element)) {
+        throw this.t.fail(element, "holes and spreads are not supported in a fixed-tuple literal");
+      }
+      return this.convert(element, elements[index], env, lines);
+    });
+    if (!parts.length) return "()";
+    if (parts.length === 1) return parts[0];
+    return `(${parts.join(", ")})`;
+  }
+
+  tupleProjection(value, index, length) {
+    if (length === 1) return value;
+    const atomic = /^[A-Za-z_][A-Za-z0-9_.']*$|^«[^»]+»(?:\.[A-Za-z0-9_']+)*$/.test(value) || value.startsWith("(");
+    const root = atomic ? value : `(${value})`;
+    if (index === 0) return `${root}.1`;
+    return `${root}${".2".repeat(index)}${index === length - 1 ? "" : ".1"}`;
   }
 
   arrayItems(node, item, type, env, lines) {
@@ -3998,6 +4271,23 @@ export class Scope {
     if (ts.isPropertyAccessExpression(node)) return this.property(node, env, lines);
     if (ts.isArrayLiteralExpression(node)) return this.arrayLiteral(node, this.typeOf(node), env, lines);
     if (ts.isElementAccessExpression(node)) {
+      const rawType = this.typeOf(node.expression);
+      const tupleType = this.checker.getNonNullableType(rawType);
+      if (this.checker.isTupleType(tupleType)) {
+        if (node.questionDotToken) throw this.t.fail(node, "`?.[]` on a tuple is not supported yet");
+        const elements = this.t.fixedTuple(tupleType, node.expression);
+        const indexNode = unwrap(node.argumentExpression);
+        if (!ts.isNumericLiteral(indexNode) || !/^\d+$/.test(indexNode.text)) {
+          throw this.t.fail(node.argumentExpression, "tuple indexes must be integer literals");
+        }
+        const index = Number(indexNode.text);
+        if (!Number.isSafeInteger(index) || index >= elements.length) {
+          throw this.t.fail(node.argumentExpression, `tuple index ${indexNode.text} is outside the fixed tuple length ${elements.length}`);
+        }
+        const raw = this.expression(node.expression, env, lines);
+        const value = this.nullable(rawType) ? this.bind(`Js.unwrap ${raw}`, lines) : raw;
+        return this.tupleProjection(value, index, elements.length);
+      }
       if (this.isString(node.expression)) return `(Js.charAt? ${this.expression(node.expression, env, lines)} ${this.numIndex(node.argumentExpression, env, lines)})`;
       if (this.isDict(node.expression)) {
         if (node.questionDotToken) throw this.t.fail(node, "`?.[]` on a record of dynamic keys is not supported yet");
@@ -4156,6 +4446,7 @@ export class Scope {
 
   // Whether a named value of this type counts as true.
   truthiness(value, type, node) {
+    if (this.isTupleType(type)) throw this.t.fail(node, "this value is always truthy, so the test does nothing");
     const lean = this.leanOf(type, node);
     if (lean === "Js.Str") return `${value} ≠ []`;
     if (lean === "Js.Num") return `${value}.val ≠ 0`; // NaN never reaches here
@@ -4327,7 +4618,7 @@ export class Scope {
   }
 
   identifier(node, env) {
-    if (node.text === "undefined") return "none";
+    if (node.text === "undefined") return "()";
     if (this.t.doubles && (node.text === "NaN" || node.text === "Infinity")) {
       const declaration = this.symbol(node)?.valueDeclaration;
       if (!declaration || this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) {
@@ -4401,14 +4692,23 @@ export class Scope {
       if (!bound) throw this.t.fail(node, "this field isn't available in this case");
       return bound;
     }
-    if (node.questionDotToken || ts.isOptionalChain(node)) return this.optionalField(node, object, env, lines);
+    if ((node.questionDotToken || ts.isOptionalChain(node)) && this.nullable(this.typeOf(object))) return this.optionalField(node, object, env, lines);
     if (this.nullable(this.typeOf(object))) {
       // Compiled without index checks: a missing object stops the model.
       const value = this.expression(object, env, lines);
       const bare = this.checker.getNonNullableType(this.typeOf(object));
       const unwrapped = this.bind(`Js.unwrap ${value}`, lines);
       if (node.name.text === "length" && (bare.flags & ts.TypeFlags.StringLike || this.checker.isArrayType(bare))) return this.bind(`Js.${this.t.doubles ? "Dbl." : ""}len ${unwrapped}`, lines);
+      if (node.name.text === "length" && this.checker.isTupleType(bare)) return this.t.number(this.t.fixedTuple(bare, object).length, node);
       return `${unwrapped}.${name(node.name.text)}`;
+    }
+    if (this.checker.isTupleType(this.typeOf(object))) {
+      const elements = this.t.fixedTuple(this.typeOf(object), object);
+      if (node.name.text === "length") {
+        this.expression(object, env, lines);
+        return this.t.number(elements.length, node);
+      }
+      throw this.t.fail(node, `\`.${node.name.text}\` is not supported on tuples yet`);
     }
     if (this.isString(object) && node.name.text === "length") return this.bind(`Js.${this.t.doubles ? "Dbl." : ""}len ${this.expression(object, env, lines)}`, lines);
     if (this.isCollection(object) && node.name.text === "size") return this.bind(`Js.${this.t.doubles ? "Dbl." : ""}len ${this.expression(object, env, lines)}`, lines);
@@ -4551,6 +4851,13 @@ export class Scope {
     if (!wantApp && ts.isPropertyAccessExpression(callee) && callee.name.text === "pipe" && this.effMode && this.t.effectOf(this.typeOf(callee.expression), callee.expression)) {
       return this.bind(this.pipeFold(callee.expression, [...node.arguments], env, lines), lines);
     }
+    if (ts.isPropertyAccessExpression(callee) && MUTATING.has(callee.name.text)
+        && this.checker.isTupleType(this.typeOf(callee.expression))) {
+      throw this.t.fail(node, "mutation of a fixed tuple is not supported");
+    }
+    if (ts.isPropertyAccessExpression(callee) && this.checker.isTupleType(this.typeOf(callee.expression))) {
+      throw this.t.fail(node, `\`.${callee.name.text}\` is not supported on tuples yet`);
+    }
     if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "Promise" && !this.isLocal(callee.expression)) {
       throw this.t.fail(node, `\`Promise.${callee.name.text}\` is not supported yet`);
     }
@@ -4570,7 +4877,7 @@ export class Scope {
       if (node.arguments.length !== 1 || !this.isDict(node.arguments[0])) {
         throw this.t.fail(node, `\`Object.${method}\` is only supported on records of dynamic keys (\`Record<string, V>\`)`);
       }
-      if (method === "entries") throw this.t.fail(node, "`Object.entries` returns tuples, which are not supported yet");
+      if (method === "entries") throw this.t.fail(node, "`Object.entries` is not supported yet");
       return `(List.map Prod.${method === "keys" ? "fst" : "snd"} ${this.expression(node.arguments[0], env, lines)})`;
     }
     const dec = this.decCall(callee, node, env, lines);
@@ -4693,27 +5000,51 @@ export class Scope {
         : Boolean(fnSite && (fnSite.initializer || fnSite.questionToken))
           || Boolean(site.initializer || site.questionToken);
       const argument = callArguments[index];
-      // A `null` — literal or a value whose type admits it — into a defaulted
-      // parameter reads as `none` in the model (the default is substituted)
-      // while JavaScript keeps the null, so refuse rather than model the wrong
-      // call. `undefined` and `?` are fine: `none` is the model's encoding for
-      // both, and no default is substituted for them.
       const defaulted = Boolean(site?.initializer || (!callParameters && fnSite?.initializer));
-      if (argument && defaulted) {
-        const argType = this.checker.getTypeAtLocation(unwrap(argument));
-        const admitsNull = unwrap(argument).kind === ts.SyntaxKind.NullKeyword
-          || argType.flags & ts.TypeFlags.Null
-          || (argType.isUnion() && argType.types.some(t => t.flags & ts.TypeFlags.Null));
-        if (admitsNull) throw this.t.fail(node, "a `null` argument where the parameter has a default");
-      }
-      const declared = this.checker.getTypeAtLocation(site);
-      const slot = generic ? this.checker.getTypeOfSymbolAtLocation(parameter, node) : declared;
+      const declaredAt = this.checker.getTypeAtLocation(site);
+      const declared = defaulted ? this.withoutUndefined(declaredAt) : declaredAt;
+      if (defaulted && !declared) throw this.t.fail(site, "a defaulted parameter whose type is only `undefined` is not supported");
+      const instantiated = generic ? this.checker.getTypeOfSymbolAtLocation(parameter, node) : declared;
+      const slot = defaulted ? this.withoutUndefined(instantiated) : instantiated;
+      if (defaulted && !slot) throw this.t.fail(site, "a defaulted parameter whose type is only `undefined` is not supported");
       if (generic) pairs.push([this.t.type(declared, site), this.t.type(slot, node)]);
       if (!argument) {
         if (!optional) throw this.t.fail(node, "a missing argument");
         return "none";
       }
-      const value = this.convert(argument, slot, env, lines);
+      if (defaulted) {
+        const unwrapped = unwrap(argument);
+        const flow = this.narrowedType(argument, env);
+        const admitsNull = unwrapped.kind === ts.SyntaxKind.NullKeyword || flow.flags & ts.TypeFlags.Null
+          || (flow.isUnion() && flow.types.some(t => t.flags & ts.TypeFlags.Null));
+        // JavaScript does not substitute the default for `null`; the outer
+        // missing encoding is reserved for `undefined`, so this call is refused
+        // rather than letting the two meanings share one representation.
+        if (admitsNull) throw this.t.fail(node, "a `null` argument where the parameter has a default");
+        if (this.isUndefined(unwrapped) || flow.flags & ts.TypeFlags.Undefined) return "none";
+        const slotLean = this.t.type(slot, argument);
+        if (this.typeHasUndefined(flow)) {
+          const present = this.withoutUndefined(flow);
+          const presentLean = present && this.t.type(present, argument);
+          const source = this.expression(argument, env, lines);
+          // `undefined` selects the default, so it is the outer `none`. A present
+          // value is one outer `some`, plus another when the body slot itself uses
+          // an option for `null`.
+          if (presentLean === slotLean) return source;
+          if (`(Option ${presentLean})` === slotLean) return `(Option.map (fun value => some value) ${source})`;
+          throw this.t.fail(argument, "an argument that may be `undefined` can't be represented against this defaulted parameter");
+        }
+        const value = this.convert(argument, slot, env, lines);
+        return `(some ${value})`;
+      }
+      // An optional `?` parameter has no observable difference between an
+      // omitted argument and an explicit `undefined`. When its type also admits
+      // `null`, the body uses the single nullable Option for present-vs-missing;
+      // strict nullish comparisons against it are refused elsewhere.
+      const collapsible = !defaulted && optional && hasNullAndUndefined(slot);
+      if (collapsible && this.isUndefined(unwrap(argument))) return "none";
+      const conversionSlot = collapsible ? this.withoutUndefined(slot) ?? slot : slot;
+      const value = this.convert(argument, conversionSlot, env, lines);
       // `convert` already wraps `some` when the declared slot is a nullable
       // union; only a plain slot needs the wrapper added here. A literal
       // `null`/`undefined` converts to `none` — wrapping that as `some none`
@@ -5019,7 +5350,9 @@ export class Scope {
           // A safe-integer `number` is exactly the integer `BigInt` converts it to.
           // In doubles mode a non-integer argument throws instead, so there is no
           // exact total conversion there.
-          if (!this.t.doubles && this.isNumber(args[0]) && !this.nullable(this.typeOf(args[0]))) {
+          if (this.nullable(this.typeOf(args[0]))) break;
+          if (this.isBigInt(args[0])) return this.expression(args[0], env, lines);
+          if (!this.t.doubles && this.isNumber(args[0])) {
             return `(${this.valueOf(args[0], env, lines)})`;
           }
           break;
@@ -6458,6 +6791,15 @@ export class Scope {
         throw this.t.fail(node, "`instanceof` is only supported on a caught error and `Error` or another built-in error class");
       }
       if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.BarBarToken) return this.logical(node, env, lines);
+      const typeofTest = this.typeofUndefinedTest(node);
+      if (typeofTest) {
+        this.checkTypeofUndefined(typeofTest, node);
+        // A binding typed exactly `undefined` is a Unit value, not an Option:
+        // its test is constant rather than a match on a missing value.
+        if (!this.typeOf(typeofTest.subject).isUnion()) return typeofTest.equal ? "true = true" : "false = true";
+        const test = `Option.isNone ${this.expression(typeofTest.subject, env, lines)} = true`;
+        return typeofTest.equal ? test : `¬(${test})`;
+      }
       const matched = this.matchTest(node, env, lines);
       if (matched) return matched;
       if (op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken) {
@@ -6485,6 +6827,7 @@ export class Scope {
 
   // Objects, arrays and enumerations are truthy whatever they hold: no tag is empty.
   alwaysTruthy(type, node) {
+    if (this.isTupleType(type)) return true;
     const lean = this.leanOf(type, node);
     if (!lean || ["Js.Num", "Js.Str", "Bool", "Int", "Unit"].includes(lean)) return false;
     return !type.isUnion() || !this.nullable(type);
@@ -6492,6 +6835,7 @@ export class Scope {
 
   // A test on an optional value, by what its inner value's truth depends on.
   present(value, inner, node) {
+    if (this.isTupleType(inner)) return `Option.isSome ${value} = true`;
     const lean = this.leanOf(inner, node);
     if (lean === "Js.Str") return `Js.truthyStr ${value} = true`;
     if (lean === "Js.Num") return `Js.truthyNum ${value} = true`;
@@ -6504,13 +6848,16 @@ export class Scope {
 
   // `x == null`, or `x === null` where the type allows only that nullish value.
   missing(node, env, lines) {
-    const operand = unwrap(node.left);
-    if (!this.isNull(unwrap(node.right))) throw this.t.fail(node, "the nullish value must be on the right here for now");
+    const left = unwrap(node.left), right = unwrap(node.right);
+    const leftNull = this.isNull(left), rightNull = this.isNull(right);
+    if (leftNull === rightNull) throw this.t.fail(node, "exactly one side of a null check must be the nullish literal");
+    const operand = leftNull ? right : left;
+    const other = leftNull ? left : right;
     const type = this.typeOf(operand);
     const kind = this.nothing(type);
     if (!kind) throw this.t.fail(node, "this kind of null check is not supported yet");
     const strict = node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken;
-    const wanted = this.isUndefined(unwrap(node.right)) ? "undefined" : "null";
+    const wanted = this.isUndefined(other) ? "undefined" : "null";
     if (strict && kind === "both") throw this.t.fail(node, "`===` can't tell `null` from `undefined` here; use `== null`");
     if (strict && kind !== wanted) throw this.t.fail(node, "this null check is always false, because the type allows the other nullish value");
     return `Option.isNone ${this.expression(operand, env, lines)} = true`;
@@ -6577,6 +6924,9 @@ export class Scope {
   equality(node, env, lines) {
     const left = unwrap(node.left), right = unwrap(node.right);
     if (this.isNull(left) || this.isNull(right)) return this.missing(node, env, lines);
+    if (this.mentionsTuple(this.typeOf(left)) || this.mentionsTuple(this.typeOf(right))) {
+      throw this.t.fail(node, "`===`/`!==` on a tuple compares object identity, not value — compare elements instead");
+    }
     if (this.isDec(left) || this.isDec(right)) {
       throw this.t.fail(node, "`===`/`!==` on a `BigNumber` compares object identity, not value — use `isEqualTo`/`isNotEqualTo` instead");
     }
@@ -6739,7 +7089,7 @@ export function findDeclaration(translator, target) {
   throw new Unsupported(`\`${functionName}\` is not a top-level function in ${path}`);
 }
 
-export function translate({ root, module, targets, paths, repository, policyRoot, requireTypes, assumes, effects, stubs = true, contractStubs = false }) {
+export function translate({ root, module, targets, paths, repository, policyRoot, requireTypes, assumes, effects, stubs = true, contractStubs = false, includeCalleeSignatures = false }) {
   const resolved = policyRoot ? protectedPaths(policyRoot, repository) : paths;
   const translator = new Translator(root, targets, resolved, repository, assumes, effects);
   translator.requireTypes = Boolean(requireTypes);
@@ -6748,6 +7098,7 @@ export function translate({ root, module, targets, paths, repository, policyRoot
   const failures = {};
   const names = {};
   const signatures = {};
+  const calleeSignatures = {};
   const assumed = {};
   const effectsUsed = {};
   const argumentsRelied = {};
@@ -6772,6 +7123,18 @@ export function translate({ root, module, targets, paths, repository, policyRoot
         throw translator.fail(declaration, "real `number` arithmetic inside `async` isn't bridged yet — keep the awaited calls and do the numeric work in a plain function");
       names[target] = translator.declareFunction(declaration);
       signatures[target] = translator.signature(declaration);
+      // Callees are emitted in the same translation unit, but they are not roots
+      // of their own: numeric-mode inference is contextual, so translating a helper
+      // as a second root can reject a use its caller accepts. Record their signatures
+      // here, while the caller's mode is still the active one, for bridge generation.
+      if (includeCalleeSignatures) {
+        for (const [callee, entry] of translator.functions) {
+          if (entry.pending || !callee.name || !ts.isIdentifier(callee.name)) continue;
+          const signature = translator.signature(callee);
+          const key = `${signature.file}::${signature.name}`;
+          if (!calleeSignatures[key]) calleeSignatures[key] = signature;
+        }
+      }
       if (translator.dblTrigger) signatures[target].dbl = translator.dblTrigger;
       assumed[target] = [...translator.assumedBy.get(declaration) ?? []].sort();
       // `isAsync` covers Promise functions; an `Effect`-returning one relies on
@@ -6853,7 +7216,7 @@ export function translate({ root, module, targets, paths, repository, policyRoot
   const effectList = [...translator.effectOps.values()].map(({ id, key, kind, narrowed, lean, params, returns, settled }) => ({ id, call: key, kind, ...(narrowed ? { narrowed } : {}), lean, params, returns, ...(settled ? { settled } : {}) }));
   // The `service:` entries the translation used — the Node stand-ins provide each tag.
   const serviceList = [...translator.serviceEntries.entries()].map(([tag, entry]) => ({ id: entry.id, service: entry.service, tag, handle: serviceHandle(entry.id) }));
-  return { module, source: `${[...header, ...order.flatMap(d => [d, ""])].join("\n")}\n`, failures, names, fatal, signatures, assumed, effects: effectsUsed, argumentsRelied, constantsRelied, effectList, serviceList, packages, records,
+  return { module, source: `${[...header, ...order.flatMap(d => [d, ""])].join("\n")}\n`, failures, names, fatal, signatures, ...(includeCalleeSignatures ? { calleeSignatures } : {}), assumed, effects: effectsUsed, argumentsRelied, constantsRelied, effectList, serviceList, packages, records: records(),
     files: reached.map(f => local(f.fileName)),
     imports: Object.fromEntries(reached.map(f => [local(f.fileName), imports(f, translator.program)])) };
 }

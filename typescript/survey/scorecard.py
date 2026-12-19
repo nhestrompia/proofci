@@ -45,6 +45,8 @@ MEASUREMENT_SETTING_FIELDS = (
     "seed", "sample_size", "batch_size", "bridge_timeout", "bridge_budget",
     "bridge_jobs", "node_cases", "node_timeout", "host_timeout")
 ROOT = Path(__file__).resolve().parent.parent.parent
+DEFAULT_LOCK_PATH = ROOT / "typescript" / "survey" / "scorecard.lock.json"
+DEFAULT_EVIDENCE_PATH = ROOT / "typescript" / "survey" / "evidence" / "typescript-scorecard.json"
 
 
 def stable_json(data):
@@ -1236,6 +1238,581 @@ def markdown_report(document):
 
 
 
+# ---------------------------------------------------------------- comparison
+
+def compare_percentage(numerator, denominator):
+    return numerator / denominator if denominator else None
+
+
+def validate_scorecard_document(document, label="scorecard"):
+    """Validate the reproducible scorecard artifact shape used by compare.
+
+    This is deliberately local artifact validation rather than lock validation:
+    comparison inputs may come from two different locks, revisions and images.
+    """
+    errors = []
+    if not isinstance(document, dict):
+        raise ValueError(f"{label} is not a JSON object")
+    if document.get("schema") != 1:
+        errors.append(f"schema is {document.get('schema')!r}, not 1")
+    metadata = document.get("metadata")
+    if not isinstance(metadata, dict):
+        errors.append("metadata is not an object")
+        metadata = {}
+    for field in ("proofci_revision", "image"):
+        if not isinstance(metadata.get(field), str) or not metadata.get(field):
+            errors.append(f"metadata.{field} is missing or not a string")
+    if "image_digest" in metadata and not isinstance(metadata.get("image_digest"), str):
+        errors.append("metadata.image_digest is not a string")
+    workloads = document.get("workloads")
+    if not isinstance(workloads, list):
+        errors.append("workloads is not a list")
+        workloads = []
+    seen = set()
+    for index, workload in enumerate(workloads):
+        prefix = f"workload[{index}]"
+        if not isinstance(workload, dict):
+            errors.append(f"{prefix} is not an object")
+            continue
+        workload_id = workload.get("id")
+        if not isinstance(workload_id, str) or not workload_id:
+            errors.append(f"{prefix}.id is missing or not a string")
+            workload_id = f"#{index}"
+        elif workload_id in seen:
+            errors.append(f"workload {workload_id} is duplicated")
+        seen.add(workload_id)
+        prefix = f"workload {workload_id}"
+        inventory = workload.get("inventory")
+        if not isinstance(inventory, dict) or isinstance(inventory.get("denominator"), bool) \
+                or not isinstance(inventory.get("denominator"), int) or inventory.get("denominator") < 0:
+            errors.append(f"{prefix} inventory denominator is not a nonnegative integer")
+        sample = workload.get("sample")
+        if sample is not None and (not isinstance(sample, list)
+                                   or any(not isinstance(item, str) for item in sample)):
+            errors.append(f"{prefix} sample is not a list of function names")
+            sample = None
+        if sample is not None and len(set(sample)) != len(sample):
+            errors.append(f"{prefix} sample contains duplicate functions")
+        rows = workload.get("rows")
+        if not isinstance(rows, list):
+            errors.append(f"{prefix} rows is not a list")
+            continue
+        functions = []
+        row_errors = []
+        for row_index, row in enumerate(rows):
+            row_prefix = f"{prefix} row[{row_index}]"
+            if not isinstance(row, dict):
+                errors.append(f"{row_prefix} is not an object")
+                continue
+            function = row.get("function")
+            if not isinstance(function, str) or not function:
+                errors.append(f"{row_prefix}.function is missing or not a string")
+            functions.append(function)
+            stages = row.get("stages")
+            if not isinstance(stages, dict) or set(stages) != set(STAGES):
+                errors.append(f"{row_prefix} does not have exactly the pinned stage cells")
+                continue
+            for stage in STAGES:
+                value = stages.get(stage)
+                if not isinstance(value, dict) or value.get("state") not in STATES:
+                    errors.append(f"{row_prefix} {stage} is missing a pinned state")
+            validate_reused_row_shape(row_prefix, row, row_errors)
+        errors.extend(row_errors)
+        if len(set(functions)) != len(functions):
+            errors.append(f"{prefix} rows contain duplicate functions")
+        if sample is not None and functions != sorted(sample):
+            errors.append(f"{prefix} rows do not match its frozen sample order")
+        score = workload.get("score")
+        score_stages = score.get("stages") if isinstance(score, dict) else None
+        if not isinstance(score_stages, dict) or set(score_stages) != set(STAGES):
+            errors.append(f"{prefix} score does not have exactly the pinned stage summaries")
+        else:
+            for stage in STAGES:
+                item = score_stages.get(stage)
+                stage_prefix = f"{prefix} score {stage}"
+                if not isinstance(item, dict):
+                    errors.append(f"{stage_prefix} is not an object")
+                    continue
+                yes, denominator = item.get("yes"), item.get("denominator")
+                if (isinstance(yes, bool) or not isinstance(yes, int) or yes < 0
+                        or isinstance(denominator, bool) or not isinstance(denominator, int)
+                        or denominator < 0 or yes > denominator):
+                    errors.append(f"{stage_prefix} yes/denominator counts are invalid")
+                states = item.get("states")
+                if not isinstance(states, dict) or set(states) != set(STATES) or any(
+                        isinstance(count, bool) or not isinstance(count, int) or count < 0
+                        for count in states.values()):
+                    errors.append(f"{stage_prefix} states are not pinned nonnegative counts")
+                elif isinstance(denominator, int) and sum(states.values()) != denominator:
+                    errors.append(f"{stage_prefix} states do not sum to the denominator")
+                if stage == "node_compared":
+                    for field in ("comparison_coverage", "comparison_parity", "input_accounting"):
+                        if not isinstance(item.get(field), dict):
+                            errors.append(f"{stage_prefix} {field} is missing")
+    if errors:
+        raise ValueError(f"invalid {label}: " + "; ".join(errors[:16]))
+    return True
+
+
+def comparison_metadata(document):
+    metadata = document.get("metadata") or {}
+    return {"proofci_revision": metadata.get("proofci_revision"),
+            "image": metadata.get("image"),
+            "image_digest": metadata.get("image_digest"),
+            "lock_sha256": metadata.get("lock_sha256"),
+            "generated_at": metadata.get("generated_at"),
+            "scorecard_sha256": sha256_bytes(stable_json(document).encode())}
+
+
+def comparison_provenance(before, after):
+    first = comparison_metadata(before)
+    second = comparison_metadata(after)
+    changes = []
+    for field in ("proofci_revision", "image", "image_digest", "lock_sha256"):
+        if first.get(field) != second.get(field):
+            changes.append({"field": field, "before": first.get(field), "after": second.get(field)})
+    return {"before": first, "after": second, "changes": changes}
+
+
+def rows_by_function(workload):
+    return {row["function"]: row for row in workload.get("rows") or []
+            if isinstance(row, dict) and isinstance(row.get("function"), str)}
+
+
+def latency_delta(before, after):
+    before = before or {"n": 0, "median": None, "p90": None, "max": None}
+    after = after or {"n": 0, "median": None, "p90": None, "max": None}
+    delta = {"n": after.get("n", 0) - before.get("n", 0)}
+    for key in ("median", "p90", "max"):
+        first, second = before.get(key), after.get(key)
+        delta[key] = round(second - first, 3) if first is not None and second is not None else None
+    return {"before": before, "after": after, "delta": delta}
+
+
+def blocker_shifts(before_entries, after_entries):
+    before_counts = {(entry.get("state"), entry.get("reason")): entry.get("count", 0)
+                     for entry in before_entries or []}
+    after_counts = {(entry.get("state"), entry.get("reason")): entry.get("count", 0)
+                    for entry in after_entries or []}
+    shifts = []
+    for key in sorted(set(before_counts) | set(after_counts)):
+        first, second = before_counts.get(key, 0), after_counts.get(key, 0)
+        if first == second:
+            continue
+        state, reason = key
+        shifts.append({"state": state, "reason": reason, "before": first,
+                       "after": second, "delta": second - first,
+                       "direction": "grew" if second > first else "shrank"})
+    shifts.sort(key=lambda item: (abs(item["delta"]), item["reason"] or ""), reverse=True)
+    return shifts
+
+
+def compare_stage_rows(before_rows, after_rows, stage):
+    functions = sorted(set(before_rows) & set(after_rows))
+    before_counts = Counter()
+    after_counts = Counter()
+    gained = []
+    regressed = []
+    positive_inconclusive = []
+    transitions = Counter()
+    for function in functions:
+        first = before_rows[function]["stages"][stage]["state"]
+        second = after_rows[function]["stages"][stage]["state"]
+        before_counts[first] += 1
+        after_counts[second] += 1
+        transitions[f"{first}->{second}"] += 1
+        item = {"function": function, "before": first, "after": second}
+        if first != YES and second == YES:
+            gained.append(item)
+        elif first == YES and second in (NO, TIMEOUT, UNAVAILABLE):
+            regressed.append(item)
+        elif first == YES and second in (SKIPPED, UNADOPTED):
+            positive_inconclusive.append(item)
+    common = len(functions)
+    states = {}
+    for state in STATES:
+        states[state] = {"before": before_counts.get(state, 0),
+                         "after": after_counts.get(state, 0),
+                         "delta": after_counts.get(state, 0) - before_counts.get(state, 0)}
+    before_fraction = compare_percentage(before_counts.get(YES, 0), common)
+    after_fraction = compare_percentage(after_counts.get(YES, 0), common)
+    return {"common_functions": common,
+            "before_yes": before_counts.get(YES, 0), "after_yes": after_counts.get(YES, 0),
+            "yes_delta": after_counts.get(YES, 0) - before_counts.get(YES, 0),
+            "before_fraction": before_fraction,
+            "after_fraction": after_fraction,
+            "fraction_delta": (after_fraction - before_fraction) if common else None,
+            "states": states,
+            "newly_gained": gained,
+            "regressed": regressed,
+            "positive_then_inconclusive": positive_inconclusive,
+            "transitions": dict(sorted(transitions.items()))}
+
+
+def score_stage_snapshot(workload, stage):
+    item = ((workload.get("score") or {}).get("stages") or {}).get(stage) or {}
+    return {"yes": item.get("yes", 0), "denominator": item.get("denominator", 0),
+            "fraction": item.get("fraction"), "states": item.get("states") or {}}
+
+
+def compare_node_inputs(before_rows, after_rows, before_workload, after_workload):
+    functions = sorted(set(before_rows) & set(after_rows))
+    totals = {"before": Counter(), "after": Counter()}
+    newly_differing_functions = []
+    newly_differing_inputs = 0
+    for function in functions:
+        first = node_case_counts((before_rows[function]["stages"]["node_compared"] or {}).get("cases"))
+        second = node_case_counts((after_rows[function]["stages"]["node_compared"] or {}).get("cases"))
+        if first:
+            totals["before"].update(first)
+        if second:
+            totals["after"].update(second)
+        first_differ = first.get("differ", 0) if first else 0
+        second_differ = second.get("differ", 0) if second else 0
+        second_measured = (second["agree"] + second["differ"]) if second else 0
+        if second_measured and second_differ > first_differ:
+            newly_differing_inputs += second_differ - first_differ
+            newly_differing_functions.append({"function": function,
+                                              "before_differ": first_differ,
+                                              "after_differ": second_differ,
+                                              "delta": second_differ - first_differ})
+    for function in sorted(set(after_rows) - set(before_rows)):
+        second = node_case_counts((after_rows[function]["stages"]["node_compared"] or {}).get("cases"))
+        second_differ = second.get("differ", 0) if second else 0
+        if second_differ > 0:
+            newly_differing_inputs += second_differ
+            newly_differing_functions.append({"function": function,
+                                              "before_differ": 0,
+                                              "after_differ": second_differ,
+                                              "delta": second_differ})
+
+    def score_node(workload):
+        node = ((workload.get("score") or {}).get("stages") or {}).get("node_compared") or {}
+        return {"comparison_coverage": node.get("comparison_coverage") or {},
+                "comparison_parity": node.get("comparison_parity") or {},
+                "measured_coverage": ((node.get("input_accounting") or {}).get("measured_coverage") or {})}
+
+    before_score, after_score = score_node(before_workload), score_node(after_workload)
+
+    def coverage_delta(nested):
+        first, second = before_score[nested], after_score[nested]
+        first_fraction, second_fraction = first.get("fraction"), second.get("fraction")
+        result = {"before": first, "after": second,
+                  "fraction_delta": (second_fraction - first_fraction)
+                  if first_fraction is not None and second_fraction is not None else None}
+        for field in ("rows", "measured", "counted_inputs", "matched", "differed", "denominator"):
+            a, b = first.get(field), second.get(field)
+            if (not isinstance(a, bool) and isinstance(a, int)
+                    and not isinstance(b, bool) and isinstance(b, int)):
+                result[field + "_delta"] = b - a
+        return result
+
+    return {"comparison_coverage": coverage_delta("comparison_coverage"),
+            "input_coverage": coverage_delta("measured_coverage"),
+            "comparison_parity": coverage_delta("comparison_parity"),
+            "counted_case_totals": {
+                "before": {kind: totals["before"].get(kind, 0) for kind in NODE_CASE_KINDS},
+                "after": {kind: totals["after"].get(kind, 0) for kind in NODE_CASE_KINDS},
+                "delta": {kind: totals["after"].get(kind, 0) - totals["before"].get(kind, 0)
+                          for kind in NODE_CASE_KINDS}},
+            "newly_differing_inputs": newly_differing_inputs,
+            "newly_differing_functions": newly_differing_functions}
+
+
+def compare_workload(before_workload, after_workload):
+    before_rows, after_rows = rows_by_function(before_workload), rows_by_function(after_workload)
+    before_sample = sorted(before_workload.get("sample") or before_rows)
+    after_sample = sorted(after_workload.get("sample") or after_rows)
+    before_set, after_set = set(before_sample), set(after_sample)
+    before_inventory = (before_workload.get("inventory") or {}).get("denominator")
+    after_inventory = (after_workload.get("inventory") or {}).get("denominator")
+    stages = {stage: compare_stage_rows(before_rows, after_rows, stage) for stage in STAGES}
+    before_result_rows = before_workload.get("rows") or []
+    after_result_rows = after_workload.get("rows") or []
+    blockers = {}
+    for key, stage in (("first", None), ("bridge_proved", "bridge_proved"), ("node_compared", "node_compared")):
+        first_entries = first_blockers(before_result_rows) if stage is None else downstream_blockers(before_result_rows, stage)
+        second_entries = first_blockers(after_result_rows) if stage is None else downstream_blockers(after_result_rows, stage)
+        blockers[key] = {"before": first_entries, "after": second_entries,
+                         "shifts": blocker_shifts(first_entries, second_entries)}
+    latency_keys = sorted(set(before_workload.get("latency") or {}) | set(after_workload.get("latency") or {}))
+    return {"id": before_workload.get("id") or after_workload.get("id"),
+            "label": after_workload.get("label") or before_workload.get("label"),
+            "inventory_denominator": {"before": before_inventory, "after": after_inventory,
+                                      "delta": ((after_inventory or 0) - (before_inventory or 0))
+                                      if isinstance(before_inventory, int) and isinstance(after_inventory, int) else None,
+                                      "match": before_inventory == after_inventory},
+            "sample": {"before": len(before_sample), "after": len(after_sample),
+                       "common": len(before_set & after_set), "match": before_sample == after_sample,
+                       "only_before": sorted(before_set - after_set),
+                       "only_after": sorted(after_set - before_set)},
+            "stages": stages,
+            "score_stage_totals": {stage: {"before": score_stage_snapshot(before_workload, stage),
+                                           "after": score_stage_snapshot(after_workload, stage)}
+                                   for stage in STAGES},
+            "node_inputs": compare_node_inputs(before_rows, after_rows, before_workload, after_workload),
+            "blockers": blockers,
+            "latency": {key: latency_delta((before_workload.get("latency") or {}).get(key),
+                                           (after_workload.get("latency") or {}).get(key))
+                        for key in latency_keys}}
+
+
+def aggregate_fractional_metric(workload_comparisons, metric, count_fields):
+    before = {field: 0 for field in count_fields}
+    after = {field: 0 for field in count_fields}
+    for workload in workload_comparisons:
+        value = workload["node_inputs"][metric]
+        for field in count_fields:
+            before[field] += (value["before"].get(field) or 0)
+            after[field] += (value["after"].get(field) or 0)
+    numerator, denominator = count_fields[0], count_fields[-1]
+
+    def side(values):
+        fraction = compare_percentage(values[numerator], values[denominator])
+        return {**values, "fraction": fraction}
+
+    first, second = side(before), side(after)
+    return {"before": first, "after": second,
+            "delta": {field: after[field] - before[field] for field in count_fields},
+            "fraction_delta": ((second["fraction"] - first["fraction"])
+                               if first["fraction"] is not None and second["fraction"] is not None else None)}
+
+
+def aggregate_comparison(workload_comparisons):
+    stages = {}
+    regressions = []
+    gains = []
+    newly_differing = []
+    newly_differing_inputs = 0
+    for workload in workload_comparisons:
+        workload_id = workload["id"]
+        for stage, comparison in workload["stages"].items():
+            aggregate = stages.setdefault(stage, {
+                "common_functions": 0, "before_yes": 0, "after_yes": 0, "yes_delta": 0,
+                "states": {state: {"before": 0, "after": 0, "delta": 0} for state in STATES},
+                "newly_gained": [], "regressed": [], "positive_then_inconclusive": []})
+            for key in ("common_functions", "before_yes", "after_yes", "yes_delta"):
+                aggregate[key] += comparison[key]
+            for state in STATES:
+                for key in ("before", "after", "delta"):
+                    aggregate["states"][state][key] += comparison["states"][state][key]
+            for key in ("newly_gained", "regressed", "positive_then_inconclusive"):
+                aggregate[key] += [dict(item, workload=workload_id, stage=stage) for item in comparison[key]]
+        regressions += [dict(item, workload=workload_id, stage=stage)
+                        for stage in STAGES for item in workload["stages"][stage]["regressed"]]
+        gains += [dict(item, workload=workload_id, stage=stage)
+                  for stage in STAGES for item in workload["stages"][stage]["newly_gained"]]
+        node = workload["node_inputs"]
+        newly_differing_inputs += node["newly_differing_inputs"]
+        newly_differing += [dict(item, workload=workload_id) for item in node["newly_differing_functions"]]
+    for stage, aggregate in stages.items():
+        common = aggregate["common_functions"]
+        aggregate["before_fraction"] = compare_percentage(aggregate["before_yes"], common)
+        aggregate["after_fraction"] = compare_percentage(aggregate["after_yes"], common)
+        aggregate["fraction_delta"] = (aggregate["after_fraction"] - aggregate["before_fraction"]) if common else None
+    case_totals = {"before": Counter(), "after": Counter()}
+    for workload in workload_comparisons:
+        case_totals["before"].update(workload["node_inputs"]["counted_case_totals"]["before"])
+        case_totals["after"].update(workload["node_inputs"]["counted_case_totals"]["after"])
+    node_inputs = {
+        "comparison_coverage": aggregate_fractional_metric(workload_comparisons, "comparison_coverage", ("rows", "denominator")),
+        "input_coverage": aggregate_fractional_metric(workload_comparisons, "input_coverage", ("measured", "counted_inputs")),
+        "comparison_parity": aggregate_fractional_metric(workload_comparisons, "comparison_parity", ("matched", "denominator")),
+        "counted_case_totals": {
+            "before": {kind: case_totals["before"].get(kind, 0) for kind in NODE_CASE_KINDS},
+            "after": {kind: case_totals["after"].get(kind, 0) for kind in NODE_CASE_KINDS},
+            "delta": {kind: case_totals["after"].get(kind, 0) - case_totals["before"].get(kind, 0)
+                      for kind in NODE_CASE_KINDS}},
+        "differed_inputs": {
+            "before": sum((workload["node_inputs"]["comparison_parity"]["before"].get("differed") or 0)
+                          for workload in workload_comparisons),
+            "after": sum((workload["node_inputs"]["comparison_parity"]["after"].get("differed") or 0)
+                         for workload in workload_comparisons)}}
+    node_inputs["differed_inputs"]["delta"] = (node_inputs["differed_inputs"]["after"]
+                                               - node_inputs["differed_inputs"]["before"])
+    return {"stages": stages, "node_inputs": node_inputs,
+            "regressed": regressions, "newly_gained": gains,
+            "regression_count": len(regressions), "newly_gained_count": len(gains),
+            "newly_differing_inputs": newly_differing_inputs,
+            "newly_differing_functions": newly_differing}
+
+
+def compare_scorecard_documents(before, after):
+    validate_scorecard_document(before, "before scorecard")
+    validate_scorecard_document(after, "after scorecard")
+    before_workloads = {workload["id"]: workload for workload in before.get("workloads") or []}
+    after_workloads = {workload["id"]: workload for workload in after.get("workloads") or []}
+    comparisons = []
+    warnings = []
+    workload_order = [workload.get("id") for workload in before.get("workloads") or []
+                      if workload.get("id") in after_workloads]
+    workload_order += sorted((set(before_workloads) & set(after_workloads)) - set(workload_order))
+    for workload_id in workload_order:
+        comparison = compare_workload(before_workloads[workload_id], after_workloads[workload_id])
+        comparisons.append(comparison)
+        if not comparison["inventory_denominator"]["match"]:
+            warnings.append(f"{workload_id}: inventory denominator changed "
+                            f"{comparison['inventory_denominator']['before']} -> "
+                            f"{comparison['inventory_denominator']['after']}")
+        if not comparison["sample"]["match"]:
+            warnings.append(f"{workload_id}: frozen sample changed; exact transitions use "
+                            f"{comparison['sample']['common']} common functions")
+    only_before = sorted(set(before_workloads) - set(after_workloads))
+    only_after = sorted(set(after_workloads) - set(before_workloads))
+    for workload_id in only_before:
+        warnings.append(f"{workload_id}: present only in the before scorecard")
+    for workload_id in only_after:
+        warnings.append(f"{workload_id}: present only in the after scorecard")
+    aggregate = aggregate_comparison(comparisons)
+    return {"schema": 1,
+            "provenance": comparison_provenance(before, after),
+            "workloads": comparisons,
+            "workloads_only_before": only_before,
+            "workloads_only_after": only_after,
+            "aggregate": aggregate,
+            "regression": {"count": aggregate["regression_count"],
+                           "stage_regressions": aggregate["regressed"],
+                           "newly_differing_inputs": aggregate["newly_differing_inputs"],
+                           "newly_differing_functions": aggregate["newly_differing_functions"]},
+            "warnings": warnings}
+
+
+def signed(number, digits=None):
+    if number is None:
+        return "n/a"
+    if digits is not None and isinstance(number, float):
+        return f"{number:+.{digits}f}"
+    return f"{number:+d}" if isinstance(number, int) else f"{number:+}"
+
+
+def format_transition_list(items, limit=30):
+    if not items:
+        return "none"
+    values = [f"`{item['workload']}` `{item['function']}` `{item['stage']}` "
+              f"({item['before']} → {item['after']})" for item in items[:limit]]
+    if len(items) > limit:
+        values.append(f"… {len(items) - limit} more")
+    return "; ".join(values)
+
+
+def markdown_comparison(comparison):
+    provenance = comparison["provenance"]
+    lines = ["# TypeScript scorecard comparison", "",
+             f"Before: revision `{provenance['before'].get('proofci_revision')}`, image `{provenance['before'].get('image')}`",
+             f"After: revision `{provenance['after'].get('proofci_revision')}`, image `{provenance['after'].get('image')}`",
+             ""]
+    if provenance["changes"]:
+        lines += ["## Provenance and lock changes", ""]
+        for change in provenance["changes"]:
+            lines.append(f"- `{change['field']}`: `{change.get('before')}` → `{change.get('after')}`")
+        lines.append("")
+    else:
+        lines += ["## Provenance and lock changes", "", "No revision, image, digest or lock change detected.", ""]
+    if comparison["warnings"]:
+        lines += ["## Comparability warnings", ""]
+        lines += [f"- {warning}" for warning in comparison["warnings"]]
+        lines.append("")
+    lines += ["## Aggregate stage deltas", "",
+              "Rows are exact per-function transitions over functions present in both artifacts. `yes → skipped/unadopted` is reported as inconclusive evidence loss, not as a regression; `yes → no/timeout/unavailable` is a regression.", "",
+              "| Stage | Common rows | Before yes | After yes | Δ yes | Δ fraction | Gained | Regressed | Positive→inconclusive |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for stage in STAGES:
+        item = comparison["aggregate"]["stages"][stage]
+        lines.append(f"| `{stage}` | {item['common_functions']} | {item['before_yes']} | {item['after_yes']} | "
+                     f"{signed(item['yes_delta'])} | {signed(item['fraction_delta'], 4)} | "
+                     f"{len(item['newly_gained'])} | {len(item['regressed'])} | "
+                     f"{len(item['positive_then_inconclusive'])} |")
+    lines += ["", "## Workload stage deltas", "",
+              "| Workload | Translated Δ | Compiled Δ | Bridge proved Δ | Node compared Δ | Protected required Δ | Inventory Δ | Sample |",
+              "|---|---:|---:|---:|---:|---:|---:|---|"]
+    for workload in comparison["workloads"]:
+        sample = workload["sample"]
+        sample_label = f"{sample['common']} common" if sample["match"] else \
+            f"{sample['common']} common; {sample['before']}→{sample['after']} frozen"
+        lines.append(f"| `{workload['id']}` | {signed(workload['stages']['translated']['yes_delta'])} | "
+                     f"{signed(workload['stages']['compiled']['yes_delta'])} | "
+                     f"{signed(workload['stages']['bridge_proved']['yes_delta'])} | "
+                     f"{signed(workload['stages']['node_compared']['yes_delta'])} | "
+                     f"{signed(workload['stages']['protected_required']['yes_delta'])} | "
+                     f"{signed(workload['inventory_denominator']['delta'])} | {sample_label} |")
+    regression = comparison["regression"]
+    lines += ["", "## Regression gate", "",
+              f"- Stage regressions (`yes → no/timeout/unavailable`): **{regression['count']}**",
+              f"- Newly differing comparable Node inputs: **{regression['newly_differing_inputs']}**",
+              f"- Gate result: **{'FAIL' if regression['count'] or regression['newly_differing_inputs'] else 'PASS'}**", ""]
+    aggregate_node = comparison["aggregate"]["node_inputs"]
+    lines += ["## Aggregate Node input coverage and parity", "",
+              f"- Row coverage: {aggregate_node['comparison_coverage']['before']['rows']} → "
+              f"{aggregate_node['comparison_coverage']['after']['rows']} rows "
+              f"({signed(aggregate_node['comparison_coverage']['delta']['rows'])}; "
+              f"fraction {signed(aggregate_node['comparison_coverage']['fraction_delta'], 4)})",
+              f"- Measured input coverage: {aggregate_node['input_coverage']['before']['measured']}/"
+              f"{aggregate_node['input_coverage']['before']['counted_inputs']} → "
+              f"{aggregate_node['input_coverage']['after']['measured']}/"
+              f"{aggregate_node['input_coverage']['after']['counted_inputs']} "
+              f"(fraction {signed(aggregate_node['input_coverage']['fraction_delta'], 4)})",
+              f"- Comparable input parity: {aggregate_node['comparison_parity']['before']['matched']}/"
+              f"{aggregate_node['comparison_parity']['before']['denominator']} → "
+              f"{aggregate_node['comparison_parity']['after']['matched']}/"
+              f"{aggregate_node['comparison_parity']['after']['denominator']} matched "
+              f"(fraction {signed(aggregate_node['comparison_parity']['fraction_delta'], 4)})",
+              f"- Differed inputs: {aggregate_node['differed_inputs']['before']} → "
+              f"{aggregate_node['differed_inputs']['after']} ({signed(aggregate_node['differed_inputs']['delta'])})",
+              ""]
+    lines += ["## Newly gained functions", "", format_transition_list(comparison["aggregate"]["newly_gained"]), "",
+              "## Regressed functions", "", format_transition_list(regression["stage_regressions"]), ""]
+    if regression["newly_differing_functions"]:
+        lines += ["## Newly differing Node inputs", ""]
+        for item in regression["newly_differing_functions"]:
+            lines.append(f"- `{item['workload']}` `{item['function']}`: differed inputs "
+                         f"{item['before_differ']} → {item['after_differ']} ({signed(item['delta'])})")
+        lines.append("")
+    lines += ["## Node input coverage and parity deltas", "",
+              "| Workload | Rows compared | Inputs measured | Comparable inputs matched | Differed inputs | Newly differing inputs |",
+              "|---|---:|---:|---:|---:|---:|"]
+    for workload in comparison["workloads"]:
+        node = workload["node_inputs"]
+        row_coverage = node["comparison_coverage"]
+        input_coverage = node["input_coverage"]
+        parity = node["comparison_parity"]
+        rows_label = (f"{row_coverage['before'].get('rows', 0)} → {row_coverage['after'].get('rows', 0)} "
+                      f"({signed(row_coverage.get('rows_delta', 0))})")
+        inputs_label = (f"{input_coverage['before'].get('measured', 0)}/{input_coverage['before'].get('counted_inputs', 0)} → "
+                        f"{input_coverage['after'].get('measured', 0)}/{input_coverage['after'].get('counted_inputs', 0)} "
+                        f"(fraction {signed(input_coverage.get('fraction_delta'), 4)})")
+        parity_label = (f"{parity['before'].get('matched', 0)}/{parity['before'].get('denominator', 0)} → "
+                        f"{parity['after'].get('matched', 0)}/{parity['after'].get('denominator', 0)} "
+                        f"(fraction {signed(parity.get('fraction_delta'), 4)})")
+        differed_delta = parity.get("differed_delta", 0)
+        lines.append(f"| `{workload['id']}` | {rows_label} | {inputs_label} | {parity_label} | "
+                     f"{signed(differed_delta)} | {node['newly_differing_inputs']} |")
+    lines += ["", "## Blocker shifts", ""]
+    any_shifts = False
+    for workload in comparison["workloads"]:
+        entries = []
+        for scope, label in (("first", "first blocker"), ("bridge_proved", "bridge after compile"),
+                             ("node_compared", "Node after compile")):
+            for shift in workload["blockers"][scope]["shifts"][:8]:
+                entries.append(f"- `{workload['id']}` {label}: {shift['before']} → {shift['after']} "
+                               f"({signed(shift['delta'])}; {shift['direction']}) "
+                               f"`{shift['state']}`: {shift['reason']}")
+        if entries:
+            any_shifts = True
+            lines += entries
+    if not any_shifts:
+        lines.append("No blocker category changed.")
+    lines += ["", "## Latency deltas", "",
+              "| Workload | Metric | Median Δ s | p90 Δ s | Max Δ s | n Δ |",
+              "|---|---|---:|---:|---:|---:|"]
+    for workload in comparison["workloads"]:
+        for key, delta in sorted(workload["latency"].items()):
+            values = delta["delta"]
+            lines.append(f"| `{workload['id']}` | `{key}` | {signed(values['median'], 3)} | "
+                         f"{signed(values['p90'], 3)} | {signed(values['max'], 3)} | {signed(values['n'])} |")
+    lines.append("")
+    return "\n".join(lines)
+
+
 def validate_lock_payload(lock):
     recorded = lock.get("lock_sha256")
     if not isinstance(recorded, str) or not re.fullmatch(r"[0-9a-f]{64}", recorded):
@@ -1735,8 +2312,14 @@ def main(argv=None):
     rg.add_argument("--lock", type=Path, required=True)
     rg.add_argument("--evidence", type=Path, required=True)
     ck = sub.add_parser("check")
-    ck.add_argument("--lock", type=Path, required=True)
-    ck.add_argument("--evidence", type=Path, required=True)
+    ck.add_argument("--lock", type=Path, default=DEFAULT_LOCK_PATH)
+    ck.add_argument("--evidence", type=Path, default=DEFAULT_EVIDENCE_PATH)
+    cmp_parser = sub.add_parser("compare")
+    cmp_parser.add_argument("--before", type=Path, required=True)
+    cmp_parser.add_argument("--after", type=Path, required=True)
+    cmp_parser.add_argument("--json", type=Path)
+    cmp_parser.add_argument("--markdown", type=Path)
+    cmp_parser.add_argument("--fail-on-regression", action="store_true")
     im = sub.add_parser("image-measure")
     im.add_argument("--spec", type=Path, required=True)
     ii = sub.add_parser("image-install")
@@ -1762,6 +2345,21 @@ def main(argv=None):
         return 0
     if args.command == "check":
         check_evidence(args.lock, args.evidence)
+        return 0
+    if args.command == "compare":
+        before = json.loads(args.before.read_text())
+        after = json.loads(args.after.read_text())
+        comparison = compare_scorecard_documents(before, after)
+        markdown = markdown_comparison(comparison)
+        if args.json:
+            atomic_write_text(args.json, json.dumps(comparison, indent=2) + "\n")
+        if args.markdown:
+            atomic_write_text(args.markdown, markdown)
+        if not args.json and not args.markdown:
+            print(markdown, end="")
+        if args.fail_on_regression and (comparison["regression"]["count"]
+                                        or comparison["regression"]["newly_differing_inputs"]):
+            return 1
         return 0
     if args.command == "image-measure":
         spec = json.loads(args.spec.read_text())

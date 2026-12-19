@@ -2,14 +2,14 @@
 
 ## Invocation
 
-Install the CLI once from a ProofCI checkout (needs Python ≥ 3.11 and PyYAML):
+Install the CLI once from a ProofCI checkout (Python ≥ 3.10; a direct checkout run also needs PyYAML, plus tomli on Python 3.10):
 
 ```sh
 pip install /path/to/proofci
 proofci <command> ...
 ```
 
-`scan`, `gaps`, `local` and `fetch` work anywhere the package is installed.
+`scan`, `gaps`, `local`, `fetch`, `doctor` and `capabilities` work anywhere the package is installed.
 `dev`/`check` additionally need the toolchain (run them inside the image — see
 "In the image"). Without installing, the equivalent is
 `PYTHONPATH=/path/to/proofci python3 -P -m proofci <command>`; `-P` matters:
@@ -20,6 +20,17 @@ instead (see "In the image" below).
 ## What works today
 
 ```sh
+# Check host, Docker sandbox and repository adoption readiness. Read-only:
+# no image pulls, no repository code, no package-manager lifecycle scripts.
+# Exit 0 = no errors (warnings allowed), 1 = an error-severity check failed,
+# 2 = invalid arguments or --repo path.
+proofci doctor [--repo <dir>] [--image <image>] [--json]
+
+# Discover the supported/refused TypeScript subset, Effect surface and CLI
+# commands without repository scanning or Docker startup. Backed by
+# docs/skills/proofci/constructs.json and typescript/effect.mjs.
+proofci capabilities [--language all|typescript|rust] [--category all|supported|refused|effect|commands] [--query <text>] [--json]
+
 # Scaffold the adoption. TypeScript: runs the scan and picks targets
 # (--targets file::fn,... or the top --limit ranked ones — translated, called,
 # decision/arithmetic first; dead code is never a default). Rust: pass one
@@ -38,8 +49,21 @@ proofci init --repo <dir> [--package <subdir> | --crate <subdir>] [--targets f.t
 # a stable `code`; `summary.by_code` counts them. Per-function: a refusal or a
 # file-level translator crash (`translator-crash`) blocks only the functions
 # that reach it. The JSON document goes to stdout; logs stay on stderr.
-# (exit 2 = fatal failure.)
+# (exit 2 = fatal failure.) The JSON also carries translated signature,
+# record and effect metadata; `suggest` consumes those types without
+# executing the package.
 proofci scan --repo <dir> [--package <subdir>] [--vendor <dir>] [--json]
+
+# Ranked advisory Lean guarantee candidates from translated signatures.
+# Read-only: nothing in proofci.yaml or proofci/*.lean changes. Without
+# --target it uses proofci.yaml targets, or scan-translated exports in an
+# unadopted repo. Review domain preconditions before adopting candidates.
+proofci suggest --repo <dir> [--target f.ts::fn ...] [--json]
+
+# Explain evidence without re-running the check: either a saved report or a
+# static read-only inspection of the adoption. `tested` remains differential
+# Node evidence, not a bridge proof. Invalid input exits 2.
+proofci explain [target-or-theorem] [--repo <dir> | --report report.json] [--json]
 
 # Fast iteration: translate + typecheck the contract, print Lean errors.
 # The emitted Lean view is also copied to <repo>/proofci/views/ when the repo
@@ -88,6 +112,11 @@ outcomes and effect traces reproduced;
 the JSON verdict is `reproduced`, `not-reproduced`, or `diverges-differently`.
 The payload is compressed data (input, trace, signature and import metadata),
 never executable code.
+
+Use `proofci doctor --repo . --json` before onboarding a clean machine. Its
+`next_actions` are bounded and machine-readable. Use `proofci capabilities
+--query <construct> --json` before rewriting TypeScript: refusal rows carry the
+stable `code`, the reason substring and the smallest known workaround.
 
 Gotchas from the pilots:
 
@@ -146,10 +175,19 @@ faster than `dev`): copy `proofci/Proofs.lean` + `Contract.lean` into the
    the code, not the goal.
 4. **State guarantees** in `proofci/Contract.lean` with `/--` doc comments,
    ending `:= by sorry`. Shapes: see contracts.md — the checker has opinions.
+   `proofci suggest --repo . --json` can supply ranked non-vacuous starting
+   statements. They are advisory and never written for you: inspect their
+   domain preconditions and strengthen them before adoption.
 5. **Prove** in `proofci/Proofs.lean`; iterate with `dev` / `lake env lean`.
 6. **Run `local`** and read the report. A first adoption reports
    `first_adoption: true` and blocks for maintainer approval in CI — locally
-   you read the report as usual.
+   you read the report as usual. `proofci explain --report report.json --json`
+   turns the evidence into a concise breakdown; `proofci explain --repo . --json`
+   statically inspects guarantees, proof placeholders, policy flags and contract
+   quality. Reports include transparent `quality` rows (`vacuous`, `weak`,
+   `adequate`, `strong`) with machine-readable signals: scope, bridge formality,
+   mutation kills, vacuity/triviality and proof placeholders — never an opaque
+   score. Zero mutant kills or example scope are warnings, not proof failures.
 7. **Try to break it**: flip a comparison in the source; the check must block.
 8. Commit `proofci.yaml`, `proofci/Contract.lean`, `proofci/Proofs.lean`,
    the code refactors, and `proofci/gaps.jsonl`.
