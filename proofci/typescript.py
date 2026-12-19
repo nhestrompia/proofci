@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 import yaml
 
-from . import lean, sandbox
+from . import lean, resources, sandbox
 from .extract import Extraction, FetchError, InfrastructureFailure, Unsupported, lean_module_name
 
 
@@ -1347,7 +1347,9 @@ def differential(checkout: Path, package_rel: str, work: Path, ws, extraction, c
     node_args = [f"--max-old-space-size={int(heap)}"] if heap.isdigit() and 0 < int(heap) <= 16384 else []
     node = sandbox.run(["node", *node_args, str(program), str(config)], readable=[checkout, program.parent],
                        binds=getattr(extraction, "binds", ()), writable=[out], cwd=out, timeout=60,
-                       priority=priority)
+                       # 60 s bounds the comparison itself. Waiting for a CPU lane while
+                       # Lean compiles beside it uses the shared admission bound instead.
+                       admission_timeout=resources.default_admission_timeout(), priority=priority)
     if witness_ready is not None:
         witness_ready.set()
     if node.status != 0 or node.timed_out:

@@ -704,7 +704,8 @@ jobs:
   # Examples keep a separate runner per architecture. Coalescing them with
   # either the models or action regression coverage would serialize independent
   # work and lengthen the follow-up tail; the repeated setup is the measured
-  # cost of keeping that work parallel.
+  # cost of keeping that work parallel. Effect bridges take the same later
+  # slots: beside the models they starve those tests' CPU lanes.
   image-example-tests:
     needs: [plan, toolchain-build, unit]
     if: >-
@@ -715,7 +716,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        group: [examples]
+        group: [examples, bridges]
     name: image tests (${{ matrix.arch }} ${{ matrix.group }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30

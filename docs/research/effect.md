@@ -381,7 +381,7 @@ would care about, in the `Js.Eff.Spec`/`ok (.failed …)` vocabulary.
 | 1. Syntax surface | `gen`/`yield*`/`fn`/`fnUntraced`/`pipe` (incl. `fn`'s curried combinator args, unused in t3code but one parse rule), `succeed`/`fail`/`sync`/`try`, `map`/`flatMap`/`andThen`/`tap`/`as`/`zip*`, `TaggedError` declarations, `catch*`/`orElse*`/`mapError`, `all`/`forEach` (sequential), `orDie`/`die`; `R = never` (no services). New `Settled.failed` case in `ProofciAsync.lean`. | ~1.5 wk |
 | 2. Services | `Context.Service`/`Context.Tag` policy entries (`service:`/`method:`), `yield* Tag`, `service`/`provideService`; service records as handles. | ~1 wk |
 | 3. Async inside Effect | `tryPromise`/`promise`/`try` mapped onto the existing oracle+`narrowed`; Node comparison via `runPromiseExit` + `Layer.succeed` stubs; `asynccheck`-style trace tests + mutants. | ~1 wk |
-| 4. Bridge | `AStmt` `failTagged`/`catchTag`, `ASim` rules for the gen-desugared bind chain; loops keep the `async` status quo. | ~1 wk |
+| 4. Bridge | `AStmt` `failTagged`/`catchTag`, `ASim` rules for the gen-desugared bind chain; loops keep the `async` status quo. | Complete for the covered chain shapes; see current evidence below. |
 | 5. Boundary (optional) | `Schema.decodeUnknown*`/`encode*` as trusted builtins or `effects` entries; `Option`/`Result` yieldables. | ~0.5 wk |
 
 **Out of scope** (and refused with hints): `Stream`, `Scope`/`acquireRelease`/
@@ -389,6 +389,25 @@ finalizers, `Ref`/`Deferred`/`Queue`/`Semaphore`/`PubSub`/`SubscriptionRef`/`Ato
 `Fiber`/`fork`/`race`/`timeout`/`sleep`, `Schedule`/`retry`/`repeat`, `Cause`/
 `catchCause`/`Exit` inspection, `Layer` internals, `run*` inside translated
 code, interruption semantics.
+
+### Formal bridge progress (Batch 5A)
+
+The pinned Lean image now proves the generated bridges for `succeed`/`map`,
+`flatMap`/`map`, and `flatMap` → `catchTag` recovery → `map`. It also proves
+the parameterised boolean case where `LoadError` is recovered and
+`OtherError` propagates. Each successful theorem reports only
+`[propext, Classical.choice, Quot.sound]`. Deterministic generated-view
+mutations that return the wrong recovery value or match the wrong error tag
+are rejected by the bridge proof.
+
+A branch on a computed condition (a comparison or a call) around a typed
+failure does not fit. The `conditional` fixture was killed for memory in a
+container capped at 7.75 GiB. The example's `resolveProjectId` and
+`resolveThreadId` ran past the 120-second bridge limit in CI. The generator
+now refuses an Effect function whose Core body has `.cond` or an `.ite` on
+anything but a plain variable, so it reports "a branch in an Effect pipeline
+has no bridge yet" and the function stays tested. The fixture and the
+regression check are in `tests/test_effect_bridges.py`.
 
 **Risks**
 

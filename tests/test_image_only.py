@@ -17,6 +17,7 @@ class ImageOnlyRunnerTests(unittest.TestCase):
         required = set(image_only.REQUIRED_TESTS)
         self.assertIn("tests.test_effect_defects.EffectDefects.test_model_limit_before_a_node_defect_is_not_agreement", required)
         self.assertIn("tests.test_effect_promise_semantics.EffectPromiseSemantics.test_pinned_runtime_and_generated_lean_agree_on_scripted_worlds", required)
+        self.assertIn("tests.test_effect_bridges.EffectBridgeCases.test_pipe_cases_bridge_and_match_the_pinned_effect_runtime", required)
         self.assertIn("tests.test_replay_effect_errors.EffectErrorReplayTests.test_rejection_error_data_and_a_synchronous_throw_replay_exactly", required)
         self.assertIn("tests.test_models.DifferentialTests.test_models_agree_with_rust", required)
         self.assertIn("tests.test_js_numbers.Numbers.test_model_agrees_with_node", required)
@@ -36,11 +37,13 @@ class ImageOnlyRunnerTests(unittest.TestCase):
     def test_parallel_groups_partition_the_required_tests(self):
         models = image_only.grouped_tests("models")
         examples = image_only.grouped_tests("examples")
-        self.assertEqual(set(image_only.REQUIRED_TESTS), set(models) | set(examples))
-        self.assertFalse(set(models) & set(examples))
-        self.assertEqual(len(image_only.REQUIRED_TESTS), len(models) + len(examples))
+        bridges = image_only.grouped_tests("bridges")
+        self.assertEqual(set(image_only.REQUIRED_TESTS), set(models) | set(examples) | set(bridges))
+        self.assertFalse(set(models) & set(examples) or set(models) & set(bridges) or set(examples) & set(bridges))
+        self.assertEqual(len(image_only.REQUIRED_TESTS), len(models) + len(examples) + len(bridges))
         self.assertTrue(models)
         self.assertTrue(examples)
+        self.assertTrue(bridges)
 
     def test_conformance_membership_is_not_examples_by_position(self):
         conformance = "tests.test_test262_conformance.Test262Conformance.test_pinned_rows_against_real_lowering_and_core"
@@ -50,7 +53,10 @@ class ImageOnlyRunnerTests(unittest.TestCase):
 
     def test_new_effect_tests_are_explicit_model_members_not_examples_by_position(self):
         promise = "tests.test_effect_promise_semantics.EffectPromiseSemantics.test_pinned_runtime_and_generated_lean_agree_on_scripted_worlds"
+        bridges = "tests.test_effect_bridges.EffectBridgeCases.test_pipe_cases_bridge_and_match_the_pinned_effect_runtime"
         replay = "tests.test_replay_effect_errors.EffectErrorReplayTests.test_rejection_error_data_and_a_synchronous_throw_replay_exactly"
+        self.assertEqual(image_only.GROUP_TESTS["bridges"], (bridges,))
+        self.assertNotIn(bridges, image_only.GROUP_TESTS["models"])
         for name in (promise, replay):
             self.assertIn(name, image_only.MODEL_TESTS)
             self.assertIn(name, image_only.GROUP_TESTS["models"])
@@ -83,12 +89,14 @@ class ImageOnlyRunnerTests(unittest.TestCase):
     def test_models_group_runs_each_required_test_as_a_fail_closed_process(self):
         calls = []
 
-        def fake_run(command, capture_output, text):
+        def fake_run(command, capture_output, text, env):
             calls.append(command)
+            self.assertEqual(env["PROOFCI_CPU_ADMISSION_TIMEOUT"], str(image_only.ADMISSION_TIMEOUT))
             return subprocess.CompletedProcess(command, 0, "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0\n", "")
 
         with mock.patch.object(image_only.subprocess, "run", side_effect=fake_run), \
-                redirect_stdout(io.StringIO()) as out:
+                mock.patch.dict(os.environ), redirect_stdout(io.StringIO()) as out:
+            os.environ.pop("PROOFCI_CPU_ADMISSION_TIMEOUT", None)
             self.assertEqual(image_only.parallel_group(image_only.grouped_tests("models")), 0)
         self.assertEqual(len(calls), len(image_only.grouped_tests("models")))
         self.assertEqual({call[-1] for call in calls}, set(image_only.grouped_tests("models")))
@@ -112,7 +120,7 @@ class ImageOnlyRunnerTests(unittest.TestCase):
             def map(self, fn, values):
                 return [fn(value) for value in values]
 
-        def fake_run(command, capture_output, text):
+        def fake_run(command, capture_output, text, env=None):
             return subprocess.CompletedProcess(command, 0, "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0\n", "")
 
         with mock.patch.object(image_only, "ThreadPoolExecutor", Executor), \
@@ -137,7 +145,7 @@ class ImageOnlyRunnerTests(unittest.TestCase):
         self.assertEqual(lines[-1], "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0")
 
     def test_parallel_child_streams_are_replayed_before_the_parent_marker(self):
-        def fake_run(command, capture_output, text):
+        def fake_run(command, capture_output, text, env=None):
             return subprocess.CompletedProcess(
                 command, 0, "test_required_passes ... ok\nPROOFCI_IMAGE_TESTS_OK ran=1 skipped=0\n", "compiler warning\n")
 
@@ -150,7 +158,7 @@ class ImageOnlyRunnerTests(unittest.TestCase):
         self.assertEqual(lines[-1], "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0")
 
     def test_models_group_rejects_a_missing_child_success_marker(self):
-        def fake_run(command, capture_output, text):
+        def fake_run(command, capture_output, text, env=None):
             return subprocess.CompletedProcess(command, 0, "", "")
 
         with mock.patch.object(image_only.subprocess, "run", side_effect=fake_run), \
