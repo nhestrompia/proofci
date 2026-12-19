@@ -82,6 +82,7 @@ class EffectBridgeCases(unittest.TestCase):
             agree += sum(count.get("agree", 0) for count in details["cases"].values())
             differ += sum(count.get("differ", 0) for count in details["cases"].values())
 
+            (case_work / "bridges").mkdir()
             bridged = bridge.run(extraction, case_work / "bridges", [target],
                                  timeout=900, budget=900, jobs=1)
             self.assertEqual(bridged[target].status, bridge.PROVED, bridged[target].reason)
@@ -98,6 +99,7 @@ class EffectBridgeCases(unittest.TestCase):
         stress_extraction = typescript.extract(self.checkout, "package", stress_work, [stress],
                                                vendor_dir=self.vendor)
         self.assertEqual(stress_extraction.failures, {})
+        (stress_work / "bridges").mkdir()
         refused = bridge.run(stress_extraction, stress_work / "bridges", [stress],
                              timeout=120, budget=120, jobs=1)
         self.assertEqual(refused[stress].status, bridge.TESTED)

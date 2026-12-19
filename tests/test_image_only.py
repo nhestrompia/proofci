@@ -89,12 +89,14 @@ class ImageOnlyRunnerTests(unittest.TestCase):
     def test_models_group_runs_each_required_test_as_a_fail_closed_process(self):
         calls = []
 
-        def fake_run(command, capture_output, text):
+        def fake_run(command, capture_output, text, env):
             calls.append(command)
+            self.assertEqual(env["PROOFCI_CPU_ADMISSION_TIMEOUT"], str(image_only.ADMISSION_TIMEOUT))
             return subprocess.CompletedProcess(command, 0, "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0\n", "")
 
         with mock.patch.object(image_only.subprocess, "run", side_effect=fake_run), \
-                redirect_stdout(io.StringIO()) as out:
+                mock.patch.dict(os.environ), redirect_stdout(io.StringIO()) as out:
+            os.environ.pop("PROOFCI_CPU_ADMISSION_TIMEOUT", None)
             self.assertEqual(image_only.parallel_group(image_only.grouped_tests("models")), 0)
         self.assertEqual(len(calls), len(image_only.grouped_tests("models")))
         self.assertEqual({call[-1] for call in calls}, set(image_only.grouped_tests("models")))
@@ -118,7 +120,7 @@ class ImageOnlyRunnerTests(unittest.TestCase):
             def map(self, fn, values):
                 return [fn(value) for value in values]
 
-        def fake_run(command, capture_output, text):
+        def fake_run(command, capture_output, text, env=None):
             return subprocess.CompletedProcess(command, 0, "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0\n", "")
 
         with mock.patch.object(image_only, "ThreadPoolExecutor", Executor), \
@@ -143,7 +145,7 @@ class ImageOnlyRunnerTests(unittest.TestCase):
         self.assertEqual(lines[-1], "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0")
 
     def test_parallel_child_streams_are_replayed_before_the_parent_marker(self):
-        def fake_run(command, capture_output, text):
+        def fake_run(command, capture_output, text, env=None):
             return subprocess.CompletedProcess(
                 command, 0, "test_required_passes ... ok\nPROOFCI_IMAGE_TESTS_OK ran=1 skipped=0\n", "compiler warning\n")
 
@@ -156,7 +158,7 @@ class ImageOnlyRunnerTests(unittest.TestCase):
         self.assertEqual(lines[-1], "PROOFCI_IMAGE_TESTS_OK ran=1 skipped=0")
 
     def test_models_group_rejects_a_missing_child_success_marker(self):
-        def fake_run(command, capture_output, text):
+        def fake_run(command, capture_output, text, env=None):
             return subprocess.CompletedProcess(command, 0, "", "")
 
         with mock.patch.object(image_only.subprocess, "run", side_effect=fake_run), \

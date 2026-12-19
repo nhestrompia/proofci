@@ -43,6 +43,8 @@ GROUP_TESTS = {
     "examples": EXAMPLE_TESTS,
     "bridges": BRIDGE_TESTS,
 }
+# Seconds a parallel image test may wait for a CPU lane.
+ADMISSION_TIMEOUT = 900
 TEST_GROUPS = ("all", *GROUP_TESTS)
 
 
@@ -77,9 +79,14 @@ def parallel_group(names):
     hidden by another test's pass.
     """
     command = [sys.executable, "-m", "tests.image_only", "--test"]
+    # Two heavy tests share the container's CPU lanes by design, so one can wait
+    # minutes for a lane while the other compiles. ProofCI's 60-second admission
+    # default is a latency bound for real runs, not a property these tests check.
+    env = dict(os.environ)
+    env.setdefault("PROOFCI_CPU_ADMISSION_TIMEOUT", str(ADMISSION_TIMEOUT))
 
     def one(name):
-        return name, subprocess.run(command + [name], capture_output=True, text=True)
+        return name, subprocess.run(command + [name], capture_output=True, text=True, env=env)
 
     with ThreadPoolExecutor(max_workers=max(1, min(2, len(names)))) as pool:
         results = list(pool.map(one, names))
