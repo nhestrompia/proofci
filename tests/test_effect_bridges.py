@@ -90,6 +90,19 @@ class EffectBridgeCases(unittest.TestCase):
         self.assertGreater(agree, 0)
         self.assertEqual(differ, 0)
 
+        # A branch on a computed condition around a typed failure runs past the
+        # bridge time limit; the generator refuses it up front, leaving it tested.
+        stress = "src/conditional.ts::conditional"
+        stress_work = self.work / "case-stress"
+        stress_work.mkdir()
+        stress_extraction = typescript.extract(self.checkout, "package", stress_work, [stress],
+                                               vendor_dir=self.vendor)
+        self.assertEqual(stress_extraction.failures, {})
+        refused = bridge.run(stress_extraction, stress_work / "bridges", [stress],
+                             timeout=120, budget=120, jobs=1)
+        self.assertEqual(refused[stress].status, bridge.TESTED)
+        self.assertIn("a branch in an Effect pipeline has no bridge yet", refused[stress].reason)
+
         # Mutate only the generated typed view. Core is regenerated from the
         # unchanged TypeScript source for each negative control.
         caught = "src/cases.ts::caught"

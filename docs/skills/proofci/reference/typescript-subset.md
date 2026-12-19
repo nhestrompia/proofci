@@ -158,7 +158,9 @@ Design around them when a guarantee must reach `verified`.
 
   The pinned-image bridge proves simple `succeed`/`map`, `flatMap` chains, and
   a `flatMap` → `catchTag` recovery → `map` chain, including propagation of a
-  different tagged failure. Other accepted Effect combinations still report
+  different tagged failure chosen by a plain boolean. A branch on a computed
+  condition (a comparison or a call) around a failure has no bridge yet. Other
+  accepted Effect combinations still report
   `tested` until their generated bridge theorem checks with only permitted
   axioms; translation support alone does not mean `proved`.
 

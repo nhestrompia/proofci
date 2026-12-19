@@ -2,9 +2,8 @@ import { Effect, Schema } from "effect";
 
 export class LoadError extends Schema.TaggedError<LoadError>()("LoadError", { message: Schema.String }) {}
 
-// Larger numeric-parameter scale case. The local Docker VM has less than the
-// requested 12 GiB available, so this is retained as a manually reproducible
-// stress input rather than a required image regression.
+// A branch on a computed condition around a typed failure. Its bridge proof runs
+// past the time limit, so the generator refuses it and the function stays tested.
 export function conditional(flag: number): Effect.Effect<number, LoadError> {
   return Effect.succeed(flag).pipe(
     Effect.flatMap((n): Effect.Effect<number, LoadError> => n > 0

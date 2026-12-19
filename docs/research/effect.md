@@ -400,15 +400,14 @@ the parameterised boolean case where `LoadError` is recovered and
 mutations that return the wrong recovery value or match the wrong error tag
 are rejected by the bridge proof.
 
-The larger numeric-parameter `conditional` case (conditional failure inside
-`flatMap`, then `catchTag` and `map`) exited 137 on both 12 GiB and 16 GiB
-container requests. Docker reports only 8,321,515,520 bytes (7.75 GiB) of
-total memory for this host, so those requests exceed the VM's actual capacity.
-The process was killed for memory; Lean did not report its 4,000,000 heartbeat
-limit. This does not establish whether the proof fits under a real 12 GiB
-budget, so the scale result remains inconclusive. The simpler
-boolean-parameter propagation case proves successfully. The fixture and
-regression command are in `tests/test_effect_bridges.py`.
+A branch on a computed condition (a comparison or a call) around a typed
+failure does not fit. The `conditional` fixture was killed for memory in a
+container capped at 7.75 GiB. The example's `resolveProjectId` and
+`resolveThreadId` ran past the 120-second bridge limit in CI. The generator
+now refuses an Effect function whose Core body has `.cond` or an `.ite` on
+anything but a plain variable, so it reports "a branch in an Effect pipeline
+has no bridge yet" and the function stays tested. The fixture and the
+regression check are in `tests/test_effect_bridges.py`.
 
 **Risks**
 
