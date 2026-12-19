@@ -5635,7 +5635,11 @@ export class Scope {
     const constructors = new Set([...this.t.failures.values()].map(item => item.ctor));
     const wildcard = constructors.size > new Set(arms.map(arm => arm.match(/^  \| \.([^ ]+)/)?.[1]).filter(Boolean)).size
       ? ["  | _ => none"] : [];
-    return [`(fun (e : Proofci.Effects.Failure) => match e with`, ...arms, ...wildcard, ")"].join("\n");
+    // Close on the last line rather than a bare `)` at column zero, which line-based
+    // declaration splitters would mistake for the start of a new command.
+    const lines = [`(fun (e : Proofci.Effects.Failure) => match e with`, ...arms, ...wildcard];
+    lines[lines.length - 1] += ")";
+    return lines.join("\n");
   }
 
   // `mapError`'s `e => E2`, a sync callback whose result becomes the failure channel's value.

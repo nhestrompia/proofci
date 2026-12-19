@@ -24,10 +24,9 @@ BUDGET = int(os.environ.get("PROOFCI_MUTATION_BUDGET", 600))
 FULL = os.environ.get("PROOFCI_MUTATION_FULL", "") not in ("", "0", "false")
 MAX_INPUTS = 40
 
-# A translated expression can resume at column zero after nested parentheses
-# close (notably Effect `pipe` callbacks). Only Lean command starters delimit a
-# declaration; arbitrary non-indented continuation text does not.
-TOP_LEVEL = re.compile(r"^(?:#|(?:def|theorem|lemma|opaque|axiom|inductive|structure|class|namespace|end|open|set_option|attribute|instance|macro_rules|syntax|mutual|initialize)\b)")
+# A declaration ends at the next line that starts at column zero. A closing
+# bracket there continues the expression above it, so it never ends one.
+TOP_LEVEL = re.compile(r"^(?![)\]}])\S")
 
 def _num_literal_bump(match):
     # Stay inside the safe-integer range: `Js.lit` returns `default` (val 0)
