@@ -158,7 +158,7 @@ class WorkflowShapeTests(unittest.TestCase):
                 self.assertEqual(built["build-contexts"], "base=${{ env.BASE_CONTEXT }}")
             self.assertNotIn("$CI_REPO:run-${{ github.run_id }}", "\n".join(step.get("run", "") for step in job["steps"]))
     def test_required_image_tests_stay_fail_closed(self):
-        for job_name, group in (("image-tests", "models"), ("image-example-tests", "examples")):
+        for job_name, groups in (("image-tests", ["models"]), ("image-example-tests", ["examples", "bridges"])):
             job = self.workflow["jobs"][job_name]
             steps = job["steps"]
             matches = [step for step in steps if "tests.image_only" in step.get("run", "")]
@@ -174,7 +174,7 @@ class WorkflowShapeTests(unittest.TestCase):
             self.assertIn('-e PROOFCI_PARALLEL_JUDGES="$image_inner"', command)
             self.assertIn('-e PROOFCI_PIPELINE_WORKERS="$image_inner"', command)
             self.assertIn('-e PROOFCI_BRIDGE_JOBS="$image_inner"', command)
-            self.assertEqual(job["strategy"]["matrix"]["group"], [group])
+            self.assertEqual(job["strategy"]["matrix"]["group"], groups)
         self.assertNotIn("unit", self.workflow["jobs"]["image-tests"]["needs"])
         self.assertIn("unit", self.workflow["jobs"]["image-example-tests"]["needs"])
         scenario_steps = self.workflow["jobs"]["scenarios"]["steps"]
@@ -210,7 +210,7 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertEqual(model_matrix["arch"], ["amd64", "arm64"])
         self.assertEqual(model_matrix["group"], ["models"])
         self.assertEqual(example_matrix["arch"], ["amd64", "arm64"])
-        self.assertEqual(example_matrix["group"], ["examples"])
+        self.assertEqual(example_matrix["group"], ["examples", "bridges"])
         self.assertEqual(self.workflow["jobs"]["toolchain-build"]["strategy"]["matrix"]["arch"], ["amd64", "arm64"])
         initial_wave = len(immediate) + len(model_matrix["arch"]) + 1
         self.assertEqual(initial_wave, 20)

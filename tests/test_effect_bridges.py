@@ -73,6 +73,7 @@ class EffectBridgeCases(unittest.TestCase):
             self.assertIsNone(lean.build_translation(ws))
 
             details = {}
+            (case_work / "node").mkdir()
             disagreed, notes, infra = typescript.differential(
                 self.checkout, "package", case_work / "node", ws, extraction,
                 cases=4, timeout=300, detail=details, priority=False)

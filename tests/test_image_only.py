@@ -37,11 +37,13 @@ class ImageOnlyRunnerTests(unittest.TestCase):
     def test_parallel_groups_partition_the_required_tests(self):
         models = image_only.grouped_tests("models")
         examples = image_only.grouped_tests("examples")
-        self.assertEqual(set(image_only.REQUIRED_TESTS), set(models) | set(examples))
-        self.assertFalse(set(models) & set(examples))
-        self.assertEqual(len(image_only.REQUIRED_TESTS), len(models) + len(examples))
+        bridges = image_only.grouped_tests("bridges")
+        self.assertEqual(set(image_only.REQUIRED_TESTS), set(models) | set(examples) | set(bridges))
+        self.assertFalse(set(models) & set(examples) or set(models) & set(bridges) or set(examples) & set(bridges))
+        self.assertEqual(len(image_only.REQUIRED_TESTS), len(models) + len(examples) + len(bridges))
         self.assertTrue(models)
         self.assertTrue(examples)
+        self.assertTrue(bridges)
 
     def test_conformance_membership_is_not_examples_by_position(self):
         conformance = "tests.test_test262_conformance.Test262Conformance.test_pinned_rows_against_real_lowering_and_core"
@@ -53,7 +55,9 @@ class ImageOnlyRunnerTests(unittest.TestCase):
         promise = "tests.test_effect_promise_semantics.EffectPromiseSemantics.test_pinned_runtime_and_generated_lean_agree_on_scripted_worlds"
         bridges = "tests.test_effect_bridges.EffectBridgeCases.test_pipe_cases_bridge_and_match_the_pinned_effect_runtime"
         replay = "tests.test_replay_effect_errors.EffectErrorReplayTests.test_rejection_error_data_and_a_synchronous_throw_replay_exactly"
-        for name in (promise, bridges, replay):
+        self.assertEqual(image_only.GROUP_TESTS["bridges"], (bridges,))
+        self.assertNotIn(bridges, image_only.GROUP_TESTS["models"])
+        for name in (promise, replay):
             self.assertIn(name, image_only.MODEL_TESTS)
             self.assertIn(name, image_only.GROUP_TESTS["models"])
             self.assertNotIn(name, image_only.GROUP_TESTS["examples"])

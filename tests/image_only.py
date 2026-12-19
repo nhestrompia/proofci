@@ -19,7 +19,6 @@ MODEL_TESTS = (
     "tests.test_js_numbers.Numbers.test_asserted_undefined_leaves_the_model",
     "tests.test_effect_defects.EffectDefects.test_model_limit_before_a_node_defect_is_not_agreement",
     "tests.test_effect_promise_semantics.EffectPromiseSemantics.test_pinned_runtime_and_generated_lean_agree_on_scripted_worlds",
-    "tests.test_effect_bridges.EffectBridgeCases.test_pipe_cases_bridge_and_match_the_pinned_effect_runtime",
     "tests.test_replay_effect_errors.EffectErrorReplayTests.test_rejection_error_data_and_a_synchronous_throw_replay_exactly",
 )
 
@@ -27,15 +26,22 @@ CONFORMANCE_TESTS = (
     "tests.test_test262_conformance.Test262Conformance.test_pinned_rows_against_real_lowering_and_core",
 )
 
+# Effect bridges compile several Lean workspaces for minutes. Beside the model
+# tests they starve those tests' CPU lanes, so they get their own runner.
+BRIDGE_TESTS = (
+    "tests.test_effect_bridges.EffectBridgeCases.test_pipe_cases_bridge_and_match_the_pinned_effect_runtime",
+)
+
 EXAMPLE_TESTS = (
     "tests.test_examples.ExamplesVerify.test_every_example_passes",
 )
 
-REQUIRED_TESTS = MODEL_TESTS + CONFORMANCE_TESTS + EXAMPLE_TESTS
+REQUIRED_TESTS = MODEL_TESTS + CONFORMANCE_TESTS + EXAMPLE_TESTS + BRIDGE_TESTS
 
 GROUP_TESTS = {
     "models": MODEL_TESTS + CONFORMANCE_TESTS,
     "examples": EXAMPLE_TESTS,
+    "bridges": BRIDGE_TESTS,
 }
 TEST_GROUPS = ("all", *GROUP_TESTS)
 
