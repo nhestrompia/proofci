@@ -125,6 +125,12 @@ Design around them when a guarantee must reach `verified`.
   static state the model does not own. Names declared inside the mapper are execution-local, and
   shadowed names resolve lexically.
 
+  The pinned-image bridge proves simple `succeed`/`map`, `flatMap` chains, and
+  a `flatMap` → `catchTag` recovery → `map` chain, including propagation of a
+  different tagged failure. Other accepted Effect combinations still report
+  `tested` until their generated bridge theorem checks with only permitted
+  axioms; translation support alone does not mean `proved`.
+
   Services (`R ≠ never`): a `yield* Tag` or `yield* Effect.service(Tag)` gives an
   opaque handle; `Tag.method(args)` calls are outside calls — each is an
   `effects` entry `method: <Tag>#<name>` with the compiler's signature, and the

@@ -123,8 +123,9 @@
       "source": "import { Effect, Schema } from \"effect\";\nexport function f(x: number): Effect.Effect<number> {\n  return Effect.gen(function* () {\n    const y = yield* Effect.succeed(x + 1);\n    return y * 2;\n  });\n}"
     },
     {
-      "construct": "Schema.TaggedError + Effect.fail + catchTag",
-      "source": "import { Effect, Schema } from \"effect\";\nclass Missing extends Schema.TaggedError<Missing>()(\"Missing\", { name: Schema.String }) {}\nexport function f(name: string): Effect.Effect<number, Missing> {\n  return Effect.fail(new Missing({ name })).pipe(Effect.catchTag(\"Missing\", e => Effect.succeed(e.name.length)));\n}"
+      "construct": "Schema.TaggedError + flatMap + catchTag + map",
+      "source": "import { Effect, Schema } from \"effect\";\nclass LoadError extends Schema.TaggedError<LoadError>()(\"LoadError\", { message: Schema.String }) {}\nexport function f(): Effect.Effect<number, LoadError> {\n  return Effect.succeed(1).pipe(Effect.flatMap((_n): Effect.Effect<number, LoadError> => Effect.fail(new LoadError({ message: \"load\" }))), Effect.catchTag(\"LoadError\", _e => Effect.succeed(9)), Effect.map(n => n + 1));\n}",
+      "bridge": "proved for the generated catchTag recovery and bind chain in the pinned ProofCI image; the bridge status still requires every theorem to check without sorryAx"
     },
     {
       "construct": "Effect.fn with curried combinators",

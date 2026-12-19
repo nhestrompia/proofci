@@ -293,8 +293,19 @@ def plain : Result Js.Num := do
         wrong_tag = next(text for kind, _, _, text in first if kind == "catchTag-wrong-tag")
         self.assertIn("catchTag m (fun (e : Failure) => match e with | .LoadError x => none)", wrong_tag)
         self.assertIn(".catchTag [76, 111, 97, 100, 69, 114, 114, 111, 114]", wrong_tag)
+        core_marker = ".catchTag [76, 111, 97, 100, 69, 114, 114, 111, 114]"
+        self.assertEqual(wrong_tag.count(core_marker), self.VIEW.count(core_marker),
+                         "the wrong-tag mutant leaves the translated Core tag list unchanged")
         for _, _, _, text in first:
             self.assertTrue(text.endswith("def plain : Result Js.Num := do\n  Result.ok (Js.lit (1))\n"))
+
+    def test_flatmap_mutant_only_targets_an_effect_pipe_stage(self):
+        view = '''\
+def mixed : Proofci.Effects.Eff Js.Num := do
+  (((fun m => m >>= fun n => unrelated n)) (Js.Eff.pure (Js.lit (1))))
+'''
+        mutants = mutation.plant(view, "mixed", limit=40)
+        self.assertNotIn("drop-flatMap", {kind for kind, _, _, _ in mutants})
 
     def test_effect_mutants_are_bounded(self):
         mutants = mutation.plant(self.VIEW, "effectFlow", limit=5)

@@ -24,7 +24,10 @@ BUDGET = int(os.environ.get("PROOFCI_MUTATION_BUDGET", 600))
 FULL = os.environ.get("PROOFCI_MUTATION_FULL", "") not in ("", "0", "false")
 MAX_INPUTS = 40
 
-TOP_LEVEL = re.compile(r"^\S")
+# A translated expression can resume at column zero after nested parentheses
+# close (notably Effect `pipe` callbacks). Only Lean command starters delimit a
+# declaration; arbitrary non-indented continuation text does not.
+TOP_LEVEL = re.compile(r"^(?:#|(?:def|theorem|lemma|opaque|axiom|inductive|structure|class|namespace|end|open|set_option|attribute|instance|macro_rules|syntax|mutual|initialize)\b)")
 
 def _num_literal_bump(match):
     # Stay inside the safe-integer range: `Js.lit` returns `default` (val 0)
@@ -252,6 +255,14 @@ def _eff_mutants(lines, block):
             if not end:
                 break
             jend, kend = end
+            span = (lines[i][found.start():kend] if jend == i else
+                    lines[i][found.start():] + "".join(lines[i + 1:jend]) + lines[jend][:kend])
+            # A bare `>>=` in a hand-written or unrelated Lean view is not an
+            # Effect stage. Only plant the structural mutant when its function
+            # body actually contains an Eff operation in the same closure.
+            if op == "flatMap" and "Js.Eff." not in span:
+                offset = kend if jend == i else len(lines[i])
+                continue
             replacement = f"(fun {name} => {name})"
             mutated = lines[:i] + [lines[i][:found.start()] + replacement + lines[jend][kend:]] + lines[jend + 1:]
             mutants.append((f"drop-{op}", i + 1, replacement, "".join(mutated)))

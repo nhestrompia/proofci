@@ -25,6 +25,10 @@ import { refusalCode } from "./hints.mjs";
 // package exhausts Node's heap before a single function is scanned. The type
 // check happens per batch inside `translate`, over the target files alone.
 function targets(root, files) {
+  // `tmpdir()` may be a symlinked path (macOS commonly exposes `/var` as
+  // `/private/var`). Compare canonical paths on both sides so a file inside
+  // the scanned root is not mistaken for an outside file.
+  const canonicalRoot = realpathSync(root);
   const exported = node => Boolean(ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Export);
   const functionNames = statement => {
     if (ts.isFunctionDeclaration(statement) && statement.body && statement.name) return [statement.name.text];
@@ -38,7 +42,7 @@ function targets(root, files) {
   };
   const found = [];
   for (const name of files) {
-    const path = relative(root, realpathSync(name)).split(sep).join("/");
+    const path = relative(canonicalRoot, realpathSync(name)).split(sep).join("/");
     if (path.startsWith("..")) continue;
     const file = ts.createSourceFile(name, readFileSync(name, "utf8"), ts.ScriptTarget.Latest, true);
     if (file.isDeclarationFile) continue;
