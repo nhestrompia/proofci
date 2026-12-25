@@ -166,6 +166,10 @@ export function generateAsync(root, target, paths, { viewSource, options } = {})
   const ops = [...argArms.keys()];
   const opName = ops.map(o => `  | .${o} => ${q(used.get(o)?.id ?? ids.get(o) ?? o)}`);
   const argOK = ops.map(o => {
+    // A service method this function doesn't call takes the service's handle, which has no
+    // encoding: like its answers (`resRep` below), its arguments relate to nothing, so the
+    // theorem covers the histories without such a call.
+    if (!used.has(o) && /\bJs\.Handle\b/.test(argArms.get(o))) return `  | .${o}, _, _ => False`;
     const n = argArms.get(o).trim() === "Unit" ? 0 : tuple(argArms.get(o)).length;
     if (n === 0) return `  | .${o}, _, ds => ds = []`;
     if (n === 1) return `  | .${o}, a, ds => ∃ h v, ds = [readData 50 h v] ∧ rep h a v`;

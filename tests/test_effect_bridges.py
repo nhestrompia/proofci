@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from proofci import bridge, lean, mutation, typescript
+from proofci import bridge, lean, manifest, mutation, typescript
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "effect-bridge" / "cases.ts"
@@ -114,32 +114,40 @@ class EffectBridgeCases(unittest.TestCase):
         shutil.copytree(T3_EXAMPLE, t3_package, ignore=shutil.ignore_patterns("proofci", "node_modules"))
         (t3_work / "install").mkdir()
         t3_vendor = t3_work / "vendor"
+        t3_effects = manifest.parse((T3_EXAMPLE / "proofci.yaml").read_bytes()).effects
         self.assertEqual(typescript.install(t3_package.parent, "package", t3_vendor, t3_work / "install"),
                          ["package"])
-        for index, target in enumerate(T3_TARGETS + [T3_REFUSED]):
-            case_work = t3_work / f"case-{index}"
-            case_work.mkdir()
-            extraction = typescript.extract(t3_package.parent, "package", case_work, [target],
-                                            vendor_dir=t3_vendor)
-            self.assertEqual(extraction.failures, {}, target)
-            self.extractions[target] = extraction
-            baseline_views[target] = extraction.lean_file.read_text()
-            (case_work / "bridges").mkdir()
-            bridged = bridge.run(extraction, case_work / "bridges", [target],
-                                 timeout=900, budget=900, jobs=1)
-            if target == T3_REFUSED:
-                self.assertEqual(bridged[target].status, bridge.TESTED)
-                self.assertIn("an Effect pipeline that calls a function of the package has no bridge yet",
-                              bridged[target].reason)
-                continue
+        # One extraction of every target of the example, with its `effects`, as `check` does:
+        # the module then also holds `consumeProofJti`'s service methods, whose arguments
+        # include the service handle.
+        t3_all = T3_TARGETS + [T3_REFUSED, "src/replayStore.ts::consumeProofJti"]
+        t3_case = t3_work / "case"
+        t3_case.mkdir()
+        t3_extraction = typescript.extract(t3_package.parent, "package", t3_case, t3_all,
+                                           vendor_dir=t3_vendor, effects=t3_effects)
+        self.assertEqual(t3_extraction.failures, {})
+        (t3_case / "bridges").mkdir()
+        bridged = bridge.run(t3_extraction, t3_case / "bridges", T3_TARGETS + [T3_REFUSED],
+                             timeout=900, budget=900, jobs=1)
+        self.assertEqual(bridged[T3_REFUSED].status, bridge.TESTED)
+        self.assertIn("an Effect pipeline that calls a function of the package has no bridge yet",
+                      bridged[T3_REFUSED].reason)
+        for index, target in enumerate(T3_TARGETS):
             self.assertEqual(bridged[target].status, bridge.PROVED, bridged[target].reason)
-            positive_core[target] = (case_work / "bridges" / "bridge" / "B0.lean").read_text().split("namespace Gen", 1)[1]
+            self.extractions[target] = t3_extraction
+            baseline_views[target] = t3_extraction.lean_file.read_text()
+            core_out = t3_work / f"core-{index}"
+            core_out.mkdir()
+            files, reasons = bridge.generate(t3_extraction, [target], core_out)
+            self.assertNotIn(target, reasons)
+            positive_core[target] = (core_out / files[target]).read_text().split("namespace Gen", 1)[1]
         project = T3_TARGETS[0]
         project_view = baseline_views[project]
         self.negative(project, project_view, "((Js.Eff.pure tmp1.projectId))", "((Js.Eff.pure tmp1.id))",
                       "negative-project-value", positive_core)
         # The two outcomes of the inner branch swapped: a missing caller succeeds, a present one fails.
-        failure = project_view[project_view.index("((Js.Eff.fail (Proofci.Effects.Failure"):]
+        body = project_view[project_view.index("def src.threadAccess.resolveProjectId "):]
+        failure = body[body.index("((Js.Eff.fail (Proofci.Effects.Failure"):]
         failure = failure[:failure.index("\n")]
         swapped = project_view.replace(failure, "((Js.Eff.pure (js!\"none\")))", 1).replace(
             "((Js.Eff.pure tmp1.projectId))))", failure + "))", 1)
