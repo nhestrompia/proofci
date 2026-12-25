@@ -16,8 +16,9 @@ is covered by a sync test — trust it over memory.
 
 ## Read first
 
-- `reference/commands.md` — the exact commands that work today (no installable
-  CLI; `init`/`local`/`scan`/`dev` and what a first-adoption run means) and the loop:
+- `reference/commands.md` — the exact commands that work today
+  (`init`/`local`/`scan`/`dev`/`check`, the `proofci mcp` tools, and what a
+  first-adoption run means) and the loop:
   scaffold → pick → declare → translate → state → prove → check. `proofci init`
   writes the manifest, a placeholder contract that fails until filled in, and
   the workflow in a repo that has none yet — start there.
@@ -32,6 +33,17 @@ is covered by a sync test — trust it over memory.
   mean for the human reading the report.
 - `constructs.json` — the tested table: every supported and refused construct
   with a minimal snippet.
+
+## Tools
+
+`proofci skill` prints this file as shipped with the installed CLI
+(`--reference <name>` prints one reference document; `--install .claude/skills`
+writes the whole skill). With an MCP client, `claude mcp add proofci -- proofci mcp`
+exposes every command as a tool (`check`, `local`, `dev`, `explain`, `replay`,
+`suggest`, `scan`, `init`, `gaps`, `doctor`, `capabilities`, `skill`) returning
+the command's own JSON document and exit code. Prefer its `dev` tool for the
+proof loop: it keeps the translation warm, so a call after editing only
+`Proofs.lean` rebuilds just the proofs.
 
 ## Contract first, then code
 

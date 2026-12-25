@@ -26,6 +26,8 @@ in a repository, paste the block below into that repository's `AGENTS.md`:
 - `proofci explain --report report.json --json` explains a check report; `proofci explain --repo . --json`
   statically explains configured guarantees, proof placeholders, policy flags and contract quality.
 - `proofci dev --repo . --json` iterates on proofs: Lean errors with file/line.
+- `proofci skill` prints the ProofCI skill shipped with this CLI (`--reference <name>` one
+  reference document); `proofci mcp` serves every command as an MCP tool.
 - `proofci local --repo .` runs the real CI check in the toolchain image before
   you open a pull request; the JSON report goes to stdout.
 - Never weaken a contract or edit `proofci.yaml` policy (`targets`, `assumes`,
@@ -43,14 +45,21 @@ in a repository, paste the block below into that repository's `AGENTS.md`:
 onboarding knowledge from pilot adoptions — the supported TypeScript subset,
 every common refusal with the smallest rewrite, the contract-checker's
 statement rules, proof patterns that worked, and a `proofci/gaps.jsonl` format
-for recording what the skill missed. To install it in a repository a coding
-agent works in, copy the directory to `.agents/skills/proofci/` (or your agent's
-skills path, e.g. `.devin/skills/proofci/`):
+for recording what the skill missed. The CLI ships it, so the text always matches the
+installed version. To install it in a repository a coding agent works in:
 
 ```sh
-mkdir -p .agents/skills
-cp -r <proofci checkout>/docs/skills/proofci .agents/skills/proofci
+proofci skill --install .claude/skills     # writes .claude/skills/proofci/{SKILL.md,constructs.json,reference/}
+proofci skill --install .agents/skills     # or your agent's skills path, e.g. .devin/skills
+proofci skill > SKILL.md                   # just the entry point
+proofci skill --reference proving          # one reference document
 ```
+
+`--install DIR` writes into `DIR/proofci/` (or into `DIR` itself when it is named
+`proofci`), reports each file as `written`, `unchanged` or `overwritten`, and
+refuses — writing nothing — when a file there has different content (pass
+`--force` to replace it) or a path on the way is a symlink. `--json` prints the
+same report as a document. Re-run it after upgrading the CLI.
 
 `constructs.json` in the skill is the machine-readable version of the supported/
 refused construct table; `typescript/constructs.test.mjs` keeps it honest
@@ -87,8 +96,111 @@ proofci explain [target|guarantee|theorem] [--repo <dir> | --report report.json]
 proofci local --repo <dir> [--path <subdir>] [--base <ref>] [--policy base|head] [--image <tag>] [--scan [--package <subdir>]] [--json] [--fetch]
 proofci local --repo <dir> --replay <payload> --base <sha> --head <sha> [--path <subdir>] [--image <tag>] [--fetch]
 proofci dev  --repo <dir> --json
-proofci gaps [<gaps.jsonl> ...]
+proofci check --base <dir> --head <dir> [--policy base|head] --json      # in the toolchain image
+proofci fetch --base <dir> --head <dir> --out <dir> --json
+proofci replay --base <dir> --head <dir> --payload <payload> [--json]    # in the toolchain image
+proofci gaps [<gaps.jsonl> ...] [--json]
+proofci skill [--reference <name> | --install <dir> [--force]] [--json]
+proofci mcp [--root <dir> ...] [--cache-dir <dir>]
 ```
+
+### Machine-readable output
+
+Every command has a machine-readable mode except `mcp`, which *is* one (it
+speaks JSON-RPC on stdout and nothing else):
+
+| Command | JSON | Notes |
+|---|---|---|
+| `check` | `--json` | The report document `--report` writes; the Markdown summary moves to stderr. Exit codes unchanged. |
+| `fetch` | `--json` | `{"status": "fetched" \| "unsupported" \| "download-failed" \| "error", "out", "reason"}`; exit 0/0/3/2. |
+| `replay` | always | The replay verdict; `--json` is accepted for symmetry. |
+| `scan` | always | `--json` is accepted for symmetry. |
+| `local` | always | The JSON report goes to stdout; the human summary to stderr. |
+| `dev`, `init`, `suggest`, `explain`, `gaps`, `doctor`, `capabilities`, `skill` | `--json` | Human text without it. |
+| `mcp` | n/a | A protocol server; each tool's result carries the command's JSON document. |
+
+`dev --json` also reports its cache: `cache.translation` is `reused` when the
+translated, assembled Lean workspace in `--work-dir` was built from the same
+code, `proofci.yaml`, vendored dependencies and toolchain (only the proofs and
+contract are rebuilt), and `rebuilt` otherwise, with `cache.reason`.
+
+## MCP server
+
+`proofci mcp` serves the commands as [Model Context Protocol](https://modelcontextprotocol.io)
+tools over stdio, with no extra dependency. Each tool validates its arguments
+against a JSON Schema, runs the matching `proofci <command> --json` in a child
+process and returns `{"command", "exit_code", "document", "stderr", "seconds"}`
+as structured content (and the same JSON as text). `document` is the command's
+own JSON document, so a `check` result through MCP is exactly the CLI's; a result
+is `isError` only when the command could not produce its document (exit 2).
+`check` and `local` results add `verdict`: `passed` (exit 0), `failed` (exit 1)
+or `error`.
+
+| Tool | Command | Where it runs |
+|---|---|---|
+| `capabilities`, `skill`, `explain`, `gaps`, `doctor` | the same names | anywhere |
+| `local` (`scan`, `replay` modes too) | `proofci local` | host with Docker |
+| `dev`, `check`, `replay`, `scan`, `suggest`, `init` | the same names | in the toolchain image (or a host with bwrap, Lean and Aeneas) |
+
+Set it up in Claude Code on a host:
+
+```sh
+claude mcp add proofci -- proofci mcp
+```
+
+or inside the toolchain image, where `dev`, `check` and `scan` work (the
+`proofci-dev` volume keeps the warm workspaces between sessions):
+
+```sh
+claude mcp add proofci -- docker run -i --rm --network none \
+  --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
+  -v "$PWD:/repo" -v proofci-dev:/tmp/proofci-dev \
+  ghcr.io/nhestrompia/proofci-toolchain:v0.3.2 mcp --root /repo --cache-dir /tmp/proofci-dev/mcp
+```
+
+Any other MCP client takes the same command in its JSON configuration:
+
+```json
+{
+  "mcpServers": {
+    "proofci": { "command": "proofci", "args": ["mcp"] }
+  }
+}
+```
+
+**The warm `dev` loop.** The server keeps one `dev` workspace per repository
+(and vendor directory) under its cache directory for as long as it runs, and
+`proofci dev` reuses the translated, assembled Lean workspace in it while the
+cache key — the candidate's code, `proofci.yaml`, the vendored dependencies and
+the toolchain (ProofCI's code and Lean runtime, the translator, the Aeneas/Lean
+pins, the binaries) — is unchanged. Editing only `Proofs.lean` or
+`Contract.lean` therefore skips translation and the cold workspace build; any
+change to the code, the manifest or the toolchain rebuilds it. Each `dev` result
+carries `workspace: {"path", "calls", "translation": "reused" | "rebuilt",
+"warm", "reason"}`; pass `fresh: true` to discard the workspace.
+
+**Safety.**
+
+- Every path argument must resolve, symlinks included, inside one of the
+  server's roots (`--root`, repeatable; default the working directory). Relative
+  paths are relative to the first root. `package`/`crate` arguments must stay
+  inside the repository.
+- Tools cannot name a file to write: the server chooses every work, report and
+  scratch directory, inside its private cache directory (`--cache-dir`, default
+  `$PROOFCI_MCP_CACHE` or `<tmp>/proofci-mcp-<uid>`, mode 0700, refused if it is a
+  symlink or another user's). Only `dev` (the generated `proofci/views/`) and
+  `init` (the scaffold, never overwriting) write into the repository, exactly as
+  their CLI commands do.
+- Children never inherit `PROOFCI_POLICY_APPROVED` or `PROOFCI_REPLAY_*`, the
+  facts only the CI runner may assert: `check` with `policy: "head"` is never
+  reported as approved here, and replay commands are never attached.
+- Children start in the cache directory, not the repository, so a repository
+  cannot shadow the `proofci` package; string values are passed as `--opt=value`
+  (and `explain`'s target after `--`), so a value can never become a flag.
+- `notifications/cancelled` stops the call's whole process group (SIGTERM, which
+  the Docker client forwards to its container, then SIGKILL after 10 s); the
+  cancelled request gets no response. When the client closes stdin, calls in
+  flight finish and are answered; SIGTERM or SIGINT stops them at once.
 
 `proofci gaps` aggregates the gap logs (`proofci/gaps.jsonl` in each adopting
 repository — one JSON object per refusal/workaround/stuck proof, see the skill)

@@ -95,6 +95,18 @@ jobs:
           comment: true
 ```
 
+## Using it from a coding agent
+
+Paste this into your coding agent:
+
+```
+Adopt ProofCI in this repository: read https://raw.githubusercontent.com/nhestrompia/proofci/main/llms.txt, install the CLI, run `proofci skill --install .claude/skills`, then follow its agent workflow.
+```
+
+[`llms.txt`](llms.txt) is the one-page guide for agents; `proofci skill` prints the
+full skill shipped with the CLI, and `proofci mcp` serves every command as an MCP
+tool (`claude mcp add proofci -- proofci mcp`). See [docs/agents.md](docs/agents.md).
+
 ## Results
 
 | Status | Meaning |
