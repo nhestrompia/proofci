@@ -15,6 +15,7 @@ from proofci import bridge, lean, manifest, mutation, typescript
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "effect-bridge" / "cases.ts"
+SIBLINGS = FIXTURE.parent / "siblings.ts"
 EFFECT_TGZ = ROOT / "examples" / "ts-effect" / "effect-4.1.5.tgz"
 TARGETS = ["src/cases.ts::simple", "src/cases.ts::flat", "src/cases.ts::caught", "src/uncaught.ts::uncaught",
            "src/conditional.ts::conditional", "src/narrowed.ts::narrowed"]
@@ -50,11 +51,14 @@ class EffectBridgeCases(unittest.TestCase):
         shutil.copy(FIXTURE.parent / "uncaught.ts", self.package / "src" / "uncaught.ts")
         shutil.copy(FIXTURE.parent / "conditional.ts", self.package / "src" / "conditional.ts")
         shutil.copy(FIXTURE.parent / "narrowed.ts", self.package / "src" / "narrowed.ts")
+        shutil.copy(SIBLINGS, self.package / "src" / "siblings.ts")
         self.checkout = self.package.parent
         self.vendor = self.work / "vendor"
         (self.work / "install").mkdir()
         self.assertEqual(typescript.install(self.checkout, "package", self.vendor, self.work / "install"),
                          ["package"])
+
+    def extract_targets(self):
         self.extractions = {}
         for index, target in enumerate(TARGETS):
             case_work = self.work / f"case-{index}"
@@ -65,6 +69,7 @@ class EffectBridgeCases(unittest.TestCase):
             self.extractions[target] = extraction
 
     def test_pipe_cases_bridge_and_match_the_pinned_effect_runtime(self):
+        self.extract_targets()
         agree, differ = 0, 0
         positive_core = {}
         baseline_views = {target: extraction.lean_file.read_text()
@@ -214,6 +219,25 @@ class EffectBridgeCases(unittest.TestCase):
             self.assertIn("unsolved goals", reason, mutant_kind)
             self.assertEqual((out / files[target]).read_text().split("namespace Gen", 1)[1],
                              positive_core[target], mutant_kind)
+
+    def test_bridge_covers_failure_constructors_it_never_produces(self):
+        # `found` sits in a module whose `Failure` also has `StoreError` and the package's
+        # `NoSuchElementError` (from `required`): the bridge relates them to no value and proves.
+        found, required = "src/siblings.ts::found", "src/siblings.ts::required"
+        case_work = self.work / "siblings"
+        case_work.mkdir()
+        extraction = typescript.extract(self.checkout, "package", case_work, [found, required],
+                                        vendor_dir=self.vendor)
+        self.assertEqual(extraction.failures, {})
+        view = extraction.lean_file.read_text()
+        self.assertIn("| NoSuchElementError (v : _root_.Proofci.Package.effect.NoSuchElementError)", view)
+        self.assertIn("| StoreError (v :", view)
+        (case_work / "bridges").mkdir()
+        bridged = bridge.run(extraction, case_work / "bridges", [found], timeout=900, budget=900, jobs=1)
+        self.assertEqual(bridged[found].status, bridge.PROVED, bridged[found].reason)
+        text = (case_work / "bridges" / "bridge" / "B0.lean").read_text()
+        self.assertIn("| .NoSuchElementError _, _ => False", text)
+        self.assertIn("| .StoreError _, _ => False", text)
 
     def negative(self, target, view, old, new, dirname, positive_core):
         """The bridge of `target` fails once its typed view has `old` replaced by `new`."""

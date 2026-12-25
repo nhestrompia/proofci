@@ -21,8 +21,13 @@ const errorRecord = e => ({ kind: "record", lean: e.lean, fields: [
 
 // The typed failure channel. A variant is represented exactly as its record payload; the `_tag`
 // field is part of that record, so `catchTag` can read the same tag Core matches on.
-function failureRules(errors, typeText = "") {
+// `others` are the constructors of the module's `Failure` that no bridged function produces (the
+// module declares one per TaggedError it translates, e.g. a sibling's `NoSuchElementError`): each
+// relates to no JavaScript value, so the match is exhaustive and a run of the view that failed
+// with one is covered by no theorem rather than by an encoding Core never checked.
+function failureRules(errors, typeText = "", others = []) {
   const unique = [...new Map(errors.map(e => [e.ctor, e])).values()];
+  const unproduced = [...new Set(others)].filter(c => !unique.some(e => e.ctor === c));
   const short = n => n.replace(/[^A-Za-z0-9_]/g, "_");
   const literalRule = e => {
     const n = short(e.lean), want = JSON.stringify(["_tag", ...e.fields.map(f => f.name)]);
@@ -32,6 +37,8 @@ function failureRules(errors, typeText = "") {
   };
   const cases = unique.map(e => `  | .${e.ctor} x, v => rep (α := _root_.${e.lean}) h x v`).join("\n");
   const mono = unique.map(e => `  | .${e.ctor} x, v, hr => mono hp hr`).join("\n");
+  const otherCases = unproduced.map(c => `\n  | .${c} _, _ => False`).join("");
+  const otherMono = unproduced.map(c => `\n  | .${c} _, _, hr => False.elim hr`).join("");
   const tagProofs = unique.map(e => `theorem Failure_${e.ctor}_tagOf {h : Heap} {x : _root_.${e.lean}} {v : Val}
     (hr : rep h (Proofci.Effects.Failure.${e.ctor} x) v) : tagOf h v = some x.«_tag» := by
   obtain ⟨l, fs, rfl, hl, htag${e.fields.length ? ", _" : ""}⟩ := hr
@@ -65,9 +72,9 @@ theorem Failure_rep_mono {h h' : Heap} (hp : h <+: h') (a : Proofci.Effects.Fail
     Failure_rep h a v → Failure_rep h' a v := fun hr => hr
 instance : TyRep Proofci.Effects.Failure := ⟨Failure_rep, fun hp r => Failure_rep_mono hp _ _ r⟩`;
   return `def Failure_rep (h : Heap) : Proofci.Effects.Failure → Val → Prop
-${cases}
+${cases}${otherCases}
 theorem Failure_rep_mono {h h' : Heap} (hp : h <+: h') : ∀ (a : Proofci.Effects.Failure) (v : Val), Failure_rep h a v → Failure_rep h' a v
-${mono}
+${mono}${otherMono}
 instance : TyRep Proofci.Effects.Failure := ⟨Failure_rep, fun hp r => Failure_rep_mono hp _ _ r⟩
 ${lift}`;
 }
@@ -120,6 +127,15 @@ function tuple(text) {
   return parts.map(p => p.trim());
 }
 
+// The constructors of the view's `inductive Failure` (typescript/translate.mjs writes one per
+// TaggedError of the whole translation, not only of the bridged functions).
+function failureCtors(source) {
+  const at = source.indexOf("inductive Failure where");
+  if (at < 0) return [];
+  const block = source.slice(at, source.indexOf("deriving", at));
+  return [...block.matchAll(/^ {2}\| (\S+) \(/gm)].map(m => m[1]);
+}
+
 export function generateAsync(root, target, paths, { viewSource, options } = {}) {
   const { names, lean } = lower(root, [target], { paths, eff: { effects: options?.effects ?? [] } });
   const key = names[target];
@@ -168,7 +184,7 @@ export function generateAsync(root, target, paths, { viewSource, options } = {})
   const errors = [...new Map(sigs.flatMap(sig => sig.result.kind === "effect" ? sig.result.errors : []).map(e => [e.ctor, e])).values()];
   const errorTypes = errors.map(errorRecord);
   const typeText = typeRules(view, lean, [...sigs.flatMap(sig => [...sig.params, effectValue(sig.result), ...(sig.result.kind === "effect" ? errorTypes.filter(t => sig.result.errors.some(e => e.lean === t.lean)) : [])]), ...[...used.values()].flatMap(e => [...e.params, e.returns])]);
-  const rules = typeText + "\n" + failureRules(errors, typeText);
+  const rules = typeText + "\n" + failureRules(errors, typeText, failureCtors(source));
   const argArms = arms(source, "Arg"), resArms = arms(source, "Res");
   const ids = new Map((options?.effects ?? []).map(e => [e.id.replace(/[^A-Za-z0-9_]/g, "_"), e.id]));
   const ops = [...argArms.keys()];
