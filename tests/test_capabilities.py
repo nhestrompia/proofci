@@ -47,7 +47,7 @@ class CapabilityCliTests(unittest.TestCase):
         self.assertTrue(commands["doctor"]["json"])
         self.assertTrue(commands["capabilities"]["json"])
         self.assertTrue(commands["scan"]["json"])
-        self.assertFalse(commands["check"]["json"])
+        self.assertTrue(commands["check"]["json"])
         self.assertIn("typescript", data)
         self.assertIn("rust", data)
 

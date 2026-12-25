@@ -117,11 +117,14 @@ def build_parser():
     c.add_argument("--bridge-budget", type=int, help="seconds all bridge proofs together may take (default 900)")
     c.add_argument("--fetch", action="store_true",
                    help="download crates.io dependencies first (needs network; for local use)")
+    c.add_argument("--json", action="store_true",
+                   help="print the JSON report to stdout (as --report writes it); the Markdown summary goes to stderr")
     f = sub.add_parser("fetch", help="download the candidate's crates.io dependencies (needs network)")
     f.add_argument("--base", type=Path, required=True)
     f.add_argument("--head", type=Path, required=True)
     f.add_argument("--policy", choices=("base", "head"), default="base")
     f.add_argument("--out", type=Path, required=True, help="directory to vendor the dependencies into")
+    f.add_argument("--json", action="store_true", help="print one machine-readable status document")
     d = sub.add_parser("dev", help="rebuild the proofs quickly and show Lean's messages (for authors)")
     d.add_argument("--repo", type=Path, default=Path("."), help="checkout with proofci.yaml")
     d.add_argument("--work-dir", type=Path, default=Path("/tmp/proofci-dev"))
@@ -144,6 +147,8 @@ def build_parser():
     r.add_argument("--payload", required=True, help="the report's copy-safe replay payload")
     r.add_argument("--report", type=Path, help="write the replay verdict JSON here")
     r.add_argument("--work-dir", type=Path)
+    r.add_argument("--json", action="store_true",
+                   help="print the replay verdict JSON (the default; kept for symmetry with `dev`/`gaps`)")
     l = sub.add_parser("local", help="run the CI check on a repo in the toolchain image and print JSON")
     l.add_argument("--repo", type=Path, default=Path("."), help="git checkout of the candidate (uncommitted changes count)")
     l.add_argument("--base", default=None,
@@ -347,19 +352,27 @@ def main(argv=None):
             return 2
 
     if args.command == "fetch":
+        def fetched(status, code, reason=None):
+            if args.json:
+                document = {"version": 1, "status": status, "out": str(args.out.resolve())}
+                if reason is not None:
+                    document["reason"] = reason
+                print(json.dumps(document, indent=2))
+            return code
         try:
             check_mod.fetch(args.base.resolve(), args.head.resolve(), args.out.resolve(), args.policy)
         except (check_mod.ConfigError, manifest.ManifestError, sandbox.SandboxUnavailable,
                 FileNotFoundError, ValueError) as error:
             print(f"proofci: {error}", file=sys.stderr)
-            return 2
+            return fetched("error", 2, str(error))
         except check_mod.extract.FetchError as error:
             print(f"proofci: {error}", file=sys.stderr)
-            return 3
+            return fetched("download-failed", 3, str(error))
         except check_mod.extract.Unsupported as error:
             # Reported by `check`, which marks the guarantees unsupported.
             print(f"proofci: {error}", file=sys.stderr)
-        return 0
+            return fetched("unsupported", 0, str(error))
+        return fetched("fetched", 0)
 
     try:
         vendor = args.vendor.resolve() if args.vendor else None
@@ -390,7 +403,13 @@ def main(argv=None):
         render_context.update(context)
     markdown_render = _implementation("markdown")
     text = markdown_render(data, render_context)
-    print(text)
+    if args.json:
+        # Same document as --report; the human summary moves to stderr so
+        # stdout parses as JSON, the convention of `local --json`.
+        print(json.dumps(data, indent=2))
+        print(text, file=sys.stderr)
+    else:
+        print(text)
     try:
         if args.report:
             args.report.write_text(json.dumps(data, indent=2) + "\n")
