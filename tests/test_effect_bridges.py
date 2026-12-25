@@ -16,7 +16,13 @@ from proofci import bridge, lean, mutation, typescript
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "effect-bridge" / "cases.ts"
 EFFECT_TGZ = ROOT / "examples" / "ts-effect" / "effect-4.1.5.tgz"
-TARGETS = ["src/cases.ts::simple", "src/cases.ts::flat", "src/cases.ts::caught", "src/uncaught.ts::uncaught"]
+TARGETS = ["src/cases.ts::simple", "src/cases.ts::flat", "src/cases.ts::caught", "src/uncaught.ts::uncaught",
+           "src/conditional.ts::conditional", "src/narrowed.ts::narrowed"]
+# t3code functions (examples/ts-effect) that branch on `!== undefined` around a typed failure.
+T3_EXAMPLE = ROOT / "examples" / "ts-effect"
+T3_TARGETS = ["src/threadAccess.ts::resolveProjectId", "src/threadAccess.ts::resolveThreadId"]
+# Its test calls a function of the package, which the async bridge has no theorem for yet.
+T3_REFUSED = "src/delegatedTaskModes.ts::resolveInteractionMode"
 PACKAGE = {"name": "effect-bridge-fixture", "private": True, "type": "module",
            "dependencies": {"effect": "file:./effect-4.1.5.tgz"}}
 LOCK = {"name": PACKAGE["name"], "lockfileVersion": 3, "requires": True, "packages": {
@@ -43,6 +49,7 @@ class EffectBridgeCases(unittest.TestCase):
         shutil.copy(FIXTURE, self.package / "src" / "cases.ts")
         shutil.copy(FIXTURE.parent / "uncaught.ts", self.package / "src" / "uncaught.ts")
         shutil.copy(FIXTURE.parent / "conditional.ts", self.package / "src" / "conditional.ts")
+        shutil.copy(FIXTURE.parent / "narrowed.ts", self.package / "src" / "narrowed.ts")
         self.checkout = self.package.parent
         self.vendor = self.work / "vendor"
         (self.work / "install").mkdir()
@@ -91,19 +98,52 @@ class EffectBridgeCases(unittest.TestCase):
         self.assertGreater(agree, 0)
         self.assertEqual(differ, 0)
 
-        # A branch on a computed condition around a typed failure runs past the
-        # bridge time limit; the generator refuses it up front, leaving it tested.
-        stress = "src/conditional.ts::conditional"
-        stress_work = self.work / "case-stress"
-        stress_work.mkdir()
-        stress_extraction = typescript.extract(self.checkout, "package", stress_work, [stress],
-                                               vendor_dir=self.vendor)
-        self.assertEqual(stress_extraction.failures, {})
-        (stress_work / "bridges").mkdir()
-        refused = bridge.run(stress_extraction, stress_work / "bridges", [stress],
-                             timeout=120, budget=120, jobs=1)
-        self.assertEqual(refused[stress].status, bridge.TESTED)
-        self.assertIn("a branch in an Effect pipeline has no bridge yet", refused[stress].reason)
+        # Mutate only the generated typed view of a branching pipeline: a wrong value in one
+        # branch, and the branches swapped. Core, lowered again from the unchanged source,
+        # is the same, and the bridge no longer checks.
+        conditional = "src/conditional.ts::conditional"
+        cond_view = baseline_views[conditional]
+        self.negative(conditional, cond_view, "Js.Eff.pure (Js.lit (5))", "Js.Eff.pure (Js.lit (6))",
+                      "negative-conditional-value", positive_core)
+        self.negative(conditional, cond_view, "(if n.val > 0 then", "(if ¬(n.val > 0) then",
+                      "negative-conditional-swap", positive_core)
+
+        # The t3code functions, from a copy of the example package.
+        t3_work = self.work / "t3"
+        t3_package = t3_work / "repo" / "package"
+        shutil.copytree(T3_EXAMPLE, t3_package, ignore=shutil.ignore_patterns("proofci", "node_modules"))
+        (t3_work / "install").mkdir()
+        t3_vendor = t3_work / "vendor"
+        self.assertEqual(typescript.install(t3_package.parent, "package", t3_vendor, t3_work / "install"),
+                         ["package"])
+        for index, target in enumerate(T3_TARGETS + [T3_REFUSED]):
+            case_work = t3_work / f"case-{index}"
+            case_work.mkdir()
+            extraction = typescript.extract(t3_package.parent, "package", case_work, [target],
+                                            vendor_dir=t3_vendor)
+            self.assertEqual(extraction.failures, {}, target)
+            self.extractions[target] = extraction
+            baseline_views[target] = extraction.lean_file.read_text()
+            (case_work / "bridges").mkdir()
+            bridged = bridge.run(extraction, case_work / "bridges", [target],
+                                 timeout=900, budget=900, jobs=1)
+            if target == T3_REFUSED:
+                self.assertEqual(bridged[target].status, bridge.TESTED)
+                self.assertIn("an Effect pipeline that calls a function of the package has no bridge yet",
+                              bridged[target].reason)
+                continue
+            self.assertEqual(bridged[target].status, bridge.PROVED, bridged[target].reason)
+            positive_core[target] = (case_work / "bridges" / "bridge" / "B0.lean").read_text().split("namespace Gen", 1)[1]
+        project = T3_TARGETS[0]
+        project_view = baseline_views[project]
+        self.negative(project, project_view, "((Js.Eff.pure tmp1.projectId))", "((Js.Eff.pure tmp1.id))",
+                      "negative-project-value", positive_core)
+        # The two outcomes of the inner branch swapped: a missing caller succeeds, a present one fails.
+        failure = project_view[project_view.index("((Js.Eff.fail (Proofci.Effects.Failure"):]
+        failure = failure[:failure.index("\n")]
+        swapped = project_view.replace(failure, "((Js.Eff.pure (js!\"none\")))", 1).replace(
+            "((Js.Eff.pure tmp1.projectId))))", failure + "))", 1)
+        self.negative(project, project_view, project_view, swapped, "negative-project-swap", positive_core)
 
         # Mutate only the generated typed view. Core is regenerated from the
         # unchanged TypeScript source for each negative control.
@@ -166,6 +206,26 @@ class EffectBridgeCases(unittest.TestCase):
             self.assertIn("unsolved goals", reason, mutant_kind)
             self.assertEqual((out / files[target]).read_text().split("namespace Gen", 1)[1],
                              positive_core[target], mutant_kind)
+
+    def negative(self, target, view, old, new, dirname, positive_core):
+        """The bridge of `target` fails once its typed view has `old` replaced by `new`."""
+        self.assertIn(old, view, dirname)
+        mutated = view.replace(old, new, 1)
+        self.assertNotEqual(mutated, view, dirname)
+        extraction = self.extractions[target]
+        extraction.lean_file.write_text(mutated)
+        try:
+            out = self.work / dirname
+            out.mkdir()
+            files, reasons = bridge.generate(extraction, [target], out)
+            self.assertNotIn(target, reasons, dirname)
+            status, reason, _ = bridge.check_one(out / files[target], 900)
+            self.assertEqual(status, bridge.TESTED, dirname)
+            self.assertRegex(reason, "unsolved goals|did not check", dirname)
+            self.assertEqual((out / files[target]).read_text().split("namespace Gen", 1)[1],
+                             positive_core[target], dirname)
+        finally:
+            extraction.lean_file.write_text(view)
 
 
 if __name__ == "__main__":

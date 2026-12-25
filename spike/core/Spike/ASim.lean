@@ -979,6 +979,16 @@ elab "a_case" : tactic => withMainContext do
     catch _ => saved.restore
   throwError "no case hypothesis states the test"
 
+open Lean Meta Elab Tactic in
+/-- Fails while the outcome the goal's `ARes` states is still a variable: the view's run hasn't
+fixed it yet. -/
+elab "a_outcome_known" : tactic => withMainContext do
+  let t ← instantiateMVars (← getMainTarget)
+  let some q := t.getAppArgs.back? | throwError "not a run goal"
+  for x in q.getAppArgs do
+    if x.isFVar && (← whnfR (← inferType x)).isAppOf ``Js.Settled then
+      throwError "the view's outcome is still open"
+
 syntax "a_pure" : tactic
 -- A branch of the view that is `Effect.succeed v`: its run fixes the outcome to `v` (or
 -- contradicts a failed or rejected one), so the value is known before Core reaches the join.
@@ -1002,12 +1012,14 @@ macro_rules | `(tactic| a_ret) => `(tactic| first
      exact AW.ret_top opName ArgOK hH (by assumption) (by sim))
   | (rcases Js.Eff.lift_tail hr with ⟨_, _, rfl, rfl⟩
      exact AW.ret_top opName ArgOK hH (by assumption) (by sim))
-  -- A branch of the view that is `Effect.succeed v`, returned as the function's result. It
-  -- comes before the bare rule below: with the outcome still open, that rule's `sim` searches
-  -- for a value of an unknown type and runs out of memory.
+  -- A branch of the view that is `Effect.succeed v`, returned as the function's result.
   | (simp only [Js.Eff.pure_run, ok.injEq, Prod.mk.injEq] at hr; obtain ⟨rfl, rfl⟩ := hr
      exact AW.ret_top opName ArgOK hH (by assumption) (by sim))
-  | exact AW.ret_top opName ArgOK hH (by assumption) (by sim))
+  -- Only once the view's outcome is known to be a value: with it still open (a view that
+  -- failed where Core returns), `sim` would search for a value of an unknown type until it
+  -- ran out of memory.
+  | (a_outcome_known
+     exact AW.ret_top opName ArgOK hH (by assumption) (by sim)))
 
 set_option hygiene false in
 macro_rules | `(tactic| astep) => `(tactic| first
@@ -1087,11 +1099,11 @@ macro_rules | `(tactic| astep) => `(tactic| first
      | ((first | (split at hr <;> rename_i hcnd) | a_match_cases) <;> first
         | (apply AW.ite_pos opName ArgOK hH
            (case hb => first | simb | exact SimB.ofC (by simc) | exact SimB.ofC (SimC.eq_str (by sim) (by sim)))
-           (case hP => first | exact hcnd | (simp [hcnd]; done))
+           (case hP => first | exact hcnd | (simp [hcnd]; done) | simpa using hcnd)
            intro s' hu hH; carry hu; clear hu; a_view; try a_pure)
         | (apply AW.ite_neg opName ArgOK hH
            (case hb => first | simb | exact SimB.ofC (by simc) | exact SimB.ofC (SimC.eq_str (by sim) (by sim)))
-           (case hP => first | exact hcnd | (simp [hcnd]; done))
+           (case hP => first | exact hcnd | (simp [hcnd]; done) | simpa using hcnd)
            intro s' hu hH; carry hu; clear hu; a_view; try a_pure))
      | (split at hr
         rename_i hP
