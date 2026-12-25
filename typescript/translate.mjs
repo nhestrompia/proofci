@@ -2039,7 +2039,8 @@ export class Translator {
     const arm = (name, body) => `  | .${name} => ${body}`;
     return [
       "namespace Proofci.Effects", "",
-      "inductive Op where", ...ops.map(o => `  | ${o.lean}`), ...(ops.length ? ["  deriving DecidableEq, Repr"] : []), "",
+      // A schema operation is marked: mutation testing plants its decode-failure mutant there only.
+      "inductive Op where", ...ops.map(o => `  | ${o.lean}${o.schema ? ` -- ${o.key}` : ""}`), ...(ops.length ? ["  deriving DecidableEq, Repr"] : []), "",
       // The typed-failure channel of every function in this translation: one constructor per
       // `TaggedError` class, discriminated by which class it is (the `_tag` is a field).
       // Declared first: a service method's `Res` is a `Settled` over it.
