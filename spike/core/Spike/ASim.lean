@@ -958,6 +958,27 @@ elab "a_match_cases" : tactic => withMainContext do
   let hr := mkIdent `hr
   evalTactic (← `(tactic| (cases $hc:ident : $stx <;> simp only [$hc:ident] at $hr:ident)))
 
+open Lean Meta Elab Tactic in
+/-- Core's test, from a case hypothesis the view's split left (unnamed, or `hcnd`), up to `simp`:
+the view has already simplified its copy (`True ∧ p = .plan` for `.default = .default ∧ …`).
+The view's run and its `= ok _` equations are skipped. -/
+elab "a_case" : tactic => withMainContext do
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    unless d.userName.hasMacroScopes || d.userName == `hcnd do continue
+    let t ← instantiateMVars d.type
+    unless ← isProp t do continue
+    if let some (_, _, rhs) := t.eq? then
+      if rhs.isAppOf ``Aeneas.Std.Result.ok then continue
+    let saved ← saveState
+    try
+      let h ← Term.exprToSyntax d.toExpr
+      evalTactic (← `(tactic| (simpa using $h)))
+      if (← getUnsolvedGoals).isEmpty then return
+      saved.restore
+    catch _ => saved.restore
+  throwError "no case hypothesis states the test"
+
 syntax "a_pure" : tactic
 -- A branch of the view that is `Effect.succeed v`: its run fixes the outcome to `v` (or
 -- contradicts a failed or rejected one), so the value is known before Core reaches the join.
@@ -1041,6 +1062,12 @@ macro_rules | `(tactic| astep) => `(tactic| first
      -- A failure no `catchTag` encloses: it is the function's outcome.
      | (simp only [Js.Eff.fail_run, ok.injEq, Prod.mk.injEq] at hr; obtain ⟨rfl, rfl⟩ := hr
         exact AW.effFail_top opName ArgOK hH hB (by a_failsim) trivial))
+  -- Core sets a variable from a conditional expression the view reaches only by branching
+  -- (`inherited ? parentMode : requested`, narrowed from one union to another): split the view
+  -- first, so each case knows which side the value comes from. Without it `sim` must find the
+  -- value of an `if` it cannot yet decide, and searches until the time limit.
+  | (show AW _ _ _ _ (.block (.stmt (.set _ (.cond _ _ _)) :: _) :: _) _
+     split at hr <;> a_view)
   | (show AW _ _ _ _ (.block (.stmt (.set _ _) :: _) :: _) _
      apply AW.set' opName ArgOK hH (by sim)
      intro s' hu hV hH; carry hu; clear hu)
@@ -1079,7 +1106,17 @@ macro_rules | `(tactic| astep) => `(tactic| first
         | (apply AW.ite_neg opName ArgOK hH; simb; simp; intro s' hu hH; carry hu; clear hu; a_view)
         | (split at hr <;> (rename_i hc; first
            | (apply AW.ite_pos opName ArgOK hH; simb; simp [hc]; intro s' hu hH; carry hu; clear hu; a_view)
-           | (apply AW.ite_neg opName ArgOK hH; simb; simp [hc]; intro s' hu hH; carry hu; clear hu; a_view)))))
+           | (apply AW.ite_neg opName ArgOK hH; simb; simp [hc]; intro s' hu hH; carry hu; clear hu; a_view))))
+     -- The view split on this test already (while Core set a variable from a conditional
+     -- expression): its case is a hypothesis.
+     | (apply AW.ite_pos opName ArgOK hH
+        (case hb => first | simb | exact SimB.ofC (by simc))
+        (case hP => first | assumption | a_case)
+        intro s' hu hH; carry hu; clear hu; a_view; try a_pure)
+     | (apply AW.ite_neg opName ArgOK hH
+        (case hb => first | simb | exact SimB.ofC (by simc))
+        (case hP => first | assumption | a_case)
+        intro s' hu hH; carry hu; clear hu; a_view; try a_pure))
   | (show AW _ _ _ _ (.block (.awaitFn _ _ _ :: _) :: _) _
      first
      | (rcases Js.Eff.bind_eff hr with ⟨X, hv₁, heq, hr⟩ | ⟨e, hv₁, heq, rfl, rfl⟩ <;> first

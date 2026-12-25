@@ -3,7 +3,7 @@
 // history, for every pair of oracles that answer related calls alike (Spike/ASim.lean).
 import { lower } from "./lower.mjs";
 import { translate } from "../../typescript/translate.mjs";
-import { leanType, plain, recordShapes, enumRules, taggedRules, recordRules } from "./bridge3.mjs";
+import { leanType, plain, recordShapes, enumRules, enumCasts, taggedRules, recordRules } from "./bridge3.mjs";
 
 const q = JSON.stringify;
 const BASIC = new Set(["string", "number", "boolean", "void", "bigint", "enum"]);
@@ -83,7 +83,9 @@ function typeRules(view, lean, roots) {
   const recordTypes = typeof view.records === "function" ? view.records() : view.records ?? [];
   for (const t of recordTypes) if (t.kind === "record" && encodable(t)) scan(t);
   const shapes = recordShapes(lean);
-  return [...types.values()].map(t => t.kind === "enum" ? enumRules(t) : t.kind === "tagged" ? taggedRules(t, shapes) : recordRules(t, shapes)).join("\n");
+  const rules = [...types.values()].map(t => t.kind === "enum" ? enumRules(t) : t.kind === "tagged" ? taggedRules(t, shapes) : recordRules(t, shapes));
+  const casts = enumCasts([...types.values()].filter(t => t.kind === "enum"));
+  return [...rules, ...(casts ? [casts] : [])].join("\n");
 }
 
 // The arms of `def Arg`/`def Res` in the view's world block.
@@ -142,6 +144,11 @@ export function generateAsync(root, target, paths, { viewSource, options } = {})
     if (!sig?.async) throw new Error("not an async function");
     for (const ty of [...sig.params, sig.result]) if (!encodable(ty)) throw new Error(`no async bridge for a ${ty.kind} value yet`);
     if (sig.params.length > 2 && sig !== view.signatures[target]) throw new Error(`an await of a function with ${sig.params.length} arguments has no bridge yet`);
+    // The async proof has no theorem for a plain call to a function of the package (the sync
+    // bridge writes one per function, the async one doesn't yet), so an Effect pipeline that
+    // makes one would leave its test unproved after spending the bridge budget.
+    if (sig.result.kind === "effect" && /\.call "/.test(bodies.get(order[targets.indexOf(t)]) ?? ""))
+      throw new Error("an Effect pipeline that calls a function of the package has no bridge yet");
     return sig;
   });
   const source = (viewSource ?? view.source).replace(/^import.*\n/gm, "");
