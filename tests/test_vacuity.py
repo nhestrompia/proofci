@@ -334,6 +334,56 @@ def unrelated : Result Js.Num := do
         for _, _, _, text in first:
             self.assertTrue(text.endswith("def unrelated : Result Js.Num := do\n  Result.ok (Js.lit (2))\n"))
 
+    BOUNDARY = '''\
+namespace Proofci.Effects
+inductive Op where
+  | decodeBody -- Schema.decode(src/body.ts Body)
+  | storeSeen
+  deriving DecidableEq, Repr
+end Proofci.Effects
+
+def boundary (x : (Option Js.Num)) (raw : Js.Str) : Proofci.Effects.Eff Js.Num := do
+  let tmp2 ← (match x with | some tmp1 => Js.Eff.pure tmp1 | none => Js.Eff.fail (Proofci.Effects.Failure.NoSuchElementError ⟨(js!"NoSuchElementError")⟩))
+  let body ← (Proofci.Effects.callSettled .decodeBody raw >>= Js.Eff.settle)
+  let seen ← (Proofci.Effects.callSettled .storeSeen raw >>= Js.Eff.settle)
+  let present := (Option.isSome x)
+  Result.ok tmp2
+
+def unrelated : Result Js.Num := do
+  Result.ok (Js.lit (2))
+'''
+
+    def test_boundary_mutants_are_deterministic_and_local(self):
+        first = mutation.plant(self.BOUNDARY, "boundary", limit=40)
+        second = mutation.plant(self.BOUNDARY, "boundary", limit=40)
+        self.assertEqual(first, second)
+        by_kind = {kind: (line, text) for kind, line, _, text in first}
+        for kind in ("present-fails", "decode-failure-dies", "option-test-inverted"):
+            self.assertIn(kind, by_kind)
+        # A present value takes the absent path: both arms fail with `NoSuchElementError`.
+        line, text = by_kind["present-fails"]
+        self.assertEqual(line, 9)
+        self.assertIn("| some tmp1 => Js.Eff.fail (Proofci.Effects.Failure.NoSuchElementError", text)
+        # Only the operation marked as a declared schema decode loses its typed failure;
+        # a service method's `callSettled` is not a decode.
+        line, text = by_kind["decode-failure-dies"]
+        self.assertEqual(line, 10)
+        self.assertIn(".decodeBody raw >>= fun r => match r with | .failed _ => Js.Eff.die | r => Js.Eff.settle r)", text)
+        self.assertIn("(Proofci.Effects.callSettled .storeSeen raw >>= Js.Eff.settle)", text)
+        self.assertIn("(Option.isNone x)", by_kind["option-test-inverted"][1])
+        for kind, _, _, text in first:
+            self.assertTrue(text.endswith("def unrelated : Result Js.Num := do\n  Result.ok (Js.lit (2))\n"))
+            if kind in ("present-fails", "decode-failure-dies", "option-test-inverted"):
+                # One line of the function changes, nothing else.
+                changed = [a for a, b in zip(self.BOUNDARY.splitlines(), text.splitlines()) if a != b]
+                self.assertEqual(len(changed), 1, kind)
+
+    def test_decode_mutant_needs_a_marked_schema_operation(self):
+        unmarked = self.BOUNDARY.replace(" -- Schema.decode(src/body.ts Body)", "")
+        kinds = {kind for kind, _, _, _ in mutation.plant(unmarked, "boundary", limit=40)}
+        self.assertNotIn("decode-failure-dies", kinds)
+        self.assertIn("present-fails", kinds)
+
     def test_effect_mutants_need_matching_constructs(self):
         kinds = {kind for kind, _, _, _ in mutation.plant(TS_VIEW, "src.api.active", limit=40)}
         self.assertNotIn("catchTag-wrong-tag", kinds)

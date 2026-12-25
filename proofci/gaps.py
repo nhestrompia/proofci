@@ -64,6 +64,10 @@ REFUSAL_CODES = frozenset({
     "effect-catch-if", "effect-collection", "effect-bind",
     "effect-observability", "effect-inspect", "effect-member", "effect-union",
     "schema-literals", "pipe",
+    # Effect phase 5, the boundary: absent values, `Option` values, declared schema decoding
+    "effect-result", "effect-yield-option", "effect-option-type", "effect-option-nullable", "effect-option-member",
+    "effect-from-option", "schema-decode-undeclared", "schema-decode-schema", "schema-decode-form",
+    "schema-decode-input-type", "schema-decode-sync", "schema-decode-variant", "schema-decode-legacy",
     "yield", "effect-fn",
     # Overloads and remeda's `purry` dispatch
     "ambiguous-overload", "lazy-dispatch", "purry-dispatch",
