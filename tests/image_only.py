@@ -34,6 +34,8 @@ BRIDGE_TESTS = (
 
 EXAMPLE_TESTS = (
     "tests.test_examples.ExamplesVerify.test_every_example_passes",
+    # `proofci mcp`'s warm `dev` path on a copy of an example.
+    "tests.test_mcp.WarmDevInImage.test_second_dev_call_reuses_the_translation_and_agrees",
 )
 
 REQUIRED_TESTS = MODEL_TESTS + CONFORMANCE_TESTS + EXAMPLE_TESTS + BRIDGE_TESTS
