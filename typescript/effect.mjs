@@ -59,6 +59,8 @@ function integrityMiss(dir) {
 export const PRODUCERS = new Set([
   "succeed", "fail", "failSync", "sync", "try", "die", "orDie", "zip",
   "gen", "suspend", "all", "forEach", "promise", "tryPromise",
+  // phase 5, the boundary: an absent value or a `Result` onto the typed failure channel
+  "fromNullishOr", "fromOption",
   "log", "logTrace", "logDebug", "logInfo", "logWarning", "logError", "logFatal",
   "annotateCurrentSpan",
 ]);
@@ -122,7 +124,7 @@ export const REFUSED = {
   // other namespaces of the package reached through `Effect`
   either: "either", option: "either", optionOrElse: "either", allOption: "either",
   transposeOption: "either", transposeMapOption: "either", firstSuccessOf: "either",
-  fromOption: "either", fromNullishOr: "either", fromResult: "either", result: "either",
+  fromResult: "result", result: "either",
   succeedNone: "either", succeedSome: "either",
   flip: "flip", flipWith: "flip", negate: "flip", mapBoth: "flip", mapBothEager: "flip",
   match: "match", matchEffect: "match", matchCause: "match", matchCauseEffect: "match",
@@ -174,6 +176,7 @@ export function refuseEffect(member, kind) {
     run: `\`Effect.${member}\` runs an effect — return the \`Effect\`; run it at the edge`,
     promise: `\`Effect.${member}\` is an asynchronous effect — only \`promise\` and \`tryPromise\` around one declared \`effects\` call are supported`,
     either: `\`Effect.${member}\` converts to \`Either\`/\`Option\` — not supported yet`,
+    result: `\`Effect.${member}\` lifts a \`Result\` value — \`Result\` values are not modelled yet; return the \`Effect\` that fails instead`,
     flip: `\`Effect.${member}\` swaps the success and failure channels — not supported`,
     match: `\`Effect.${member}\` folds an \`Effect\` into a value — not supported; return the \`Effect\``,
     reason: `\`Effect.${member}\` handles \`Reason\` errors — only \`_tag\`-discriminated \`TaggedError\`s are supported`,
@@ -275,6 +278,8 @@ export function effectTypeOf(type) {
 //   class E extends Data.TaggedError("Tag")<{ f: string }>            → { tag, literal: <type literal> }
 //   class E extends Data.TaggedError("Tag")                          → { tag, literal: {} }
 export function taggedErrorOf(ts, declaration) {
+  const builtin = builtinErrorOf(ts, declaration);
+  if (builtin) return builtin;
   if (!ts.isClassDeclaration(declaration)) return undefined;
   for (const clause of declaration.heritageClauses ?? []) {
     for (const heritage of clause.types) {
@@ -394,6 +399,87 @@ export function serviceTypeOf(ts, checker, declaration) {
         return checker.getTypeFromTypeNode(typeArgs.at(-1));
       }
     }
+  }
+  return undefined;
+}
+
+// ---------------------------------------------------------- phase 5: the boundary
+
+// The `effect` package's own error classes a supported boundary member fails with. The
+// model carries their `_tag` and nothing else: `message`/`issue` render library state
+// (a parse-issue tree, a fixed text) it does not model, so reading a field of one is
+// refused rather than guessed. Recognised by declaration file, so a project class of
+// the same name is still an ordinary `TaggedError` (or nothing).
+const BUILTIN_ERRORS = {
+  NoSuchElementError: /[/\\]effect[/\\]dist[/\\]Cause\.d\.ts$/,
+  SchemaError: /[/\\]effect[/\\]dist[/\\]Schema\.d\.ts$/,
+};
+
+export function builtinErrorOf(ts, declaration) {
+  if (!declaration || !(ts.isClassDeclaration(declaration) || ts.isInterfaceDeclaration(declaration))) return undefined;
+  const tag = declaration.name?.text;
+  const file = tag && Object.hasOwn(BUILTIN_ERRORS, tag) ? BUILTIN_ERRORS[tag] : undefined;
+  if (!file || !file.test(declaration.getSourceFile().fileName)) return undefined;
+  return { tag, builtin: true, kind: "builtin" };
+}
+
+// `Schema.<member>(S)(input)` forms a `decode:`/`encode:` effects entry stands for: the
+// curried `Effect` variants only. The model does not run the schema — the entry makes the
+// decode an outside operation the world answers (a value of the schema's type, or a
+// `SchemaError`), so a guarantee holds for every answer the real schema could give.
+export const SCHEMA_OPS = {
+  decodeUnknownEffect: "decode", decodeEffect: "decode",
+  encodeUnknownEffect: "encode", encodeEffect: "encode",
+};
+
+// The other `Schema` decode/encode members, each refused with the reason it gets.
+export const SCHEMA_REFUSED = {
+  decodeUnknownSync: "sync", decodeSync: "sync", encodeUnknownSync: "sync", encodeSync: "sync",
+  decodeUnknownExit: "exit", decodeExit: "exit", encodeUnknownExit: "exit", encodeExit: "exit",
+  decodeUnknownOption: "option", decodeOption: "option", encodeUnknownOption: "option", encodeOption: "option",
+  decodeUnknownResult: "result", decodeResult: "result", encodeUnknownResult: "result", encodeResult: "result",
+  decodeUnknownPromise: "promise", decodePromise: "promise", encodeUnknownPromise: "promise", encodePromise: "promise",
+  decode: "legacy", encode: "legacy", decodeUnknown: "legacy", encodeUnknown: "legacy",
+};
+
+export function refuseSchemaMember(member) {
+  const kind = SCHEMA_REFUSED[member];
+  const direction = member.startsWith("decode") ? "decode" : "encode";
+  const effectForm = `Schema.${direction}${/Unknown/.test(member) ? "Unknown" : ""}Effect`;
+  return {
+    sync: `\`Schema.${member}\` throws on a bad input — use \`${effectForm}\`, whose \`SchemaError\` is a typed failure`,
+    exit: `\`Schema.${member}\` returns an \`Exit\` — use \`${effectForm}\` and handle \`SchemaError\` with \`catchTag\``,
+    option: `\`Schema.${member}\` returns an \`Option\` — use \`${effectForm}\` and handle \`SchemaError\` with \`catchTag\``,
+    result: `\`Schema.${member}\` returns a \`Result\` — use \`${effectForm}\` and handle \`SchemaError\` with \`catchTag\``,
+    promise: `\`Schema.${member}\` returns a \`Promise\` — use \`${effectForm}\` inside the \`Effect\``,
+    legacy: `\`Schema.${member}\` is not the effect 4 decoding API — use \`${effectForm}\``,
+  }[kind] ?? `\`Schema.${member}\` is not supported yet`;
+}
+
+// `Option` (the `effect` package's) members a value-level `Option` supports. The model's
+// `Option T` is the same Lean type a `T | undefined` becomes.
+export const OPTION_MEMBERS = new Set(["some", "none", "fromNullishOr", "fromUndefinedOr", "isSome", "isNone", "getOrUndefined"]);
+
+// The `effect` package's `Option<A>` type, and its `A`, or undefined.
+export function effectOptionOf(ts, checker, type) {
+  if (!type) return undefined;
+  const inOption = symbol => {
+    const declaration = symbol?.declarations?.[0];
+    return Boolean(declaration) && /[/\\]effect[/\\]dist[/\\]Option\.d\.ts$/.test(declaration.getSourceFile().fileName);
+  };
+  const alias = type.aliasSymbol;
+  if (alias?.name === "Option" && type.aliasTypeArguments?.length === 1 && inOption(alias)) return type.aliasTypeArguments[0];
+  // A narrowed `Option` (`Option.isSome(o) ? o : …`) is its `Some<A>`/`None<A>` member.
+  if ((type.symbol?.name === "Some" || type.symbol?.name === "None") && inOption(type.symbol)) {
+    const args = checker.getTypeArguments?.(type) ?? [];
+    if (args.length === 1) return args[0];
+  }
+  // `c ? Option.some(v) : Option.none()` infers `None<A> | Some<A>`: one `Option<A>` when every
+  // member is the effect package's `Some`/`None` of the same `A`.
+  if (type.isUnion?.() && type.types.length > 1) {
+    const inners = type.types.map(member => (member.symbol?.name === "Some" || member.symbol?.name === "None") && inOption(member.symbol)
+      ? checker.getTypeArguments?.(member)?.[0] : undefined);
+    if (inners.every(inner => inner && inner === inners[0])) return inners[0];
   }
   return undefined;
 }

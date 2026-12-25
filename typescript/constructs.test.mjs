@@ -18,7 +18,7 @@ const dir = mkdtempSync(join(tmpdir(), "constructs-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 let count = 0;
 
-function outcome(source, files = {}) {
+function outcome(source, files = {}, effects = []) {
   const root = join(dir, `p${count++}`);
   mkdirSync(root);
   // Packages the translator's own install pins (`effect` for Effect support) resolve the
@@ -32,12 +32,13 @@ function outcome(source, files = {}) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), text);
   }
-  return translate({ root, module: "M", targets: ["a.ts::f"] });
+  // Entries that rest on a policy entry (a `decode:` schema) declare it as `effects`.
+  return translate({ root, module: "M", targets: ["a.ts::f"], effects });
 }
 
 for (const entry of table.supported) {
   test(`skill table: "${entry.construct}" translates`, () => {
-    const result = outcome(entry.source, entry.files);
+    const result = outcome(entry.source, entry.files, entry.effects);
     const reason = result.failures["a.ts::f"] ?? result.fatal;
     assert.ok(!reason, `refused:\n${reason}\nin\n${entry.source}`);
     // Translating is not enough: the function must actually be emitted, not
@@ -51,7 +52,7 @@ for (const entry of table.supported) {
 
 for (const entry of table.refused) {
   test(`skill table: "${entry.construct}" is refused`, () => {
-    const result = outcome(entry.source, entry.files);
+    const result = outcome(entry.source, entry.files, entry.effects);
     const reason = result.failures["a.ts::f"] ?? result.fatal;
     assert.ok(reason, `accepted:\n${entry.source}`);
     // Refused for the *expected* reason: a typo or a different unsupported

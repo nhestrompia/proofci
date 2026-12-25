@@ -765,6 +765,45 @@ services are wiring, provided at the edge. For the comparison the Node oracle pr
 services itself — `Effect.provideService` stubs that replay the recorded answers, the same
 way the async oracle replays promises.
 
+### Effect's `Option` and `Schema` boundary
+
+effect 4 no longer makes `Option` or `Result` yieldable: `yield* Option.some(1)` is a
+TypeScript error, and at run time it is a defect, so ProofCI refuses it. Lift the value
+explicitly:
+
+- `Effect.fromNullishOr(x)` and `Effect.fromOption(o)` succeed with the value. On
+  `null`/`undefined`/`Option.none()` they fail with the effect package's own
+  `NoSuchElementError`, which `catchTag("NoSuchElementError", …)` or `mapError` handles. In
+  Lean that failure is `Proofci.Package.effect.NoSuchElementError`, which carries only its
+  `_tag`. Its `message` is not modelled, so reading it is refused.
+- An `Option<T>` value, parameter or result is Lean's `Option T`. The translator supports
+  `Option.some`/`none`/`fromNullishOr`/`fromUndefinedOr`/`isSome`/`isNone`/`getOrUndefined`.
+  `Option<never>` (write `Option.none<T>()`) and `Option`s of nullable values are refused.
+- `Effect.fromResult` and other `Result` values are refused for now.
+
+`Schema.decodeUnknownEffect(S)(input)`, `decodeEffect`, `encodeEffect` and
+`encodeUnknownEffect` are outside operations. List the schema constant as a `decode:` or
+`encode:` entry:
+
+```yaml
+effects:
+  - id: decodeBody
+    decode: src/body.ts::Body   # a module-level `const Body = Schema.Struct(…)`
+```
+
+Each call is one event in the history. The world answers it with the decoded value, a
+`SchemaError` failure or a defect, so a guarantee covers every answer the decoder could
+give. **The schema itself is not modelled.** A proof can't rely on what the schema
+accepts or rejects, for example "this decode can't fail for a well-formed body". The
+cost is precision only: a guarantee that holds still holds for the real schema. The Node
+comparison answers the decoder from the same world instead of running the real schema,
+because the schema is trusted and not checked. One entry has one input type.
+The synchronous, `Exit`, `Option`, `Result` and `Promise` decoders
+(`decodeUnknownSync`, `decodeUnknownExit`, …) and the effect 3 names (`decode`,
+`decodeUnknown`, `parse`) are refused with the `Effect` form to use. These constructs are
+`tested`: compared against the pinned effect runtime, but not yet bridged to the core
+semantics.
+
 ### Effects whose published types say `any`
 
 A function of the project that returns `Promise<any>`, or takes an `any` parameter, can't be

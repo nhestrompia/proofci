@@ -3026,3 +3026,109 @@ export function f(v: unknown): boolean { return g(v); }`, "_root_.a.g v");
   rejects(`function g(w: unknown): boolean { return w === null; }
 export function f(v: number): boolean { return g(v); }`, /only an `unknown` parameter can be passed/);
 });
+
+function boundaryProject(body, { effects = [], target = "f", schemas = "" } = {}) {
+  const root = join(dir, `p${count++}`);
+  mkdirSync(root);
+  writeFileSync(join(root, "package.json"), `{"type":"module","dependencies":{"effect":"4.1.5"}}\n`);
+  writeFileSync(join(root, "a.ts"), `import { Cause, Effect, Option, Schema } from "effect";\nexport class LoadError extends Schema.TaggedError<LoadError>()("LoadError", { message: Schema.String }) {}\nconst Body = Schema.Struct({ id: Schema.String, n: Schema.Number });\n${schemas}${body}\n`);
+  symlinkSync(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(root, "node_modules"), "dir");
+  return translate({ root, module: "M", targets: [`a.ts::${target}`], requireTypes: true, effects });
+}
+
+const DECODE_BODY = [{ id: "decodeBody", decode: "a.ts::Body", kind: "read" }];
+
+test("Effect.fromNullishOr fails with the effect package's NoSuchElementError on null or undefined", () => {
+  const result = boundaryProject(`export function f(n: number | undefined): Effect.Effect<number, Cause.NoSuchElementError> {
+    return Effect.fromNullishOr(n);
+  }`);
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /match n with \| some (\w+) => Js\.Eff\.pure \1 \| none => Js\.Eff\.fail \(Proofci\.Effects\.Failure\.NoSuchElementError ⟨\(js!"NoSuchElementError"\)⟩\)/);
+  assert.match(result.source, /structure Proofci\.Package\.effect\.NoSuchElementError/);
+});
+
+test("Effect.fromOption reads an effect Option value; Option.some/none/isSome translate to Lean Option", () => {
+  const result = boundaryProject(`export function f(n: number): Effect.Effect<number, Cause.NoSuchElementError> {
+    const o = n > 0 ? Option.some(n) : Option.none<number>();
+    return Effect.fromOption(Option.isSome(o) ? o : Option.none<number>());
+  }`);
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /\(some n\)/);
+  assert.match(result.source, /\(none : Option Js\.Num\)/);
+  assert.match(result.source, /\(Option\.isSome o\)/);
+  assert.match(result.source, /\| some (\w+) => Js\.Eff\.pure \1 \| none => Js\.Eff\.fail/);
+});
+
+test("an effect Option result is a Lean Option", () => {
+  const result = boundaryProject(`export function f(n: number): Option.Option<number> { return n > 1 ? Option.some(n) : Option.none(); }`);
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /: Option Js\.Num|Option \(?Js\.Num/);
+});
+
+test("Option forms the model can't represent are refused with a reason", () => {
+  assert.match(boundaryProject(`export function f(n: number | null): Option.Option<number | null> { return Option.some(n); }`).failures["a.ts::f"],
+    /can itself be `null` or `undefined`/);
+  assert.match(boundaryProject(`export function f(n: number): Effect.Effect<number, Cause.NoSuchElementError> {
+    return Effect.fromOption(Option.some(n), { onNone: () => 0 } as never);
+  }`).failures["a.ts::f"] ?? "", /./);
+});
+
+test("yield* on an Option is refused as the effect 4 type error it is", () => {
+  const result = boundaryProject(`export function f(n: number): Effect.Effect<number> {
+    return Effect.gen(function* () { const v = yield* Option.some(n); return v; });
+  }`);
+  assert.match(result.failures["a.ts::f"], /effect 4 no longer makes them yieldable/);
+});
+
+test("Effect.fromResult stays refused: Result values are not modelled yet", () => {
+  const result = boundaryProject(`import { Result } from "effect";\nexport function f(n: number): Effect.Effect<number, string> { return Effect.fromResult(Result.succeed(n)); }`);
+  assert.match(result.failures["a.ts::f"], /`Result` values are not modelled yet/);
+});
+
+test("a declared Schema.decodeUnknownEffect is one settled oracle step on the world", () => {
+  const result = boundaryProject(`export function f(raw: string): Effect.Effect<number, LoadError> {
+    return Schema.decodeUnknownEffect(Body)(raw).pipe(Effect.map(b => b.n), Effect.mapError(e => new LoadError({ message: e._tag })));
+  }`, { effects: DECODE_BODY });
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /Proofci\.Effects\.callSettled \.decodeBody raw >>= Js\.Eff\.settle/);
+  assert.match(result.source, /\| decodeBody -- Schema\.decode\(a\.ts Body\)/);
+  assert.deepEqual(result.effects["a.ts::f"], ["decodeBody"]);
+  const op = result.effectList.find(entry => entry.id === "decodeBody");
+  assert.deepEqual(op.schema, { file: "a.ts", name: "Body", direction: "decode", member: "decodeUnknownEffect" });
+  assert.equal(op.settled, true);
+  assert.equal(op.returns.kind, "effect");
+  assert.deepEqual(op.returns.errors.map(error => error.lean), ["Proofci.Package.effect.SchemaError"]);
+});
+
+test("an undeclared schema decode is an outside operation the manifest must list", () => {
+  const result = boundaryProject(`export function f(raw: string): Effect.Effect<number, Schema.SchemaError> {
+    return Schema.decodeUnknownEffect(Body)(raw).pipe(Effect.map(b => b.n));
+  }`);
+  assert.match(result.failures["a.ts::f"], /`effects` doesn't list — add a `decode: a\.ts::Body` entry/);
+});
+
+test("synchronous and non-Effect schema decoders are refused with the Effect form to use", () => {
+  const sync = boundaryProject(`export function f(raw: string): number { return Schema.decodeUnknownSync(Body)(raw).n; }`, { effects: DECODE_BODY });
+  assert.match(sync.failures["a.ts::f"], /throws on a bad input/);
+  const exit = boundaryProject(`export function f(raw: string): Option.Option<{ readonly id: string; readonly n: number }> { return Schema.decodeUnknownOption(Body)(raw); }`, { effects: DECODE_BODY });
+  assert.match(exit.failures["a.ts::f"], /returns an `Option`/);
+});
+
+test("one decode entry has one input type", () => {
+  const result = boundaryProject(`export function f(raw: string, s: number): Effect.Effect<number, Schema.SchemaError> {
+    return Effect.gen(function* () {
+      const a = yield* Schema.decodeUnknownEffect(Body)(raw);
+      const b = yield* Schema.decodeUnknownEffect(Body)(s);
+      return a.n + b.n;
+    });
+  }`, { effects: DECODE_BODY });
+  assert.match(result.failures["a.ts::f"], /one `decode:` entry has one input type/);
+});
+
+test("a `Some<A> | None<A>` union a ternary infers is one effect Option", () => {
+  const result = boundaryProject(`export function f(n: number): Effect.Effect<Option.Option<number>> {
+    return Effect.succeed(n).pipe(Effect.map(v => v > 0 ? Option.some(v) : Option.none<number>()));
+  }`);
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /Proofci\.Effects\.Eff \(Option Js\.Num\)/);
+});

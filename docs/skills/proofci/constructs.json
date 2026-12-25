@@ -249,6 +249,25 @@
       "construct": "an `unknown` parameter read by type tests: `typeof v === \"…\"`, `v instanceof C` for a built-in class (`Date`, `Map`, `Uint8Array`, … or `globalThis.C`), `v === null`/`undefined`, `v == null`, and passing it on to another `unknown` parameter",
       "source": "export function isObject(value: unknown): value is object {\n  return value !== null && typeof value === \"object\";\n}\nexport function f(value: unknown): boolean {\n  return isObject(value) && !(value instanceof globalThis.Date) && typeof value !== \"function\";\n}\n",
       "bridge": "not bridged: the Core model has no `instanceof` and no value for `unknown`, so these functions stay `tested`"
+    },
+    {
+      "construct": "`Effect.fromNullishOr(x)`: an absent value fails with `NoSuchElementError`",
+      "source": "import { Effect, Option, Schema } from \"effect\";\nexport function f(x: number | undefined): Effect.Effect<number> { return Effect.fromNullishOr(x).pipe(Effect.map(v => v + 1), Effect.catchTag(\"NoSuchElementError\", e => Effect.succeed(0))); }"
+    },
+    {
+      "construct": "`Effect.fromOption(o)` on an `Option<T>` input, and `Option.some`/`none`/`isSome`",
+      "source": "import { Effect, Option, Schema } from \"effect\";\nexport function f(o: Option.Option<number>): Effect.Effect<number> { return Effect.gen(function* () { const v = yield* Effect.fromOption(Option.isSome(o) ? o : Option.none<number>()); return v; }).pipe(Effect.catchTag(\"NoSuchElementError\", e => Effect.succeed(-1))); }"
+    },
+    {
+      "construct": "`Schema.decodeUnknownEffect(S)(input)` on a schema an `effects` entry names `decode: file.ts::S` (the world answers a value or a `SchemaError`)",
+      "effects": [
+        {
+          "id": "decodeBody",
+          "decode": "a.ts::Body",
+          "kind": "read"
+        }
+      ],
+      "source": "import { Effect, Option, Schema } from \"effect\";\nconst Body = Schema.Struct({ id: Schema.String, n: Schema.Number });\nexport function f(raw: string): Effect.Effect<number, Schema.SchemaError> { return Effect.gen(function* () { const body = yield* Schema.decodeUnknownEffect(Body)(raw); return body.n; }); }"
     }
   ],
   "refused": [
@@ -663,6 +682,34 @@
       "source": "export function f(xs: number[]): number | undefined { const [a] = xs; return a; }",
       "reason": "array destructuring is only supported on fixed-length tuples",
       "code": "array-destructuring"
+    },
+    {
+      "construct": "`yield*` on an `Option` (effect 4 no longer makes `Option`/`Result` yieldable)",
+      "workaround": "`yield* Effect.fromOption(o)` — the absent case fails with `NoSuchElementError`",
+      "source": "import { Effect, Option, Schema } from \"effect\";\nexport function f(o: Option.Option<number>): Effect.Effect<number> { return Effect.gen(function* () { const v = yield* o; return v; }); }",
+      "reason": "effect 4 no longer makes them yieldable",
+      "code": "effect-yield-option"
+    },
+    {
+      "construct": "`Effect.fromResult` / `Result` values",
+      "workaround": "return an `Effect` that fails with the `TaggedError` instead of building a `Result`",
+      "source": "import { Effect, Option, Schema } from \"effect\";\nimport { Result } from \"effect\";\nclass E extends Schema.TaggedError<E>()(\"E\", { m: Schema.String }) {}\nexport function f(x: number): Effect.Effect<number, E> { return Effect.fromResult(Result.succeed(x) as Result.Result<number, E>); }",
+      "reason": "lifts a `Result` value",
+      "code": "effect-result"
+    },
+    {
+      "construct": "`Schema.decodeUnknownEffect` on a schema `effects` doesn't list",
+      "workaround": "list the schema as `decode: <file>::<Schema>` under `effects` (a maintainer-approved policy entry)",
+      "source": "import { Effect, Option, Schema } from \"effect\";\nconst Body = Schema.Struct({ n: Schema.Number });\nexport function f(raw: string): Effect.Effect<number, Schema.SchemaError> { return Schema.decodeUnknownEffect(Body)(raw).pipe(Effect.map(b => b.n)); }",
+      "reason": "is an outside operation `effects` doesn't list",
+      "code": "schema-decode-undeclared"
+    },
+    {
+      "construct": "`Schema.decodeUnknownSync` (throws on a bad input)",
+      "workaround": "use `Schema.decodeUnknownEffect(S)(input)` inside `Effect` code, with a `decode:` entry",
+      "source": "import { Effect, Option, Schema } from \"effect\";\nconst Body = Schema.Struct({ n: Schema.Number });\nexport function f(raw: string): number { return Schema.decodeUnknownSync(Body)(raw).n; }",
+      "reason": "throws on a bad input",
+      "code": "schema-decode-sync"
     }
   ]
 }

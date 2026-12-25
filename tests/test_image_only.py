@@ -55,9 +55,10 @@ class ImageOnlyRunnerTests(unittest.TestCase):
         promise = "tests.test_effect_promise_semantics.EffectPromiseSemantics.test_pinned_runtime_and_generated_lean_agree_on_scripted_worlds"
         bridges = "tests.test_effect_bridges.EffectBridgeCases.test_pipe_cases_bridge_and_match_the_pinned_effect_runtime"
         replay = "tests.test_replay_effect_errors.EffectErrorReplayTests.test_rejection_error_data_and_a_synchronous_throw_replay_exactly"
+        boundary = "tests.test_effect_boundary.EffectBoundarySemantics.test_pinned_runtime_and_generated_lean_agree_on_the_boundary"
         self.assertEqual(image_only.GROUP_TESTS["bridges"], (bridges,))
         self.assertNotIn(bridges, image_only.GROUP_TESTS["models"])
-        for name in (promise, replay):
+        for name in (promise, replay, boundary):
             self.assertIn(name, image_only.MODEL_TESTS)
             self.assertIn(name, image_only.GROUP_TESTS["models"])
             self.assertNotIn(name, image_only.GROUP_TESTS["examples"])

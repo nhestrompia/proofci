@@ -125,7 +125,7 @@ that asks the outside world (`R`, services) questions. The async model's
 | `orDie`/`die`/`dieMessage`/`filterOrDie` | defect ⇒ `Result.fail` (leaves the model) | defects stay "not covered" |
 | `log*`/`annotate*`/`withSpan` | erased | trusted: tracing never changes the result |
 | `service`/`provideService` inside a translated function | a lookup on the environment argument; `provide*` at module edge is refused | |
-| `Option`/`Result` yielded or matched | `Option.none`/`Option.some`/`Result.*` values; `yield* Option` fails with `NoSuchElementError` (a typed failure) | |
+| `Option` values; `Effect.fromNullishOr`/`fromOption` | Lean `Option T`; `fromNullishOr`/`fromOption` fail with the package's `NoSuchElementError` (a typed failure, `_tag` only). In effect 4.1.5 `yield* option` is a **type error** and a defect at run time (`Fiber.runLoop: Not a valid effect`), not a `NoSuchElementError`, so it is refused | the failure is matched by `_tag` |
 
 ### The typed error channel
 
@@ -382,7 +382,7 @@ would care about, in the `Js.Eff.Spec`/`ok (.failed …)` vocabulary.
 | 2. Services | `Context.Service`/`Context.Tag` policy entries (`service:`/`method:`), `yield* Tag`, `service`/`provideService`; service records as handles. | ~1 wk |
 | 3. Async inside Effect | `tryPromise`/`promise`/`try` mapped onto the existing oracle+`narrowed`; Node comparison via `runPromiseExit` + `Layer.succeed` stubs; `asynccheck`-style trace tests + mutants. | ~1 wk |
 | 4. Bridge | `AStmt` `failTagged`/`catchTag`, `ASim` rules for the gen-desugared bind chain; loops keep the `async` status quo. | Complete for the covered chain shapes; see current evidence below. |
-| 5. Boundary (optional) | `Schema.decodeUnknown*`/`encode*` as trusted builtins or `effects` entries; `Option`/`Result` yieldables. | ~0.5 wk |
+| 5. Boundary | `Effect.fromNullishOr`/`fromOption`, `Option` values, and `Schema.decode[Unknown]Effect`/`encode[Unknown]Effect` as declared `decode:`/`encode:` effects entries. `Result` values and `yield*` on `Option`/`Result` stay refused. | Done (Batch 6B), `tested`; see below. |
 
 **Out of scope** (and refused with hints): `Stream`, `Scope`/`acquireRelease`/
 finalizers, `Ref`/`Deferred`/`Queue`/`Semaphore`/`PubSub`/`SubscriptionRef`/`Atom`,
@@ -409,6 +409,74 @@ anything but a plain variable, so it reports "a branch in an Effect pipeline
 has no bridge yet" and the function stays tested. The fixture and the
 regression check are in `tests/test_effect_bridges.py`.
 
+### Boundary progress (Batch 6B)
+
+**What effect 4.1.5 actually does** (measured against the pinned package, not the
+v3 docs):
+
+- `yield* option`/`yield* result` inside `Effect.gen` is a TypeScript error
+  (`Type 'Option<number>' is not assignable to type 'Effect<any, any, any>'`). Run
+  anyway, the fiber dies with `Fiber.runLoop: Not a valid effect`. There is nothing
+  to model, so it is refused with a hint (`effect-yield-option`).
+- The explicit lifts are `Effect.fromOption(o)` (fails with `NoSuchElementError`,
+  message `Effect.fromOption: Option.none`), `Effect.fromNullishOr(x)` (same error,
+  no message) and `Effect.fromResult(r)`.
+- Schema's effectful decoders are `decodeUnknownEffect`/`decodeEffect`/
+  `encodeEffect`/`encodeUnknownEffect`, which fail with `SchemaError`. `decode`/
+  `decodeUnknown` are the effect 3 names. `*Sync`/`*Exit`/`*Option`/`*Result`/
+  `*Promise` variants also exist.
+
+**Unlock count.** examples/ts-effect has no `Option`, `Result` or Schema decode
+calls (4 files, 8 exports, 6 of them Effect). The local corpus has two `effect`
+users, both on effect 3 (`^3.21.2`/`^3`): one `Schema.decodeUnknown` (v3 API, in a
+private class method), one `Option.isSome` and one `Either.isLeft`. Neither can be
+checked against the pinned 4.1.5 runtime (`effect-version`), so **0 functions are
+unlocked locally, before and after**. In t3code (§1) these are call-site counts,
+not functions: `Option.*` ~1,900 (mostly pure combinators), `Result` ~350,
+`Schema.decode*`/`encode*` ~900. In effect 4 the literal "`yield*` an `Option`"
+item unlocks nothing, so the batch put `fromOption`/`fromNullishOr` + `Option`
+values and declared Schema decoding first, and left `Result` for later.
+
+**Decision: Schema calls are declared `effects` entries, not trusted builtins.** A
+`decode: src/body.ts::Body` entry (kind `read`, no signature) makes every
+`Schema.decode[Unknown]Effect(Body)(input)` one oracle step,
+`callSettled .decodeBody input >>= Js.Eff.settle`. The world answers it with the
+decoded value, a `SchemaError` or a defect. Trust implications:
+
+- *Sound by over-approximation.* The schema's validation logic is not modelled, so
+  a guarantee quantifies over every answer the decoder might give. It can never
+  depend on what the schema accepts. The cost is precision: "this decode can't fail
+  for a well-formed body" is not provable.
+- *A builtin would be the opposite trade.* Modelling the schema as a builtin would
+  make decode results precise, but it would add an unchecked Lean model of Schema's
+  interpreter to the trusted base for every struct/union/refinement/transform. That
+  is a large trusted model with no bridge. An entry adds nothing to the trusted
+  base beyond "the decoder returns a value of the schema's `Type`, a `SchemaError`,
+  or a defect".
+- *The Node comparison stubs the decoder from the same world.* The transpiled
+  module's `Schema.<op>(S)` calls are routed through a hook, and the real schema
+  never runs. So the comparison checks the translation of everything around the
+  decode, not the schema.
+- *Policy.* Which schema constant an entry names is part of the policy a pull
+  request can't change for itself. One entry has one input type. Schemas with
+  services (`R`) and decode options are not modelled. The options argument is
+  ignored by the stub.
+
+The builtin failures `NoSuchElementError` and `SchemaError` are Lean structures
+`Proofci.Package.effect.<Tag>` with only `_tag`. Their `message`/`issue` fields are
+not modelled.
+
+**Evidence.** The image test `tests/test_effect_boundary.py` runs 15 Node cases
+against the generated Lean. The cases cover decode fulfilled/`SchemaError`/defect,
+encode, `fromNullishOr` and `fromOption` on present and absent values, a
+`NoSuchElementError` that propagates, and `Option` results. All 15 agree, and a
+planted literal change is reported as a difference. The scenarios
+`ts-effect-require-thread-id` and its seeded-defect twin run
+`Effect.fromNullishOr` end to end on the example. `_eff_mutants` adds
+`present-fails`, `decode-failure-dies` and `option-test-inverted`. The bridge
+generator refuses all of these constructs fast ("has no bridge yet"), so they
+report `tested`, not `proved`.
+
 **Risks**
 
 - **`catchCause`/defect inspection is common (252 `catchCause` + Cause ops):**
@@ -427,4 +495,5 @@ regression check are in `tests/test_effect_bridges.py`.
   checks async lowering today.
 - **Schema is a second library:** t3code's data layer is Schema; treating all
   of it as opaque effects may weaken guarantees (a decode that "can't fail" is
-  only believable via the schema). Phase 5 is optional but likely wanted.
+  only believable via the schema). Phase 5 keeps the schema opaque on purpose
+  (see Boundary progress), so such guarantees stay out of reach.

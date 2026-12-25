@@ -78,7 +78,8 @@ def _entry(entry, required, optional, where):
     for key in optional:
         if key in entry and not _json_data(entry[key]):
             raise CapabilitiesError(f"{where}.{key} must be JSON data")
-    return {key: entry[key] for key in ("construct", "bridge", "workaround", "reason", "code", "source", "files") if key in entry}
+    return {key: entry[key] for key in ("construct", "bridge", "workaround", "reason", "code", "source", "files", "effects")
+            if key in entry}
 
 
 def load_constructs(path=None):
@@ -95,7 +96,8 @@ def load_constructs(path=None):
         if not isinstance(entries, list):
             raise CapabilitiesError(f"constructs.json is malformed: {key} is not a list")
         required = ("construct", "source") if key == "supported" else ("construct", "reason", "code", "source")
-        optional = ("bridge", "files") if key == "supported" else ("workaround", "files")
+        # `effects`: the policy entries a row rests on (a `decode:` schema), as proofci.yaml writes them.
+        optional = ("bridge", "files", "effects") if key == "supported" else ("workaround", "files", "effects")
         result[key] = [_entry(entry, required, optional, f"{key}[{index}]") for index, entry in enumerate(entries)]
     return result
 

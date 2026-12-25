@@ -231,7 +231,7 @@ def _filter_mutants(lines, block):
     return mutants
 
 
-def _eff_mutants(lines, block):
+def _eff_mutants(lines, block, schema_ops=()):
     """Effect (`Js.Eff.*`) defects: a `catch`/`orElse`/`mapError`/`orDie`/`zip*`
     combinator that does nothing — `(fun m => Js.Eff.<op> m <args…>)` becomes
     `(fun m => m)`. The call may span lines; the span is the balanced `(`s from
@@ -337,7 +337,48 @@ def _eff_mutants(lines, block):
             mutated[i] = re.sub(r'js!"[^"]+"', 'js!"__wrong_tag__"', lines[i], count=1)
             mutants.append(("fail-wrong-tag", i + 1, mutated[i].strip(), "".join(mutated)))
             break
+    for i in range(*block):
+        if lines[i].lstrip().startswith("--"):
+            continue
+        # `Effect.fromNullishOr`/`fromOption` reading a present value as absent: the `some`
+        # arm fails with the same `NoSuchElementError` the `none` arm does.
+        absent = re.search(r"\| some (\w+) => Js\.Eff\.pure \1 \| none => (Js\.Eff\.fail \(Proofci\.Effects\.Failure\.\w+ ⟨\(js!\"NoSuchElementError\"\)⟩\))", lines[i])
+        if absent:
+            mutated = lines[:]
+            mutated[i] = lines[i][:absent.start()] + f"| some {absent.group(1)} => {absent.group(2)} | none => {absent.group(2)}" + lines[i][absent.end():]
+            mutants.append(("present-fails", i + 1, mutated[i].strip(), "".join(mutated)))
+            break
+    for i in range(*block):
+        if lines[i].lstrip().startswith("--"):
+            continue
+        # A declared `Schema` decode/encode whose `SchemaError` becomes a defect: the
+        # program's handler for the typed failure never runs.
+        decoded = next((m for m in re.finditer(r"Proofci\.Effects\.callSettled \.(\w+) (.*?) >>= Js\.Eff\.settle\)", lines[i])
+                        if m.group(1) in schema_ops), None)
+        if decoded:
+            mutated = lines[:]
+            settle = "fun r => match r with | .failed _ => Js.Eff.die | r => Js.Eff.settle r)"
+            mutated[i] = lines[i][:decoded.end() - len("Js.Eff.settle)")] + settle + lines[i][decoded.end():]
+            mutants.append(("decode-failure-dies", i + 1, mutated[i].strip(), "".join(mutated)))
+            break
+    for i in range(*block):
+        if lines[i].lstrip().startswith("--"):
+            continue
+        # `Option.isSome`/`Option.isNone` asking the other question.
+        test = re.search(r"\(Option\.is(Some|None) ", lines[i])
+        if test:
+            other = "None" if test.group(1) == "Some" else "Some"
+            mutated = lines[:]
+            mutated[i] = lines[i][:test.start()] + f"(Option.is{other} " + lines[i][test.end():]
+            mutants.append(("option-test-inverted", i + 1, mutated[i].strip(), "".join(mutated)))
+            break
     return mutants
+
+
+def _schema_ops(text):
+    """The world operations the translator marked as declared `Schema` decodes/encodes
+    (`  | decodeBody -- Schema.decode(file Name)` in `inductive Op`)."""
+    return frozenset(re.findall(r"^  \| (\w+) -- Schema\.(?:decode|encode)\(", text, re.M))
 
 
 def plant(text, name, limit=MAX_MUTANTS):
@@ -370,7 +411,7 @@ def plant(text, name, limit=MAX_MUTANTS):
     # Whole-result, call-span and trivial-implementation mutants don't fit a
     # one-line substitution. Keep a separate fixed structural budget so the
     # total remains bounded even when a function has many combinators.
-    extras = _filter_mutants(lines, block) + _eff_mutants(lines, block) + _trivial_mutants(lines, block)
+    extras = _filter_mutants(lines, block) + _eff_mutants(lines, block, _schema_ops(text)) + _trivial_mutants(lines, block)
     for extra in extras[:6]:
         if _unmarked(extra[3]) not in seen:
             seen.add(_unmarked(extra[3]))

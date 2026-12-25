@@ -190,6 +190,17 @@ Design around them when a guarantee must reach `verified`.
   refused — the Node comparison provides the services itself
   (`Effect.provideService` stubs replaying the recorded answers).
 
+  Boundary: effect 4's `Option`/`Result` are not yieldable (`yield* Option.some(1)`
+  is a type error and a run-time defect, so it's refused). Use `Effect.fromNullishOr(x)`
+  or `Effect.fromOption(o)`, which fail with the package's `NoSuchElementError`
+  (`_tag` only). `Option<T>` is Lean `Option T`, with `Option.some`/`none`/
+  `fromNullishOr`/`fromUndefinedOr`/`isSome`/`isNone`/`getOrUndefined`.
+  `Schema.decode[Unknown]Effect(S)(x)`/`encode[Unknown]Effect(S)(x)` on a
+  module-level `const S` need a `decode: file.ts::S` / `encode: file.ts::S` entry
+  (kind `read`, no signature). Each call is one oracle step answered with the
+  value, a `SchemaError` or a defect. The schema is trusted and not modelled, so no
+  guarantee can depend on what it accepts. These constructs report `tested`.
+
 ## Refusals: construct → smallest rewrite that worked in the pilots
 
 The `code` column is the stable refusal code from `scan --json` — use it as
@@ -238,6 +249,12 @@ named class/interface; `other` means the reason text carries the detail.
 | `effect-cause` | `Cause` inspection (`catchAllCause`, `sandbox`) | Handle typed failures with `catchTag`/`orElseSucceed`; defects stay defects. |
 | `effect-observability` | `Logger`/`Tracer` customisation (`Effect.withLogger`, `Logger.make`, `tracer`, `track*`) | Keep the default logger — `log*`/`withSpan`/`annotate*` are no-ops. |
 | `effect-version` | a project resolving `effect` outside 4.1.x, or an `effect` package that isn't the official 4.1.5 release | Pin `effect@4.1.5` in package.json — the model is written against that release, and the installed package is the comparison's oracle. |
+| `effect-yield-option` | `yield* Option.some(x)` / `yield* result` | effect 4 removed it: `yield* Effect.fromOption(o)` or `Effect.fromNullishOr(x)`. |
+| `effect-from-option`, `effect-option-type`, `effect-option-nullable`, `effect-option-member` | `fromOption` with `onNone`, `Option<never>`, `Option<T \| null>`, other `Option.*` | Write `Option.none<T>()`; keep nullable values out of `Option`; handle `NoSuchElementError` with `catchTag`/`mapError`. |
+| `effect-result` | `Effect.fromResult`, `Result` values | Return the failing `Effect` instead. |
+| `schema-decode-undeclared`, `schema-decode-schema`, `schema-decode-form` | A `Schema.decode*Effect` call `effects` doesn't list, on a non-`const` schema, or not applied where it's written | Add `decode: file.ts::S` (or `encode:`) for a module-level `const S`; write `Schema.decodeUnknownEffect(S)(input)`. |
+| `schema-decode-sync`, `schema-decode-variant`, `schema-decode-legacy` | `decodeUnknownSync`, `*Exit`/`*Option`/`*Result`/`*Promise`, effect 3 `decode`/`parse` names | Use `Schema.decodeUnknownEffect`/`encodeEffect`. |
+| `schema-decode-input-type` | One `decode:` entry decoded from two input types | Use one input type per entry, or a second entry. |
 | `effect-member` | any other `Effect.*` member | Outside phase 1 — restructure around the supported members above. |
 | `ambiguous-overload` | a call the compiler resolves to an overloaded function's implementation signature | Call one of the declared overloads; the implementation signature isn't callable. |
 | `purry-dispatch` | a `purry`/`purryN` dispatcher that isn't a single `return purry(impl, args)` or `return purryN(impl, arguments.length, …)`, or declared overloads that aren't one data-first + at most one data-last | Keep the dispatcher a thin `return purryN(impl, arguments.length, …)` over its own parameters and declare the two overload shapes. |
