@@ -17,25 +17,25 @@ const run = (source, ...names) => {
 };
 
 test("every blocker in a function is listed, not only the first", () => {
-  const { f } = run(`export function f(a: unknown, b: any) {
+  const { f } = run(`export function f(a: object, b: any) {
     let n = 0; const m = [1].map(x => { n = x; return x; });
     return n; }`, "f");
-  assert.ok(f.includes("type unknown"), f.join());
+  assert.ok(f.includes("type object"), f.join());
   assert.ok(f.includes("type any"), f.join());
   assert.ok(f.some(r => /nested function/.test(r)), f.join());
 });
 
 test("a caller inherits what its callees need", () => {
-  const { f, g } = run(`function g(a: unknown) { return 1; }
+  const { f, g } = run(`function g(a: any) { return 1; }
     export function f(a: number) { return g(a); }
     export function h(a: number) { return a + 1; }`, "f", "g", "h");
-  assert.ok(f.includes("type unknown"), f.join());
+  assert.ok(f.includes("type any"), f.join());
   assert.deepEqual(f, g);
 });
 
 test("the count of clean functions agrees with the real translator", () => {
   const source = `export function a1(a: number) { return a + 1; }
-    export function b1(a: unknown) { return 1; }
+    export function b1(a: object) { return 1; }
     export function c1(a: number): number { return a > 0 ? c1(a - 1) : 0; }
     export function d1(a: string) { return a.length; }`;
   const root = join(dir, "same");
@@ -49,16 +49,16 @@ test("the count of clean functions agrees with the real translator", () => {
 });
 
 test("`async` doesn't hide what the body needs", () => {
-  const { f } = run("export async function f(a: unknown) { return await g(); } async function g() { return 1; }", "f");
+  const { f } = run("export async function f(a: object) { return await g(); } async function g() { return 1; }", "f");
   assert.ok(f.includes("async"), f.join());
-  assert.ok(f.includes("type unknown"), f.join());
+  assert.ok(f.includes("type object"), f.join());
 });
 
 test("a type that fails blocks every function that uses it, not only the first", () => {
-  const { f, g } = run(`interface T { a: unknown }
+  const { f, g } = run(`interface T { a: object }
     export function f(x: T) { return 1; }
     export function g(x: T) { return 2; }`, "f", "g");
-  assert.ok(f.includes("type unknown"), f.join());
+  assert.ok(f.includes("type object"), f.join());
   assert.deepEqual(g, f);
 });
 
