@@ -2627,6 +2627,37 @@ const gImpl = (data: number, n: number) => data + n;
   assert.equal(g.g(1, 2, 3), 3);
 });
 
+// `purryWithLazyN` runs as remeda ships it: the transpiled helper reaches the
+// real lazy data-last builder, so the curried form carries its `lazy` metadata
+// and still computes what the data-first form does.
+test("a verified remeda purryWithLazy helper runs in Node, in both call forms", async () => {
+  const internal = file => readFileSync(new URL(`../examples/ts-remeda/src/internal/${file}`, import.meta.url), "utf8");
+  const pinned = file => readFileSync(new URL(`./fixtures/remeda-2.62.4/internal/${file}`, import.meta.url), "utf8");
+  const dir = project({
+    "internal/purryWithLazyByArity.ts": pinned("purryWithLazyByArity.ts"),
+    "internal/lazyDataLastImplementation.ts": pinned("lazyDataLastImplementation.ts"),
+    "internal/dataLastImplementation.ts": internal("dataLastImplementation.ts"),
+    "a.ts": `import { purryWithLazy2 } from "./internal/purryWithLazyByArity";
+export function f(data: readonly number[], n: number): number[];
+export function f(n: number): (data: readonly number[]) => number[];
+export function f(dataOrN: readonly number[] | number, n?: number): unknown {
+  return purryWithLazy2(fImpl, lazyImpl, arguments.length, dataOrN, n);
+}
+const fImpl = (data: readonly number[], n: number): number[] => data.slice(0, n);
+function lazyImpl(n: number): (item: number) => number { return item => item + n; }
+` });
+  const out = join(dir, "out");
+  const imports = { "a.ts": { "./internal/purryWithLazyByArity": join(dir, "internal/purryWithLazyByArity.ts") } };
+  assert.deepEqual(compile(dir, ["a.ts"], imports, out, [], { "a.ts": ["f"] }), {});
+  assert.ok(existsSync(join(out, "internal/lazyDataLastImplementation.mjs")), "the lazy builder is the real one");
+  const a = await import(pathToFileURL(join(out, "a.mjs")));
+  assert.deepEqual(a.f([1, 2, 3], 2), [1, 2]);
+  const last = a.f(2);
+  assert.deepEqual(last([1, 2, 3]), [1, 2]);
+  assert.equal(typeof last.lazy, "function");
+  assert.equal(last.lazyArgument, 2);
+});
+
 // The curried (data-last) form gets the same decimal materialization as the
 // flat call: without it a generated decimal string reaches `.plus()` and Node
 // throws where Lean returned a value — a false disagreement.
@@ -3058,6 +3089,35 @@ test("equivalence: dangling and escaping symlinks are skipped conservatively", a
     signatures: {}, files: ["usage.ts"], imports: {}, cases: 5 });
   assert.deepEqual(result.equivalence, {});
   assert.equal(result.broad.exports, 0);
+});
+
+test("an `unknown` input meets every `typeof` result and built-in class, and replays by name", async () => {
+  const { UNKNOWN_POOL, cloneInput, decodeValue, encodeValue, unknownTerm } = await import("./shrink-core.mjs");
+  const { term } = await import("./differential.mjs");
+  const made = UNKNOWN_POOL.map((_, index) => generator(1000 + index)({ kind: "unknown" }));
+  assert.deepEqual(new Set(made.map(v => v === null ? "null" : typeof v)),
+    new Set(["undefined", "null", "boolean", "number", "string", "bigint", "symbol", "function", "object"]));
+  const terms = made.map(v => term({ kind: "unknown" }, v));
+  assert.ok(terms.includes("Js.Unknown.null") && terms.includes("Js.Unknown.sym"));
+  assert.ok(terms.includes('(Js.Unknown.obj ["Object", "Uint16Array"])'), terms.join("\n"));
+  assert.ok(terms.includes("(Js.Unknown.obj [])"), "a null-prototype object is an instance of nothing");
+  assert.ok(terms.includes('(Js.Unknown.obj ["Object", "Function"])'), "an object can inherit from Function.prototype and still be typeof object");
+  assert.ok(terms.includes('(Js.Unknown.fn ["Object", "Function"])'));
+  for (const value of made) {
+    // A value JSON can't carry round-trips by pool name, and each call gets a fresh one.
+    const back = decodeValue(JSON.parse(JSON.stringify(encodeValue(value))));
+    assert.equal(unknownTerm(back), unknownTerm(value));
+    const copy = cloneInput(value);
+    assert.equal(unknownTerm(copy), unknownTerm(value));
+    if (value !== null && (typeof value === "object" || typeof value === "function")) assert.notEqual(copy, value);
+  }
+  // Outside the model: a replayed name the pool doesn't have is refused, and a
+  // value whose prototype chain can't be read (a revoked proxy) has no term,
+  // so neither can be counted as an agreement.
+  assert.throws(() => decodeValue({ __proofciValue: "unknown", value: "proxy" }), /malformed encoded replay value|no `unknown` value named proxy/);
+  const { proxy, revoke } = Proxy.revocable({}, {});
+  revoke();
+  assert.throws(() => unknownTerm(proxy), TypeError);
 });
 
 import { isEffectOption, plainOptions, schemaHooks } from "./differential.mjs";

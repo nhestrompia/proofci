@@ -17,7 +17,18 @@ Design around them when a guarantee must reach `verified`.
   unions; unions tagged by `kind`; arrays; `Map`/`Set` (limited method sets);
   `Record<string, V>` as a dynamic-key record (`r[k]`, `k in r`, `Object.keys`).
   ⚠ bridge: record parameters often STUCK — pass the plain fields instead.
-- `if`/early return, `switch`, `for`, `for...of`, `while`, `break`, `continue`,
+- Numeric `enum` members (`E.A` reads the number the compiler gives it; an
+  `enum`-typed parameter is a `number`). String members and the enum object
+  itself are refused.
+- A parameter typed `unknown` that only type tests read: `typeof v === "…"`,
+  `v instanceof C` for a built-in class (`Date`, `Map`, `Uint8Array`, … or
+  `globalThis.C`), `v === null` / `undefined`, `v == null`, and passing it on
+  to another `unknown` parameter. Lean sees a `Js.Unknown`: its `typeof` and
+  built-in classes, nothing more. So using the narrowed value, truthiness,
+  `===` against another value, and `unknown` anywhere else (a return, a field, `unknown[]`)
+  are refused. ⚠ bridge: not bridged (Core has no `instanceof`), so these stay `tested`.
+- `if`/early return, `switch`, `for` (including `for (; test; update)` over a
+  `let` declared before the loop), `for...of`, `while`, `break`, `continue`,
   `throw`, `try`/`catch`. For a built-in error, `throw new Error(...)` accepts a
   message built from templates, arithmetic and built-in pure calls (`String`,
   `Math`, `JSON.stringify`, string/number methods) — since the thrown value
@@ -100,7 +111,11 @@ Design around them when a guarantee must reach `verified`.
   the dispatcher's own parameters: `impl` is emitted under the exported name
   `f`, plus a `f.last` wrapper `= data => impl(data, ...args)` for the
   data-last overload, and guarantees can be written on either form.
-  `purryWithLazy*`/`lazy`-family dispatchers (lazy `pipe` fusion) are refused.
+  `return purryWithLazyN(impl, lazyImpl, arguments.length, …)` is modelled the
+  same way: its `lazy` factory (a name, never translated) only reaches `pipe`,
+  which has no model, and both call forms run `impl` as `purryN`'s do. Other
+  `lazy`-family helpers (`withLazyImplementation`, `lazy`, `makeStoppable`,
+  `purryOn`) are refused (`lazy-dispatch`).
   Only the pinned remeda 2.62.4 helper is trusted: the declaration (and every
   helper file it reaches through relative imports) must hash to the official
   source, as a vendored copy does; an installed `node_modules/remeda` or a
@@ -201,9 +216,11 @@ named class/interface; `other` means the reason text carries the detail.
 | `assignment-in-array-callback` | Assignment to an outer variable inside `every`/`some`/`map` callbacks | `const bad = !xs.every(x => …)`, a `for...of` loop, `forEach`, or `reduce` to carry the running value. |
 | `throw-argument-call`, `throw-argument-write`, `throw-argument-coercion` | Call, write or object coercion inside `throw new ...` arguments | Compute the message first (`const m = f(xs)`), then `throw new Error(m)`. |
 | `throw-error-class` | `throw new MyErr(...)` where the constructor runs unmodelled code | Built-in error (`new Error(m)`, `new RangeError(m)`), or primitive initialization of the fresh error instance. |
-| `type-any`, `type-unknown` | `any`, `unknown` | Write the real type (or `narrowed` on an `effects` entry). |
+| `type-any`, `type-unknown` | `any`; `unknown` other than as a required parameter (a return, a field, `unknown[]`, an optional parameter) | Write the real type (or `narrowed` on an `effects` entry). |
+| `unknown-read`, `unknown-test` | An `unknown` parameter read by anything but `typeof` / `instanceof` a built-in class / a `null`/`undefined` test (`v.length` after `typeof v === "string"`, `v === w`, `v instanceof MyClass`) | Give the parameter a concrete type when the function uses the value. Keep `unknown` for pure type guards. |
 | `type-date` | `Date` param/field | Split at the boundary: pass the `string`/`number` the pure core needs; `.toISOString()` in a thin wrapper. |
-| `module-level-mutable` | `enum` / Prisma enum import (`Type as ActivityType`) | String-literal union `type T = "a" \| "b"`, compare strings. |
+| `module-level-mutable` | A module-level `let`/`var` | Declare it `const`, or pass the value as a parameter. |
+| `enum-string-member`, `enum-object` | String `enum` member / Prisma enum import (`Type as ActivityType`); an `enum` object used as a value (`Object.values(E)`, `E[n]`) | String-literal union `type T = "a" \| "b"`, compare strings; numeric `enum` members (`E.A`) are supported. |
 | `compile-error`, `missing-types` | Missing parameter/return type (implicit `any`) | Annotate everything a guarantee reaches — the manifest requires written types. |
 | `index-non-array` | `?.[key]` optional indexing | `v !== undefined ? v[key] : fallback`. |
 | `in` | `'k' in obj` on an interface | `obj.k !== undefined` (only when the field is set when defined). |
@@ -241,7 +258,7 @@ named class/interface; `other` means the reason text carries the detail.
 | `effect-member` | any other `Effect.*` member | Outside phase 1 — restructure around the supported members above. |
 | `ambiguous-overload` | a call the compiler resolves to an overloaded function's implementation signature | Call one of the declared overloads; the implementation signature isn't callable. |
 | `purry-dispatch` | a `purry`/`purryN` dispatcher that isn't a single `return purry(impl, args)` or `return purryN(impl, arguments.length, …)`, or declared overloads that aren't one data-first + at most one data-last | Keep the dispatcher a thin `return purryN(impl, arguments.length, …)` over its own parameters and declare the two overload shapes. |
-| `lazy-dispatch` | a `purryWithLazy*`/`lazy`-family dispatcher | Dispatch with `purry`/`purryN` instead — lazy `pipe` fusion has no model. |
+| `lazy-dispatch` | a `lazy`-family helper call (`withLazyImplementation`, `lazy`, `makeStoppable`, `purryOn`) | Dispatch with `purryN` or `purryWithLazyN` instead — other lazy `pipe` fusion has no model. |
 
 ## Picking worthwhile functions
 

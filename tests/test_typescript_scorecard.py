@@ -1384,3 +1384,19 @@ class ScorecardCiCostTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScorecardContainerLimitsTest(unittest.TestCase):
+    def test_memory_and_cpu_caps_are_added_and_nothing_else_is_accepted(self):
+        with mock.patch.dict(os.environ, {"PROOFCI_SCORECARD_LIMITS": "memory=3g,cpus=2"}):
+            command = scorecard.docker_base("image", [], "none")
+        self.assertEqual(command[command.index("--memory") + 1], "3g")
+        self.assertEqual(command[command.index("--memory-swap") + 1], "3g")
+        self.assertEqual(command[command.index("--cpus") + 1], "2")
+        self.assertIn("--read-only", command)
+        with mock.patch.dict(os.environ, {"PROOFCI_SCORECARD_LIMITS": ""}):
+            self.assertNotIn("--memory", scorecard.docker_base("image", [], "none"))
+        for bad in ("privileged=true", "memory=3g --privileged", "cpus=2;rm"):
+            with mock.patch.dict(os.environ, {"PROOFCI_SCORECARD_LIMITS": bad}):
+                with self.assertRaises(ValueError):
+                    scorecard.docker_base("image", [], "none")

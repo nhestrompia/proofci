@@ -16,7 +16,7 @@ import { effectIntegrity, SCHEMA_OPS } from "./effect.mjs";
 import { remedaHelperFile, remedaHelperFiles } from "./remeda.mjs";
 import { bignumberIntegrity } from "./bignumber.mjs";
 import {
-  collectInputGraph, constantValue, decodeValue, encodeValue, keyOk, makeError,
+  cloneInput, collectInputGraph, constantValue, decodeValue, encodeValue, keyOk, makeError, UNKNOWN_POOL, unknownTerm, unknownValue,
   minimizeCounterexample, outcomeFailureClass, sameValue, show,
 } from "./shrink-core.mjs";
 export { decodeValue, encodeValue, keyOk, minimizeCounterexample, outcomeFailureClass, validValue } from "./shrink-core.mjs";
@@ -183,7 +183,7 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
     // `Js.Dec` model cannot, so the two would disagree on an input, not a bug.
     return next() < 0.4 && !/^0+(\.0+)?$/.test(s) ? `-${s}` : s;
   };
-  let generating = false, work = 0;
+  let generating = false, work = 0, unknowns = 0;
   const value = type => {
     if (generating) return makeValue(type);
     generating = true;
@@ -202,6 +202,9 @@ export function generator(seed, literals = {}, small = false, bounded = false) {
       case "boolean": return small ? smallChoice([true, false]) : next() < 0.5;
       case "bigint": return pooled(type, () => BigInt(number()) * (next() < 0.2 && !small && !bounded ? 1000000007n : 1n));
       case "void": return undefined;
+      // Case `i` starts at pool entry `i`, so the first cases meet every
+      // `typeof` result and an instance of every class `instanceof` may name.
+      case "unknown": return unknownValue(UNKNOWN_POOL[(seed % 1000 + unknowns++) % UNKNOWN_POOL.length]);
       case "generic": return pooled({ kind: "number" }, number);
       case "string": return pooled(type, () => stringLiterals.length && next() < (small ? 0.6 : 0.35) ? pick(stringLiterals)
         : small ? smallChoice(["", "a", "b"])
@@ -276,6 +279,8 @@ const onPath = new Set();
 export function term(type, value, defs = new Map()) {
   const at = (inner, v) => term(inner, v, defs);
   switch (type.kind) {
+    case "unknown":
+      return unknownTerm(value);
     case "number":
       if (!Number.isSafeInteger(value)) return undefined;
       return `(Js.lit (${value === 0 ? 0 : value}))`;
@@ -438,7 +443,7 @@ export default stub;
 // dispatch semantics under test. Node runs the real, hash-verified helper (and
 // its verified imports), transpiled to .mjs beside the rewritten modules, so
 // wrong-arity errors and every dispatch rule are remeda's own.
-const PURRY_FILE = /purry(ByArity)?\.tsx?$/;
+const PURRY_FILE = /purry(ByArity|WithLazyByArity)?\.tsx?$/;
 
 // `await import()` thenable-assimilates the namespace it resolves with: a module that
 // exports a callable `then` is invoked as the promise's resolver and never settles. A
@@ -2237,7 +2242,7 @@ end ProofciDifferential
         const generated = signature.params.map(valueFor(index));
         const inputs = scripted ? scripted[index].inputs : trailingOptionalInputs(generated, signature.params, index);
         const script = scripted?.[index].trace;
-        const { outcome, trace } = await runAsync(fn, structuredClone(inputs).map(argV), effects, seed * 1000 + index, false, effectNs, targetServices, script, schemas);
+        const { outcome, trace } = await runAsync(fn, inputs.map(cloneInput).map(argV), effects, seed * 1000 + index, false, effectNs, targetServices, script, schemas);
         let expected;
         if ("exit" in outcome) {
           expected = expectedExit(effectNs, signature.result, outcome.exit);
@@ -2284,7 +2289,7 @@ end ProofciDifferential
     for (let index = 0; index < mainTotal; index += 1) {
       const inputs = mainInputScript ? mainInputScript[index].inputs.map(decodeValue)
         : trailingOptionalInputs(signature.params.map(valueFor(index)), signature.params, index);
-      const jsInputs = structuredClone(inputs).map(argV);
+      const jsInputs = inputs.map(cloneInput).map(argV);
       let expected, threw = false;
       try {
         expected = term(signature.result, fn(...jsInputs));
@@ -2313,7 +2318,7 @@ end ProofciDifferential
           : trailingOptionalInputs(alt.params.map(valueFor(index)), alt.params, index);
         let expected, threw = false;
         try {
-          const jsInputs = structuredClone(inputs).map((v, i) => BN || optionNs ? materialize(BN, alt.params[i], v, optionNs) : v);
+          const jsInputs = inputs.map(cloneInput).map((v, i) => BN || optionNs ? materialize(BN, alt.params[i], v, optionNs) : v);
           const curried = fn(...jsInputs.slice(0, alt.curried));
           expected = term(alt.result, curried(...jsInputs.slice(alt.curried)));
         } catch {

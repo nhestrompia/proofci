@@ -214,9 +214,10 @@ export const HINTS = [
 
   // functions
   [/this function has no body to translate/, `translate a function with a body (not an overload or \`declare\`); for a package function, ${PACKAGE}`],
-  [/is a remeda `lazy`\/`purryOn`-style dispatch helper/, "dispatch with `purry`/`purryN` instead — lazy `pipe` fusion has no model, and the plain dispatcher's calls behave the same"],
+  [/is a remeda `lazy`\/`purryOn`-style dispatch helper/, "dispatch with `purryN` or `purryWithLazyN` instead — other lazy `pipe` fusion helpers have no model, and the plain dispatcher's calls behave the same"],
   [/is overloaded and this call resolves to its implementation signature/, "call one of the declared overloads; the implementation signature isn't callable"],
-  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its second argument is `arguments\.length`|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters)/, "keep the dispatcher a single `return purry(impl, args)` or `return purryN(impl, arguments.length, …)` over the dispatcher's own parameters"],
+  [/whose types aren't its implementation's, so the model doesn't cover it/, "call it with the types its implementation takes (for remeda's `add`, `number` rather than `bigint`), or give the other types an implementation of their own"],
+  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its (second|third) argument is `arguments\.length`|is only modelled when its `lazy` argument is a name|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters)/, "keep the dispatcher a single `return purry(impl, args)`, `return purryN(impl, arguments.length, …)` or `return purryWithLazyN(impl, lazyImpl, arguments.length, …)` over the dispatcher's own parameters"],
   [/declared signatures don't pick|declares no data-first overload|data-last overload doesn't return/, "declare one data-first overload (`f(data, arg): R`) and at most one data-last overload (`f(arg): (data) => R`)"],
   [/must write out their types/, "write them into the function's signature"],
   [/async generators|generators are not supported/, "return an array instead of using `yield`"],
@@ -280,7 +281,23 @@ export const HINTS = [
   [/`for await`/, "`await` inside a plain `for...of` loop"],
   [/`for\.\.\.of` is only supported on arrays and sets/, "loop over an array or a `Set`; a `Map` can't be iterated yet, so keep its keys in an array"],
   [/`for\.\.\.of` needs a plain variable/, "loop with a plain name (`for (const entry of xs)`) and read its fields inside"],
-  [/a `for` loop needs|this `for` update/, "write `for (let i = 0; i < n; i++)` (the update can be `i++`, `i--`, `i += k` or `i = ...`)"],
+  [/a `for` loop needs|this `for` update/, "write `for (let i = 0; i < n; i++)`, or `for (; i < n; i++)` over a `let` declared before the loop (the update can be `i++`, `i--`, `i += k` or `i = ...`)"],
+
+  // enums
+  [/string `enum` members are not supported/, "replace the `enum` with a string-literal union (`type T = \"a\" | \"b\"`) and compare with the strings"],
+  [/an `enum` member whose value is computed/, "give each member a number literal (`A = 1`) or leave it to count up from the one before"],
+  [/an `enum` declared with `declare`/, "declare the `enum` in the package with its values, or use the numbers it stands for"],
+  [/an `enum` is only supported through its members/, "read the members by name (`E.A`); the enum object itself (`Object.values(E)`, `E[n]`) has no model, so keep the values you iterate in an array"],
+  [/is not a member of this `enum`/, "read a member the `enum` declares"],
+
+  // `unknown` parameters read by type tests
+  [/`unknown` is only supported as the type of a function's own parameter/, "take the value as a required parameter typed `unknown` and only test it; return, store or collect values of a concrete type"],
+  [/an `unknown` value is only read by/, "test the value with `typeof v === \"string\"`, `v instanceof Date` or `v == null`; a function that uses the value itself should take it with a concrete type (`string | number`)"],
+  [/an `unknown` value is only compared with `null` or `undefined`/, "compare it only with `null` or `undefined`; compare values once they have a concrete type"],
+  [/`instanceof` on an `unknown` value is only supported with a built-in class/, "test against a built-in class (`Date`, `Map`, `Uint8Array`, …) named directly or as `globalThis.C`; for a class of your own, give the parameter that class's type"],
+  [/`typeof` on an `unknown` value is only supported compared/, "write `typeof v === \"string\"` (or `!==`) against a string literal"],
+  [/an optional or defaulted `unknown` parameter/, "make the parameter required: `unknown` already admits `undefined`, so a caller passes it explicitly"],
+  [/only an `unknown` parameter can be passed where `unknown` is expected/, "pass the `unknown` parameter itself, or give the callee's parameter a concrete type"],
 
   // null checks and conditions
   [/only a variable or field can be tested against null/, "store the value in a `const` and test that"],
@@ -567,6 +584,13 @@ const FIXED_STRING_CODES = [
   [/`null` argument where the parameter has a default/, "default-null-argument"],
   [/rest parameters are not supported/, "rest-parameters"],
   [/reading a module-level `let` or `var`/, "module-level-mutable"],
+  [/string `enum` members are not supported/, "enum-string-member"],
+  [/an `enum` member whose value is computed|is not a member of this `enum`/, "enum-computed-member"],
+  [/an `enum` declared with `declare`/, "enum-ambient"],
+  [/an `enum` is only supported through its members/, "enum-object"],
+  [/`unknown` is only supported as the type of a function's own parameter|an optional or defaulted `unknown` parameter/, "type-unknown"],
+  [/an `unknown` value is only read by|an `unknown` value is only compared with|only an `unknown` parameter can be passed/, "unknown-read"],
+  [/`instanceof` on an `unknown` value|`typeof` on an `unknown` value/, "unknown-test"],
   [/`\[\]` is only supported on arrays/, "index-non-array"],
   [/has no Lean spelling yet/, "no-lean-spelling"],
   [/is not a plain field/, "not-plain-field"],
@@ -648,8 +672,9 @@ const FIXED_STRING_CODES = [
   [/^translator crash: /, "translator-crash"],
   // Overloads and remeda's `purry` dispatch
   [/is overloaded and this call resolves to its implementation signature/, "ambiguous-overload"],
+  [/whose types aren't its implementation's, so the model doesn't cover it/, "unmodelled-overload"],
   [/is a remeda `lazy`\/`purryOn`-style dispatch helper/, "lazy-dispatch"],
-  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its second argument is `arguments\.length`|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters|declared signatures don't pick|declares no data-first overload|data-last overload doesn't return|is not the remeda .* helper|look-alike)/, "purry-dispatch"],
+  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its (second|third) argument is `arguments\.length`|is only modelled when its `lazy` argument is a name|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters|declared signatures don't pick|declares no data-first overload|data-last overload doesn't return|is not the remeda .* helper|look-alike)/, "purry-dispatch"],
 ];
 
 export function refusalCode(reason) {

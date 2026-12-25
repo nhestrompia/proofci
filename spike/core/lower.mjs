@@ -696,6 +696,13 @@ export function lower(root, targets, { paths, eff } = {}) {
         if (d && ts.isVariableDeclaration(d) && d.initializer) return E(d.initializer); // module constant
         throw new Error(`unknown name ${e.text}`);
       }
+      if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && resolve(e.expression)?.flags & ts.SymbolFlags.Enum) {
+        // A numeric `enum` member is the constant the compiler gives it, as in the typed view.
+        const member = checker.getSymbolAtLocation(e.name)?.valueDeclaration;
+        const value = member && ts.isEnumMember(member) ? checker.getConstantValue(member) : undefined;
+        if (typeof value !== "number") throw new Error("an `enum` member that isn't a numeric constant");
+        return `.lit (.num ${num(value)})`;
+      }
       if (ts.isPropertyAccessExpression(e)) {
         const continues = ts.isOptionalChain(e) && !e.questionDotToken;
         if (continues) throw new Error("an optional chain that continues past `?.`");
@@ -838,7 +845,9 @@ export function lower(root, targets, { paths, eff } = {}) {
       // dispatcher's own parameters: the model emits the worker under the
       // exported name, so `purryN(w, arguments.length, a…)` is the call `w(a…)`
       // and `purry(w, arguments)` is `w` applied to every parameter.
-      if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && /^purry\d*$/.test(e.expression.text)) {
+      // `purryWithLazyN(w, lazy, arguments.length, a…)` is `purryN` plus a
+      // `lazy` factory only `pipe` reads, so it is the same call `w(a…)`.
+      if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && /^(purry\d*|purryWithLazy\d)$/.test(e.expression.text)) {
         const d = resolve(e.expression)?.valueDeclaration;
         const file = d?.getSourceFile?.().fileName.split(sep).join("/") ?? "";
         // The same trusted-remeda check the translator makes: only the pinned
@@ -855,7 +864,7 @@ export function lower(root, targets, { paths, eff } = {}) {
           if (!done.has(fnKey(wf))) { done.set(fnKey(wf), null); queue.push(wf); }
           const args = e.expression.text === "purry"
             ? decl.parameters.map(p => `.var ${lean(p.name.text)}`)
-            : e.arguments.slice(2).map(E);
+            : e.arguments.slice(e.expression.text.startsWith("purryWithLazy") ? 3 : 2).map(E);
           const padded = [...args, ...wf.parameters.slice(args.length).map(() => ".lit .undef")];
           return `.call ${lean(fnKey(wf))} [${padded.join(", ")}]`;
         }

@@ -97,7 +97,7 @@ def load_constructs(path=None):
             raise CapabilitiesError(f"constructs.json is malformed: {key} is not a list")
         required = ("construct", "source") if key == "supported" else ("construct", "reason", "code", "source")
         # `effects`: the policy entries a row rests on (a `decode:` schema), as proofci.yaml writes them.
-        optional = ("bridge", "effects") if key == "supported" else ("workaround", "files", "effects")
+        optional = ("bridge", "files", "effects") if key == "supported" else ("workaround", "files", "effects")
         result[key] = [_entry(entry, required, optional, f"{key}[{index}]") for index, entry in enumerate(entries)]
     return result
 

@@ -304,7 +304,7 @@ limit or capturing groups in `split`, and `test` on a named regular expression w
 depends on `lastIndex`) are refused.
 
 **What it can't do yet.** Most regular expressions, `Date`, concurrency (`Promise.all`, races,
-timers), classes and methods, and `any` or `unknown`. `number` is a safe integer, so fractions are
+timers), classes and methods, `any`, and `unknown` except as a parameter that only type tests read. `number` is a safe integer, so fractions are
 out. Reading a member only an index signature allows, and a variable that might be read
 before it is assigned, are also `unsupported`. The check's proofs about your guarantees can
 use `%` (`Js.rem` has a step lemma). `%` and `Math.floor/ceil/trunc(a / b)` also bridge to
@@ -342,10 +342,10 @@ and the report says so.
 
 | Supported | Details |
 |---|---|
-| Values | `number`, `bigint`, `boolean`, `string`, `T \| null`, `T \| undefined` |
+| Values | `number`, `bigint`, `boolean`, `string`, `T \| null`, `T \| undefined`, numeric `enum` members (`E.A` is the number the compiler gives it), an `unknown` parameter read only by `typeof`, `instanceof` a built-in class and `null`/`undefined` tests (Lean's `Js.Unknown` keeps just those; not bridged) |
 | Types | Interfaces, string-literal unions, unions tagged by `kind`, arrays (with `null` or `undefined` in them when their elements allow it), `Map`, `Set` |
 | Functions | Module-level functions and arrow functions across files, self-recursion, inline callbacks |
-| Control flow | `if`, `switch`, `for`, `while`, `for...of`, `break`, `continue`, `throw`, `try`/`catch` |
+| Control flow | `if`, `switch`, `for` (also `for (; test; update)` over a `let` declared before it), `while`, `for...of`, `break`, `continue`, `throw`, `try`/`catch` |
 | Local changes | Reassignment, `+=`, `++`, `let x;` assigned on every path before it is read, and in-place changes to a value only one name can see |
 | Arrays | `length`, `[i]`, `push`, `map`, `filter`, `reduce`, `find`, `some`, `every`, `slice`, `includes`, `join` and more |
 | Strings | `length`, `[i]`, `slice`, `startsWith`, `includes`, `split`, `trim`, `replace` with a string, the regular expressions above, templates, ASCII case changes |
@@ -416,9 +416,14 @@ modelled for the remeda shape: when the implementation body is a single
 arguments are the dispatcher's own parameters, the worker `impl` is emitted
 under the exported name `f`, and the data-last overload gets a `f.last`
 wrapper (`f.last n data = f data n`). Guarantees and the Node comparison cover
-both call forms — `f(data, arg)` and `f(arg)(data)`. Helpers that attach lazy
-`pipe`-fusion metadata (`purryWithLazy*` and the `lazy` family) are refused
-(`lazy-dispatch`): their metadata is invisible to the model.
+both call forms — `f(data, arg)` and `f(arg)(data)`. A
+`return purryWithLazyN(impl, lazyImpl, arguments.length, …)` dispatcher is
+modelled the same way: the `lazy` factory, which must be a name, is only
+written onto the data-last function for `pipe`, and called directly both forms
+run `impl` exactly as `purryN`'s do. `pipe` itself has no model, so nothing the
+model reaches can see the factory. Other helpers that attach lazy
+`pipe`-fusion metadata (`withLazyImplementation`, `lazy`, `makeStoppable`,
+`purryOn`) are refused (`lazy-dispatch`).
 
 The dispatch is trusted only for the pinned remeda release (2.62.4): the
 callee's declaration must be the release's helper file byte for byte, and so

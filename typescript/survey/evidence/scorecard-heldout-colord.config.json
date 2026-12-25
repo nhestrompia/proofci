@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "seed": "proofci-typescript-scorecard-v1",
+  "sample_size": 32,
+  "batch_size": 8,
+  "bridge_timeout": 120,
+  "bridge_budget": 900,
+  "bridge_jobs": 4,
+  "node_cases": null,
+  "node_timeout": 300,
+  "host_timeout": 7200,
+  "proofci": {
+    "revision": "46d45088b3f3789d004cf519d66ba307172facbb",
+    "image": "proofci-6c:base-46d4508",
+    "image_digest": "sha256:6b60d712e2d1e16274f89d9baa261d85e0a959146949422ad1df6f2f079185f9"
+  },
+  "workloads": [
+    {
+      "id": "upstream-colord",
+      "label": "colord upstream exported color utilities (fresh, not used for ranking)",
+      "kind": "upstream",
+      "adoption": "none",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/omgovich/colord.git",
+        "revision": "6f98b8080c421828d787cb781ba92168c27fc295",
+        "package": ".",
+        "exclude": [],
+        "license": "MIT",
+        "provenance": "v2.14.1 tag commit; chosen after the blocker ranking as a held-out workload"
+      },
+      "lockfile": {
+        "path": "package-lock.json",
+        "manager": "npm",
+        "scripts": "disabled"
+      },
+      "sample_size": 32
+    }
+  ]
+}

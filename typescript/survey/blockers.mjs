@@ -52,7 +52,7 @@ function publishedTypes(translator, node) {
 }
 
 // Each wrapper records into the function being translated.
-export function collecting(translator, { keepAsync = false } = {}) {
+export function collecting(translator, { keepAsync = false, categorize = category } = {}) {
   const blockers = new Map(); // declaration -> Set of reasons
   const calls = new Map();    // declaration -> Set of callees
   const stack = [];
@@ -72,7 +72,7 @@ export function collecting(translator, { keepAsync = false } = {}) {
         if (probing) throw error; // Asking about a type isn't a finding either.
         // A placeholder can upset later code, which isn't a finding of its own.
         if (process.env.BLOCKER_RAW && error instanceof Unsupported) appendFileSync(process.env.BLOCKER_RAW, `${error.message}\n`);
-        note(error instanceof Unsupported ? category(error.message) : "(follow-on)");
+        note(error instanceof Unsupported ? categorize(error.message) : "(follow-on)");
         return fallback.call(this, args);
       }
     };
@@ -137,7 +137,7 @@ export function collecting(translator, { keepAsync = false } = {}) {
     try {
       return original.call(this, declaration);
     } catch (error) {
-      note(error instanceof Unsupported ? category(error.message) : "(follow-on)");
+      note(error instanceof Unsupported ? categorize(error.message) : "(follow-on)");
       this.functions.set(declaration, { lean: "placeholder", pending: false, recursive: false });
       return "placeholder";
     } finally {
@@ -145,7 +145,7 @@ export function collecting(translator, { keepAsync = false } = {}) {
       stack.pop();
     }
   };
-  return { blockers, calls, note };
+  return { blockers, calls, note, categorize };
 }
 
 // Scope methods are shared, so they are wrapped once for the whole run.
@@ -157,7 +157,7 @@ function wrapScope() {
       try {
         return original.apply(this, args);
       } catch (error) {
-        active.note(error instanceof Unsupported ? category(error.message) : "(follow-on)");
+        active.note(error instanceof Unsupported ? active.categorize(error.message) : "(follow-on)");
         return fallback.call(this, args);
       }
     };
@@ -200,7 +200,7 @@ export function measure(root, targets, paths = {}, options = {}) {
       rows.push({ target, blockers: reached(declaration, active.blockers, active.calls), reach: reach.length,
         untyped: reach.filter(d => translator.untyped(d).length).length, self: translator.untyped(declaration) });
     } catch (error) {
-      rows.push({ target, blockers: [error instanceof Unsupported ? category(error.message) : "(crash)"] });
+      rows.push({ target, blockers: [error instanceof Unsupported ? active.categorize(error.message) : "(crash)"] });
     }
   }
   return rows;
