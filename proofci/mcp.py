@@ -692,10 +692,13 @@ class Server:
         return Invocation(argv, scratch=scratch, after=_verdict)
 
     def _local(self, a):
-        argv = ["local", "--json", "--repo", str(self.repo(a))]
+        repo = self.repo(a)
+        argv = ["local", "--json", "--repo", str(repo)]
         for name in ("base", "policy", "image", "package", "path", "head", "replay"):
             if a.get(name):
-                argv.append(f"--{name}={a[name]}")
+                # Repository-relative directories stay inside the repository, as for init and scan.
+                value = self.inside(repo, a[name], name) if name in ("package", "path") else a[name]
+                argv.append(f"--{name}={value}")
         for name in ("scan", "fetch"):
             if a.get(name):
                 argv.append(f"--{name}")

@@ -337,6 +337,12 @@ class SafetyTests(ProtocolBase):
             self.assertIn("leaves the repository", result["structuredContent"]["error"])
             result = client.call(name, {"package": "/etc"})["result"]
             self.assertIn("relative to the repository", result["structuredContent"]["error"])
+        for field in ("package", "path"):
+            result = client.call("local", {field: "../.."})["result"]
+            self.assertTrue(result["isError"], field)
+            self.assertIn("leaves the repository", result["structuredContent"]["error"])
+            result = client.call("local", {field: "/etc"})["result"]
+            self.assertIn("relative to the repository", result["structuredContent"]["error"])
 
     def test_children_never_see_ci_approval_and_start_in_the_private_cache(self):
         python = fake_python(self.tmp, 'printf \'{"approved":"%s","replay":"%s","cwd":"%s","args":"%s"}\' '
