@@ -32,7 +32,7 @@ def _digest(paths, exclude=()):
         for p in files:
             if any(part in ("target", ".lake", ".git") for part in p.parts):
                 continue
-            if any(p.is_relative_to(e) for e in excluded):
+            if any(p.resolve().is_relative_to(e) for e in excluded):
                 continue  # generated output (the exported views), not an input
             h.update(str(p).encode() + b"\0" + p.read_bytes() + b"\0")
     return h.hexdigest()
@@ -72,13 +72,24 @@ def toolchain_fingerprint():
     return h.hexdigest()
 
 
+# Files in the Lean directory that are not translation inputs: `dev` copies the
+# contract and proofs into the workspace on every run, writes the views itself,
+# and never reads the mutants or the gap log. A TypeScript package at the
+# repository root would otherwise count an edit to Proofs.lean as a code change.
+NOT_TRANSLATED = ("Contract.lean", "Proofs.lean", "Contract", "Proofs", "views", "mutants", "gaps.jsonl")
+
+
+def _not_translated(repo: Path, manifest):
+    return [repo / manifest.lean / name for name in NOT_TRANSLATED]
+
+
 def translation_key(repo: Path, manifest, vendor=None):
     """The cache key of `dev`'s translated, assembled workspace: the candidate's
     code, the policy that selects and models it (proofci.yaml), the vendored
     dependencies and the toolchain. Any change means a cold rebuild."""
     functions = sorted({t.function for t in manifest.targets})
     h = hashlib.sha256()
-    h.update(_digest([repo / manifest.crate], exclude=[repo / manifest.lean / "views"]).encode())
+    h.update(_digest([repo / manifest.crate], exclude=_not_translated(repo, manifest)).encode())
     h.update(json.dumps(functions).encode())
     h.update(json.dumps([manifest.assumes, [e.entry() for e in manifest.effects]]).encode())
     _hash_file(h, repo / manifest_mod.MANIFEST_NAME)
