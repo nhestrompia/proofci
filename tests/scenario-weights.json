@@ -127,6 +127,8 @@
   "ts-effect-record-before-check": 227,
   "ts-effect-record-doubled": 235,
   "ts-effect-record-removed": 131,
+  "ts-effect-require-thread-id": 230,
+  "ts-effect-require-thread-id-present-fails": 230,
   "ts-effect-wrong-field": 220,
   "ts-enum-key-split": 233,
   "ts-expensive-hypothesis": 122,

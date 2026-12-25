@@ -505,6 +505,65 @@ def ts_effect_wrong_field(head):
          "? Effect.succeed(context.caller.id)")
 
 
+REQUIRE_THREAD_ID_SOURCE = """
+// Not from t3code: `resolveThreadId`'s no-caller branch written with `Effect.fromNullishOr`,
+// so the example crosses effect 4's nullish boundary end to end.
+export const requireThreadId = (
+  threadId: ThreadId | undefined,
+): Effect.Effect<ThreadId, OrchestratorMcpFailure> =>
+  Effect.fromNullishOr(threadId).pipe(
+    Effect.mapError(
+      (error) =>
+        new OrchestratorMcpFailure({
+          code: "target_required",
+          message: `Pass threadId: ${error._tag}.`,
+        }),
+    ),
+  );
+"""
+
+REQUIRE_THREAD_ID_CONTRACT = """
+/-- A passed `threadId` is returned; an absent one fails `Effect.fromNullishOr` with the
+effect package's `NoSuchElementError`, which is mapped to an `OrchestratorMcpFailure` whose
+`code` is `target_required`. The outside world is never asked. -/
+theorem requireThreadId_result (threadId : Option Js.Str) :
+    ∀ (o : Proofci.Effects.world.Oracle) (hist : Proofci.Effects.world.Hist),
+      src.threadAccess.requireThreadId threadId o hist = ok (
+        (match threadId with
+        | some t => Js.Settled.fulfilled t
+        | none => Js.Settled.failed (Proofci.Effects.Failure.OrchestratorMcpFailure
+            ⟨js!"OrchestratorMcpFailure", js!"target_required",
+             js!"Pass threadId: NoSuchElementError."⟩)), hist) := by
+  sorry
+"""
+
+REQUIRE_THREAD_ID_TARGET = """  - id: require-thread-id
+    function: src/threadAccess.ts::requireThreadId
+    guarantees:
+      - id: exact-outcome
+        theorem: requireThreadId_result
+"""
+
+
+def ts_effect_require_thread_id(head):
+    # A new target whose body is `Effect.fromNullishOr`: translated, compared against the
+    # pinned runtime on present and absent inputs, and proved, under the head's policy.
+    (head / "src/threadAccess.ts").write_text((head / "src/threadAccess.ts").read_text() + REQUIRE_THREAD_ID_SOURCE)
+    (head / "proofci.yaml").write_text((head / "proofci.yaml").read_text() + REQUIRE_THREAD_ID_TARGET)
+    (head / "proofci/Contract.lean").write_text((head / "proofci/Contract.lean").read_text() + REQUIRE_THREAD_ID_CONTRACT)
+    proof = REQUIRE_THREAD_ID_CONTRACT.replace("  sorry\n", ("  intro o hist\n  unfold src.threadAccess.requireThreadId\n"
+                                                         "  cases threadId <;> simp [Js.Eff.mapError, Js.Eff.catchFail, Js.Eff.pure, Js.Eff.fail]\n"))
+    (head / "proofci/Proofs.lean").write_text((head / "proofci/Proofs.lean").read_text() + proof)
+
+
+def ts_effect_require_thread_id_present_fails(head):
+    # The seeded defect: the value `fromNullishOr` lets through is altered on its way out,
+    # so a present `threadId` comes back wrong — the types still agree; only the contract notices.
+    ts_effect_require_thread_id(head)
+    edit(head / "src/threadAccess.ts", "  Effect.fromNullishOr(threadId).pipe(\n",
+         "  Effect.fromNullishOr(threadId).pipe(\n    Effect.map((id) => `${id}/`),\n")
+
+
 SCENARIOS = {
     "baseline": (None, dict.fromkeys(GUARANTEES, V), 0),
     "buggy-fee-rounds-up": (buggy_fee_rounds_up, {
@@ -1951,6 +2010,15 @@ SCENARIOS.update({
                                        "resolve-project-id/exact-outcome": V,
                                        "resolve-thread-id/exact-outcome": V}, 1,
                                       {"example": TS_EFFECT_EXAMPLE, "fetch": True}),
+    # effect 4's nullish boundary end to end: `Effect.fromNullishOr` translates, agrees with
+    # the pinned runtime, and its exact outcome is proved; a planted bug is caught.
+    "ts-effect-require-thread-id": (ts_effect_require_thread_id,
+                                    {**dict.fromkeys(EFFECT_GUARANTEES, V), "require-thread-id/exact-outcome": V}, 0,
+                                    {"example": TS_EFFECT_EXAMPLE, "fetch": True, "policy": "head"}),
+    "ts-effect-require-thread-id-present-fails": (ts_effect_require_thread_id_present_fails,
+                                                  {**dict.fromkeys(EFFECT_GUARANTEES, V),
+                                                   "require-thread-id/exact-outcome": U}, 1,
+                                                  {"example": TS_EFFECT_EXAMPLE, "fetch": True, "policy": "head"}),
     "ts-lists-its-own-assumption": (ts_lists_its_own_assumption, {**ts_results(), TS_SUM: X}, 1),
     "ts-javascript-beside-source": (ts_javascript_beside_source, dict.fromkeys(TS_GUARANTEES, X), 1),
     "ts-compiler-error-silenced": (ts_compiler_error_silenced, {**ts_results(), TS_FEE: X}, 1),
