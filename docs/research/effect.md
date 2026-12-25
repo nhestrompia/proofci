@@ -414,13 +414,13 @@ shared with other runs. Each reports only `[propext, Classical.choice, Quot.soun
 
 | case | before | now (CPU) |
 | --- | --- | --- |
-| fixture `conditional` (`n > 0 ? fail : succeed`, `catchTag`, `map`) | > 240 s / OOM | 3.4 s |
-| fixture `narrowed` (ternary narrowing across unions, `&&` test) | — | 6.8 s |
-| `threadAccess.ts::resolveProjectId` | > 200 s / OOM | 4.9 s |
-| `threadAccess.ts::resolveThreadId` | > 200 s / OOM | 3.1 s |
-| fixtures `simple`, `flat`, `caught`, `uncaught` (regression check) | proved | 1.5–3.0 s |
+| fixture `conditional` (`n > 0 ? fail : succeed`, `catchTag`, `map`) | > 240 s / OOM | 4.1 s |
+| fixture `narrowed` (ternary narrowing across unions, `&&` test) | — | 8.9 s |
+| `threadAccess.ts::resolveProjectId` | > 200 s / OOM | 3.2 s |
+| `threadAccess.ts::resolveThreadId` | > 200 s / OOM | 1.9 s |
+| fixtures `simple`, `flat`, `caught`, `uncaught` (regression check) | proved | 1.2–2.9 s |
 
-The causes were all in `Spike/ASim.lean`'s `astep`, not in the size of the terms:
+The causes were in `Spike/ASim.lean`'s `astep`, and the last one in `abridge.mjs`, not in the size of the terms:
 
 - **The `.ite` step stated the view's condition up front** (`n.val > 0`). The
   comparison rules state it as `n.val > (lit 0).val`, so every `simc` rule tried
@@ -449,6 +449,12 @@ The causes were all in `Spike/ASim.lean`'s `astep`, not in the size of the terms
   from its case hypothesis up to `simp` (`a_case`). Each pair of enums that share
   a string gets a cast rule (`E1_as_E2`), so `requested`, narrowed to the
   result's union, reads at the result type.
+- **A module whose world holds a service method** (the example's
+  `consumeProofJti` calls `ReplayStore#seen`) stopped every async bridge in it.
+  The method's arguments include the service handle, which has no encoding, so
+  `ArgOK`'s `rep` of it didn't elaborate. An operation the function doesn't
+  call, whose arguments hold a handle, now relates to nothing, as its answers
+  already did (`resRep`).
 
 Mutated typed views fail the bridge while Core, lowered again from the
 unchanged source, stays the same. The mutations are: `conditional` with `5`
