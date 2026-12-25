@@ -12,7 +12,7 @@ import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { protectedPaths } from "./paths.mjs";
-import { effectIntegrity } from "./effect.mjs";
+import { effectIntegrity, SCHEMA_OPS } from "./effect.mjs";
 import { remedaHelperFile, remedaHelperFiles } from "./remeda.mjs";
 import { bignumberIntegrity } from "./bignumber.mjs";
 import {
@@ -341,6 +341,9 @@ export function term(type, value, defs = new Map()) {
       return `(${parts.join(", ")})`;
     }
     case "optional": {
+      // An `effect` `Option` from Node (a result, or an argument the program passed) reads
+      // as the generated `undefined`/value it was materialized from.
+      if (type.effectOption && isEffectOption(value)) value = value._tag === "None" ? undefined : value.value;
       if (value === (type.nothing === "null" ? null : undefined) || (type.both && value == null)) return "none";
       const inner = at(type.inner, value);
       return inner === undefined ? undefined : `(some ${inner})`;
@@ -1205,7 +1208,7 @@ export function compile(root, files, imports, out, effects = [], needs = {}, exp
           js = `${js.slice(0, statement.getStart(found))}${asksWorld(fn, e)}${js.slice(statement.end)}`;
         }
       }
-      transpiled.set(file, js);
+      transpiled.set(file, schemaHooks(js));
     }
     return ts.createSourceFile("out.mjs", transpiled.get(file), ts.ScriptTarget.ES2022, true);
   };
@@ -1657,7 +1660,7 @@ const PROBED = new Set(["then", "toJSON", "valueOf", "toString"]);
 // `strict` records a call to a method no declared effect covers — the equivalence run needs
 // those in the trace, or a call the pull request stopped declaring would disappear silently.
 // `effectModule` runs the returned value as an Effect program (`runPromiseExit`).
-export async function runAsync(fn, inputs, effects, seed, strict = false, effectModule, services = [], script = null) {
+export async function runAsync(fn, inputs, effects, seed, strict = false, effectModule, services = [], script = null, schemas = null) {
   const random = chance(seed);
   const scripted = script ? decodeTrace(script) : null;
   let scriptedCall = 0;
@@ -1675,6 +1678,8 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
     // A real `BigNumber` input (materialized for a `decimal` parameter) keeps
     // its prototype — a plain copy would lose every method the call needs.
     if (x._isBigNumber === true) return x;
+    // A materialized `Option` keeps its prototype (`Option.isSome` reads it).
+    if (isEffectOption(x)) return x._tag === "Some" && effectModule ? effectModule.Option.some(proxify(x.value)) : x;
     if (x.__proofciHandle !== undefined) {
       if (!made.has(x.__proofciHandle)) {
         const target = { __proofciHandle: x.__proofciHandle, __class: x.__class };
@@ -1712,7 +1717,7 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
     let answer, turns = 0;
     if (scripted) {
       const recorded = scripted[scriptedCall++];
-      const actualArgs = effect.params.map((_, i) => args[i]);
+      const actualArgs = effect.params.map((type, i) => plainOptions(type, args[i]));
       const argsMatch = recorded && Array.isArray(recorded.args) && recorded.args.length === actualArgs.length
         && recorded.args.every((expected, index) => sameValue(expected, actualArgs[index]));
       if (!recorded || recorded.id !== id || !recorded.answer || !argsMatch) {
@@ -1737,20 +1742,32 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
       }
       turns = Math.floor(random() * 3);
     }
-    trace.push({ id, args: effect.params.map((_, i) => args[i]), answer, turns });
+    trace.push({ id, args: effect.params.map((type, i) => plainOptions(type, args[i])), answer, turns });
     const rejection = answer.reject !== undefined ? rejectionError(answer) : undefined;
+    // The trace keeps the generated form; the program gets the real `Option` values.
+    const answered = settled ? effect.returns.value : effect.returns;
+    const lift = v => effectModule && describesOption(answered) ? materialize(null, answered, v, effectModule) : v;
     if (settled) {
       return rejection !== undefined ? effectModule.Effect.die(rejection)
         : answer.failed !== undefined ? effectModule.Effect.fail(answer.failed)
-        : effectModule.Effect.succeed(answer.value);
+        : effectModule.Effect.succeed(lift(answer.value));
     }
     // A scripted synchronous throw happens before the operation can return a promise.
     // The call is still already in the history; `Effect.tryPromise` catches it like a rejection.
     if (rejection !== undefined && answer.sync === true) throw rejection;
     return new Promise((resolve, reject) => {
-      const settle = () => (rejection !== undefined ? reject(rejection) : resolve(answer.value));
+      const settle = () => (rejection !== undefined ? reject(rejection) : resolve(lift(answer.value)));
       if (turns === 0) queueMicrotask(settle); else setTimeout(settle, turns - 1);
     });
+  };
+  // `Schema.decodeUnknownEffect(S)` and its siblings, rewritten by `compile` to ask this
+  // first: for a schema a `decode:`/`encode:` entry names, the decoder is the world's
+  // answer, asked when the `Effect` runs (like a service method); any other schema decodes
+  // for real.
+  globalThis.__proofciSchemaCall = (member, real, schema, ...rest) => {
+    const entry = effectModule && schemas?.get(schema)?.[SCHEMA_OPS[member]];
+    if (!entry) return real(schema, ...rest);
+    return input => effectModule.Effect.suspend(() => globalThis.__proofciWorld(entry.id, [input]));
   };
   let outcome;
   if (effectModule) {
@@ -1775,6 +1792,7 @@ export async function runAsync(fn, inputs, effects, seed, strict = false, effect
     }
   }
   delete globalThis.__proofciWorld;
+  delete globalThis.__proofciSchemaCall;
   if (scripted && (scriptedCall !== scripted.length || !sameTrace(trace, scripted))) traceMatches = false;
   return { outcome, trace, traceMatches: scripted ? traceMatches : undefined };
 }
@@ -1803,29 +1821,65 @@ async function bignumberModule(root) {
 // The generated input with `decimal` slots (literal strings) materialized as
 // the real installed `BigNumber`. It runs *after* `structuredClone`, which
 // would strip `BigNumber`'s prototype.
-function materialize(BN, type, v) {
+function materialize(BN, type, v, effectNs = null) {
+  // An `effect` `Option` is generated as `undefined`/value and handed to the program as
+  // the real `Option.none()`/`Option.some(v)` of the pinned package.
+  if (type?.kind === "optional" && type.effectOption && effectNs) {
+    return v === undefined || v === null ? effectNs.Option.none() : effectNs.Option.some(materialize(BN, type.inner, v, effectNs));
+  }
   if (v === null || v === undefined) return v;
+  const materialize_ = (BN, type, v) => materialize(BN, type, v, effectNs);
   switch (type.kind) {
     case "decimal": return typeof v === "string" ? new BN(v) : v;
-    case "array": return v.map(x => materialize(BN, type.item, x));
-    case "tuple": return type.elements.map((element, index) => materialize(BN, element, v[index]));
-    case "set": return new Set([...v].map(x => materialize(BN, type.item, x)));
-    case "map": return new Map([...v].map(([k, x]) => [k, materialize(BN, type.value, x)]));
-    case "dict": return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, materialize(BN, type.value, x)]));
-    case "optional": return materialize(BN, type.inner, v);
+    case "array": return v.map(x => materialize_(BN, type.item, x));
+    case "tuple": return type.elements.map((element, index) => materialize_(BN, element, v[index]));
+    case "set": return new Set([...v].map(x => materialize_(BN, type.item, x)));
+    case "map": return new Map([...v].map(([k, x]) => [k, materialize_(BN, type.value, x)]));
+    case "dict": return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, materialize_(BN, type.value, x)]));
+    case "optional": return materialize_(BN, type.inner, v);
     case "record": {
       const out = { ...v };
-      for (const f of type.fields) out[f.name] = materialize(BN, f.type, out[f.name]);
+      for (const f of type.fields) out[f.name] = materialize_(BN, f.type, out[f.name]);
       return out;
     }
     case "tagged": {
       const out = { ...v }, variant = type.variants.find(t => t.tag === v.kind);
-      for (const f of variant?.fields ?? []) out[f.name] = materialize(BN, f.type, out[f.name]);
+      for (const f of variant?.fields ?? []) out[f.name] = materialize_(BN, f.type, out[f.name]);
       return out;
     }
     default: return v;
   }
 }
+
+// The pinned package's `Option` value (`Option.some`/`Option.none()`), told apart from a
+// generated plain object by its prototype.
+export function isEffectOption(v) {
+  return v !== null && typeof v === "object" && Object.getPrototypeOf(v) !== Object.prototype
+    && Object.getPrototypeOf(v) !== null && (v._tag === "None" || v._tag === "Some");
+}
+
+// A value with every `effect` `Option` its type describes read back as `undefined`/value,
+// the form the generator makes and the trace records.
+export function plainOptions(type, v) {
+  if (!type) return v;
+  switch (type.kind) {
+    case "optional":
+      if (type.effectOption && isEffectOption(v)) return v._tag === "None" ? undefined : plainOptions(type.inner, v.value);
+      return v === null || v === undefined ? v : plainOptions(type.inner, v);
+    case "array": return Array.isArray(v) ? v.map(x => plainOptions(type.item, x)) : v;
+    case "tuple": return Array.isArray(v) ? type.elements.map((element, index) => plainOptions(element, v[index])) : v;
+    case "record": {
+      if (v === null || typeof v !== "object" || Object.getPrototypeOf(v) !== Object.prototype) return v;
+      if (!type.fields.some(f => JSON.stringify(f.type).includes("\"effectOption\":true"))) return v;
+      const out = { ...v };
+      for (const f of type.fields) if (f.name in out) out[f.name] = plainOptions(f.type, out[f.name]);
+      return out;
+    }
+    default: return v;
+  }
+}
+
+const describesOption = type => JSON.stringify(type ?? null).includes("\"effectOption\":true");
 
 // What Node's `Exit` means for the comparison: a `term` the model must produce, `defect`
 // (the model must leave the model too), `undeclared` (a tagged failure the signature
@@ -1904,6 +1958,50 @@ function replay(trace, effects, singleOp) {
   return { oracle, trace: trace_ };
 }
 
+// `Schema.decodeUnknownEffect(…)` (and `decodeEffect`/`encodeEffect`/`encodeUnknownEffect`)
+// in emitted JavaScript, routed through `globalThis.__proofciSchemaCall` so `runAsync` can
+// answer a declared schema from the world. Only names bound by `import { Schema } from
+// "effect"` or `import * as X from "effect/Schema"` are touched; without the hook (a
+// module-level decoder built while the module loads) the real member runs.
+export function schemaHooks(js) {
+  if (!/\beffect(\/Schema)?["']/.test(js)) return js;
+  const file = ts.createSourceFile("out.mjs", js, ts.ScriptTarget.ES2022, true);
+  const locals = new Set();
+  for (const statement of file.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
+    const from = statement.moduleSpecifier.text;
+    const bindings = statement.importClause?.namedBindings;
+    if (!bindings) continue;
+    if (from === "effect" && ts.isNamedImports(bindings)) {
+      for (const el of bindings.elements) if ((el.propertyName ?? el.name).text === "Schema") locals.add(el.name.text);
+    } else if (from === "effect/Schema" && ts.isNamespaceImport(bindings)) locals.add(bindings.name.text);
+  }
+  if (!locals.size) return js;
+  const sites = [];
+  const visit = node => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+        && ts.isIdentifier(node.expression.expression) && locals.has(node.expression.expression.text)
+        && Object.hasOwn(SCHEMA_OPS, node.expression.name.text)) {
+      sites.push({ start: node.getStart(file), open: node.arguments.pos, member: node.expression.name.text, callee: node.expression.getText(file) });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  let out = js;
+  for (const site of sites.sort((a, b) => b.start - a.start)) {
+    const hook = `(globalThis.__proofciSchemaCall ?? ((_m, f, ...a) => f(...a)))(${JSON.stringify(site.member)}, ${site.callee}, `;
+    out = out.slice(0, site.start) + hook + out.slice(site.open);
+  }
+  return out;
+}
+
+// file -> the names `compile` must emit for `decode:`/`encode:` schema constants.
+export function schemaConsts(effects) {
+  const names = {};
+  for (const e of effects) if (e.schema) (names[e.schema.file] ??= []).push(e.schema.name);
+  return names;
+}
+
 // file -> the `service:` tag names it declares, for `compile`'s `expose`. With
 // `files` (the base's emit set), every tag is offered to every file: a tag can sit
 // elsewhere on the base (it moved), and `compile` exposes it only where it is declared.
@@ -1930,7 +2028,7 @@ function tagClassOf(mod, tag) {
 export function trailingOptionalInputs(inputs, params, index) {
   let trailing = 0;
   for (let i = params.length - 1; i >= 0; i--) {
-    if (params[i].kind !== "optional" || (params[i].nothing !== "undefined" && !params[i].omittable)) break;
+    if (params[i].kind !== "optional" || params[i].effectOption || (params[i].nothing !== "undefined" && !params[i].omittable)) break;
     trailing++;
   }
   if (!trailing) return inputs;
@@ -1951,7 +2049,11 @@ export async function differential({ root, out, module, signatures, files, impor
   // Per file, the names runs need: each module emits only the targets' transitive dependencies.
   const needs = {};
   for (const signature of Object.values(signatures)) (needs[signature.file] ??= []).push(signature.name);
-  const isolated = compile(root, files, imports, compiled, named.filter(e => !ambiguous.has(e.call.split("::").at(-1))), needs, serviceTags(services));
+  // A schema constant a `decode:`/`encode:` entry names is emitted (private or not) so the
+  // run can tell the hooked decoder which schema it was handed.
+  const expose = serviceTags(services);
+  for (const [file, names] of Object.entries(schemaConsts(effects))) (expose[file] ??= []).push(...names);
+  const isolated = compile(root, files, imports, compiled, named.filter(e => !ambiguous.has(e.call.split("::").at(-1))), needs, expose);
   const leanOut = openSync(join(out, "Differential.lean"), "w");
   const emit = line => writeSync(leanOut, line + "\n");
   const comparesAsync = signatures && Object.values(signatures).some(s => s.async);
@@ -2067,7 +2169,11 @@ end ProofciDifferential
       .some(p => JSON.stringify(p).includes("\"kind\":\"decimal\""));
     const BN = usesDec ? await bignumberModule(root).catch(() => null) : null;
     if (usesDec && !BN) { skipped.push(`${target}: the \`bignumber.js\` package could not be loaded`); continue; }
-    const argV = (v, i) => BN ? materialize(BN, signature.params[i], v) : v;
+    // An `Option` input is the pinned `effect` package's own `Option` value.
+    const usesOption = [signature.params, ...(signature.overloads ?? []).map(a => a.params)].some(describesOption);
+    const optionNs = usesOption ? await effectModule(root).catch(() => null) : null;
+    if (usesOption && !optionNs) { skipped.push(`${target}: the \`effect\` package could not be loaded`); continue; }
+    const argV = (v, i) => BN || optionNs ? materialize(BN, signature.params[i], v, optionNs) : v;
     // A fresh generator per case: the first cases are small (empty arrays, 0/1,
     // hypothesis literals), so hypotheses with a trivial or boundary witness are
     // actually exercised; later cases are random. Correlated generation inside a
@@ -2101,6 +2207,22 @@ end ProofciDifferential
         skipped.push(`${target}: the \`service:\` tag ${unresolved.map(s => `\`${s.service}\``).join(", ")} could not be loaded from its module`);
         continue;
       }
+      // Each `decode:`/`encode:` schema constant, from the module that declares it.
+      const schemaEntries = effects.filter(e => e.schema && (!used || used.includes(e.id)));
+      const schemas = new Map();
+      let missingSchema;
+      for (const e of schemaEntries) {
+        const mod = await loadModule(out, join(compiled, module_(e.schema.file))).catch(() => null);
+        const value = tagClassOf(mod, e.schema.name);
+        if (value === undefined || value === null) { missingSchema = e; break; }
+        if (!schemas.has(value)) schemas.set(value, {});
+        schemas.get(value)[e.schema.direction] = e;
+      }
+      // Without the constant the real schema would run where the model asks the world.
+      if (missingSchema) {
+        skipped.push(`${target}: the \`${missingSchema.schema.direction}:\` schema \`${missingSchema.schema.file}::${missingSchema.schema.name}\` could not be loaded from its module`);
+        continue;
+      }
       let unmodelled = 0;
       const encodedScript = (inputCases[target] ?? []).filter(entry => entry.overload === undefined || entry.overload === null);
       const scripted = effectCases[target] ?? (encodedScript.length ? encodedScript.map(entry => ({
@@ -2112,7 +2234,7 @@ end ProofciDifferential
         const generated = signature.params.map(valueFor(index));
         const inputs = scripted ? scripted[index].inputs : trailingOptionalInputs(generated, signature.params, index);
         const script = scripted?.[index].trace;
-        const { outcome, trace } = await runAsync(fn, structuredClone(inputs).map(argV), effects, seed * 1000 + index, false, effectNs, targetServices, script);
+        const { outcome, trace } = await runAsync(fn, structuredClone(inputs).map(argV), effects, seed * 1000 + index, false, effectNs, targetServices, script, schemas);
         let expected;
         if ("exit" in outcome) {
           expected = expectedExit(effectNs, signature.result, outcome.exit);
@@ -2188,7 +2310,7 @@ end ProofciDifferential
           : trailingOptionalInputs(alt.params.map(valueFor(index)), alt.params, index);
         let expected, threw = false;
         try {
-          const jsInputs = structuredClone(inputs).map((v, i) => BN ? materialize(BN, alt.params[i], v) : v);
+          const jsInputs = structuredClone(inputs).map((v, i) => BN || optionNs ? materialize(BN, alt.params[i], v, optionNs) : v);
           const curried = fn(...jsInputs.slice(0, alt.curried));
           expected = term(alt.result, curried(...jsInputs.slice(alt.curried)));
         } catch {
@@ -3640,6 +3762,10 @@ export async function equivalence({ root, out, base, repository, baseRepository,
     baseBN ??= await bignumberModule(base).catch(() => null);
     if (usesDec && (!sharedBN || !baseBN)) {
       results[target] = uncompared(`${target}: the \`bignumber.js\` package could not be loaded`);
+      continue;
+    }
+    if (describesOption(signature.params)) {
+      results[target] = uncompared(`${target}: an \`effect\` \`Option\` input is not compared across versions yet`);
       continue;
     }
     const argV = BN => (v, i) => BN ? materialize(BN, signature.params[i], v) : v;
