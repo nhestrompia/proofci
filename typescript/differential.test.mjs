@@ -3059,3 +3059,65 @@ test("equivalence: dangling and escaping symlinks are skipped conservatively", a
   assert.deepEqual(result.equivalence, {});
   assert.equal(result.broad.exports, 0);
 });
+
+import { isEffectOption, plainOptions, schemaHooks } from "./differential.mjs";
+import { Option as EffectOption } from "effect";
+
+test("schema hooks route only calls on the imported Schema namespace through the run's stub", () => {
+  const js = `import { Schema } from "effect";\nimport * as S from "effect/Schema";\nconst a = Schema.decodeUnknownEffect(Body)(x);\nconst b = S.encodeEffect(Body)(y);\nconst c = Other.decodeUnknownEffect(Body);\n`;
+  const out = schemaHooks(js);
+  assert.match(out, /\(globalThis\.__proofciSchemaCall \?\? \(\(_m, f, \.\.\.a\) => f\(\.\.\.a\)\)\)\("decodeUnknownEffect", Schema\.decodeUnknownEffect, Body\)\(x\)/);
+  assert.match(out, /\("encodeEffect", S\.encodeEffect, Body\)\(y\)/);
+  assert.match(out, /Other\.decodeUnknownEffect\(Body\)/);
+  assert.equal(schemaHooks("const x = Schema.decodeUnknownEffect(B);\n"), "const x = Schema.decodeUnknownEffect(B);\n", "no effect import, no hook");
+});
+
+test("effect Option values are told apart from plain objects and read back by their type", () => {
+  assert.ok(isEffectOption(EffectOption.some(1)));
+  assert.ok(isEffectOption(EffectOption.none()));
+  assert.ok(!isEffectOption({ _tag: "Some", value: 1 }), "a plain record with a `_tag` is not an Option");
+  const type = { kind: "optional", nothing: "undefined", effectOption: true, inner: { kind: "number" } };
+  assert.equal(plainOptions(type, EffectOption.some(2)), 2);
+  assert.equal(plainOptions(type, EffectOption.none()), undefined);
+  assert.deepEqual(plainOptions({ kind: "array", item: type }, [EffectOption.some(1), EffectOption.none()]), [1, undefined]);
+});
+
+test("a declared schema decoder is answered by the world on fulfilled, failure and defect paths", async () => {
+  const dir = project({
+    "package.json": `{"type":"module","dependencies":{"effect":"4.1.5"}}\n`,
+    "a.ts": `import { Effect, Option, Schema } from "effect";
+class LoadError extends Schema.TaggedError<LoadError>()("LoadError", { message: Schema.String }) {}
+const Body = Schema.Struct({ id: Schema.String, n: Schema.Number });
+export function parse(s: string): Effect.Effect<number, LoadError> {
+  return Schema.decodeUnknownEffect(Body)(s).pipe(Effect.map(b => b.n + 1), Effect.mapError(e => new LoadError({ message: e._tag })));
+}
+export function need(x: number | undefined): Effect.Effect<number> {
+  return Effect.fromNullishOr(x).pipe(Effect.map(v => v > 0 ? 1 : 0), Effect.catchTag("NoSuchElementError", e => Effect.succeed(-1)));
+}
+export function pick(o: Option.Option<number>): Effect.Effect<Option.Option<number>, LoadError> {
+  return Effect.fromOption(o).pipe(Effect.map(v => v > 0 ? Option.some(v) : Option.none<number>()), Effect.mapError(e => new LoadError({ message: e._tag })));
+}
+` });
+  symlinkSync(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(dir, "node_modules"), "dir");
+  const effects = [{ id: "decodeBody", decode: "a.ts::Body", kind: "read" }];
+  const translated = translate({ root: dir, module: "M", targets: ["a.ts::parse", "a.ts::need", "a.ts::pick"], requireTypes: true, effects });
+  assert.deepEqual(translated.failures, {});
+  const out = join(dir, "diff");
+  const result = await differential({ root: dir, out, module: "M", signatures: translated.signatures, files: translated.files,
+    imports: translated.imports, cases: 24, effects: translated.effectList, effectsUsed: translated.effects, services: translated.serviceList ?? [] });
+  assert.deepEqual(result.skipped, []);
+  const lean = readFileSync(join(out, "Differential.lean"), "utf8");
+  const parse = lean.split("\n").filter(line => line.includes("_root_.a.parse"));
+  assert.ok(parse.some(line => /Op\.decodeBody => Js\.Answer\.value \(Js\.Settled\.fulfilled/.test(line)), "a decoded body");
+  assert.ok(parse.some(line => /Op\.decodeBody => Js\.Answer\.value \(Js\.Settled\.failed \(Proofci\.Effects\.Failure\.SchemaError/.test(line)), "a SchemaError");
+  assert.ok(parse.some(line => /agreeDefectAsync .*Op\.decodeBody => Js\.Answer\.reject/.test(line)), "a defect");
+  // The Node run saw the world's answer, not the real schema: a fulfilled case's expectation is its `n + 1`.
+  const fulfilled = parse.find(line => /Js\.Settled\.fulfilled \(_root_\.Proofci\.Inline\.\w+\.mk \(\[[^\]]*\] : Js\.Str\) \(Js\.lit \((-?\d+)\)\)\)\)/.test(line));
+  const n = Number(/Js\.Settled\.fulfilled \(_root_\.Proofci\.Inline\.\w+\.mk \(\[[^\]]*\] : Js\.Str\) \(Js\.lit \((-?\d+)\)\)\)\)/.exec(fulfilled)[1]);
+  assert.ok(fulfilled.includes(`Js.lit (${n + 1})`), fulfilled);
+  const need = lean.split("\n").filter(line => line.includes("_root_.a.need"));
+  assert.ok(need.some(line => /_root_\.a\.need none .*Js\.lit \(-1\)/.test(line)), "undefined is caught as NoSuchElementError");
+  const pick = lean.split("\n").filter(line => line.includes("_root_.a.pick"));
+  assert.ok(pick.some(line => /_root_\.a\.pick none .*Proofci\.Effects\.Failure\.LoadError/.test(line)), "Option.none fails");
+  assert.ok(pick.some(line => /_root_\.a\.pick \(some .*\(some \(Js\.Settled\.fulfilled \(some /.test(line)), "an Option result reads back");
+});

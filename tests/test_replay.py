@@ -175,6 +175,22 @@ class PayloadTests(unittest.TestCase):
         data["effectsUsed"] = {"src/a.ts::f": ["read"]}
         return data
 
+    def test_a_schema_effect_carries_its_constant_and_member(self):
+        data = self.effect_payload({"value": 1})
+        data["effects"][0] |= {"call": "Schema.decode(src/body.ts Body)", "settled": True,
+                               "schema": {"file": "src/body.ts", "name": "Body", "direction": "decode",
+                                          "member": "decodeUnknownEffect"}}
+        replay.validate(data)
+        self.assertEqual(replay.decode(replay.encode(data)), data)
+        schema = data["effects"][0]["schema"]
+        for bad in ({**schema, "file": "../outside.ts"}, {**schema, "direction": "parse"},
+                    {**schema, "member": "decodeUnknownSync"}, {**schema, "name": "a.b"},
+                    {**schema, "extra": 1}, "src/body.ts::Body"):
+            broken = self.effect_payload({"value": 1})
+            broken["effects"][0] |= {"schema": bad}
+            with self.subTest(schema=bad), self.assertRaises(replay.ReplayError):
+                replay.validate(broken)
+
     def test_validation_preserves_encoded_error_data_and_synchronous_throw_marks(self):
         error = {"__proofciValue": "error", "value": ["TypeError", "carried"]}
         carried = payload()

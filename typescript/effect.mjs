@@ -474,5 +474,12 @@ export function effectOptionOf(ts, checker, type) {
     const args = checker.getTypeArguments?.(type) ?? [];
     if (args.length === 1) return args[0];
   }
+  // `c ? Option.some(v) : Option.none()` infers `None<A> | Some<A>`: one `Option<A>` when every
+  // member is the effect package's `Some`/`None` of the same `A`.
+  if (type.isUnion?.() && type.types.length > 1) {
+    const inners = type.types.map(member => (member.symbol?.name === "Some" || member.symbol?.name === "None") && inOption(member.symbol)
+      ? checker.getTypeArguments?.(member)?.[0] : undefined);
+    if (inners.every(inner => inner && inner === inners[0])) return inners[0];
+  }
   return undefined;
 }

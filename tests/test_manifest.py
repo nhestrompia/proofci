@@ -175,6 +175,32 @@ targets:
             b"src/permissions/link.ts::canViewLink", b"ledger::f"), "only available for TypeScript")
         self.assertRejected(self.EFFECTS.replace(b"    kind: write\n", b""), "is missing: kind")
 
+    def test_schema_decode_and_encode_entries(self):
+        schema = self.EFFECTS.replace(b"targets:", b"""  - id: decodeBody
+    decode: src/body.ts::Body
+  - id: encodeBody
+    encode: src/body.ts::Body
+    kind: read
+targets:""")
+        m = manifest.parse(schema)
+        found = {e.id: e for e in m.effects}
+        self.assertEqual((found["decodeBody"].form, found["decodeBody"].target, found["decodeBody"].kind),
+                         ("decode", "src/body.ts::Body", "read"))
+        self.assertEqual(found["decodeBody"].entry(), {"id": "decodeBody", "decode": "src/body.ts::Body", "kind": "read"})
+        self.assertEqual(found["encodeBody"].form, "encode")
+        cases = [
+            (b"    decode: src/body.ts::Body\n", b"    decode: src/body.ts::Body\n    signature: \"(s: string): Promise<Body>\"\n", "takes no `signature`"),
+            (b"    decode: src/body.ts::Body\n", b"    decode: src/body.ts::Body\n    kind: write\n", "is a `read`"),
+            (b"decode: src/body.ts::Body", b"decode: Body", "must look like `path/file.ts::SchemaConst`"),
+            (b"decode: src/body.ts::Body", b"decode: ../body.ts::Body", "must look like"),
+            (b"encode: src/body.ts::Body", b"decode: src/body.ts::Body", "listed as an effect twice"),
+        ]
+        for old, new, fragment in cases:
+            with self.subTest(fragment=fragment):
+                self.assertRejected(schema.replace(old, new), fragment)
+        # Which schema an entry trusts is policy a pull request can't change for itself.
+        self.assertNotEqual(manifest.parse(schema.replace(b"decode: src/body.ts::Body", b"decode: src/body.ts::Other")).effects, m.effects)
+
     TS_SIMPLE = b"""
 version: 1
 language: typescript
