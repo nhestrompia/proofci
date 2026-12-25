@@ -204,6 +204,13 @@ def build_parser():
     cap.add_argument("--category", choices=("all", "supported", "refused", "effect", "commands"), default="all")
     cap.add_argument("--query", default=None, help="case-insensitive construct, code or reason substring")
     cap.add_argument("--json", action="store_true", help="print the machine-readable capability document")
+    sk = sub.add_parser("skill", help="print the agent skill (SKILL.md) that ships with this CLI, or install it")
+    sk.add_argument("--reference", default=None, metavar="NAME",
+                    help="print one reference document instead (e.g. commands, contracts, proving)")
+    sk.add_argument("--install", type=Path, default=None, metavar="DIR",
+                    help="write SKILL.md, constructs.json and reference/ into DIR/proofci (or DIR if it is named proofci)")
+    sk.add_argument("--force", action="store_true", help="with --install: replace files whose content differs")
+    sk.add_argument("--json", action="store_true", help="print a machine-readable document (the text, or what --install wrote)")
     return parser
 
 
@@ -222,6 +229,10 @@ def main(argv=None):
         except capabilities.CapabilitiesError as error:
             print(f"proofci: {error}", file=sys.stderr)
             return 2
+
+    if args.command == "skill":
+        from . import skill
+        return skill.run(args.reference, args.install, force=args.force, as_json=args.json)
 
     if args.command == "gaps":
         from . import gaps
