@@ -1,0 +1,6596 @@
+{
+  "schema": 1,
+  "provenance": {
+    "before": {
+      "proofci_revision": "46d45088b3f3789d004cf519d66ba307172facbb",
+      "image": "proofci-6c:base-46d4508",
+      "image_digest": "sha256:6b60d712e2d1e16274f89d9baa261d85e0a959146949422ad1df6f2f079185f9",
+      "lock_sha256": "80a18fb8023fb0449000265979530b0cb676151010240a33ac1b64d664559664",
+      "generated_at": "2026-12-25T04:53:26Z",
+      "scorecard_sha256": "1080e8172bf3fa873a49b73763612eb7311c1e185f7d5607385f4eaf400a6bff"
+    },
+    "after": {
+      "proofci_revision": "6f2d32adae248d27c8a1de0d591c0b61324daac4",
+      "image": "proofci-6c:after-6f2d32a",
+      "image_digest": "sha256:39495720a8ace0dcb28ef04bf14f73465bb422617d34a0d994da34811a793574",
+      "lock_sha256": "4c9e200e18471e7103f8c6bef43bb10bc431303f0655b570c7a93c3783c00d62",
+      "generated_at": "2026-12-25T05:50:25Z",
+      "scorecard_sha256": "67c249c3266257e657c7aa0fd8d8b9e724338e7adbd7f68a28342725d478b2ad"
+    },
+    "changes": [
+      {
+        "field": "proofci_revision",
+        "before": "46d45088b3f3789d004cf519d66ba307172facbb",
+        "after": "6f2d32adae248d27c8a1de0d591c0b61324daac4"
+      },
+      {
+        "field": "image",
+        "before": "proofci-6c:base-46d4508",
+        "after": "proofci-6c:after-6f2d32a"
+      },
+      {
+        "field": "image_digest",
+        "before": "sha256:6b60d712e2d1e16274f89d9baa261d85e0a959146949422ad1df6f2f079185f9",
+        "after": "sha256:39495720a8ace0dcb28ef04bf14f73465bb422617d34a0d994da34811a793574"
+      },
+      {
+        "field": "lock_sha256",
+        "before": "80a18fb8023fb0449000265979530b0cb676151010240a33ac1b64d664559664",
+        "after": "4c9e200e18471e7103f8c6bef43bb10bc431303f0655b570c7a93c3783c00d62"
+      }
+    ]
+  },
+  "workloads": [
+    {
+      "id": "upstream-uniswap-liquidity-launcher",
+      "label": "Uniswap liquidity-launcher-sdk upstream",
+      "inventory_denominator": {
+        "before": 105,
+        "after": 105,
+        "delta": 0,
+        "match": true
+      },
+      "sample": {
+        "before": 32,
+        "after": 32,
+        "common": 32,
+        "match": true,
+        "only_before": [],
+        "only_after": []
+      },
+      "stages": {
+        "attempted": {
+          "common_functions": 32,
+          "before_yes": 32,
+          "after_yes": 32,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 32,
+              "after": 32,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 32
+          }
+        },
+        "translated": {
+          "common_functions": 32,
+          "before_yes": 2,
+          "after_yes": 2,
+          "yes_delta": 0,
+          "before_fraction": 0.0625,
+          "after_fraction": 0.0625,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 2,
+              "after": 2,
+              "delta": 0
+            },
+            "no": {
+              "before": 30,
+              "after": 30,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "no->no": 30,
+            "yes->yes": 2
+          }
+        },
+        "compiled": {
+          "common_functions": 32,
+          "before_yes": 2,
+          "after_yes": 2,
+          "yes_delta": 0,
+          "before_fraction": 0.0625,
+          "after_fraction": 0.0625,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 2,
+              "after": 2,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 30,
+              "after": 30,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "skipped->skipped": 30,
+            "yes->yes": 2
+          }
+        },
+        "bridge_proved": {
+          "common_functions": 32,
+          "before_yes": 1,
+          "after_yes": 1,
+          "yes_delta": 0,
+          "before_fraction": 0.03125,
+          "after_fraction": 0.03125,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 1,
+              "after": 1,
+              "delta": 0
+            },
+            "no": {
+              "before": 1,
+              "after": 1,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 30,
+              "after": 30,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "no->no": 1,
+            "skipped->skipped": 30,
+            "yes->yes": 1
+          }
+        },
+        "node_compared": {
+          "common_functions": 32,
+          "before_yes": 2,
+          "after_yes": 2,
+          "yes_delta": 0,
+          "before_fraction": 0.0625,
+          "after_fraction": 0.0625,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 2,
+              "after": 2,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 30,
+              "after": 30,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "skipped->skipped": 30,
+            "yes->yes": 2
+          }
+        },
+        "protected_required": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 0,
+          "yes_delta": 0,
+          "before_fraction": 0.0,
+          "after_fraction": 0.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 32,
+              "after": 32,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "unadopted->unadopted": 32
+          }
+        }
+      },
+      "score_stage_totals": {
+        "attempted": {
+          "before": {
+            "yes": 32,
+            "denominator": 32,
+            "fraction": 1.0,
+            "states": {
+              "yes": 32,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 32,
+            "denominator": 32,
+            "fraction": 1.0,
+            "states": {
+              "yes": 32,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "translated": {
+          "before": {
+            "yes": 2,
+            "denominator": 32,
+            "fraction": 0.0625,
+            "states": {
+              "yes": 2,
+              "no": 30,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 2,
+            "denominator": 32,
+            "fraction": 0.0625,
+            "states": {
+              "yes": 2,
+              "no": 30,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "compiled": {
+          "before": {
+            "yes": 2,
+            "denominator": 32,
+            "fraction": 0.0625,
+            "states": {
+              "yes": 2,
+              "no": 0,
+              "skipped": 30,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 2,
+            "denominator": 32,
+            "fraction": 0.0625,
+            "states": {
+              "yes": 2,
+              "no": 0,
+              "skipped": 30,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "bridge_proved": {
+          "before": {
+            "yes": 1,
+            "denominator": 32,
+            "fraction": 0.03125,
+            "states": {
+              "yes": 1,
+              "no": 1,
+              "skipped": 30,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 1,
+            "denominator": 32,
+            "fraction": 0.03125,
+            "states": {
+              "yes": 1,
+              "no": 1,
+              "skipped": 30,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "node_compared": {
+          "before": {
+            "yes": 2,
+            "denominator": 32,
+            "fraction": 0.0625,
+            "states": {
+              "yes": 2,
+              "no": 0,
+              "skipped": 30,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 2,
+            "denominator": 32,
+            "fraction": 0.0625,
+            "states": {
+              "yes": 2,
+              "no": 0,
+              "skipped": 30,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "protected_required": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 32
+            }
+          },
+          "after": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 32
+            }
+          }
+        }
+      },
+      "node_inputs": {
+        "comparison_coverage": {
+          "before": {
+            "rows": 2,
+            "denominator": 32,
+            "fraction": 0.0625
+          },
+          "after": {
+            "rows": 2,
+            "denominator": 32,
+            "fraction": 0.0625
+          },
+          "fraction_delta": 0.0,
+          "rows_delta": 0,
+          "denominator_delta": 0
+        },
+        "input_coverage": {
+          "before": {
+            "measured": 400,
+            "counted_inputs": 400,
+            "fraction": 1.0,
+            "rows_with_counts": 2,
+            "rows_without_counts": 30,
+            "rows_with_invalid_counts": 0
+          },
+          "after": {
+            "measured": 400,
+            "counted_inputs": 400,
+            "fraction": 1.0,
+            "rows_with_counts": 2,
+            "rows_without_counts": 30,
+            "rows_with_invalid_counts": 0
+          },
+          "fraction_delta": 0.0,
+          "measured_delta": 0,
+          "counted_inputs_delta": 0
+        },
+        "comparison_parity": {
+          "before": {
+            "matched": 400,
+            "differed": 0,
+            "denominator": 400,
+            "fraction": 1.0
+          },
+          "after": {
+            "matched": 400,
+            "differed": 0,
+            "denominator": 400,
+            "fraction": 1.0
+          },
+          "fraction_delta": 0.0,
+          "matched_delta": 0,
+          "differed_delta": 0,
+          "denominator_delta": 0
+        },
+        "counted_case_totals": {
+          "before": {
+            "agree": 400,
+            "differ": 0,
+            "failed": 0,
+            "skipped": 0
+          },
+          "after": {
+            "agree": 400,
+            "differ": 0,
+            "failed": 0,
+            "skipped": 0
+          },
+          "delta": {
+            "agree": 0,
+            "differ": 0,
+            "failed": 0,
+            "skipped": 0
+          }
+        },
+        "newly_differing_inputs": 0,
+        "newly_differing_functions": []
+      },
+      "blockers": {
+        "first": {
+          "before": [
+            {
+              "state": "no",
+              "reason": "src/encode.ts:N: this function has no source in the package",
+              "count": 5
+            },
+            {
+              "state": "no",
+              "reason": "src/reads.ts:N: the type `_` is not supported yet",
+              "count": 5
+            },
+            {
+              "state": "no",
+              "reason": "../../node_modules/.bun/viem@N.N.N+1fb4c65d43e298b9/node_modules/viem/_types/clients/createClient.d.ts:N: the type `_` is not supported yet",
+              "count": 4
+            },
+            {
+              "state": "no",
+              "reason": "/work/batch-N/extract/code/node_modules/.bun/viem@N.N.N+1fb4c65d43e298b9/node_modules/viem/_types/constants/number.d.ts is outside the translated package",
+              "count": 3
+            },
+            {
+              "state": "no",
+              "reason": "src/chains.ts:N: reading a module-level `_` or `_`",
+              "count": 2
+            },
+            {
+              "state": "no",
+              "reason": "src/addresses.ts:N: `_` is only supported on arrays for now",
+              "count": 2
+            },
+            {
+              "state": "no",
+              "reason": "src/salts.ts:N: this function has no source in the package",
+              "count": 2
+            },
+            {
+              "state": "no",
+              "reason": "src/config/blocks.ts:N: `_` is only supported on arrays for now",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "../v3-sdk/src/utils/tickMath.ts:N: reading a module-level `_` or `_`",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/format.ts:N: a double can't be printed yet \u2014 format it in the host, or compare against an exact value",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/instantLaunch.ts:N: `_` is not supported on tuples yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/lock.ts:N: unions must be tagged records",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/poolId.ts:N: this function has no source in the package",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/quickLaunch.ts:N: unions must be tagged records",
+              "count": 1
+            }
+          ],
+          "after": [
+            {
+              "state": "no",
+              "reason": "src/encode.ts:N: this function has no source in the package",
+              "count": 5
+            },
+            {
+              "state": "no",
+              "reason": "../../node_modules/.bun/viem@N.N.N+1fb4c65d43e298b9/node_modules/viem/_types/clients/createClient.d.ts:N: the type `_` is not supported yet",
+              "count": 4
+            },
+            {
+              "state": "no",
+              "reason": "src/reads.ts:N: `_` is only supported as the type of a function's own parameter, read by `_`, `_` and `_`/`_` tests",
+              "count": 4
+            },
+            {
+              "state": "no",
+              "reason": "/work/batch-N/extract/code/node_modules/.bun/viem@N.N.N+1fb4c65d43e298b9/node_modules/viem/_types/constants/number.d.ts is outside the translated package",
+              "count": 3
+            },
+            {
+              "state": "no",
+              "reason": "src/addresses.ts:N: this function has no source in the package",
+              "count": 2
+            },
+            {
+              "state": "no",
+              "reason": "src/addresses.ts:N: `_` is only supported on arrays for now",
+              "count": 2
+            },
+            {
+              "state": "no",
+              "reason": "src/salts.ts:N: this function has no source in the package",
+              "count": 2
+            },
+            {
+              "state": "no",
+              "reason": "src/config/blocks.ts:N: `_` is only supported on arrays for now",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "../v3-sdk/src/utils/tickMath.ts:N: reading a module-level `_` or `_`",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/format.ts:N: a double can't be printed yet \u2014 format it in the host, or compare against an exact value",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/instantLaunch.ts:N: `_` is not supported on tuples yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/lock.ts:N: unions must be tagged records",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/poolId.ts:N: this function has no source in the package",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/quickLaunch.ts:N: unions must be tagged records",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/reads.ts:N: the type `_` is not supported yet",
+              "count": 1
+            }
+          ],
+          "shifts": [
+            {
+              "state": "no",
+              "reason": "src/reads.ts:N: the type `_` is not supported yet",
+              "before": 5,
+              "after": 1,
+              "delta": -4,
+              "direction": "shrank"
+            },
+            {
+              "state": "no",
+              "reason": "src/reads.ts:N: `_` is only supported as the type of a function's own parameter, read by `_`, `_` and `_`/`_` tests",
+              "before": 0,
+              "after": 4,
+              "delta": 4,
+              "direction": "grew"
+            },
+            {
+              "state": "no",
+              "reason": "src/chains.ts:N: reading a module-level `_` or `_`",
+              "before": 2,
+              "after": 0,
+              "delta": -2,
+              "direction": "shrank"
+            },
+            {
+              "state": "no",
+              "reason": "src/addresses.ts:N: this function has no source in the package",
+              "before": 0,
+              "after": 2,
+              "delta": 2,
+              "direction": "grew"
+            }
+          ]
+        },
+        "bridge_proved": {
+          "before": [
+            {
+              "state": "no",
+              "reason": "the bridge theorem did not check: (lean.unknownIdentifier): Unknown identifier `_`",
+              "count": 1
+            }
+          ],
+          "after": [
+            {
+              "state": "no",
+              "reason": "the bridge theorem did not check: (lean.unknownIdentifier): Unknown identifier `_`",
+              "count": 1
+            }
+          ],
+          "shifts": []
+        },
+        "node_compared": {
+          "before": [],
+          "after": [],
+          "shifts": []
+        }
+      },
+      "latency": {
+        "bridge_batch_wall": {
+          "before": {
+            "n": 2,
+            "median": 10.977,
+            "p90": 13.568,
+            "max": 13.568
+          },
+          "after": {
+            "n": 2,
+            "median": 6.939,
+            "p90": 7.013,
+            "max": 7.013
+          },
+          "delta": {
+            "n": 0,
+            "median": -4.038,
+            "p90": -6.555,
+            "max": -6.555
+          }
+        },
+        "bridge_proved_per_function": {
+          "before": {
+            "n": 2,
+            "median": 7.95,
+            "p90": 9.5,
+            "max": 9.5
+          },
+          "after": {
+            "n": 2,
+            "median": 4.55,
+            "p90": 4.6,
+            "max": 4.6
+          },
+          "delta": {
+            "n": 0,
+            "median": -3.4,
+            "p90": -4.9,
+            "max": -4.9
+          }
+        },
+        "compile_batch_wall": {
+          "before": {
+            "n": 2,
+            "median": 1.119,
+            "p90": 1.531,
+            "max": 1.531
+          },
+          "after": {
+            "n": 2,
+            "median": 1.072,
+            "p90": 1.116,
+            "max": 1.116
+          },
+          "delta": {
+            "n": 0,
+            "median": -0.047,
+            "p90": -0.415,
+            "max": -0.415
+          }
+        },
+        "node_batch_wall": {
+          "before": {
+            "n": 2,
+            "median": 9.87,
+            "p90": 10.646,
+            "max": 10.646
+          },
+          "after": {
+            "n": 2,
+            "median": 6.355,
+            "p90": 6.815,
+            "max": 6.815
+          },
+          "delta": {
+            "n": 0,
+            "median": -3.515,
+            "p90": -3.831,
+            "max": -3.831
+          }
+        },
+        "translation_batch_wall": {
+          "before": {
+            "n": 4,
+            "median": 5.763,
+            "p90": 11.806,
+            "max": 11.806
+          },
+          "after": {
+            "n": 4,
+            "median": 3.319,
+            "p90": 6.195,
+            "max": 6.195
+          },
+          "delta": {
+            "n": 0,
+            "median": -2.444,
+            "p90": -5.611,
+            "max": -5.611
+          }
+        }
+      }
+    },
+    {
+      "id": "upstream-remeda",
+      "label": "Remeda upstream exported callable utilities",
+      "inventory_denominator": {
+        "before": 163,
+        "after": 163,
+        "delta": 0,
+        "match": true
+      },
+      "sample": {
+        "before": 32,
+        "after": 32,
+        "common": 32,
+        "match": true,
+        "only_before": [],
+        "only_after": []
+      },
+      "stages": {
+        "attempted": {
+          "common_functions": 32,
+          "before_yes": 32,
+          "after_yes": 32,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 32,
+              "after": 32,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 32
+          }
+        },
+        "translated": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 1,
+          "yes_delta": 1,
+          "before_fraction": 0.0,
+          "after_fraction": 0.03125,
+          "fraction_delta": 0.03125,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 1,
+              "delta": 1
+            },
+            "no": {
+              "before": 32,
+              "after": 31,
+              "delta": -1
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [
+            {
+              "function": "src/isDate.ts::isDate",
+              "before": "no",
+              "after": "yes"
+            }
+          ],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "no->no": 31,
+            "no->yes": 1
+          }
+        },
+        "compiled": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 1,
+          "yes_delta": 1,
+          "before_fraction": 0.0,
+          "after_fraction": 0.03125,
+          "fraction_delta": 0.03125,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 1,
+              "delta": 1
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 32,
+              "after": 31,
+              "delta": -1
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [
+            {
+              "function": "src/isDate.ts::isDate",
+              "before": "skipped",
+              "after": "yes"
+            }
+          ],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "skipped->skipped": 31,
+            "skipped->yes": 1
+          }
+        },
+        "bridge_proved": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 0,
+          "yes_delta": 0,
+          "before_fraction": 0.0,
+          "after_fraction": 0.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 1,
+              "delta": 1
+            },
+            "skipped": {
+              "before": 32,
+              "after": 31,
+              "delta": -1
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "skipped->no": 1,
+            "skipped->skipped": 31
+          }
+        },
+        "node_compared": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 1,
+          "yes_delta": 1,
+          "before_fraction": 0.0,
+          "after_fraction": 0.03125,
+          "fraction_delta": 0.03125,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 1,
+              "delta": 1
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 32,
+              "after": 31,
+              "delta": -1
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [
+            {
+              "function": "src/isDate.ts::isDate",
+              "before": "skipped",
+              "after": "yes"
+            }
+          ],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "skipped->skipped": 31,
+            "skipped->yes": 1
+          }
+        },
+        "protected_required": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 0,
+          "yes_delta": 0,
+          "before_fraction": 0.0,
+          "after_fraction": 0.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 32,
+              "after": 32,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "unadopted->unadopted": 32
+          }
+        }
+      },
+      "score_stage_totals": {
+        "attempted": {
+          "before": {
+            "yes": 32,
+            "denominator": 32,
+            "fraction": 1.0,
+            "states": {
+              "yes": 32,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 32,
+            "denominator": 32,
+            "fraction": 1.0,
+            "states": {
+              "yes": 32,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "translated": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 32,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 1,
+            "denominator": 32,
+            "fraction": 0.03125,
+            "states": {
+              "yes": 1,
+              "no": 31,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "compiled": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 1,
+            "denominator": 32,
+            "fraction": 0.03125,
+            "states": {
+              "yes": 1,
+              "no": 0,
+              "skipped": 31,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "bridge_proved": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 1,
+              "skipped": 31,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "node_compared": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 1,
+            "denominator": 32,
+            "fraction": 0.03125,
+            "states": {
+              "yes": 1,
+              "no": 0,
+              "skipped": 31,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "protected_required": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 32
+            }
+          },
+          "after": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 32
+            }
+          }
+        }
+      },
+      "node_inputs": {
+        "comparison_coverage": {
+          "before": {
+            "rows": 0,
+            "denominator": 32,
+            "fraction": 0.0
+          },
+          "after": {
+            "rows": 1,
+            "denominator": 32,
+            "fraction": 0.03125
+          },
+          "fraction_delta": 0.03125,
+          "rows_delta": 1,
+          "denominator_delta": 0
+        },
+        "input_coverage": {
+          "before": {
+            "measured": 0,
+            "counted_inputs": 0,
+            "fraction": null,
+            "rows_with_counts": 0,
+            "rows_without_counts": 32,
+            "rows_with_invalid_counts": 0
+          },
+          "after": {
+            "measured": 200,
+            "counted_inputs": 200,
+            "fraction": 1.0,
+            "rows_with_counts": 1,
+            "rows_without_counts": 31,
+            "rows_with_invalid_counts": 0
+          },
+          "fraction_delta": null,
+          "measured_delta": 200,
+          "counted_inputs_delta": 200
+        },
+        "comparison_parity": {
+          "before": {
+            "matched": 0,
+            "differed": 0,
+            "denominator": 0,
+            "fraction": null
+          },
+          "after": {
+            "matched": 200,
+            "differed": 0,
+            "denominator": 200,
+            "fraction": 1.0
+          },
+          "fraction_delta": null,
+          "matched_delta": 200,
+          "differed_delta": 0,
+          "denominator_delta": 200
+        },
+        "counted_case_totals": {
+          "before": {
+            "agree": 0,
+            "differ": 0,
+            "failed": 0,
+            "skipped": 0
+          },
+          "after": {
+            "agree": 200,
+            "differ": 0,
+            "failed": 0,
+            "skipped": 0
+          },
+          "delta": {
+            "agree": 200,
+            "differ": 0,
+            "failed": 0,
+            "skipped": 0
+          }
+        },
+        "newly_differing_inputs": 0,
+        "newly_differing_functions": []
+      },
+      "blockers": {
+        "first": {
+          "before": [
+            {
+              "state": "no",
+              "reason": "src/allPass.ts:N: empty records are not supported",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/anyPass.ts:N: empty records are not supported",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/clone.ts:N: `_` is changed in place, but it may be shared with the caller",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/conditional.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/dropLast.ts:N: `_` is a remeda `_`/`_`-style dispatch helper: its `_` fusion metadata has no model yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/dropWhile.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/flat.ts:N: `_` is a remeda `_`/`_`-style dispatch helper: its `_` fusion metadata has no model yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/fromKeys.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/hasSubObject.ts:N: `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/intersection.ts:N: `_` is a remeda `_`/`_`-style dispatch helper: its `_` fusion metadata has no model yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/isDate.ts:N: the type `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/isDeepEqual.ts:N: `_` is overloaded and its declared signatures don't pick one data-first and at most one data-last call form",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/isEmptyish.ts:N: the type `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/isNonNull.ts:N: `_` could itself be `_` or `_`, which a union with them would hide; write `_` to rule that out",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/isNot.ts:N: empty records are not supported",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/isNullish.ts:N: `_` could itself be `_` or `_`, which a union with them would hide; write `_` to rule that out",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/isStrictEqual.ts:N: `_` is overloaded and its declared signatures don't pick one data-first and at most one data-last call form",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/isSymbol.ts:N: the type `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/mapToObj.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/median.ts:N: this write is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/nthBy.ts:N: rest parameters are not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/objOf.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/partialBind.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/partialLastBind.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/prop.ts:N: the type `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/purry.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/set.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/sortBy.ts:N: rest parameters are not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/sortedIndexBy.ts:N: `_` is overloaded and its declared signatures don't pick one data-first and at most one data-last call form",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/sum.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/swapProps.ts:N: the type `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/takeLastWhile.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            }
+          ],
+          "after": [
+            {
+              "state": "no",
+              "reason": "src/allPass.ts:N: empty records are not supported",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/anyPass.ts:N: empty records are not supported",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/clone.ts:N: `_` is changed in place, but it may be shared with the caller",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/conditional.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/dropLast.ts:N: the type `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/dropWhile.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/flat.ts:N: `_` is a remeda `_`/`_`-style dispatch helper: its `_` fusion metadata has no model yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/fromKeys.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/hasSubObject.ts:N: `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/intersection.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/isDeepEqual.ts:N: `_` is overloaded and its declared signatures don't pick one data-first and at most one data-last call form",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/isEmptyish.ts:N: an `_` value is only compared with `_` or `_`",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/isNonNull.ts:N: `_` could itself be `_` or `_`, which a union with them would hide; write `_` to rule that out",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/isNot.ts:N: empty records are not supported",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/isNullish.ts:N: `_` could itself be `_` or `_`, which a union with them would hide; write `_` to rule that out",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/isStrictEqual.ts:N: `_` is overloaded and its declared signatures don't pick one data-first and at most one data-last call form",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/isSymbol.ts:N: the type `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/mapToObj.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/median.ts:N: this write is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/nthBy.ts:N: rest parameters are not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/objOf.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/partialBind.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/partialLastBind.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/prop.ts:N: the type `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/purry.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/set.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/sortBy.ts:N: rest parameters are not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/sortedIndexBy.ts:N: `_` is overloaded and its declared signatures don't pick one data-first and at most one data-last call form",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/sum.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/swapProps.ts:N: the type `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/takeLastWhile.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            }
+          ],
+          "shifts": [
+            {
+              "state": "no",
+              "reason": "src/isEmptyish.ts:N: the type `_` is not supported yet",
+              "before": 1,
+              "after": 0,
+              "delta": -1,
+              "direction": "shrank"
+            },
+            {
+              "state": "no",
+              "reason": "src/isEmptyish.ts:N: an `_` value is only compared with `_` or `_`",
+              "before": 0,
+              "after": 1,
+              "delta": 1,
+              "direction": "grew"
+            },
+            {
+              "state": "no",
+              "reason": "src/isDate.ts:N: the type `_` is not supported yet",
+              "before": 1,
+              "after": 0,
+              "delta": -1,
+              "direction": "shrank"
+            },
+            {
+              "state": "no",
+              "reason": "src/intersection.ts:N: this code turns off compiler errors with a `_` comment",
+              "before": 0,
+              "after": 1,
+              "delta": 1,
+              "direction": "grew"
+            },
+            {
+              "state": "no",
+              "reason": "src/intersection.ts:N: `_` is a remeda `_`/`_`-style dispatch helper: its `_` fusion metadata has no model yet",
+              "before": 1,
+              "after": 0,
+              "delta": -1,
+              "direction": "shrank"
+            },
+            {
+              "state": "no",
+              "reason": "src/dropLast.ts:N: the type `_` is not supported yet",
+              "before": 0,
+              "after": 1,
+              "delta": 1,
+              "direction": "grew"
+            },
+            {
+              "state": "no",
+              "reason": "src/dropLast.ts:N: `_` is a remeda `_`/`_`-style dispatch helper: its `_` fusion metadata has no model yet",
+              "before": 1,
+              "after": 0,
+              "delta": -1,
+              "direction": "shrank"
+            }
+          ]
+        },
+        "bridge_proved": {
+          "before": [],
+          "after": [
+            {
+              "state": "no",
+              "reason": "the bridge could not be generated: `_` other than on a caught error",
+              "count": 1
+            }
+          ],
+          "shifts": [
+            {
+              "state": "no",
+              "reason": "the bridge could not be generated: `_` other than on a caught error",
+              "before": 0,
+              "after": 1,
+              "delta": 1,
+              "direction": "grew"
+            }
+          ]
+        },
+        "node_compared": {
+          "before": [],
+          "after": [],
+          "shifts": []
+        }
+      },
+      "latency": {
+        "bridge_batch_wall": {
+          "before": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          },
+          "after": {
+            "n": 1,
+            "median": 0.799,
+            "p90": 0.799,
+            "max": 0.799
+          },
+          "delta": {
+            "n": 1,
+            "median": null,
+            "p90": null,
+            "max": null
+          }
+        },
+        "bridge_proved_per_function": {
+          "before": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          },
+          "after": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          },
+          "delta": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          }
+        },
+        "compile_batch_wall": {
+          "before": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          },
+          "after": {
+            "n": 1,
+            "median": 0.706,
+            "p90": 0.706,
+            "max": 0.706
+          },
+          "delta": {
+            "n": 1,
+            "median": null,
+            "p90": null,
+            "max": null
+          }
+        },
+        "node_batch_wall": {
+          "before": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          },
+          "after": {
+            "n": 1,
+            "median": 4.62,
+            "p90": 4.62,
+            "max": 4.62
+          },
+          "delta": {
+            "n": 1,
+            "median": null,
+            "p90": null,
+            "max": null
+          }
+        },
+        "translation_batch_wall": {
+          "before": {
+            "n": 4,
+            "median": 4.254,
+            "p90": 5.974,
+            "max": 5.974
+          },
+          "after": {
+            "n": 4,
+            "median": 2.732,
+            "p90": 4.136,
+            "max": 4.136
+          },
+          "delta": {
+            "n": 0,
+            "median": -1.522,
+            "p90": -1.838,
+            "max": -1.838
+          }
+        }
+      }
+    },
+    {
+      "id": "overlay-uniswap-sdk",
+      "label": "ProofCI ts-real overlay: Uniswap SDK pricing",
+      "inventory_denominator": {
+        "before": 3,
+        "after": 3,
+        "delta": 0,
+        "match": true
+      },
+      "sample": {
+        "before": 3,
+        "after": 3,
+        "common": 3,
+        "match": true,
+        "only_before": [],
+        "only_after": []
+      },
+      "stages": {
+        "attempted": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        },
+        "translated": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        },
+        "compiled": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        },
+        "bridge_proved": {
+          "common_functions": 3,
+          "before_yes": 2,
+          "after_yes": 2,
+          "yes_delta": 0,
+          "before_fraction": 0.6666666666666666,
+          "after_fraction": 0.6666666666666666,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 2,
+              "after": 2,
+              "delta": 0
+            },
+            "no": {
+              "before": 1,
+              "after": 1,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "no->no": 1,
+            "yes->yes": 2
+          }
+        },
+        "node_compared": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        },
+        "protected_required": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        }
+      },
+      "score_stage_totals": {
+        "attempted": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "translated": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "compiled": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "bridge_proved": {
+          "before": {
+            "yes": 2,
+            "denominator": 3,
+            "fraction": 0.6666666666666666,
+            "states": {
+              "yes": 2,
+              "no": 1,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 2,
+            "denominator": 3,
+            "fraction": 0.6666666666666666,
+            "states": {
+              "yes": 2,
+              "no": 1,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "node_compared": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "protected_required": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        }
+      },
+      "node_inputs": {
+        "comparison_coverage": {
+          "before": {
+            "rows": 3,
+            "denominator": 3,
+            "fraction": 1.0
+          },
+          "after": {
+            "rows": 3,
+            "denominator": 3,
+            "fraction": 1.0
+          },
+          "fraction_delta": 0.0,
+          "rows_delta": 0,
+          "denominator_delta": 0
+        },
+        "input_coverage": {
+          "before": {
+            "measured": 544,
+            "counted_inputs": 600,
+            "fraction": 0.9066666666666666,
+            "rows_with_counts": 3,
+            "rows_without_counts": 0,
+            "rows_with_invalid_counts": 0
+          },
+          "after": {
+            "measured": 544,
+            "counted_inputs": 600,
+            "fraction": 0.9066666666666666,
+            "rows_with_counts": 3,
+            "rows_without_counts": 0,
+            "rows_with_invalid_counts": 0
+          },
+          "fraction_delta": 0.0,
+          "measured_delta": 0,
+          "counted_inputs_delta": 0
+        },
+        "comparison_parity": {
+          "before": {
+            "matched": 544,
+            "differed": 0,
+            "denominator": 544,
+            "fraction": 1.0
+          },
+          "after": {
+            "matched": 544,
+            "differed": 0,
+            "denominator": 544,
+            "fraction": 1.0
+          },
+          "fraction_delta": 0.0,
+          "matched_delta": 0,
+          "differed_delta": 0,
+          "denominator_delta": 0
+        },
+        "counted_case_totals": {
+          "before": {
+            "agree": 544,
+            "differ": 0,
+            "failed": 56,
+            "skipped": 0
+          },
+          "after": {
+            "agree": 544,
+            "differ": 0,
+            "failed": 56,
+            "skipped": 0
+          },
+          "delta": {
+            "agree": 0,
+            "differ": 0,
+            "failed": 0,
+            "skipped": 0
+          }
+        },
+        "newly_differing_inputs": 0,
+        "newly_differing_functions": []
+      },
+      "blockers": {
+        "first": {
+          "before": [],
+          "after": [],
+          "shifts": []
+        },
+        "bridge_proved": {
+          "before": [
+            {
+              "state": "no",
+              "reason": "the bridge theorem did not check: Tactic `_` failed: There are no additional binders or `_` bindings in the goal to introduce",
+              "count": 1
+            }
+          ],
+          "after": [
+            {
+              "state": "no",
+              "reason": "the bridge theorem did not check: Tactic `_` failed: There are no additional binders or `_` bindings in the goal to introduce",
+              "count": 1
+            }
+          ],
+          "shifts": []
+        },
+        "node_compared": {
+          "before": [],
+          "after": [],
+          "shifts": []
+        }
+      },
+      "latency": {
+        "bridge_batch_wall": {
+          "before": {
+            "n": 1,
+            "median": 8.693,
+            "p90": 8.693,
+            "max": 8.693
+          },
+          "after": {
+            "n": 1,
+            "median": 9.434,
+            "p90": 9.434,
+            "max": 9.434
+          },
+          "delta": {
+            "n": 0,
+            "median": 0.741,
+            "p90": 0.741,
+            "max": 0.741
+          }
+        },
+        "bridge_proved_per_function": {
+          "before": {
+            "n": 3,
+            "median": 3.8,
+            "p90": 6.8,
+            "max": 6.8
+          },
+          "after": {
+            "n": 3,
+            "median": 5.2,
+            "p90": 8.1,
+            "max": 8.1
+          },
+          "delta": {
+            "n": 0,
+            "median": 1.4,
+            "p90": 1.3,
+            "max": 1.3
+          }
+        },
+        "compile_batch_wall": {
+          "before": {
+            "n": 1,
+            "median": 1.27,
+            "p90": 1.27,
+            "max": 1.27
+          },
+          "after": {
+            "n": 1,
+            "median": 0.851,
+            "p90": 0.851,
+            "max": 0.851
+          },
+          "delta": {
+            "n": 0,
+            "median": -0.419,
+            "p90": -0.419,
+            "max": -0.419
+          }
+        },
+        "node_batch_wall": {
+          "before": {
+            "n": 1,
+            "median": 10.168,
+            "p90": 10.168,
+            "max": 10.168
+          },
+          "after": {
+            "n": 1,
+            "median": 7.767,
+            "p90": 7.767,
+            "max": 7.767
+          },
+          "delta": {
+            "n": 0,
+            "median": -2.401,
+            "p90": -2.401,
+            "max": -2.401
+          }
+        },
+        "translation_batch_wall": {
+          "before": {
+            "n": 1,
+            "median": 0.813,
+            "p90": 0.813,
+            "max": 0.813
+          },
+          "after": {
+            "n": 1,
+            "median": 0.558,
+            "p90": 0.558,
+            "max": 0.558
+          },
+          "delta": {
+            "n": 0,
+            "median": -0.255,
+            "p90": -0.255,
+            "max": -0.255
+          }
+        }
+      }
+    },
+    {
+      "id": "overlay-remeda-purry",
+      "label": "ProofCI ts-remeda overlay: purry dispatch",
+      "inventory_denominator": {
+        "before": 3,
+        "after": 3,
+        "delta": 0,
+        "match": true
+      },
+      "sample": {
+        "before": 3,
+        "after": 3,
+        "common": 3,
+        "match": true,
+        "only_before": [],
+        "only_after": []
+      },
+      "stages": {
+        "attempted": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        },
+        "translated": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        },
+        "compiled": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        },
+        "bridge_proved": {
+          "common_functions": 3,
+          "before_yes": 0,
+          "after_yes": 0,
+          "yes_delta": 0,
+          "before_fraction": 0.0,
+          "after_fraction": 0.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "no": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "no->no": 3
+          }
+        },
+        "node_compared": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        },
+        "protected_required": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        }
+      },
+      "score_stage_totals": {
+        "attempted": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "translated": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "compiled": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "bridge_proved": {
+          "before": {
+            "yes": 0,
+            "denominator": 3,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 3,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 0,
+            "denominator": 3,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 3,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "node_compared": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "protected_required": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        }
+      },
+      "node_inputs": {
+        "comparison_coverage": {
+          "before": {
+            "rows": 3,
+            "denominator": 3,
+            "fraction": 1.0
+          },
+          "after": {
+            "rows": 3,
+            "denominator": 3,
+            "fraction": 1.0
+          },
+          "fraction_delta": 0.0,
+          "rows_delta": 0,
+          "denominator_delta": 0
+        },
+        "input_coverage": {
+          "before": {
+            "measured": 979,
+            "counted_inputs": 1200,
+            "fraction": 0.8158333333333333,
+            "rows_with_counts": 3,
+            "rows_without_counts": 0,
+            "rows_with_invalid_counts": 0
+          },
+          "after": {
+            "measured": 979,
+            "counted_inputs": 1200,
+            "fraction": 0.8158333333333333,
+            "rows_with_counts": 3,
+            "rows_without_counts": 0,
+            "rows_with_invalid_counts": 0
+          },
+          "fraction_delta": 0.0,
+          "measured_delta": 0,
+          "counted_inputs_delta": 0
+        },
+        "comparison_parity": {
+          "before": {
+            "matched": 979,
+            "differed": 0,
+            "denominator": 979,
+            "fraction": 1.0
+          },
+          "after": {
+            "matched": 979,
+            "differed": 0,
+            "denominator": 979,
+            "fraction": 1.0
+          },
+          "fraction_delta": 0.0,
+          "matched_delta": 0,
+          "differed_delta": 0,
+          "denominator_delta": 0
+        },
+        "counted_case_totals": {
+          "before": {
+            "agree": 979,
+            "differ": 0,
+            "failed": 221,
+            "skipped": 0
+          },
+          "after": {
+            "agree": 979,
+            "differ": 0,
+            "failed": 221,
+            "skipped": 0
+          },
+          "delta": {
+            "agree": 0,
+            "differ": 0,
+            "failed": 0,
+            "skipped": 0
+          }
+        },
+        "newly_differing_inputs": 0,
+        "newly_differing_functions": []
+      },
+      "blockers": {
+        "first": {
+          "before": [],
+          "after": [],
+          "shifts": []
+        },
+        "bridge_proved": {
+          "before": [
+            {
+              "state": "no",
+              "reason": "the bridge theorem did not check: STUCK at the return: the returned value did not match; it was last working on the return (Core source: `_`)",
+              "count": 3
+            }
+          ],
+          "after": [
+            {
+              "state": "no",
+              "reason": "the bridge theorem did not check: STUCK at the return: the returned value did not match; it was last working on the return (Core source: `_`)",
+              "count": 3
+            }
+          ],
+          "shifts": []
+        },
+        "node_compared": {
+          "before": [],
+          "after": [],
+          "shifts": []
+        }
+      },
+      "latency": {
+        "bridge_batch_wall": {
+          "before": {
+            "n": 1,
+            "median": 39.259,
+            "p90": 39.259,
+            "max": 39.259
+          },
+          "after": {
+            "n": 1,
+            "median": 14.824,
+            "p90": 14.824,
+            "max": 14.824
+          },
+          "delta": {
+            "n": 0,
+            "median": -24.435,
+            "p90": -24.435,
+            "max": -24.435
+          }
+        },
+        "bridge_proved_per_function": {
+          "before": {
+            "n": 3,
+            "median": 19.4,
+            "p90": 33.0,
+            "max": 33.0
+          },
+          "after": {
+            "n": 3,
+            "median": 5.9,
+            "p90": 13.1,
+            "max": 13.1
+          },
+          "delta": {
+            "n": 0,
+            "median": -13.5,
+            "p90": -19.9,
+            "max": -19.9
+          }
+        },
+        "compile_batch_wall": {
+          "before": {
+            "n": 1,
+            "median": 2.551,
+            "p90": 2.551,
+            "max": 2.551
+          },
+          "after": {
+            "n": 1,
+            "median": 0.81,
+            "p90": 0.81,
+            "max": 0.81
+          },
+          "delta": {
+            "n": 0,
+            "median": -1.741,
+            "p90": -1.741,
+            "max": -1.741
+          }
+        },
+        "node_batch_wall": {
+          "before": {
+            "n": 1,
+            "median": 97.591,
+            "p90": 97.591,
+            "max": 97.591
+          },
+          "after": {
+            "n": 1,
+            "median": 22.235,
+            "p90": 22.235,
+            "max": 22.235
+          },
+          "delta": {
+            "n": 0,
+            "median": -75.356,
+            "p90": -75.356,
+            "max": -75.356
+          }
+        },
+        "translation_batch_wall": {
+          "before": {
+            "n": 1,
+            "median": 1.987,
+            "p90": 1.987,
+            "max": 1.987
+          },
+          "after": {
+            "n": 1,
+            "median": 1.263,
+            "p90": 1.263,
+            "max": 1.263
+          },
+          "delta": {
+            "n": 0,
+            "median": -0.724,
+            "p90": -0.724,
+            "max": -0.724
+          }
+        }
+      }
+    },
+    {
+      "id": "synthetic-ledger-control",
+      "label": "ProofCI ts-bank synthetic control",
+      "inventory_denominator": {
+        "before": 3,
+        "after": 3,
+        "delta": 0,
+        "match": true
+      },
+      "sample": {
+        "before": 3,
+        "after": 3,
+        "common": 3,
+        "match": true,
+        "only_before": [],
+        "only_after": []
+      },
+      "stages": {
+        "attempted": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        },
+        "translated": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        },
+        "compiled": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        },
+        "bridge_proved": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        },
+        "node_compared": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        },
+        "protected_required": {
+          "common_functions": 3,
+          "before_yes": 3,
+          "after_yes": 3,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 3,
+              "after": 3,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 3
+          }
+        }
+      },
+      "score_stage_totals": {
+        "attempted": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "translated": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "compiled": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "bridge_proved": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "node_compared": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "protected_required": {
+          "before": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 3,
+            "denominator": 3,
+            "fraction": 1.0,
+            "states": {
+              "yes": 3,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        }
+      },
+      "node_inputs": {
+        "comparison_coverage": {
+          "before": {
+            "rows": 3,
+            "denominator": 3,
+            "fraction": 1.0
+          },
+          "after": {
+            "rows": 3,
+            "denominator": 3,
+            "fraction": 1.0
+          },
+          "fraction_delta": 0.0,
+          "rows_delta": 0,
+          "denominator_delta": 0
+        },
+        "input_coverage": {
+          "before": {
+            "measured": 522,
+            "counted_inputs": 600,
+            "fraction": 0.87,
+            "rows_with_counts": 3,
+            "rows_without_counts": 0,
+            "rows_with_invalid_counts": 0
+          },
+          "after": {
+            "measured": 522,
+            "counted_inputs": 600,
+            "fraction": 0.87,
+            "rows_with_counts": 3,
+            "rows_without_counts": 0,
+            "rows_with_invalid_counts": 0
+          },
+          "fraction_delta": 0.0,
+          "measured_delta": 0,
+          "counted_inputs_delta": 0
+        },
+        "comparison_parity": {
+          "before": {
+            "matched": 522,
+            "differed": 0,
+            "denominator": 522,
+            "fraction": 1.0
+          },
+          "after": {
+            "matched": 522,
+            "differed": 0,
+            "denominator": 522,
+            "fraction": 1.0
+          },
+          "fraction_delta": 0.0,
+          "matched_delta": 0,
+          "differed_delta": 0,
+          "denominator_delta": 0
+        },
+        "counted_case_totals": {
+          "before": {
+            "agree": 522,
+            "differ": 0,
+            "failed": 78,
+            "skipped": 0
+          },
+          "after": {
+            "agree": 522,
+            "differ": 0,
+            "failed": 78,
+            "skipped": 0
+          },
+          "delta": {
+            "agree": 0,
+            "differ": 0,
+            "failed": 0,
+            "skipped": 0
+          }
+        },
+        "newly_differing_inputs": 0,
+        "newly_differing_functions": []
+      },
+      "blockers": {
+        "first": {
+          "before": [],
+          "after": [],
+          "shifts": []
+        },
+        "bridge_proved": {
+          "before": [],
+          "after": [],
+          "shifts": []
+        },
+        "node_compared": {
+          "before": [],
+          "after": [],
+          "shifts": []
+        }
+      },
+      "latency": {
+        "bridge_batch_wall": {
+          "before": {
+            "n": 1,
+            "median": 176.262,
+            "p90": 176.262,
+            "max": 176.262
+          },
+          "after": {
+            "n": 1,
+            "median": 13.512,
+            "p90": 13.512,
+            "max": 13.512
+          },
+          "delta": {
+            "n": 0,
+            "median": -162.75,
+            "p90": -162.75,
+            "max": -162.75
+          }
+        },
+        "bridge_proved_per_function": {
+          "before": {
+            "n": 3,
+            "median": 118.4,
+            "p90": 166.8,
+            "max": 166.8
+          },
+          "after": {
+            "n": 3,
+            "median": 7.9,
+            "p90": 11.2,
+            "max": 11.2
+          },
+          "delta": {
+            "n": 0,
+            "median": -110.5,
+            "p90": -155.6,
+            "max": -155.6
+          }
+        },
+        "compile_batch_wall": {
+          "before": {
+            "n": 1,
+            "median": 6.063,
+            "p90": 6.063,
+            "max": 6.063
+          },
+          "after": {
+            "n": 1,
+            "median": 1.139,
+            "p90": 1.139,
+            "max": 1.139
+          },
+          "delta": {
+            "n": 0,
+            "median": -4.924,
+            "p90": -4.924,
+            "max": -4.924
+          }
+        },
+        "node_batch_wall": {
+          "before": {
+            "n": 1,
+            "median": 54.899,
+            "p90": 54.899,
+            "max": 54.899
+          },
+          "after": {
+            "n": 1,
+            "median": 10.469,
+            "p90": 10.469,
+            "max": 10.469
+          },
+          "delta": {
+            "n": 0,
+            "median": -44.43,
+            "p90": -44.43,
+            "max": -44.43
+          }
+        },
+        "translation_batch_wall": {
+          "before": {
+            "n": 1,
+            "median": 2.086,
+            "p90": 2.086,
+            "max": 2.086
+          },
+          "after": {
+            "n": 1,
+            "median": 0.802,
+            "p90": 0.802,
+            "max": 0.802
+          },
+          "delta": {
+            "n": 0,
+            "median": -1.284,
+            "p90": -1.284,
+            "max": -1.284
+          }
+        }
+      }
+    },
+    {
+      "id": "upstream-typebox-validation",
+      "label": "TypeBox validation schema upstream",
+      "inventory_denominator": {
+        "before": 494,
+        "after": 494,
+        "delta": 0,
+        "match": true
+      },
+      "sample": {
+        "before": 32,
+        "after": 32,
+        "common": 32,
+        "match": true,
+        "only_before": [],
+        "only_after": []
+      },
+      "stages": {
+        "attempted": {
+          "common_functions": 32,
+          "before_yes": 32,
+          "after_yes": 32,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 32,
+              "after": 32,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 32
+          }
+        },
+        "translated": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 4,
+          "yes_delta": 4,
+          "before_fraction": 0.0,
+          "after_fraction": 0.125,
+          "fraction_delta": 0.125,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 4,
+              "delta": 4
+            },
+            "no": {
+              "before": 32,
+              "after": 28,
+              "delta": -4
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [
+            {
+              "function": "src/value/guard/guard.ts::IsInt32Array",
+              "before": "no",
+              "after": "yes"
+            },
+            {
+              "function": "src/value/guard/guard.ts::IsObject",
+              "before": "no",
+              "after": "yes"
+            },
+            {
+              "function": "src/value/guard/guard.ts::IsString",
+              "before": "no",
+              "after": "yes"
+            },
+            {
+              "function": "src/value/guard/guard.ts::IsUint16Array",
+              "before": "no",
+              "after": "yes"
+            }
+          ],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "no->no": 28,
+            "no->yes": 4
+          }
+        },
+        "compiled": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 4,
+          "yes_delta": 4,
+          "before_fraction": 0.0,
+          "after_fraction": 0.125,
+          "fraction_delta": 0.125,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 4,
+              "delta": 4
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 32,
+              "after": 28,
+              "delta": -4
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [
+            {
+              "function": "src/value/guard/guard.ts::IsInt32Array",
+              "before": "skipped",
+              "after": "yes"
+            },
+            {
+              "function": "src/value/guard/guard.ts::IsObject",
+              "before": "skipped",
+              "after": "yes"
+            },
+            {
+              "function": "src/value/guard/guard.ts::IsString",
+              "before": "skipped",
+              "after": "yes"
+            },
+            {
+              "function": "src/value/guard/guard.ts::IsUint16Array",
+              "before": "skipped",
+              "after": "yes"
+            }
+          ],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "skipped->skipped": 28,
+            "skipped->yes": 4
+          }
+        },
+        "bridge_proved": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 0,
+          "yes_delta": 0,
+          "before_fraction": 0.0,
+          "after_fraction": 0.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 4,
+              "delta": 4
+            },
+            "skipped": {
+              "before": 32,
+              "after": 28,
+              "delta": -4
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "skipped->no": 4,
+            "skipped->skipped": 28
+          }
+        },
+        "node_compared": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 4,
+          "yes_delta": 4,
+          "before_fraction": 0.0,
+          "after_fraction": 0.125,
+          "fraction_delta": 0.125,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 4,
+              "delta": 4
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 32,
+              "after": 28,
+              "delta": -4
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [
+            {
+              "function": "src/value/guard/guard.ts::IsInt32Array",
+              "before": "skipped",
+              "after": "yes"
+            },
+            {
+              "function": "src/value/guard/guard.ts::IsObject",
+              "before": "skipped",
+              "after": "yes"
+            },
+            {
+              "function": "src/value/guard/guard.ts::IsString",
+              "before": "skipped",
+              "after": "yes"
+            },
+            {
+              "function": "src/value/guard/guard.ts::IsUint16Array",
+              "before": "skipped",
+              "after": "yes"
+            }
+          ],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "skipped->skipped": 28,
+            "skipped->yes": 4
+          }
+        },
+        "protected_required": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 0,
+          "yes_delta": 0,
+          "before_fraction": 0.0,
+          "after_fraction": 0.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 32,
+              "after": 32,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "unadopted->unadopted": 32
+          }
+        }
+      },
+      "score_stage_totals": {
+        "attempted": {
+          "before": {
+            "yes": 32,
+            "denominator": 32,
+            "fraction": 1.0,
+            "states": {
+              "yes": 32,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 32,
+            "denominator": 32,
+            "fraction": 1.0,
+            "states": {
+              "yes": 32,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "translated": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 32,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 4,
+            "denominator": 32,
+            "fraction": 0.125,
+            "states": {
+              "yes": 4,
+              "no": 28,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "compiled": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 4,
+            "denominator": 32,
+            "fraction": 0.125,
+            "states": {
+              "yes": 4,
+              "no": 0,
+              "skipped": 28,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "bridge_proved": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 4,
+              "skipped": 28,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "node_compared": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 4,
+            "denominator": 32,
+            "fraction": 0.125,
+            "states": {
+              "yes": 4,
+              "no": 0,
+              "skipped": 28,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "protected_required": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 32
+            }
+          },
+          "after": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 32
+            }
+          }
+        }
+      },
+      "node_inputs": {
+        "comparison_coverage": {
+          "before": {
+            "rows": 0,
+            "denominator": 32,
+            "fraction": 0.0
+          },
+          "after": {
+            "rows": 4,
+            "denominator": 32,
+            "fraction": 0.125
+          },
+          "fraction_delta": 0.125,
+          "rows_delta": 4,
+          "denominator_delta": 0
+        },
+        "input_coverage": {
+          "before": {
+            "measured": 0,
+            "counted_inputs": 0,
+            "fraction": null,
+            "rows_with_counts": 0,
+            "rows_without_counts": 32,
+            "rows_with_invalid_counts": 0
+          },
+          "after": {
+            "measured": 800,
+            "counted_inputs": 800,
+            "fraction": 1.0,
+            "rows_with_counts": 4,
+            "rows_without_counts": 28,
+            "rows_with_invalid_counts": 0
+          },
+          "fraction_delta": null,
+          "measured_delta": 800,
+          "counted_inputs_delta": 800
+        },
+        "comparison_parity": {
+          "before": {
+            "matched": 0,
+            "differed": 0,
+            "denominator": 0,
+            "fraction": null
+          },
+          "after": {
+            "matched": 800,
+            "differed": 0,
+            "denominator": 800,
+            "fraction": 1.0
+          },
+          "fraction_delta": null,
+          "matched_delta": 800,
+          "differed_delta": 0,
+          "denominator_delta": 800
+        },
+        "counted_case_totals": {
+          "before": {
+            "agree": 0,
+            "differ": 0,
+            "failed": 0,
+            "skipped": 0
+          },
+          "after": {
+            "agree": 800,
+            "differ": 0,
+            "failed": 0,
+            "skipped": 0
+          },
+          "delta": {
+            "agree": 800,
+            "differ": 0,
+            "failed": 0,
+            "skipped": 0
+          }
+        },
+        "newly_differing_inputs": 0,
+        "newly_differing_functions": []
+      },
+      "blockers": {
+        "first": {
+          "before": [
+            {
+              "state": "no",
+              "reason": "src/type/schema/schema.ts:N: the type `_` is not supported yet",
+              "count": 8
+            },
+            {
+              "state": "no",
+              "reason": "src/value/guard/guard.ts:N: the type `_` is not supported yet",
+              "count": 6
+            },
+            {
+              "state": "no",
+              "reason": "src/syntax/mapping.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 4
+            },
+            {
+              "state": "no",
+              "reason": "src/type/guard/type.ts:N: the type `_` is not supported yet",
+              "count": 4
+            },
+            {
+              "state": "no",
+              "reason": "src/type/registry/format.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 2
+            },
+            {
+              "state": "no",
+              "reason": "src/type/sets/set.ts:N: rest and variadic tuple elements are not supported",
+              "count": 2
+            },
+            {
+              "state": "no",
+              "reason": "src/parser/runtime/types.ts:N: rest parameters are not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "the name `_` has no Lean spelling yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/type/guard/kind.ts:N: the type `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/type/recursive/recursive.ts:N: this write is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/type/sets/set.ts:N: `_` is changed in place, so it must start as a new array or object",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/value/delta/delta.ts:N: the type `_` is not supported yet",
+              "count": 1
+            }
+          ],
+          "after": [
+            {
+              "state": "no",
+              "reason": "src/type/schema/schema.ts:N: `_` is only supported as the type of a function's own parameter, read by `_`, `_` and `_`/`_` tests",
+              "count": 8
+            },
+            {
+              "state": "no",
+              "reason": "src/syntax/mapping.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 4
+            },
+            {
+              "state": "no",
+              "reason": "src/type/guard/type.ts:N: a record of dynamic keys is only read and written with string keys",
+              "count": 3
+            },
+            {
+              "state": "no",
+              "reason": "src/type/registry/format.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 2
+            },
+            {
+              "state": "no",
+              "reason": "src/type/sets/set.ts:N: rest and variadic tuple elements are not supported",
+              "count": 2
+            },
+            {
+              "state": "no",
+              "reason": "src/parser/runtime/types.ts:N: rest parameters are not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "the name `_` has no Lean spelling yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/type/guard/kind.ts:N: a record of dynamic keys is only read and written with string keys",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/type/guard/type.ts:N: `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/type/recursive/recursive.ts:N: this write is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/type/sets/set.ts:N: `_` is changed in place, so it must start as a new array or object",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/value/delta/delta.ts:N: the type `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/value/guard/guard.ts:N: a record of dynamic keys is only read and written with string keys",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/value/guard/guard.ts:N: this call isn't to a function the translator can see",
+              "count": 1
+            }
+          ],
+          "shifts": [
+            {
+              "state": "no",
+              "reason": "src/type/schema/schema.ts:N: the type `_` is not supported yet",
+              "before": 8,
+              "after": 0,
+              "delta": -8,
+              "direction": "shrank"
+            },
+            {
+              "state": "no",
+              "reason": "src/type/schema/schema.ts:N: `_` is only supported as the type of a function's own parameter, read by `_`, `_` and `_`/`_` tests",
+              "before": 0,
+              "after": 8,
+              "delta": 8,
+              "direction": "grew"
+            },
+            {
+              "state": "no",
+              "reason": "src/value/guard/guard.ts:N: the type `_` is not supported yet",
+              "before": 6,
+              "after": 0,
+              "delta": -6,
+              "direction": "shrank"
+            },
+            {
+              "state": "no",
+              "reason": "src/type/guard/type.ts:N: the type `_` is not supported yet",
+              "before": 4,
+              "after": 0,
+              "delta": -4,
+              "direction": "shrank"
+            },
+            {
+              "state": "no",
+              "reason": "src/type/guard/type.ts:N: a record of dynamic keys is only read and written with string keys",
+              "before": 0,
+              "after": 3,
+              "delta": 3,
+              "direction": "grew"
+            },
+            {
+              "state": "no",
+              "reason": "src/value/guard/guard.ts:N: this call isn't to a function the translator can see",
+              "before": 0,
+              "after": 1,
+              "delta": 1,
+              "direction": "grew"
+            },
+            {
+              "state": "no",
+              "reason": "src/value/guard/guard.ts:N: a record of dynamic keys is only read and written with string keys",
+              "before": 0,
+              "after": 1,
+              "delta": 1,
+              "direction": "grew"
+            },
+            {
+              "state": "no",
+              "reason": "src/type/guard/type.ts:N: `_` is not supported yet",
+              "before": 0,
+              "after": 1,
+              "delta": 1,
+              "direction": "grew"
+            },
+            {
+              "state": "no",
+              "reason": "src/type/guard/kind.ts:N: the type `_` is not supported yet",
+              "before": 1,
+              "after": 0,
+              "delta": -1,
+              "direction": "shrank"
+            },
+            {
+              "state": "no",
+              "reason": "src/type/guard/kind.ts:N: a record of dynamic keys is only read and written with string keys",
+              "before": 0,
+              "after": 1,
+              "delta": 1,
+              "direction": "grew"
+            }
+          ]
+        },
+        "bridge_proved": {
+          "before": [],
+          "after": [
+            {
+              "state": "no",
+              "reason": "the bridge could not be generated: `_` other than on a caught error",
+              "count": 2
+            },
+            {
+              "state": "no",
+              "reason": "the bridge could not be generated: no encoding for unknown",
+              "count": 2
+            }
+          ],
+          "shifts": [
+            {
+              "state": "no",
+              "reason": "the bridge could not be generated: no encoding for unknown",
+              "before": 0,
+              "after": 2,
+              "delta": 2,
+              "direction": "grew"
+            },
+            {
+              "state": "no",
+              "reason": "the bridge could not be generated: `_` other than on a caught error",
+              "before": 0,
+              "after": 2,
+              "delta": 2,
+              "direction": "grew"
+            }
+          ]
+        },
+        "node_compared": {
+          "before": [],
+          "after": [],
+          "shifts": []
+        }
+      },
+      "latency": {
+        "bridge_batch_wall": {
+          "before": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          },
+          "after": {
+            "n": 1,
+            "median": 0.905,
+            "p90": 0.905,
+            "max": 0.905
+          },
+          "delta": {
+            "n": 1,
+            "median": null,
+            "p90": null,
+            "max": null
+          }
+        },
+        "bridge_proved_per_function": {
+          "before": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          },
+          "after": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          },
+          "delta": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          }
+        },
+        "compile_batch_wall": {
+          "before": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          },
+          "after": {
+            "n": 1,
+            "median": 0.307,
+            "p90": 0.307,
+            "max": 0.307
+          },
+          "delta": {
+            "n": 1,
+            "median": null,
+            "p90": null,
+            "max": null
+          }
+        },
+        "node_batch_wall": {
+          "before": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          },
+          "after": {
+            "n": 1,
+            "median": 5.717,
+            "p90": 5.717,
+            "max": 5.717
+          },
+          "delta": {
+            "n": 1,
+            "median": null,
+            "p90": null,
+            "max": null
+          }
+        },
+        "translation_batch_wall": {
+          "before": {
+            "n": 4,
+            "median": 4.884,
+            "p90": 6.249,
+            "max": 6.249
+          },
+          "after": {
+            "n": 4,
+            "median": 2.354,
+            "p90": 2.905,
+            "max": 2.905
+          },
+          "delta": {
+            "n": 0,
+            "median": -2.53,
+            "p90": -3.344,
+            "max": -3.344
+          }
+        }
+      }
+    },
+    {
+      "id": "upstream-elysia-backend",
+      "label": "Elysia backend framework upstream",
+      "inventory_denominator": {
+        "before": 129,
+        "after": 129,
+        "delta": 0,
+        "match": true
+      },
+      "sample": {
+        "before": 32,
+        "after": 32,
+        "common": 32,
+        "match": true,
+        "only_before": [],
+        "only_after": []
+      },
+      "stages": {
+        "attempted": {
+          "common_functions": 32,
+          "before_yes": 32,
+          "after_yes": 32,
+          "yes_delta": 0,
+          "before_fraction": 1.0,
+          "after_fraction": 1.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 32,
+              "after": 32,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "yes->yes": 32
+          }
+        },
+        "translated": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 2,
+          "yes_delta": 2,
+          "before_fraction": 0.0,
+          "after_fraction": 0.0625,
+          "fraction_delta": 0.0625,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 2,
+              "delta": 2
+            },
+            "no": {
+              "before": 32,
+              "after": 30,
+              "delta": -2
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [
+            {
+              "function": "src/sucrose.ts::bracketPairRange",
+              "before": "no",
+              "after": "yes"
+            },
+            {
+              "function": "src/sucrose.ts::bracketPairRangeReverse",
+              "before": "no",
+              "after": "yes"
+            }
+          ],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "no->no": 30,
+            "no->yes": 2
+          }
+        },
+        "compiled": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 2,
+          "yes_delta": 2,
+          "before_fraction": 0.0,
+          "after_fraction": 0.0625,
+          "fraction_delta": 0.0625,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 2,
+              "delta": 2
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 32,
+              "after": 30,
+              "delta": -2
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [
+            {
+              "function": "src/sucrose.ts::bracketPairRange",
+              "before": "skipped",
+              "after": "yes"
+            },
+            {
+              "function": "src/sucrose.ts::bracketPairRangeReverse",
+              "before": "skipped",
+              "after": "yes"
+            }
+          ],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "skipped->skipped": 30,
+            "skipped->yes": 2
+          }
+        },
+        "bridge_proved": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 0,
+          "yes_delta": 0,
+          "before_fraction": 0.0,
+          "after_fraction": 0.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 2,
+              "delta": 2
+            },
+            "skipped": {
+              "before": 32,
+              "after": 30,
+              "delta": -2
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "skipped->no": 2,
+            "skipped->skipped": 30
+          }
+        },
+        "node_compared": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 2,
+          "yes_delta": 2,
+          "before_fraction": 0.0,
+          "after_fraction": 0.0625,
+          "fraction_delta": 0.0625,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 2,
+              "delta": 2
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 32,
+              "after": 30,
+              "delta": -2
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            }
+          },
+          "newly_gained": [
+            {
+              "function": "src/sucrose.ts::bracketPairRange",
+              "before": "skipped",
+              "after": "yes"
+            },
+            {
+              "function": "src/sucrose.ts::bracketPairRangeReverse",
+              "before": "skipped",
+              "after": "yes"
+            }
+          ],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "skipped->skipped": 30,
+            "skipped->yes": 2
+          }
+        },
+        "protected_required": {
+          "common_functions": 32,
+          "before_yes": 0,
+          "after_yes": 0,
+          "yes_delta": 0,
+          "before_fraction": 0.0,
+          "after_fraction": 0.0,
+          "fraction_delta": 0.0,
+          "states": {
+            "yes": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "no": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "skipped": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "timeout": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unavailable": {
+              "before": 0,
+              "after": 0,
+              "delta": 0
+            },
+            "unadopted": {
+              "before": 32,
+              "after": 32,
+              "delta": 0
+            }
+          },
+          "newly_gained": [],
+          "regressed": [],
+          "positive_then_inconclusive": [],
+          "transitions": {
+            "unadopted->unadopted": 32
+          }
+        }
+      },
+      "score_stage_totals": {
+        "attempted": {
+          "before": {
+            "yes": 32,
+            "denominator": 32,
+            "fraction": 1.0,
+            "states": {
+              "yes": 32,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 32,
+            "denominator": 32,
+            "fraction": 1.0,
+            "states": {
+              "yes": 32,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "translated": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 32,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 2,
+            "denominator": 32,
+            "fraction": 0.0625,
+            "states": {
+              "yes": 2,
+              "no": 30,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "compiled": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 2,
+            "denominator": 32,
+            "fraction": 0.0625,
+            "states": {
+              "yes": 2,
+              "no": 0,
+              "skipped": 30,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "bridge_proved": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 2,
+              "skipped": 30,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "node_compared": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          },
+          "after": {
+            "yes": 2,
+            "denominator": 32,
+            "fraction": 0.0625,
+            "states": {
+              "yes": 2,
+              "no": 0,
+              "skipped": 30,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            }
+          }
+        },
+        "protected_required": {
+          "before": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 32
+            }
+          },
+          "after": {
+            "yes": 0,
+            "denominator": 32,
+            "fraction": 0.0,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 32
+            }
+          }
+        }
+      },
+      "node_inputs": {
+        "comparison_coverage": {
+          "before": {
+            "rows": 0,
+            "denominator": 32,
+            "fraction": 0.0
+          },
+          "after": {
+            "rows": 2,
+            "denominator": 32,
+            "fraction": 0.0625
+          },
+          "fraction_delta": 0.0625,
+          "rows_delta": 2,
+          "denominator_delta": 0
+        },
+        "input_coverage": {
+          "before": {
+            "measured": 0,
+            "counted_inputs": 0,
+            "fraction": null,
+            "rows_with_counts": 0,
+            "rows_without_counts": 32,
+            "rows_with_invalid_counts": 0
+          },
+          "after": {
+            "measured": 400,
+            "counted_inputs": 400,
+            "fraction": 1.0,
+            "rows_with_counts": 2,
+            "rows_without_counts": 30,
+            "rows_with_invalid_counts": 0
+          },
+          "fraction_delta": null,
+          "measured_delta": 400,
+          "counted_inputs_delta": 400
+        },
+        "comparison_parity": {
+          "before": {
+            "matched": 0,
+            "differed": 0,
+            "denominator": 0,
+            "fraction": null
+          },
+          "after": {
+            "matched": 400,
+            "differed": 0,
+            "denominator": 400,
+            "fraction": 1.0
+          },
+          "fraction_delta": null,
+          "matched_delta": 400,
+          "differed_delta": 0,
+          "denominator_delta": 400
+        },
+        "counted_case_totals": {
+          "before": {
+            "agree": 0,
+            "differ": 0,
+            "failed": 0,
+            "skipped": 0
+          },
+          "after": {
+            "agree": 400,
+            "differ": 0,
+            "failed": 0,
+            "skipped": 0
+          },
+          "delta": {
+            "agree": 400,
+            "differ": 0,
+            "failed": 0,
+            "skipped": 0
+          }
+        },
+        "newly_differing_inputs": 0,
+        "newly_differing_functions": []
+      },
+      "blockers": {
+        "first": {
+          "before": [
+            {
+              "state": "no",
+              "reason": "src/schema.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 4
+            },
+            {
+              "state": "no",
+              "reason": "src/sucrose.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 3
+            },
+            {
+              "state": "no",
+              "reason": "src/utils.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 3
+            },
+            {
+              "state": "no",
+              "reason": "src/utils.ts:N: `_` is changed in place, but it may be shared with the caller",
+              "count": 3
+            },
+            {
+              "state": "no",
+              "reason": "src/adapter/utils.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 2
+            },
+            {
+              "state": "no",
+              "reason": "src/sucrose.ts:N: a `_` loop needs a declaration",
+              "count": 2
+            },
+            {
+              "state": "no",
+              "reason": "src/adapter/bun/handler.ts:N: TypeScript error: Not all code paths return a value.",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/adapter/utils.ts:N: assignment inside a nested function is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/adapter/web-standard/handler.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/compose.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "node_modules/@sinclair/typebox/build/esm/type/schema/anyschema.d.mts:N: union members need a string `_` field",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/schema.ts:N: `_` is changed in place, so it must start as a new array or object",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/sucrose.ts:N: add `_` and a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/sucrose.ts:N: assignment to module-level state",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/type-system/format.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/type-system/utils.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/type-system/utils.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/universal/utils.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/utils.ts:N: the type `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/utils.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/ws/index.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 1
+            }
+          ],
+          "after": [
+            {
+              "state": "no",
+              "reason": "src/schema.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 4
+            },
+            {
+              "state": "no",
+              "reason": "src/sucrose.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 3
+            },
+            {
+              "state": "no",
+              "reason": "src/utils.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 3
+            },
+            {
+              "state": "no",
+              "reason": "src/utils.ts:N: `_` is changed in place, but it may be shared with the caller",
+              "count": 3
+            },
+            {
+              "state": "no",
+              "reason": "src/adapter/utils.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 2
+            },
+            {
+              "state": "no",
+              "reason": "src/adapter/bun/handler.ts:N: TypeScript error: Not all code paths return a value.",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/adapter/utils.ts:N: assignment inside a nested function is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/adapter/web-standard/handler.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/compose.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "node_modules/@sinclair/typebox/build/esm/type/schema/anyschema.d.mts:N: union members need a string `_` field",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/schema.ts:N: `_` is changed in place, so it must start as a new array or object",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/sucrose.ts:N: add `_` and a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/sucrose.ts:N: assignment to module-level state",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/type-system/format.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/type-system/utils.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/type-system/utils.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/universal/utils.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/utils.ts:N: the type `_` is not supported yet",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/utils.ts:N: this code turns off compiler errors with a `_` comment",
+              "count": 1
+            },
+            {
+              "state": "no",
+              "reason": "src/ws/index.ts:N: add a return type of `_`: functions a guarantee reaches must write out their types",
+              "count": 1
+            }
+          ],
+          "shifts": [
+            {
+              "state": "no",
+              "reason": "src/sucrose.ts:N: a `_` loop needs a declaration",
+              "before": 2,
+              "after": 0,
+              "delta": -2,
+              "direction": "shrank"
+            }
+          ]
+        },
+        "bridge_proved": {
+          "before": [],
+          "after": [
+            {
+              "state": "no",
+              "reason": "the bridge could not be generated: no encoding for tuple",
+              "count": 2
+            }
+          ],
+          "shifts": [
+            {
+              "state": "no",
+              "reason": "the bridge could not be generated: no encoding for tuple",
+              "before": 0,
+              "after": 2,
+              "delta": 2,
+              "direction": "grew"
+            }
+          ]
+        },
+        "node_compared": {
+          "before": [],
+          "after": [],
+          "shifts": []
+        }
+      },
+      "latency": {
+        "bridge_batch_wall": {
+          "before": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          },
+          "after": {
+            "n": 1,
+            "median": 3.712,
+            "p90": 3.712,
+            "max": 3.712
+          },
+          "delta": {
+            "n": 1,
+            "median": null,
+            "p90": null,
+            "max": null
+          }
+        },
+        "bridge_proved_per_function": {
+          "before": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          },
+          "after": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          },
+          "delta": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          }
+        },
+        "compile_batch_wall": {
+          "before": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          },
+          "after": {
+            "n": 1,
+            "median": 0.301,
+            "p90": 0.301,
+            "max": 0.301
+          },
+          "delta": {
+            "n": 1,
+            "median": null,
+            "p90": null,
+            "max": null
+          }
+        },
+        "node_batch_wall": {
+          "before": {
+            "n": 0,
+            "median": null,
+            "p90": null,
+            "max": null
+          },
+          "after": {
+            "n": 1,
+            "median": 5.237,
+            "p90": 5.237,
+            "max": 5.237
+          },
+          "delta": {
+            "n": 1,
+            "median": null,
+            "p90": null,
+            "max": null
+          }
+        },
+        "translation_batch_wall": {
+          "before": {
+            "n": 4,
+            "median": 5.014,
+            "p90": 6.602,
+            "max": 6.602
+          },
+          "after": {
+            "n": 4,
+            "median": 2.763,
+            "p90": 3.665,
+            "max": 3.665
+          },
+          "delta": {
+            "n": 0,
+            "median": -2.251,
+            "p90": -2.937,
+            "max": -2.937
+          }
+        }
+      }
+    }
+  ],
+  "workloads_only_before": [],
+  "workloads_only_after": [],
+  "aggregate": {
+    "stages": {
+      "attempted": {
+        "common_functions": 137,
+        "before_yes": 137,
+        "after_yes": 137,
+        "yes_delta": 0,
+        "states": {
+          "yes": {
+            "before": 137,
+            "after": 137,
+            "delta": 0
+          },
+          "no": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "skipped": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "timeout": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "unavailable": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "unadopted": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          }
+        },
+        "newly_gained": [],
+        "regressed": [],
+        "positive_then_inconclusive": [],
+        "before_fraction": 1.0,
+        "after_fraction": 1.0,
+        "fraction_delta": 0.0
+      },
+      "translated": {
+        "common_functions": 137,
+        "before_yes": 11,
+        "after_yes": 18,
+        "yes_delta": 7,
+        "states": {
+          "yes": {
+            "before": 11,
+            "after": 18,
+            "delta": 7
+          },
+          "no": {
+            "before": 126,
+            "after": 119,
+            "delta": -7
+          },
+          "skipped": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "timeout": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "unavailable": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "unadopted": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          }
+        },
+        "newly_gained": [
+          {
+            "function": "src/isDate.ts::isDate",
+            "before": "no",
+            "after": "yes",
+            "workload": "upstream-remeda",
+            "stage": "translated"
+          },
+          {
+            "function": "src/value/guard/guard.ts::IsInt32Array",
+            "before": "no",
+            "after": "yes",
+            "workload": "upstream-typebox-validation",
+            "stage": "translated"
+          },
+          {
+            "function": "src/value/guard/guard.ts::IsObject",
+            "before": "no",
+            "after": "yes",
+            "workload": "upstream-typebox-validation",
+            "stage": "translated"
+          },
+          {
+            "function": "src/value/guard/guard.ts::IsString",
+            "before": "no",
+            "after": "yes",
+            "workload": "upstream-typebox-validation",
+            "stage": "translated"
+          },
+          {
+            "function": "src/value/guard/guard.ts::IsUint16Array",
+            "before": "no",
+            "after": "yes",
+            "workload": "upstream-typebox-validation",
+            "stage": "translated"
+          },
+          {
+            "function": "src/sucrose.ts::bracketPairRange",
+            "before": "no",
+            "after": "yes",
+            "workload": "upstream-elysia-backend",
+            "stage": "translated"
+          },
+          {
+            "function": "src/sucrose.ts::bracketPairRangeReverse",
+            "before": "no",
+            "after": "yes",
+            "workload": "upstream-elysia-backend",
+            "stage": "translated"
+          }
+        ],
+        "regressed": [],
+        "positive_then_inconclusive": [],
+        "before_fraction": 0.08029197080291971,
+        "after_fraction": 0.13138686131386862,
+        "fraction_delta": 0.05109489051094891
+      },
+      "compiled": {
+        "common_functions": 137,
+        "before_yes": 11,
+        "after_yes": 18,
+        "yes_delta": 7,
+        "states": {
+          "yes": {
+            "before": 11,
+            "after": 18,
+            "delta": 7
+          },
+          "no": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "skipped": {
+            "before": 126,
+            "after": 119,
+            "delta": -7
+          },
+          "timeout": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "unavailable": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "unadopted": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          }
+        },
+        "newly_gained": [
+          {
+            "function": "src/isDate.ts::isDate",
+            "before": "skipped",
+            "after": "yes",
+            "workload": "upstream-remeda",
+            "stage": "compiled"
+          },
+          {
+            "function": "src/value/guard/guard.ts::IsInt32Array",
+            "before": "skipped",
+            "after": "yes",
+            "workload": "upstream-typebox-validation",
+            "stage": "compiled"
+          },
+          {
+            "function": "src/value/guard/guard.ts::IsObject",
+            "before": "skipped",
+            "after": "yes",
+            "workload": "upstream-typebox-validation",
+            "stage": "compiled"
+          },
+          {
+            "function": "src/value/guard/guard.ts::IsString",
+            "before": "skipped",
+            "after": "yes",
+            "workload": "upstream-typebox-validation",
+            "stage": "compiled"
+          },
+          {
+            "function": "src/value/guard/guard.ts::IsUint16Array",
+            "before": "skipped",
+            "after": "yes",
+            "workload": "upstream-typebox-validation",
+            "stage": "compiled"
+          },
+          {
+            "function": "src/sucrose.ts::bracketPairRange",
+            "before": "skipped",
+            "after": "yes",
+            "workload": "upstream-elysia-backend",
+            "stage": "compiled"
+          },
+          {
+            "function": "src/sucrose.ts::bracketPairRangeReverse",
+            "before": "skipped",
+            "after": "yes",
+            "workload": "upstream-elysia-backend",
+            "stage": "compiled"
+          }
+        ],
+        "regressed": [],
+        "positive_then_inconclusive": [],
+        "before_fraction": 0.08029197080291971,
+        "after_fraction": 0.13138686131386862,
+        "fraction_delta": 0.05109489051094891
+      },
+      "bridge_proved": {
+        "common_functions": 137,
+        "before_yes": 6,
+        "after_yes": 6,
+        "yes_delta": 0,
+        "states": {
+          "yes": {
+            "before": 6,
+            "after": 6,
+            "delta": 0
+          },
+          "no": {
+            "before": 5,
+            "after": 12,
+            "delta": 7
+          },
+          "skipped": {
+            "before": 126,
+            "after": 119,
+            "delta": -7
+          },
+          "timeout": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "unavailable": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "unadopted": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          }
+        },
+        "newly_gained": [],
+        "regressed": [],
+        "positive_then_inconclusive": [],
+        "before_fraction": 0.043795620437956206,
+        "after_fraction": 0.043795620437956206,
+        "fraction_delta": 0.0
+      },
+      "node_compared": {
+        "common_functions": 137,
+        "before_yes": 11,
+        "after_yes": 18,
+        "yes_delta": 7,
+        "states": {
+          "yes": {
+            "before": 11,
+            "after": 18,
+            "delta": 7
+          },
+          "no": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "skipped": {
+            "before": 126,
+            "after": 119,
+            "delta": -7
+          },
+          "timeout": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "unavailable": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "unadopted": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          }
+        },
+        "newly_gained": [
+          {
+            "function": "src/isDate.ts::isDate",
+            "before": "skipped",
+            "after": "yes",
+            "workload": "upstream-remeda",
+            "stage": "node_compared"
+          },
+          {
+            "function": "src/value/guard/guard.ts::IsInt32Array",
+            "before": "skipped",
+            "after": "yes",
+            "workload": "upstream-typebox-validation",
+            "stage": "node_compared"
+          },
+          {
+            "function": "src/value/guard/guard.ts::IsObject",
+            "before": "skipped",
+            "after": "yes",
+            "workload": "upstream-typebox-validation",
+            "stage": "node_compared"
+          },
+          {
+            "function": "src/value/guard/guard.ts::IsString",
+            "before": "skipped",
+            "after": "yes",
+            "workload": "upstream-typebox-validation",
+            "stage": "node_compared"
+          },
+          {
+            "function": "src/value/guard/guard.ts::IsUint16Array",
+            "before": "skipped",
+            "after": "yes",
+            "workload": "upstream-typebox-validation",
+            "stage": "node_compared"
+          },
+          {
+            "function": "src/sucrose.ts::bracketPairRange",
+            "before": "skipped",
+            "after": "yes",
+            "workload": "upstream-elysia-backend",
+            "stage": "node_compared"
+          },
+          {
+            "function": "src/sucrose.ts::bracketPairRangeReverse",
+            "before": "skipped",
+            "after": "yes",
+            "workload": "upstream-elysia-backend",
+            "stage": "node_compared"
+          }
+        ],
+        "regressed": [],
+        "positive_then_inconclusive": [],
+        "before_fraction": 0.08029197080291971,
+        "after_fraction": 0.13138686131386862,
+        "fraction_delta": 0.05109489051094891
+      },
+      "protected_required": {
+        "common_functions": 137,
+        "before_yes": 9,
+        "after_yes": 9,
+        "yes_delta": 0,
+        "states": {
+          "yes": {
+            "before": 9,
+            "after": 9,
+            "delta": 0
+          },
+          "no": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "skipped": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "timeout": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "unavailable": {
+            "before": 0,
+            "after": 0,
+            "delta": 0
+          },
+          "unadopted": {
+            "before": 128,
+            "after": 128,
+            "delta": 0
+          }
+        },
+        "newly_gained": [],
+        "regressed": [],
+        "positive_then_inconclusive": [],
+        "before_fraction": 0.06569343065693431,
+        "after_fraction": 0.06569343065693431,
+        "fraction_delta": 0.0
+      }
+    },
+    "node_inputs": {
+      "comparison_coverage": {
+        "before": {
+          "rows": 11,
+          "denominator": 137,
+          "fraction": 0.08029197080291971
+        },
+        "after": {
+          "rows": 18,
+          "denominator": 137,
+          "fraction": 0.13138686131386862
+        },
+        "delta": {
+          "rows": 7,
+          "denominator": 0
+        },
+        "fraction_delta": 0.05109489051094891
+      },
+      "input_coverage": {
+        "before": {
+          "measured": 2445,
+          "counted_inputs": 2800,
+          "fraction": 0.8732142857142857
+        },
+        "after": {
+          "measured": 3845,
+          "counted_inputs": 4200,
+          "fraction": 0.9154761904761904
+        },
+        "delta": {
+          "measured": 1400,
+          "counted_inputs": 1400
+        },
+        "fraction_delta": 0.04226190476190472
+      },
+      "comparison_parity": {
+        "before": {
+          "matched": 2445,
+          "denominator": 2445,
+          "fraction": 1.0
+        },
+        "after": {
+          "matched": 3845,
+          "denominator": 3845,
+          "fraction": 1.0
+        },
+        "delta": {
+          "matched": 1400,
+          "denominator": 1400
+        },
+        "fraction_delta": 0.0
+      },
+      "counted_case_totals": {
+        "before": {
+          "agree": 2445,
+          "differ": 0,
+          "failed": 355,
+          "skipped": 0
+        },
+        "after": {
+          "agree": 3845,
+          "differ": 0,
+          "failed": 355,
+          "skipped": 0
+        },
+        "delta": {
+          "agree": 1400,
+          "differ": 0,
+          "failed": 0,
+          "skipped": 0
+        }
+      },
+      "differed_inputs": {
+        "before": 0,
+        "after": 0,
+        "delta": 0
+      }
+    },
+    "regressed": [],
+    "newly_gained": [
+      {
+        "function": "src/isDate.ts::isDate",
+        "before": "no",
+        "after": "yes",
+        "workload": "upstream-remeda",
+        "stage": "translated"
+      },
+      {
+        "function": "src/isDate.ts::isDate",
+        "before": "skipped",
+        "after": "yes",
+        "workload": "upstream-remeda",
+        "stage": "compiled"
+      },
+      {
+        "function": "src/isDate.ts::isDate",
+        "before": "skipped",
+        "after": "yes",
+        "workload": "upstream-remeda",
+        "stage": "node_compared"
+      },
+      {
+        "function": "src/value/guard/guard.ts::IsInt32Array",
+        "before": "no",
+        "after": "yes",
+        "workload": "upstream-typebox-validation",
+        "stage": "translated"
+      },
+      {
+        "function": "src/value/guard/guard.ts::IsObject",
+        "before": "no",
+        "after": "yes",
+        "workload": "upstream-typebox-validation",
+        "stage": "translated"
+      },
+      {
+        "function": "src/value/guard/guard.ts::IsString",
+        "before": "no",
+        "after": "yes",
+        "workload": "upstream-typebox-validation",
+        "stage": "translated"
+      },
+      {
+        "function": "src/value/guard/guard.ts::IsUint16Array",
+        "before": "no",
+        "after": "yes",
+        "workload": "upstream-typebox-validation",
+        "stage": "translated"
+      },
+      {
+        "function": "src/value/guard/guard.ts::IsInt32Array",
+        "before": "skipped",
+        "after": "yes",
+        "workload": "upstream-typebox-validation",
+        "stage": "compiled"
+      },
+      {
+        "function": "src/value/guard/guard.ts::IsObject",
+        "before": "skipped",
+        "after": "yes",
+        "workload": "upstream-typebox-validation",
+        "stage": "compiled"
+      },
+      {
+        "function": "src/value/guard/guard.ts::IsString",
+        "before": "skipped",
+        "after": "yes",
+        "workload": "upstream-typebox-validation",
+        "stage": "compiled"
+      },
+      {
+        "function": "src/value/guard/guard.ts::IsUint16Array",
+        "before": "skipped",
+        "after": "yes",
+        "workload": "upstream-typebox-validation",
+        "stage": "compiled"
+      },
+      {
+        "function": "src/value/guard/guard.ts::IsInt32Array",
+        "before": "skipped",
+        "after": "yes",
+        "workload": "upstream-typebox-validation",
+        "stage": "node_compared"
+      },
+      {
+        "function": "src/value/guard/guard.ts::IsObject",
+        "before": "skipped",
+        "after": "yes",
+        "workload": "upstream-typebox-validation",
+        "stage": "node_compared"
+      },
+      {
+        "function": "src/value/guard/guard.ts::IsString",
+        "before": "skipped",
+        "after": "yes",
+        "workload": "upstream-typebox-validation",
+        "stage": "node_compared"
+      },
+      {
+        "function": "src/value/guard/guard.ts::IsUint16Array",
+        "before": "skipped",
+        "after": "yes",
+        "workload": "upstream-typebox-validation",
+        "stage": "node_compared"
+      },
+      {
+        "function": "src/sucrose.ts::bracketPairRange",
+        "before": "no",
+        "after": "yes",
+        "workload": "upstream-elysia-backend",
+        "stage": "translated"
+      },
+      {
+        "function": "src/sucrose.ts::bracketPairRangeReverse",
+        "before": "no",
+        "after": "yes",
+        "workload": "upstream-elysia-backend",
+        "stage": "translated"
+      },
+      {
+        "function": "src/sucrose.ts::bracketPairRange",
+        "before": "skipped",
+        "after": "yes",
+        "workload": "upstream-elysia-backend",
+        "stage": "compiled"
+      },
+      {
+        "function": "src/sucrose.ts::bracketPairRangeReverse",
+        "before": "skipped",
+        "after": "yes",
+        "workload": "upstream-elysia-backend",
+        "stage": "compiled"
+      },
+      {
+        "function": "src/sucrose.ts::bracketPairRange",
+        "before": "skipped",
+        "after": "yes",
+        "workload": "upstream-elysia-backend",
+        "stage": "node_compared"
+      },
+      {
+        "function": "src/sucrose.ts::bracketPairRangeReverse",
+        "before": "skipped",
+        "after": "yes",
+        "workload": "upstream-elysia-backend",
+        "stage": "node_compared"
+      }
+    ],
+    "regression_count": 0,
+    "newly_gained_count": 21,
+    "newly_differing_inputs": 0,
+    "newly_differing_functions": []
+  },
+  "regression": {
+    "count": 0,
+    "stage_regressions": [],
+    "newly_differing_inputs": 0,
+    "newly_differing_functions": []
+  },
+  "warnings": []
+}

@@ -32,6 +32,10 @@ EFFECT_KINDS = ("read", "write")
 EFFECT_METHOD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*#[A-Za-z_][A-Za-z0-9_]*$")
 EFFECT_PARAM = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$")
 EFFECT_SERVICE = re.compile(r"^(?!/)(?!.*\.\.)[A-Za-z0-9_./-]+\.(?:ts|tsx|mts|cts)::[A-Za-z_$][A-Za-z0-9_$]*$")
+# A `decode:`/`encode:` entry names a module-level schema constant the same way.
+EFFECT_SCHEMA = EFFECT_SERVICE
+# Forms whose signature the translator reads off the code itself.
+UNSIGNED_FORMS = ("service", "decode", "encode")
 # `(a: string, b: number): Promise<Link | null>`: the return type has to be written out.
 EFFECT_SIGNATURE = re.compile(r"^\(.*\)\s*:\s*Promise<.+>$", re.S)
 # A service method returns an `Effect`: `(name: string): Effect<void, StoreError>`.
@@ -51,7 +55,7 @@ class Effect:
     `Class#method` on an injected object, `param` is `parameter.field` on a function-typed
     parameter. `kind` says whether it changes what later calls answer."""
     id: str
-    form: str        # "call" | "method" | "param" | "service"
+    form: str        # "call" | "method" | "param" | "service" | "decode" | "encode"
     target: str
     signature: str
     kind: str
@@ -232,21 +236,25 @@ def _effects(entries, language):
     found, ids, targets = [], set(), set()
     for index, entry in enumerate(entries):
         where = f"effects[{index}]"
-        forms = [f for f in ("call", "method", "param", "service") if f in entry]
+        forms = [f for f in ("call", "method", "param", "service", "decode", "encode") if f in entry]
         if len(forms) != 1:
-            raise ManifestError(f"{where} must name the operation with exactly one of `call`, `method`, `param` and `service`")
+            raise ManifestError(f"{where} must name the operation with exactly one of `call`, `method`, `param`, "
+                                "`service`, `decode` and `encode`")
         form = forms[0]
-        required = ("id",) if form == "service" else ("id", "signature", "kind")
-        _keys(entry, ("id", "call", "method", "param", "service", "signature", "narrowed", "kind"), required, where)
+        required = ("id",) if form in UNSIGNED_FORMS else ("id", "signature", "kind")
+        _keys(entry, ("id", "call", "method", "param", "service", "decode", "encode", "signature", "narrowed", "kind"),
+              required, where)
         if not isinstance(entry["id"], str) or not EFFECT_ID.match(entry["id"]):
             raise ManifestError(f"{where}.id must match {EFFECT_ID.pattern}")
         if entry["id"] in ids:
             raise ManifestError(f"duplicate effect id {entry['id']!r}")
         ids.add(entry["id"])
         target = entry[form]
-        pattern = {"call": ASSUMED_CALL, "method": EFFECT_METHOD, "param": EFFECT_PARAM, "service": EFFECT_SERVICE}[form]
+        pattern = {"call": ASSUMED_CALL, "method": EFFECT_METHOD, "param": EFFECT_PARAM, "service": EFFECT_SERVICE,
+                   "decode": EFFECT_SCHEMA, "encode": EFFECT_SCHEMA}[form]
         shape = {"call": "`module::function` or `path/file.ts::function`", "method": "`Class#method`",
-                 "param": "`parameter.field`", "service": "`path/file.ts::ServiceTag`"}[form]
+                 "param": "`parameter.field`", "service": "`path/file.ts::ServiceTag`",
+                 "decode": "`path/file.ts::SchemaConst`", "encode": "`path/file.ts::SchemaConst`"}[form]
         if not isinstance(target, str) or not pattern.match(target):
             raise ManifestError(f"{where}.{form} must look like {shape}")
         if (form, target) in targets:
@@ -257,12 +265,19 @@ def _effects(entries, language):
             if "signature" in entry or "narrowed" in entry:
                 raise ManifestError(f"{where}: a `service` entry takes no `signature` — "
                                     "list the methods it calls as `method` entries")
+        elif form in ("decode", "encode"):
+            if "signature" in entry or "narrowed" in entry:
+                raise ManifestError(f"{where}: a `{form}` entry takes no `signature` — the schema's own "
+                                    "types are the operation's input and output")
+            if entry.get("kind", "read") != "read":
+                raise ManifestError(f"{where}.kind: a `{form}` entry is a `read` — decoding changes nothing "
+                                    "later operations answer")
         elif not isinstance(signature, str) or not (EFFECT_SIGNATURE.match(signature.strip())
                                                     or (form == "method" and EFFECT_SIGNATURE_EFF.match(signature.strip()))):
             raise ManifestError(f"{where}.signature must be the TypeScript signature with a written "
                                 "`Promise<T>` or `Effect<A, E>` return type, for example "
                                 "`(id: string): Promise<Link | null>`")
-        if entry.get("kind", "read" if form == "service" else None) not in EFFECT_KINDS:
+        if entry.get("kind", "read" if form in UNSIGNED_FORMS else None) not in EFFECT_KINDS:
             raise ManifestError(f"{where}.kind must be one of: {', '.join(EFFECT_KINDS)}")
         narrowed = entry.get("narrowed", "")
         if narrowed != "" and (not isinstance(narrowed, str) or not EFFECT_SIGNATURE.match(narrowed.strip())):

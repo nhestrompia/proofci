@@ -1,9 +1,13 @@
 import os
+import shutil
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
-from proofci import dev, lean
+from proofci import check, dev, lean
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class FreshDirTest(unittest.TestCase):
@@ -70,6 +74,50 @@ class AssembleTest(unittest.TestCase):
             (stale / "stale.txt").write_text("leftover\n")
             with self.assertRaises(FileExistsError):
                 lean.assemble(stale, view, "M", contract, tmp / "proofs")
+
+
+class TranslationKeyTest(unittest.TestCase):
+    """What invalidates `dev`'s translated workspace (and so the MCP server's
+    warm path): the code, proofci.yaml and the toolchain, never the proofs."""
+
+    def key_after(self, example, edit):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            shutil.copytree(ROOT / "examples" / example, repo)
+            before = dev.translation_key(repo, check.load_manifest(repo))
+            edit(repo)
+            return before, dev.translation_key(repo, check.load_manifest(repo))
+
+    @staticmethod
+    def append(relative, text="\n-- edited\n"):
+        def edit(repo):
+            path = repo / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text((path.read_text() if path.exists() else "") + text)
+        return edit
+
+    def test_proof_and_contract_edits_keep_the_key(self):
+        # ts-bank's package is the repository root, so its code digest covers proofci/ too.
+        for example in ("ts-bank", "bank"):
+            for relative in ("proofci/Proofs.lean", "proofci/Contract.lean", "proofci/views/Bank.lean",
+                             "proofci/gaps.jsonl", "proofci/mutants/src/ledger.ts/f/m.ts"):
+                before, after = self.key_after(example, self.append(relative))
+                self.assertEqual(before, after, (example, relative))
+
+    def test_code_manifest_and_toolchain_changes_change_the_key(self):
+        before, after = self.key_after("ts-bank", self.append("src/ledger.ts", "\n// edited\n"))
+        self.assertNotEqual(before, after)
+        before, after = self.key_after("bank", self.append("src/lib.rs", "\n// edited\n"))
+        self.assertNotEqual(before, after)
+        before, after = self.key_after("ts-bank", self.append("proofci.yaml", "\n# edited\n"))
+        self.assertNotEqual(before, after)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            shutil.copytree(ROOT / "examples" / "ts-bank", repo)
+            manifest = check.load_manifest(repo)
+            before = dev.translation_key(repo, manifest)
+            with unittest.mock.patch.object(dev, "toolchain_fingerprint", return_value="another toolchain"):
+                self.assertNotEqual(dev.translation_key(repo, manifest), before)
 
 
 if __name__ == "__main__":

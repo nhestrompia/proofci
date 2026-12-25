@@ -214,9 +214,10 @@ export const HINTS = [
 
   // functions
   [/this function has no body to translate/, `translate a function with a body (not an overload or \`declare\`); for a package function, ${PACKAGE}`],
-  [/is a remeda `lazy`\/`purryOn`-style dispatch helper/, "dispatch with `purry`/`purryN` instead — lazy `pipe` fusion has no model, and the plain dispatcher's calls behave the same"],
+  [/is a remeda `lazy`\/`purryOn`-style dispatch helper/, "dispatch with `purryN` or `purryWithLazyN` instead — other lazy `pipe` fusion helpers have no model, and the plain dispatcher's calls behave the same"],
   [/is overloaded and this call resolves to its implementation signature/, "call one of the declared overloads; the implementation signature isn't callable"],
-  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its second argument is `arguments\.length`|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters)/, "keep the dispatcher a single `return purry(impl, args)` or `return purryN(impl, arguments.length, …)` over the dispatcher's own parameters"],
+  [/whose types aren't its implementation's, so the model doesn't cover it/, "call it with the types its implementation takes (for remeda's `add`, `number` rather than `bigint`), or give the other types an implementation of their own"],
+  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its (second|third) argument is `arguments\.length`|is only modelled when its `lazy` argument is a name|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters)/, "keep the dispatcher a single `return purry(impl, args)`, `return purryN(impl, arguments.length, …)` or `return purryWithLazyN(impl, lazyImpl, arguments.length, …)` over the dispatcher's own parameters"],
   [/declared signatures don't pick|declares no data-first overload|data-last overload doesn't return/, "declare one data-first overload (`f(data, arg): R`) and at most one data-last overload (`f(arg): (data) => R`)"],
   [/must write out their types/, "write them into the function's signature"],
   [/async generators|generators are not supported/, "return an array instead of using `yield`"],
@@ -280,7 +281,23 @@ export const HINTS = [
   [/`for await`/, "`await` inside a plain `for...of` loop"],
   [/`for\.\.\.of` is only supported on arrays and sets/, "loop over an array or a `Set`; a `Map` can't be iterated yet, so keep its keys in an array"],
   [/`for\.\.\.of` needs a plain variable/, "loop with a plain name (`for (const entry of xs)`) and read its fields inside"],
-  [/a `for` loop needs|this `for` update/, "write `for (let i = 0; i < n; i++)` (the update can be `i++`, `i--`, `i += k` or `i = ...`)"],
+  [/a `for` loop needs|this `for` update/, "write `for (let i = 0; i < n; i++)`, or `for (; i < n; i++)` over a `let` declared before the loop (the update can be `i++`, `i--`, `i += k` or `i = ...`)"],
+
+  // enums
+  [/string `enum` members are not supported/, "replace the `enum` with a string-literal union (`type T = \"a\" | \"b\"`) and compare with the strings"],
+  [/an `enum` member whose value is computed/, "give each member a number literal (`A = 1`) or leave it to count up from the one before"],
+  [/an `enum` declared with `declare`/, "declare the `enum` in the package with its values, or use the numbers it stands for"],
+  [/an `enum` is only supported through its members/, "read the members by name (`E.A`); the enum object itself (`Object.values(E)`, `E[n]`) has no model, so keep the values you iterate in an array"],
+  [/is not a member of this `enum`/, "read a member the `enum` declares"],
+
+  // `unknown` parameters read by type tests
+  [/`unknown` is only supported as the type of a function's own parameter/, "take the value as a required parameter typed `unknown` and only test it; return, store or collect values of a concrete type"],
+  [/an `unknown` value is only read by/, "test the value with `typeof v === \"string\"`, `v instanceof Date` or `v == null`; a function that uses the value itself should take it with a concrete type (`string | number`)"],
+  [/an `unknown` value is only compared with `null` or `undefined`/, "compare it only with `null` or `undefined`; compare values once they have a concrete type"],
+  [/`instanceof` on an `unknown` value is only supported with a built-in class/, "test against a built-in class (`Date`, `Map`, `Uint8Array`, …) named directly or as `globalThis.C`; for a class of your own, give the parameter that class's type"],
+  [/`typeof` on an `unknown` value is only supported compared/, "write `typeof v === \"string\"` (or `!==`) against a string literal"],
+  [/an optional or defaulted `unknown` parameter/, "make the parameter required: `unknown` already admits `undefined`, so a caller passes it explicitly"],
+  [/only an `unknown` parameter can be passed where `unknown` is expected/, "pass the `unknown` parameter itself, or give the callee's parameter a concrete type"],
 
   // null checks and conditions
   [/only a variable or field can be tested against null/, "store the value in a `const` and test that"],
@@ -465,6 +482,23 @@ export const HINTS = [
   [/`yield\*` needs an `Effect`/, "`yield*` an `Effect` value or a `TaggedError` failure"],
   [/`yield\*` is only supported on an `Effect`/, "`yield*` an `Effect` or a `TaggedError` value; service tags come with services"],
   [/only sequential `Effect\.forEach` is supported/, "run effects one after another (`Effect.forEach`, `Effect.all`); concurrency is a later phase"],
+  // Phase 5, the boundary: absent values, `Option` values and declared schema decoding
+  [/`yield\*` on an `Option` or `Result` — effect 4 no longer makes them yieldable/, "write `yield* Effect.fromOption(o)` (an absent value fails with `NoSuchElementError`); for a `Result`, return an `Effect` that fails with the `TaggedError` instead"],
+  [/an `Option<never>` has no value type|`Option\.none\(\)` needs its value type/, "write the value type out: `Option.none<number>()`, or give the binding a written `Option<T>` type"],
+  [/an `Option` of a value that can itself be `null` or `undefined`|`Option\.fromUndefinedOr` of a value that can be `null`/, "keep `null`/`undefined` out of the `Option`'s value type — `Option.fromNullishOr(x)` turns both into `Option.none()`"],
+  [/`Option\.\w+` takes one (value|`Option`)/, "pass exactly one argument — `Option.some(x)`, `Option.isSome(o)`"],
+  [/`Option\.\w+` is not supported yet/, "use `Option.some`, `Option.none`, `Option.fromNullishOr`, `Option.isSome`/`isNone` or `Option.getOrUndefined`, or turn the `Option` into an `Effect` with `Effect.fromOption(o)` and handle `NoSuchElementError`"],
+  [/`Effect\.fromOption` here takes an `Option` value|`Effect\.fromOption` with an `onNone` thunk/, "write `Effect.fromOption(option)` and map the failure with `Effect.mapError(() => new E({…}))` or `catchTag(\"NoSuchElementError\", …)`"],
+  [/`Effect\.\w+`'s failure type is not `NoSuchElementError`/, "let the effect fail with `NoSuchElementError` (the type `Effect.fromNullishOr`/`fromOption` give it), then map or catch it"],
+  [/`Effect\.\w+` converts to `Either`\/`Option`/, "keep the value an `Effect` — `Effect.fromOption(o)`/`Effect.fromNullishOr(x)` move an absent value onto the failure channel as `NoSuchElementError`"],
+  [/`Effect\.\w+` lifts a `Result` value/, "return an `Effect` that fails with the `TaggedError` (`Effect.fail(new E({…}))`) instead of building a `Result` first"],
+  [/`Schema\.\w+` throws on a bad input|`Schema\.\w+` returns an `(Exit|Option|Result|Promise)`|`Schema\.\w+` is not the effect 4 decoding API/, "use the `Effect` form (`Schema.decodeUnknownEffect(S)(input)` / `Schema.encodeEffect(S)(value)`) inside `Effect` code, with a `decode:`/`encode:` effects entry naming the schema"],
+  [/`Schema\.\w+\(\w+\)` is an outside operation `effects` doesn't list/, "list the schema under `effects` as `decode: <file>::<Schema>` (or `encode:`) — a policy change a maintainer approves; the decode is then an operation the world answers with a value of the schema's type or a `SchemaError`"],
+  [/`Schema\.\w+` takes a schema constant by name|`Schema\.\w+`'s schema must be a module-level `const`/, "declare the schema as a module-level `const Body = Schema.Struct({…})` and pass it by name: `Schema.decodeUnknownEffect(Body)(input)`"],
+  [/`Schema\.\w+\(\w+\)` must be applied to|`Schema\.\w+\(schema\)` must be applied to its input/, "apply the decoder where it is built: `Schema.decodeUnknownEffect(Body)(input)` (for `flatMap`, `Effect.flatMap(x => Schema.decodeUnknownEffect(Body)(x))`)"],
+  [/`Schema\.\w+` must make an `Effect` here|`Schema\.\w+` is only supported inside a function that returns an `Effect`/, "decode inside `Effect` code: `const body = yield* Schema.decodeUnknownEffect(Body)(input)`"],
+  [/is \w+d from `.*` elsewhere and `.*` here — one `\w+:` entry/, "decode one schema from one input type, or give the second use its own schema constant and entry"],
+  [/is a schema call — only `Schema\.TaggedError`/, "keep schema construction at module level; inside checked code only `Schema.decodeUnknownEffect`/`decodeEffect`/`encodeEffect`/`encodeUnknownEffect` on a declared schema translate"],
   [/`Effect\.\w+` is not supported yet/, none("this `Effect` member is outside phase 1 — services (`R`), `Stream`, `Fiber`, `Ref`, `Schedule`/`retry`, `Cause` inspection, `Layer` and `run*` inside translated code")],
   // `bignumber.js` / `MathBN` (Js.Dec)
   [/resolves `bignumber\.js` .* but the model is pinned/, "pin `bignumber.js` to the version the model is written against (`bignumber.js@11.1.x`) in package.json"],
@@ -550,6 +584,13 @@ const FIXED_STRING_CODES = [
   [/`null` argument where the parameter has a default/, "default-null-argument"],
   [/rest parameters are not supported/, "rest-parameters"],
   [/reading a module-level `let` or `var`/, "module-level-mutable"],
+  [/string `enum` members are not supported/, "enum-string-member"],
+  [/an `enum` member whose value is computed|is not a member of this `enum`/, "enum-computed-member"],
+  [/an `enum` declared with `declare`/, "enum-ambient"],
+  [/an `enum` is only supported through its members/, "enum-object"],
+  [/`unknown` is only supported as the type of a function's own parameter|an optional or defaulted `unknown` parameter/, "type-unknown"],
+  [/an `unknown` value is only read by|an `unknown` value is only compared with|only an `unknown` parameter can be passed/, "unknown-read"],
+  [/`instanceof` on an `unknown` value|`typeof` on an `unknown` value/, "unknown-test"],
   [/`\[\]` is only supported on arrays/, "index-non-array"],
   [/has no Lean spelling yet/, "no-lean-spelling"],
   [/is not a plain field/, "not-plain-field"],
@@ -576,6 +617,20 @@ const FIXED_STRING_CODES = [
   [/runs an effect — return the `Effect`/, "effect-run"],
   [/is an asynchronous effect|Effect\.(promise|tryPromise).*(`effects`|AbortSignal|UnknownError|zero-argument thunk|one declared|receiver and arguments)|`Effect\.\w+`'s (operation|rejection mapper) captures/, "effect-async"],
   [/converts to `Either`\/`Option`|builds an `Option`\/`Either`/, "effect-either-option"],
+  // Phase 5, the boundary
+  [/lifts a `Result` value/, "effect-result"],
+  [/`yield\*` on an `Option` or `Result` — effect 4 no longer makes them yieldable/, "effect-yield-option"],
+  [/an `Option<never>` has no value type|`Option\.none\(\)` needs its value type/, "effect-option-type"],
+  [/an `Option` of a value that can itself be `null` or `undefined`|`Option\.fromUndefinedOr` of a value that can be `null`/, "effect-option-nullable"],
+  [/`Option\.\w+` takes one|`Option\.\w+` is not supported yet/, "effect-option-member"],
+  [/`Effect\.fromOption` here takes an `Option` value|`Effect\.fromOption` with an `onNone` thunk|failure type is not `NoSuchElementError`/, "effect-from-option"],
+  [/`Schema\.\w+\(\w+\)` is an outside operation `effects` doesn't list/, "schema-decode-undeclared"],
+  [/`Schema\.\w+` takes a schema constant by name|`Schema\.\w+`'s schema must be a module-level `const`/, "schema-decode-schema"],
+  [/`Schema\.\w+\(\w+\)` must be applied to|`Schema\.\w+\(schema\)` must be applied to its input|`Schema\.\w+` must make an `Effect` here|`Schema\.\w+` is only supported inside a function that returns an `Effect`/, "schema-decode-form"],
+  [/is \w+d from `.*` elsewhere and `.*` here — one `\w+:` entry/, "schema-decode-input-type"],
+  [/`Schema\.\w+` throws on a bad input/, "schema-decode-sync"],
+  [/`Schema\.\w+` returns an `(Exit|Option|Result|Promise)`/, "schema-decode-variant"],
+  [/`Schema\.\w+` is not the effect 4 decoding API/, "schema-decode-legacy"],
   [/swaps the success and failure channels/, "effect-flip"],
   [/folds an `Effect` into a value/, "effect-match"],
   [/handles `Reason` errors/, "effect-reason"],
@@ -617,8 +672,9 @@ const FIXED_STRING_CODES = [
   [/^translator crash: /, "translator-crash"],
   // Overloads and remeda's `purry` dispatch
   [/is overloaded and this call resolves to its implementation signature/, "ambiguous-overload"],
+  [/whose types aren't its implementation's, so the model doesn't cover it/, "unmodelled-overload"],
   [/is a remeda `lazy`\/`purryOn`-style dispatch helper/, "lazy-dispatch"],
-  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its second argument is `arguments\.length`|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters|declared signatures don't pick|declares no data-first overload|data-last overload doesn't return|is not the remeda .* helper|look-alike)/, "purry-dispatch"],
+  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its (second|third) argument is `arguments\.length`|is only modelled when its `lazy` argument is a name|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters|declared signatures don't pick|declares no data-first overload|data-last overload doesn't return|is not the remeda .* helper|look-alike)/, "purry-dispatch"],
 ];
 
 export function refusalCode(reason) {

@@ -725,6 +725,20 @@ def install_locked(source_dir, lock, install_dir, vendor):
     return record
 
 
+def container_limits():
+    """Optional resource caps for the measurement container, from
+    PROOFCI_SCORECARD_LIMITS (`memory=3g,cpus=2`). Only memory and CPU caps are
+    accepted, so the isolation flags below can't be loosened from outside."""
+    text = os.environ.get("PROOFCI_SCORECARD_LIMITS", "").strip()
+    limits = {}
+    for part in filter(None, (item.strip() for item in text.split(","))):
+        key, _, value = part.partition("=")
+        if key not in ("memory", "cpus") or not re.fullmatch(r"[0-9]+(\.[0-9]+)?[kmg]?", value):
+            raise ValueError(f"PROOFCI_SCORECARD_LIMITS accepts memory=<n>[kmg] and cpus=<n>, not {part!r}")
+        limits[key] = value
+    return limits
+
+
 def docker_base(image, mounts, network):
     command = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
                "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
@@ -733,6 +747,11 @@ def docker_base(image, mounts, network):
                "--security-opt", "apparmor=unconfined", "--security-opt", "systempaths=unconfined"]
     if network is not None:
         command += ["--network", network]
+    limits = container_limits()
+    if "memory" in limits:
+        command += ["--memory", limits["memory"], "--memory-swap", limits["memory"]]
+    if "cpus" in limits:
+        command += ["--cpus", limits["cpus"]]
     for host, guest, mode in mounts:
         command += ["-v", f"{host}:{guest}:{mode}"]
     return command + ["--entrypoint", "python3", image]
@@ -762,6 +781,8 @@ def measure_in_container(script, image, checkout, package, vendor, work, targets
     result = json.loads(result_path.read_text())
     result["container"] = {"exit_code": done.returncode, "wall_seconds": wall,
                            "stderr_tail": done.stderr.decode(errors="replace")[-2000:]}
+    if container_limits():
+        result["container"]["limits"] = container_limits()
     return result
 
 

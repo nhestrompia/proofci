@@ -7,7 +7,9 @@ import { leanType, plain, recordShapes, enumRules, enumCasts, taggedRules, recor
 
 const q = JSON.stringify;
 const BASIC = new Set(["string", "number", "boolean", "void", "bigint", "enum"]);
-const encodable = t => BASIC.has(t.kind) || (t.kind === "optional" && encodable(t.inner)) || (t.kind === "array" && encodable(t.item))
+// An `effect` `Option` is an object in JavaScript, not `undefined`/value: the optional
+// encoding would relate the view to the wrong Core values, so it has none.
+const encodable = t => BASIC.has(t.kind) || (t.kind === "optional" && !t.effectOption && encodable(t.inner)) || (t.kind === "array" && encodable(t.item))
   || (t.kind === "record" && !t.args && (t.declared ?? t.fields).every(f => encodable(f.type)))
   || (t.kind === "tagged" && !t.args && t.variants.every(v => v.fields.every(f => encodable(f.type))))
   || (t.kind === "effect" && encodable(t.value) && t.errors.every(e => e.fields.every(f => encodable(f.type))));
@@ -142,6 +144,11 @@ export function generateAsync(root, target, paths, { viewSource, options } = {})
     if (view.failures[t]) throw new Error(`callee rejected: ${view.failures[t]}`);
     const sig = view.signatures[t];
     if (!sig?.async) throw new Error("not an async function");
+    // Phase 5's boundary (effect/docs/research/effect.md §4) is tested, not bridged: Core has
+    // no reading of `Option` values or of the package's own `NoSuchElementError`/`SchemaError`.
+    if ([...sig.params, sig.result].some(ty => JSON.stringify(ty).includes('"effectOption":true'))) throw new Error("an `effect` `Option` value has no bridge yet");
+    if (sig.result.kind === "effect" && sig.result.errors.some(e => e.lean.startsWith("Proofci.Package.effect.")))
+      throw new Error(`the \`effect\` package's own \`${sig.result.errors.find(e => e.lean.startsWith("Proofci.Package.effect.")).tag}\` has no bridge yet`);
     for (const ty of [...sig.params, sig.result]) if (!encodable(ty)) throw new Error(`no async bridge for a ${ty.kind} value yet`);
     if (sig.params.length > 2 && sig !== view.signatures[target]) throw new Error(`an await of a function with ${sig.params.length} arguments has no bridge yet`);
     // The async proof has no theorem for a plain call to a function of the package (the sync
@@ -154,6 +161,7 @@ export function generateAsync(root, target, paths, { viewSource, options } = {})
   const source = (viewSource ?? view.source).replace(/^import.*\n/gm, "");
   const used = new Map(view.effectList.map(e => [e.lean, e]));
   for (const e of used.values()) {
+    if (e.schema) throw new Error(`a declared \`Schema.${e.schema.member}\` has no bridge yet`);
     if (e.params.length > 2) throw new Error(`an outside call with ${e.params.length} arguments has no bridge yet`);
     for (const t of [...e.params, e.returns]) if (!encodable(t)) throw new Error(`no async bridge for a ${t.kind} answer or argument yet`);
   }

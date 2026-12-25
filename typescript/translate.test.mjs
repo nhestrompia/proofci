@@ -2893,3 +2893,242 @@ test("tuple `.length` still evaluates its receiver expression", () => {
   assert.deepEqual(result.failures, {});
   assert.match(result.source, /makePair n/);
 });
+
+test("`for (; test; update)` carries a counter declared before the loop, and the code after sees it", () => {
+  const { failures, source } = run(`export function f(s: string): number {
+  let i = 0;
+  let spaces = 0;
+  for (; i < s.length; i++) {
+    if (s.charCodeAt(i) === 32) { spaces++; continue; }
+    if (s.charCodeAt(i) === 46) break;
+  }
+  return i * 100 + spaces;
+}`);
+  assert.deepEqual(failures, {});
+  // The counter is loop state and the loop's result: one tuple goes in and out.
+  assert.match(source, /\) \(i, spaces\) : Result \(Js\.Num × Js\.Num\)\)/);
+  // `continue` still runs the update before the next turn.
+  assert.ok((source.match(/Js\.add i_\w+ \(Js\.lit \(1\)\)/g) ?? []).length >= 2, source);
+  assert.match(failure(`export function f(n: number): number { let i = 0; for (i = 0; i < n; i++) {} return i; }`), /a `for` loop needs a declaration/);
+  assert.match(failure(`export function f(n: number): number { let i = 0; for (; i < n;) { i++; } return i; }`), /a `for` loop needs a condition and an update/);
+});
+
+test("a numeric `enum` member is the constant the compiler gives it, across files and aliases", () => {
+  const { failures, source } = run(`import { Chain as C } from "./chains";
+export function f(c: C, n: number): number { return c === C.Base ? n + C.Base : C.Mainnet; }`,
+  { "chains.ts": `export enum Chain { Mainnet = 1, Base = 8453, Next }` });
+  assert.deepEqual(failures, {});
+  assert.match(source, /\(c : Js\.Num\) \(n : Js\.Num\)/);
+  assert.match(source, /Js\.lit \(8453\)/);
+  assert.match(source, /Js\.lit \(1\)/);
+  // An implicit member counts on from the one before.
+  assert.match(run(`enum E { A = 7, B } export function f(): number { return E.B; }`).source, /Js\.lit \(8\)/);
+  assert.match(failure(`enum E { A = "a" } export function f(): string { return E.A; }`), /string `enum` members are not supported/);
+  assert.match(failure(`enum E { A = "ab".length } export function f(): number { return E.A; }`), /whose value is computed/);
+  assert.match(failure(`enum E { A } export function f(): number { const e = E; return e.A; }`), /only supported through its members/);
+  assert.match(failure(`declare enum E { A = 1 } export function f(): number { return E.A; }`), /declared with `declare`/);
+});
+
+test("a `purry` dispatch with type-only overload variants models the one whose types are the implementation's", () => {
+  const internal = file => readFileSync(new URL(`../examples/ts-remeda/src/internal/${file}`, import.meta.url), "utf8");
+  const files = { "internal/purryByArity.ts": internal("purryByArity.ts"), "internal/dataLastImplementation.ts": internal("dataLastImplementation.ts") };
+  const add = `import { purry2 } from "./internal/purryByArity";
+export function add(value: bigint, addend: bigint): bigint;
+export function add(value: number, addend: number): number;
+export function add(addend: bigint): (value: bigint) => bigint;
+export function add(addend: number): (value: number) => number;
+export function add(valueOrAddend: bigint | number, addend?: bigint | number): unknown {
+  return purry2(addImplementation, arguments.length, valueOrAddend, addend);
+}
+const addImplementation = (value: number, addend: number): number => value + addend;
+`;
+  const first = run(add, files, "add");
+  assert.deepEqual(first.failures, {});
+  assert.match(first.source, /def a\.add \(value : Js\.Num\) \(addend : Js\.Num\) : Result Js\.Num/);
+  assert.match(first.source, /def a\.add\.last \(addend : Js\.Num\) \(value : Js\.Num\)/);
+  // Calls through the modelled forms use them; a call the compiler resolves to
+  // the `bigint` variant is refused instead of reaching the `number` model.
+  const callers = `${add}
+export function g(n: number): number { return add(n, 2) + add(3)(n); }
+export function h(n: bigint): bigint { return add(n, 2n); }
+export function k(n: bigint): bigint { return add(2n)(n); }`;
+  assert.deepEqual(run(callers, files, "g").failures, {});
+  assert.match(failure(callers, files, "h"), /resolves to an overload of `add` whose types aren't its implementation's/);
+  assert.match(failure(callers, files, "k"), /resolves to an overload of `add` whose types aren't its implementation's/);
+  // Two variants that both match, or none that does, still pick no call form.
+  const none = add.replace("const addImplementation = (value: number, addend: number): number => value + addend;",
+    "const addImplementation = (value: string, addend: string): string => value + addend;");
+  assert.match(failure(none, files, "add"), /don't pick one data-first and at most one data-last call form/);
+});
+
+test("a `purryWithLazyN` dispatch is modelled like `purryN`: the `lazy` factory only reaches `pipe`", () => {
+  const internal = file => readFileSync(new URL(`../examples/ts-remeda/src/internal/${file}`, import.meta.url), "utf8");
+  const pinned = file => readFileSync(new URL(`./fixtures/remeda-2.62.4/internal/${file}`, import.meta.url), "utf8");
+  const files = {
+    "internal/purryWithLazyByArity.ts": pinned("purryWithLazyByArity.ts"),
+    "internal/lazyDataLastImplementation.ts": pinned("lazyDataLastImplementation.ts"),
+    "internal/dataLastImplementation.ts": internal("dataLastImplementation.ts"),
+  };
+  const take = `import { purryWithLazy2 } from "./internal/purryWithLazyByArity";
+export function f(data: readonly number[], n: number): number[];
+export function f(n: number): (data: readonly number[]) => number[];
+export function f(dataOrN: readonly number[] | number, n?: number): unknown {
+  return purryWithLazy2(fImpl, lazyImpl, arguments.length, dataOrN, n);
+}
+const fImpl = (data: readonly number[], n: number): number[] => n > 0 ? data.slice(0, n) : [];
+function lazyImpl(n: number): (item: number) => number { return item => item + n; }
+`;
+  const out = run(take, files, "f");
+  assert.deepEqual(out.failures, {});
+  assert.match(out.source, /def a\.f \(data : \(List Js\.Num\)\) \(n : Js\.Num\)/);
+  assert.match(out.source, /def a\.f\.last \(n : Js\.Num\) \(data : \(List Js\.Num\)\) : Result \(List Js\.Num\) := a\.f data n/);
+  // The lazy factory is never translated: only `pipe` reads it.
+  assert.doesNotMatch(out.source, /lazyImpl/);
+  // Callers use both call forms.
+  const callers = `${take}
+export function g(xs: readonly number[]): number[] { return f(1)(f(xs, 3)); }`;
+  const called = run(callers, files, "g");
+  assert.deepEqual(called.failures, {});
+  assert.match(called.source, /a\.f\.last/);
+  // The `lazy` argument must be a name, so skipping it skips no effect.
+  assert.match(failure(take.replace("lazyImpl, arguments.length", "makeLazy(), arguments.length") + "function makeLazy(): (n: number) => (item: number) => number { return lazyImpl; }\n", files, "f"),
+    /is only modelled when its `lazy` argument is a name/);
+  assert.match(failure(take.replace("lazyImpl, arguments.length, dataOrN", "lazyImpl, 2, dataOrN"), files, "f"),
+    /is only modelled when its third argument is `arguments.length`/);
+  // A look-alike helper file is refused, not trusted.
+  const fake = { ...files, "internal/purryWithLazyByArity.ts": pinned("purryWithLazyByArity.ts").replace("argumentsLength >= 2", "argumentsLength >= 1") };
+  assert.match(failure(take, fake, "f"), /look-alike/);
+});
+
+test("an `unknown` parameter is read only by type tests, which see its `typeof` and built-in classes", () => {
+  emits(`export function f(v: unknown): boolean { return typeof v === "string"; }`,
+    "(v : Js.Unknown)", `Js.Unknown.typeOf v = (js!"string")`);
+  emits(`export function f(v: unknown): boolean { return v !== null && typeof v === "object"; }`,
+    "¬(Js.Unknown.isNull v = true)", `Js.Unknown.typeOf v = (js!"object")`);
+  emits(`export function f(v: unknown): boolean { return v instanceof globalThis.Uint16Array; }`, `Js.Unknown.instOf v "Uint16Array" = true`);
+  emits(`export function f(v: unknown): boolean { return v instanceof Date; }`, `Js.Unknown.instOf v "Date" = true`);
+  emits(`export function f(v: unknown): boolean { return v == null; }`, "Js.Unknown.isNullish v = true");
+  emits(`export function f(v: unknown): number { if (v === undefined) return 1; if (typeof v !== "function") return 2; return 3; }`,
+    "Js.Unknown.isUndef v = true", `¬(Js.Unknown.typeOf v = (js!"function"))`);
+  // Passed on to another `unknown` parameter as it is.
+  emits(`function g(w: unknown): boolean { return w === null; }
+export function f(v: unknown): boolean { return g(v); }`, "_root_.a.g v");
+  // Everything else needs the payload the model drops.
+  rejects(`export function f(v: unknown): number { return typeof v === "string" ? v.length : 0; }`, /an `unknown` value is only read by/);
+  rejects(`export function f(v: unknown, w: unknown): boolean { return v === w; }`, /only compared with `null` or `undefined`/);
+  rejects(`export function f(v: unknown): boolean { return v === 1; }`, /only compared with `null` or `undefined`/);
+  rejects(`export function f(v: unknown): boolean { return typeof v == "string"; }`, /`typeof` on an `unknown` value is only supported compared with `===`/);
+  rejects(`class K {}\nexport function f(v: unknown): boolean { return v instanceof K; }`, /only supported with a built-in class/);
+  rejects(`const Date = class {};\nexport function f(v: unknown): boolean { return v instanceof Date; }`, /only supported with a built-in class/);
+  rejects(`export function f(v: unknown): unknown { return null; }`, /only supported as the type of a function's own parameter/);
+  rejects(`export function f(v: unknown[]): boolean { return v.length > 0; }`, /only supported as the type of a function's own parameter/);
+  rejects(`export function f(v?: unknown): boolean { return v === undefined; }`, /optional or defaulted `unknown` parameter/);
+  rejects(`function g(w: unknown): boolean { return w === null; }
+export function f(v: number): boolean { return g(v); }`, /only an `unknown` parameter can be passed/);
+});
+
+function boundaryProject(body, { effects = [], target = "f", schemas = "" } = {}) {
+  const root = join(dir, `p${count++}`);
+  mkdirSync(root);
+  writeFileSync(join(root, "package.json"), `{"type":"module","dependencies":{"effect":"4.1.5"}}\n`);
+  writeFileSync(join(root, "a.ts"), `import { Cause, Effect, Option, Schema } from "effect";\nexport class LoadError extends Schema.TaggedError<LoadError>()("LoadError", { message: Schema.String }) {}\nconst Body = Schema.Struct({ id: Schema.String, n: Schema.Number });\n${schemas}${body}\n`);
+  symlinkSync(join(dirname(fileURLToPath(import.meta.url)), "node_modules"), join(root, "node_modules"), "dir");
+  return translate({ root, module: "M", targets: [`a.ts::${target}`], requireTypes: true, effects });
+}
+
+const DECODE_BODY = [{ id: "decodeBody", decode: "a.ts::Body", kind: "read" }];
+
+test("Effect.fromNullishOr fails with the effect package's NoSuchElementError on null or undefined", () => {
+  const result = boundaryProject(`export function f(n: number | undefined): Effect.Effect<number, Cause.NoSuchElementError> {
+    return Effect.fromNullishOr(n);
+  }`);
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /match n with \| some (\w+) => Js\.Eff\.pure \1 \| none => Js\.Eff\.fail \(Proofci\.Effects\.Failure\.NoSuchElementError ⟨\(js!"NoSuchElementError"\)⟩\)/);
+  assert.match(result.source, /structure Proofci\.Package\.effect\.NoSuchElementError/);
+});
+
+test("Effect.fromOption reads an effect Option value; Option.some/none/isSome translate to Lean Option", () => {
+  const result = boundaryProject(`export function f(n: number): Effect.Effect<number, Cause.NoSuchElementError> {
+    const o = n > 0 ? Option.some(n) : Option.none<number>();
+    return Effect.fromOption(Option.isSome(o) ? o : Option.none<number>());
+  }`);
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /\(some n\)/);
+  assert.match(result.source, /\(none : Option Js\.Num\)/);
+  assert.match(result.source, /\(Option\.isSome o\)/);
+  assert.match(result.source, /\| some (\w+) => Js\.Eff\.pure \1 \| none => Js\.Eff\.fail/);
+});
+
+test("an effect Option result is a Lean Option", () => {
+  const result = boundaryProject(`export function f(n: number): Option.Option<number> { return n > 1 ? Option.some(n) : Option.none(); }`);
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /: Option Js\.Num|Option \(?Js\.Num/);
+});
+
+test("Option forms the model can't represent are refused with a reason", () => {
+  assert.match(boundaryProject(`export function f(n: number | null): Option.Option<number | null> { return Option.some(n); }`).failures["a.ts::f"],
+    /can itself be `null` or `undefined`/);
+  assert.match(boundaryProject(`export function f(n: number): Effect.Effect<number, Cause.NoSuchElementError> {
+    return Effect.fromOption(Option.some(n), { onNone: () => 0 } as never);
+  }`).failures["a.ts::f"] ?? "", /./);
+});
+
+test("yield* on an Option is refused as the effect 4 type error it is", () => {
+  const result = boundaryProject(`export function f(n: number): Effect.Effect<number> {
+    return Effect.gen(function* () { const v = yield* Option.some(n); return v; });
+  }`);
+  assert.match(result.failures["a.ts::f"], /effect 4 no longer makes them yieldable/);
+});
+
+test("Effect.fromResult stays refused: Result values are not modelled yet", () => {
+  const result = boundaryProject(`import { Result } from "effect";\nexport function f(n: number): Effect.Effect<number, string> { return Effect.fromResult(Result.succeed(n)); }`);
+  assert.match(result.failures["a.ts::f"], /`Result` values are not modelled yet/);
+});
+
+test("a declared Schema.decodeUnknownEffect is one settled oracle step on the world", () => {
+  const result = boundaryProject(`export function f(raw: string): Effect.Effect<number, LoadError> {
+    return Schema.decodeUnknownEffect(Body)(raw).pipe(Effect.map(b => b.n), Effect.mapError(e => new LoadError({ message: e._tag })));
+  }`, { effects: DECODE_BODY });
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /Proofci\.Effects\.callSettled \.decodeBody raw >>= Js\.Eff\.settle/);
+  assert.match(result.source, /\| decodeBody -- Schema\.decode\(a\.ts Body\)/);
+  assert.deepEqual(result.effects["a.ts::f"], ["decodeBody"]);
+  const op = result.effectList.find(entry => entry.id === "decodeBody");
+  assert.deepEqual(op.schema, { file: "a.ts", name: "Body", direction: "decode", member: "decodeUnknownEffect" });
+  assert.equal(op.settled, true);
+  assert.equal(op.returns.kind, "effect");
+  assert.deepEqual(op.returns.errors.map(error => error.lean), ["Proofci.Package.effect.SchemaError"]);
+});
+
+test("an undeclared schema decode is an outside operation the manifest must list", () => {
+  const result = boundaryProject(`export function f(raw: string): Effect.Effect<number, Schema.SchemaError> {
+    return Schema.decodeUnknownEffect(Body)(raw).pipe(Effect.map(b => b.n));
+  }`);
+  assert.match(result.failures["a.ts::f"], /`effects` doesn't list — add a `decode: a\.ts::Body` entry/);
+});
+
+test("synchronous and non-Effect schema decoders are refused with the Effect form to use", () => {
+  const sync = boundaryProject(`export function f(raw: string): number { return Schema.decodeUnknownSync(Body)(raw).n; }`, { effects: DECODE_BODY });
+  assert.match(sync.failures["a.ts::f"], /throws on a bad input/);
+  const exit = boundaryProject(`export function f(raw: string): Option.Option<{ readonly id: string; readonly n: number }> { return Schema.decodeUnknownOption(Body)(raw); }`, { effects: DECODE_BODY });
+  assert.match(exit.failures["a.ts::f"], /returns an `Option`/);
+});
+
+test("one decode entry has one input type", () => {
+  const result = boundaryProject(`export function f(raw: string, s: number): Effect.Effect<number, Schema.SchemaError> {
+    return Effect.gen(function* () {
+      const a = yield* Schema.decodeUnknownEffect(Body)(raw);
+      const b = yield* Schema.decodeUnknownEffect(Body)(s);
+      return a.n + b.n;
+    });
+  }`, { effects: DECODE_BODY });
+  assert.match(result.failures["a.ts::f"], /one `decode:` entry has one input type/);
+});
+
+test("a `Some<A> | None<A>` union a ternary infers is one effect Option", () => {
+  const result = boundaryProject(`export function f(n: number): Effect.Effect<Option.Option<number>> {
+    return Effect.succeed(n).pipe(Effect.map(v => v > 0 ? Option.some(v) : Option.none<number>()));
+  }`);
+  assert.deepEqual(result.failures, {});
+  assert.match(result.source, /Proofci\.Effects\.Eff \(Option Js\.Num\)/);
+});

@@ -54,6 +54,8 @@ export const makeError = (kind, message) => {
 
 export const show = (value, seen = new Set()) => {
   if (value === undefined) return "undefined";
+  const exotic = exoticName(value);
+  if (exotic !== undefined) return `<${exotic}>`;
   if (typeof value === "bigint") return `${value}n`;
   if (typeof value === "number") {
     if (Number.isNaN(value)) return "NaN";
@@ -78,9 +80,72 @@ export const show = (value, seen = new Set()) => {
 // report carries this as data; a replay decodes it back inside the sandbox.
 // Type tags keep `undefined`, bigint, NaN/infinities, -0, Map and Set exact,
 // which JSON itself cannot represent.
+// `unknown` parameters. The translator reads one only through `typeof`,
+// `instanceof` a class in UNKNOWN_CLASSES, and comparisons with `null` or
+// `undefined`, so the Lean `Js.Unknown` keeps just the `typeof` result and the
+// classes below. Generated inputs come from UNKNOWN_POOL: every `typeof` result
+// and an instance of every class, plus the shapes that tell `instanceof Object`
+// and `typeof` apart (a null-prototype object, an object that inherits from
+// `Function.prototype`). Values JSON can't carry are remembered by pool name, so
+// a report replays them and a run passes each call a fresh one.
+export const UNKNOWN_CLASSES = Object.freeze([
+  "Object", "Function", "Array", "Date", "RegExp", "Error", "TypeError", "RangeError",
+  "Map", "Set", "WeakMap", "WeakSet", "Promise", "ArrayBuffer", "DataView",
+  "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array",
+  "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array",
+  "Boolean", "Number", "String",
+]);
+const PLAIN_UNKNOWNS = {
+  undefined: () => undefined, null: () => null, true: () => true, false: () => false,
+  zero: () => 0, half: () => 1.5, nan: () => NaN, empty: () => "", text: () => "a",
+  bigint: () => 1n, object: () => ({}), array: () => [],
+};
+const EXOTIC_UNKNOWNS = {
+  symbol: () => Symbol("s"), arrow: () => () => 0, function: () => function f() { return 0; },
+  class: () => class K {}, instance: () => new (class K {})(), nullProto: () => Object.create(null),
+  functionProto: () => Object.create(Function.prototype),
+  date: () => new Date(0), regexp: () => /a/, error: () => new Error("e"), typeError: () => new TypeError("e"),
+  rangeError: () => new RangeError("e"), map: () => new Map(), set: () => new Set(), weakMap: () => new WeakMap(),
+  weakSet: () => new WeakSet(), promise: () => Promise.resolve(0), arrayBuffer: () => new ArrayBuffer(2),
+  dataView: () => new DataView(new ArrayBuffer(2)), int8Array: () => new Int8Array(1), uint8Array: () => new Uint8Array(1),
+  uint8ClampedArray: () => new Uint8ClampedArray(1), int16Array: () => new Int16Array(1), uint16Array: () => new Uint16Array(1),
+  int32Array: () => new Int32Array(1), uint32Array: () => new Uint32Array(1), float32Array: () => new Float32Array(1),
+  float64Array: () => new Float64Array(1), bigInt64Array: () => new BigInt64Array(1), bigUint64Array: () => new BigUint64Array(1),
+  boolean: () => new Boolean(false), number: () => new Number(0), string: () => new String(""),
+};
+export const UNKNOWN_POOL = Object.freeze([...Object.keys(PLAIN_UNKNOWNS), ...Object.keys(EXOTIC_UNKNOWNS)]);
+const exotics = new WeakMap();
+// A fresh value for a pool name; exotic ones are remembered so they encode by name.
+export const unknownValue = poolName => {
+  if (Object.prototype.hasOwnProperty.call(PLAIN_UNKNOWNS, poolName)) return PLAIN_UNKNOWNS[poolName]();
+  if (!Object.prototype.hasOwnProperty.call(EXOTIC_UNKNOWNS, poolName)) throw new Error(`no \`unknown\` value named ${poolName}`);
+  const value = EXOTIC_UNKNOWNS[poolName]();
+  exotics.set(value, poolName);
+  return value;
+};
+const exoticName = value => (value !== null && (typeof value === "object" || typeof value === "function" || typeof value === "symbol"))
+  ? exotics.get(value) : undefined;
+// A copy for one call: a pool value is made afresh, anything else is cloned.
+export const cloneInput = value => {
+  const exotic = exoticName(value);
+  return exotic === undefined ? structuredClone(value) : unknownValue(exotic);
+};
+// The Lean `Js.Unknown` for a JavaScript value: what `typeof` says, and for
+// an object or function the classes of UNKNOWN_CLASSES it is an instance of.
+export const unknownTerm = value => {
+  if (value === undefined) return "Js.Unknown.undef";
+  if (value === null) return "Js.Unknown.null";
+  const primitive = { boolean: "bool", number: "num", bigint: "big", string: "str", symbol: "sym" }[typeof value];
+  if (primitive) return `Js.Unknown.${primitive}`;
+  const classes = UNKNOWN_CLASSES.filter(name => value instanceof globalThis[name]);
+  return `(Js.Unknown.${typeof value === "function" ? "fn" : "obj"} [${classes.map(c => JSON.stringify(c)).join(", ")}])`;
+};
+
 const PROOFCI_VALUE = "__proofciValue";
 export const encodeValue = value => {
   if (value === undefined) return { [PROOFCI_VALUE]: "undefined" };
+  const exotic = exoticName(value);
+  if (exotic !== undefined) return { [PROOFCI_VALUE]: "unknown", value: exotic };
   if (typeof value === "bigint") return { [PROOFCI_VALUE]: "bigint", value: String(value) };
   if (typeof value === "number") {
     if (Object.is(value, -0)) return { [PROOFCI_VALUE]: "number", value: "-0" };
@@ -125,6 +190,10 @@ export const decodeValue = value => {
   // A decimal is replayed as its literal string and materialized from the
   // parameter type below, exactly like generated decimal inputs.
   if (tag === "decimal") return value.value;
+  if (tag === "unknown") {
+    if (!Object.prototype.hasOwnProperty.call(EXOTIC_UNKNOWNS, value.value)) malformedEncoded();
+    return unknownValue(value.value);
+  }
   if (tag === "map") return new Map(value.value.map(([k, v]) => [decodeValue(k), decodeValue(v)]));
   if (tag === "set") return new Set(value.value.map(decodeValue));
   if (tag === "error") {
@@ -185,6 +254,7 @@ export function validValue(type, value, defs = collectInputGraph(type).defs, dep
     case "string": return typeof value === "string";
     case "decimal": return typeof value === "string" && /^-?\d+(?:\.\d+)?$/.test(value);
     case "void": return value === undefined;
+    case "unknown": return true;
     case "constant": return sameValue(constantValue(type), value);
     case "template": return typeof value === "string" && value.length >= type.prefix.length + type.suffix.length && value.startsWith(type.prefix) && value.endsWith(type.suffix);
     case "enum": return type.tags.some(tag => tag.tag === value);
@@ -499,7 +569,7 @@ export function outcomeFailureClass(baseOutcome, headOutcome) {
 export async function minimizeCounterexample({ params, inputs, evaluate, evaluateBatch = null, failureClass, maxSteps = 40, timeoutMs = 1000, waveSize = 32, initialSteps = 0, evaluationCache = null }) {
   const defs = inputDefs(params);
   const started = Date.now();
-  let best = inputs.map(item => structuredClone(item));
+  let best = inputs.map(item => cloneInput(item));
   let bestVerdict = { differs: true, class: failureClass };
   let steps = initialSteps;
   const cache = evaluationCache ?? new Map();
@@ -521,7 +591,7 @@ export async function minimizeCounterexample({ params, inputs, evaluate, evaluat
       return noteEvaluation(tuple, { differs: false, class: "evaluation-error" });
     steps += 1;
     try {
-      return noteEvaluation(tuple, normalize(await evaluate(tuple.map(item => structuredClone(item)))));
+      return noteEvaluation(tuple, normalize(await evaluate(tuple.map(item => cloneInput(item)))));
     } catch (error) {
       return noteEvaluation(tuple, { differs: false, class: "evaluation-error", error });
     }
@@ -542,7 +612,7 @@ export async function minimizeCounterexample({ params, inputs, evaluate, evaluat
       if (pending.length) {
         steps += pending.length;
         try {
-          const answers = await evaluateBatch(pending.map(tuple => tuple.map(item => structuredClone(item))));
+          const answers = await evaluateBatch(pending.map(tuple => tuple.map(item => cloneInput(item))));
           pending.forEach((tuple, index) => noteEvaluation(tuple, normalize(answers?.[index])));
         } catch (error) {
           pending.forEach(tuple => noteEvaluation(tuple, { differs: false, class: "evaluation-error", error }));
@@ -561,14 +631,14 @@ export async function minimizeCounterexample({ params, inputs, evaluate, evaluat
   const tryTuple = async tuple => {
     const verdict = await evaluateOne(tuple);
     if (accepts(verdict)) {
-      best = tuple.map(item => structuredClone(item));
+      best = tuple.map(item => cloneInput(item));
       bestVerdict = verdict;
       return true;
     }
     return false;
   };
   const acceptEvaluated = ({ tuple, verdict }) => {
-    best = tuple.map(item => structuredClone(item));
+    best = tuple.map(item => cloneInput(item));
     bestVerdict = verdict;
     return true;
   };
@@ -601,7 +671,7 @@ export async function minimizeCounterexample({ params, inputs, evaluate, evaluat
       const answers = await evaluateWave(wave);
       const accepted = answers.find(({ verdict }) => accepts(verdict));
       if (accepted) {
-        best = accepted.tuple.map(item => structuredClone(item));
+        best = accepted.tuple.map(item => cloneInput(item));
         bestVerdict = accepted.verdict;
         progress = true;
         iterator = shrinkTupleCandidates(params, best, defs);

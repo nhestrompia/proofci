@@ -88,3 +88,6 @@ gaps	gaps.ts	words
 gaps	gaps.ts	hasVowel
 gaps	gaps.ts	firstDash
 gaps	gaps.ts	countDistinct
+gaps	gaps.ts	roundingStep
+gaps	gaps.ts	drainSteps
+gaps	gaps.ts	firstAbove

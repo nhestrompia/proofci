@@ -49,6 +49,8 @@ REFUSAL_CODES = frozenset({
     "optional-chain", "in-place-mutation", "mixed-number-modes",
     "unassigned-on-path", "returns-nothing", "type-named",
     "rest-parameters", "module-level-mutable", "index-non-array",
+    "enum-string-member", "enum-computed-member", "enum-ambient", "enum-object",
+    "unknown-read", "unknown-test",
     "no-lean-spelling", "not-plain-field", "unknown-callee", "union-callee", "math-member",
     "record-literal", "translator-crash",
     "assignment-in-array-callback", "throw-argument-write", "throw-argument-call",
@@ -64,9 +66,13 @@ REFUSAL_CODES = frozenset({
     "effect-catch-if", "effect-collection", "effect-bind",
     "effect-observability", "effect-inspect", "effect-member", "effect-union",
     "schema-literals", "pipe",
+    # Effect phase 5, the boundary: absent values, `Option` values, declared schema decoding
+    "effect-result", "effect-yield-option", "effect-option-type", "effect-option-nullable", "effect-option-member",
+    "effect-from-option", "schema-decode-undeclared", "schema-decode-schema", "schema-decode-form",
+    "schema-decode-input-type", "schema-decode-sync", "schema-decode-variant", "schema-decode-legacy",
     "yield", "effect-fn",
     # Overloads and remeda's `purry` dispatch
-    "ambiguous-overload", "lazy-dispatch", "purry-dispatch",
+    "ambiguous-overload", "lazy-dispatch", "purry-dispatch", "unmodelled-overload",
     # `bignumber.js` / `MathBN` (Js.Dec)
     "bignumber-version", "bignumber-config", "bignumber-pow", "bignumber-method",
     # Fixed-length tuples and array destructuring

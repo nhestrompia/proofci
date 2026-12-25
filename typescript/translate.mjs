@@ -18,7 +18,8 @@ import { createHazards } from "./hazard.mjs";
 import { narrowedSources, narrowingProblem, withSources } from "./narrow.mjs";
 import { withHint } from "./hints.mjs";
 import { parseRegex } from "./regex.mjs";
-import { REFUSED as EFFECT_REFUSED, COMBINATORS as EFFECT_COMBINATORS, refuseEffect, effectMember, effectFnOf, effectTypeOf, taggedErrorOf, SCHEMA_FIELDS, effectPackageMember, refusePackageMember, effectIntegrity, serviceHandle, serviceTagOf, serviceTagOfType, serviceTypeOf } from "./effect.mjs";
+import { UNKNOWN_CLASSES } from "./shrink-core.mjs";
+import { REFUSED as EFFECT_REFUSED, COMBINATORS as EFFECT_COMBINATORS, refuseEffect, effectMember, effectFnOf, effectTypeOf, taggedErrorOf, SCHEMA_FIELDS, effectPackageMember, refusePackageMember, effectIntegrity, serviceHandle, serviceTagOf, serviceTagOfType, serviceTypeOf, SCHEMA_OPS, SCHEMA_REFUSED, refuseSchemaMember, OPTION_MEMBERS, effectOptionOf } from "./effect.mjs";
 import { remedaHelperFile } from "./remeda.mjs";
 import { bignumberTypeOf, bignumberCtorOf, mathbnClassOf, mathbnSemantics, bignumberIntegrity, bignumberMethod, STATICS as BN_STATICS, RMODE_VALUES, rmodeOf, refuseBignumber } from "./bignumber.mjs";
 
@@ -270,7 +271,10 @@ export class Translator {
     this.serviceEffects = new Map(effects.filter(e => e.service).map(e => [e.service, e])); // `file::Tag` -> its policy entry
     this.serviceTypes = new Map();  // a declared service's interface type -> the tag's class name
     this.serviceEntries = new Map(); // a declared service's tag class name -> its policy entry
-    this.otherEffects = effects.filter(e => !e.call && !e.method && !e.service); // `param` entries
+    // `decode:`/`encode:` entries: `file::SchemaConst` -> its policy entry, per direction.
+    this.schemaEffects = { decode: new Map(effects.filter(e => e.decode).map(e => [e.decode, e])),
+      encode: new Map(effects.filter(e => e.encode).map(e => [e.encode, e])) };
+    this.otherEffects = effects.filter(e => !e.call && !e.method && !e.service && !e.decode && !e.encode); // `param` entries
     this.usesHandles = false;    // a class or library type was met and is an opaque handle
     this.cutHit = false;         // a recursive type was just cut to a handle
     this.paramHit = false;       // a type parameter was just written into a type
@@ -289,6 +293,8 @@ export class Translator {
     this.promiseWrites = null;         // writes and object aliases across the program files promise callbacks can reach
     this.purryInfo = new Map();    // implementation declaration -> its modelled `purry` dispatch
     this.overloadNames = new Map(); // a declared overload signature -> the Lean name a call to it uses
+    this.unmodelledOverloads = new Set(); // same-arity overloads whose types aren't the implementation's
+    this.unknownParams = new Set(); // parameters typed `unknown`, which only type tests read
   }
 
   fail(node, message) {
@@ -437,6 +443,14 @@ export class Translator {
     if (problems.length) {
       const first = problems[0];
       const line = file.getLineAndCharacterOfPosition(first.start).line + 1;
+      // effect 3 made `Option`/`Either` yieldable inside `Effect.gen`; effect 4 does not —
+      // the compiler rejects it, and the pinned runtime dies with "Not a valid effect".
+      const yielded = problems.find(d => /Type '(?:Option|Some|None|Result|Success|Failure)<[^']*>' is not assignable to type 'Effect<any, any, any>'/
+        .test(ts.flattenDiagnosticMessageText(d.messageText, " ")));
+      if (yielded) {
+        const at = file.getLineAndCharacterOfPosition(yielded.start).line + 1;
+        throw new Unsupported(`${relative(this.root, realpathSync(file.fileName))}:${at}: \`yield*\` on an \`Option\` or \`Result\` — effect 4 no longer makes them yieldable (a type error, and a defect at run time)`);
+      }
       throw new Unsupported(`${relative(this.root, realpathSync(file.fileName))}:${line}: TypeScript error: `
         + ts.flattenDiagnosticMessageText(first.messageText, " "));
     }
@@ -488,6 +502,9 @@ export class Translator {
   // Returns a Lean type, as text.
   type(type, node) {
     const { TypeFlags } = ts;
+    if (type.flags & TypeFlags.Unknown) {
+      throw this.fail(node, "`unknown` is only supported as the type of a function's own parameter, read by `typeof`, `instanceof` and `null`/`undefined` tests");
+    }
     if (type.flags & TypeFlags.NumberLike) return this.doubles ? "Js.Dbl" : "Js.Num";
     if (type.flags & TypeFlags.BooleanLike) return "Bool";
     if (type.flags & TypeFlags.BigIntLike) return "Int";
@@ -527,6 +544,16 @@ export class Translator {
       const sym = type.aliasSymbol ?? type.symbol;
       const decl = sym?.declarations?.find(d => taggedErrorOf(ts, d));
       if (decl) return `_root_.${this.declareTaggedError(decl, type, node)}`;
+    }
+    // The `effect` package's `Option<A>` is the model's `Option A` — the same Lean type a
+    // `A | undefined` becomes; only the Node values differ (`Option.some`/`none` objects).
+    {
+      const inner = effectOptionOf(ts, this.checker, type);
+      if (inner) {
+        if (inner.flags & TypeFlags.Never) throw this.fail(node, "an `Option<never>` has no value type — write the `Option`'s type out");
+        if ((inner.isUnion() && this.nullish(inner)) || inner.flags & (TypeFlags.Null | TypeFlags.Undefined | TypeFlags.Void)) throw this.fail(node, "an `Option` of a value that can itself be `null` or `undefined` is not supported — the model's `Option` has one empty case");
+        return `(Option ${this.type(inner, node)})`;
+      }
     }
     if (type.flags & TypeFlags.Object && this.handlesAllowed() && this.handleOf(type)) {
       this.usesHandles = true;
@@ -1061,6 +1088,7 @@ export class Translator {
   }
 
   describe(type, node) {
+    if (type.flags & ts.TypeFlags.Unknown && ts.isParameter(node)) return { kind: "unknown" };
     const lean = this.type(type, node);
     // A tuple is a source-level array even when its Lean product erases a
     // degenerate wrapper (`Unit` for `[]`, the element for `[A]`). Input
@@ -1069,6 +1097,12 @@ export class Translator {
       return { kind: "tuple", elements: this.fixedTuple(type, node).map(element => this.describe(element, node)) };
     }
     if (lean === "Js.Handle") return { kind: "handle", name: this.handleOf(type) ?? type.symbol?.name ?? "object" };
+    {
+      const inner = effectOptionOf(ts, this.checker, type);
+      // Generated, shrunk and written to Lean exactly as a `T | undefined`; the Node
+      // comparison materializes `Option.some`/`Option.none()` where `effectOption` is set.
+      if (inner) return { kind: "optional", nothing: "undefined", effectOption: true, inner: this.describe(inner, node) };
+    }
     if (lean === "Js.Num") return { kind: "number" };
     if (lean === "Js.Dbl") return { kind: "double" };
     if (lean === "Bool") return { kind: "boolean" };
@@ -1281,7 +1315,8 @@ export class Translator {
     const known = this.taggedErrors.get(declaration);
     if (known) return known.lean;
     const info = taggedErrorOf(ts, declaration);
-    const lean = this.leanTypeName(declaration);
+    // The package's own error classes keep one name however the package is installed.
+    const lean = info.builtin ? `Proofci.Package.effect.${info.tag}` : this.leanTypeName(declaration);
     const fields = this.taggedFields(info, declaration, node);
     const text = [`structure ${lean} where`, `  «_tag» : Js.Str`,
       ...fields.map(f => `  ${name(f.name)} : ${f.optional ? `(Option ${f.lean})` : f.lean}`),
@@ -1638,7 +1673,11 @@ export class Translator {
         reason: `${helper.reason} — the \`purry\` dispatch would be checked against a look-alike` };
     }
     if (!helper.trusted) return undefined;
-    const lazy = !/^purry\d*$/.test(text);
+    // `purryWithLazyN` is `purryN` plus a `lazy` factory it writes onto the
+    // data-last function for `pipe`; called directly, both call forms run the
+    // implementation exactly as `purryN`'s do, so only `pipe` (never modelled)
+    // could tell them apart.
+    const lazy = !/^(purry\d*|purryWithLazy\d)$/.test(text);
     return { name: text, lazy,
       reason: `\`${text}\` is a remeda \`lazy\`/\`purryOn\`-style dispatch helper: its \`pipe\` fusion metadata has no model yet` };
   }
@@ -1677,11 +1716,21 @@ export class Translator {
       if (rest.length !== 1) throw this.fail(call, "`purry(impl, args)` takes exactly the implementation and the argument array");
       arity = this.bodyOf(worker).parameters.filter(p => !p.initializer && !p.questionToken && !p.dotDotDotToken).length;
     } else {
-      arity = Number(helper.name.slice(5));
+      const withLazy = helper.name.startsWith("purryWithLazy");
+      arity = Number(helper.name.slice(withLazy ? 13 : 5));
+      if (withLazy) {
+        // The `lazy` factory is only stored on the data-last function. An
+        // identifier is evaluated with no effects, so the model can skip it.
+        const lazyArg = rest.shift();
+        if (!lazyArg || !ts.isIdentifier(unwrap(lazyArg))) throw this.fail(lazyArg ?? call, `\`${helper.name}\` is only modelled when its \`lazy\` argument is a name`);
+      }
       const [count, ...args] = rest;
       const lengthRead = count && ts.isPropertyAccessExpression(unwrap(count)) && unwrap(count).name.text === "length"
         && ts.isIdentifier(unwrap(count).expression) && unwrap(count).expression.text === "arguments";
-      if (!lengthRead) throw this.fail(call, `\`${helper.name}\` is only modelled when its second argument is \`arguments.length\``);
+      if (!lengthRead) {
+        throw this.fail(call, withLazy ? `\`${helper.name}\` is only modelled when its third argument is \`arguments.length\``
+          : `\`${helper.name}\` is only modelled when its second argument is \`arguments.length\``);
+      }
       if (args.length !== arity) throw this.fail(call, `\`${helper.name}\` passes ${args.length} argument(s); the dispatch needs exactly ${arity}`);
       if (!args.every(a => ts.isIdentifier(unwrap(a)))) throw this.fail(call, `\`${helper.name}\` can only dispatch on the dispatcher's own parameters`);
     }
@@ -1695,11 +1744,18 @@ export class Translator {
   // is data-last (`data => impl(data, ...args)`), emitted as `<f>.last`.
   declarePurry(declaration, { worker, arity }) {
     const overloads = this.overloadsOf(declaration);
-    const firsts = overloads.filter(d => d.parameters.length === arity);
-    const lasts = overloads.filter(d => d.parameters.length === arity - 1);
-    if (overloads.length !== firsts.length + lasts.length || firsts.length > 1 || lasts.length > 1) {
+    let firsts = overloads.filter(d => d.parameters.length === arity);
+    let lasts = overloads.filter(d => d.parameters.length === arity - 1);
+    if (overloads.length !== firsts.length + lasts.length) {
       throw this.fail(declaration, `\`${declaration.name.text}\` is overloaded and its declared signatures don't pick one data-first and at most one data-last call form`);
     }
+    // The dispatch runs on `arguments.length` alone, so overloads of one arity
+    // differ only in their types (`add(bigint, bigint)` beside `add(number,
+    // number)`). The model is the implementation, so it covers the one overload
+    // whose types are the implementation's; a call the compiler resolves to
+    // another is refused at the call site.
+    if (firsts.length > 1) firsts = this.purryMatching(declaration, worker, firsts, false);
+    if (lasts.length > 1) lasts = this.purryMatching(declaration, worker, lasts, true);
     if (!firsts.length && !overloads.length) {
       // Not overloaded at all: the implementation's own signature is the
       // data-first form.
@@ -1757,6 +1813,41 @@ export class Translator {
     }
     this.purryInfo.set(declaration, { first: firsts[0] ?? null, last: lasts[0] ?? null, worker, arity, lean });
     return lean;
+  }
+
+  // Of several same-arity overloads, the one whose parameter and result types
+  // translate to the implementation's (for a data-last overload: its extra
+  // arguments, then the data its returned function takes). Probing a type may
+  // declare it, so every probe is rolled back; only an exact match is kept.
+  purryMatching(declaration, worker, overloads, last) {
+    const workerFn = this.bodyOf(worker);
+    const probe = (types, node) => {
+      const state = this.typeState();
+      try { return types.map(t => this.type(t, node)).join(" → "); } catch (error) {
+        if (!(error instanceof Unsupported)) throw error;
+        return undefined;
+      } finally { this.restoreTypeState(state); }
+    };
+    const workerSignature = this.checker.getSignatureFromDeclaration(workerFn);
+    const wanted = probe([...workerFn.parameters.map(p => this.checker.getTypeAtLocation(p)), workerSignature.getReturnType()], workerFn);
+    const matching = wanted === undefined ? [] : overloads.filter(over => {
+      const signature = this.checker.getSignatureFromDeclaration(over);
+      let params = signature.getParameters();
+      let result = signature.getReturnType();
+      if (last) {
+        const inner = result.getCallSignatures()[0];
+        if (!inner || inner.getParameters().length !== 1) return false;
+        params = [inner.getParameters()[0], ...params];
+        result = inner.getReturnType();
+      }
+      if (params.length !== workerFn.parameters.length) return false;
+      return probe([...params.map(p => this.checker.getTypeOfSymbolAtLocation(p, over)), result], over) === wanted;
+    });
+    if (matching.length !== 1) {
+      throw this.fail(declaration, `\`${declaration.name.text}\` is overloaded and its declared signatures don't pick one data-first and at most one data-last call form`);
+    }
+    for (const over of overloads) if (over !== matching[0]) this.unmodelledOverloads.add(over);
+    return matching;
   }
 
   // A call argument for a purry worker whose parameter at `index` is optional
@@ -1901,6 +1992,29 @@ export class Translator {
     return op;
   }
 
+  // The world operation a `decode:`/`encode:` entry stands for, declared once per entry:
+  // its argument is the value the program hands the schema, its answer `Settled` — the
+  // schema's output type, or one of the `Effect`'s failures (`SchemaError`).
+  declareSchemaEffect(entry, direction, member, key, inputType, effT, node) {
+    // Not `file::name`: the Node comparison replaces a project function an `effects` key
+    // names that way, and a schema constant must keep running as itself.
+    const opKey = `Schema.${direction}(${key.replace("::", " ")})`;
+    const known = this.effectOps.get(opKey);
+    const argLean = this.type(inputType, node);
+    if (known) {
+      if (known.args !== argLean) throw this.fail(node, `\`${key}\` is ${direction}d from \`${known.args}\` elsewhere and \`${argLean}\` here — one \`${direction}:\` entry has one input type`);
+      return known;
+    }
+    const [file, schemaName] = key.split("::");
+    const op = { id: entry.id, key: opKey, kind: entry.kind ?? "read", lean: name(entry.id), args: argLean,
+      result: `Js.Settled ${this.type(effT.a, node)} Proofci.Effects.Failure`, settled: true,
+      params: [this.describe(inputType, node)],
+      returns: { kind: "effect", value: this.describe(effT.a, node), errors: this.failureDescribes(effT.e, node) },
+      schema: { file, name: schemaName, direction, member } };
+    this.effectOps.set(opKey, op);
+    return op;
+  }
+
   // Why the narrowing in a policy entry can't be used, or nothing. `signature` must be what the compiler
   // reports for the callee as written (so a change to its type is seen), and `narrowed` may differ from it
   // only where `any` is written.
@@ -1988,7 +2102,8 @@ export class Translator {
     const arm = (name, body) => `  | .${name} => ${body}`;
     return [
       "namespace Proofci.Effects", "",
-      "inductive Op where", ...ops.map(o => `  | ${o.lean}`), ...(ops.length ? ["  deriving DecidableEq, Repr"] : []), "",
+      // A schema operation is marked: mutation testing plants its decode-failure mutant there only.
+      "inductive Op where", ...ops.map(o => `  | ${o.lean}${o.schema ? ` -- ${o.key}` : ""}`), ...(ops.length ? ["  deriving DecidableEq, Repr"] : []), "",
       // The typed-failure channel of every function in this translation: one constructor per
       // `TaggedError` class, discriminated by which class it is (the `_tag` is a field).
       // Declared first: a service method's `Res` is a `Settled` over it.
@@ -2439,6 +2554,12 @@ export class Scope {
     if (ts.isIdentifier(p.name)) {
       const symbol = this.symbol(p.name);
       local(p.name.text);
+      if (declared.flags & ts.TypeFlags.Unknown) {
+        if (p.initializer || p.questionToken) throw this.t.fail(p, "an optional or defaulted `unknown` parameter is not supported yet");
+        this.t.unknownParams.add(symbol);
+        this.taken.add(this.rebind(symbol, env));
+        return `(${this.current(symbol, env)} : Js.Unknown)`;
+      }
       if (!p.initializer) {
         this.taken.add(this.rebind(symbol, env));
         return `(${this.current(symbol, env)} : ${this.t.type(type, p)})`;
@@ -3653,19 +3774,22 @@ export class Scope {
 
   forLoop(statement, rest, flow, env) {
     const initializer = statement.initializer;
-    if (!initializer || !ts.isVariableDeclarationList(initializer)) throw this.t.fail(statement, "a `for` loop needs a declaration");
-    if (!(initializer.flags & ts.NodeFlags.BlockScoped)) throw this.t.fail(statement, "`var` is not supported");
+    // `for (; test; update)` keeps its counter in a variable declared before the
+    // loop: it is loop state like any other outer variable the loop writes, and
+    // the code after the loop sees its last value.
+    if (initializer && !ts.isVariableDeclarationList(initializer)) throw this.t.fail(statement, "a `for` loop needs a declaration");
+    if (initializer && !(initializer.flags & ts.NodeFlags.BlockScoped)) throw this.t.fail(statement, "`var` is not supported");
     if (!statement.condition || !statement.incrementor) throw this.t.fail(statement, "a `for` loop needs a condition and an update");
     const lines = [];
     const start = new Map(env);
-    for (const declaration of initializer.declarations) {
+    for (const declaration of initializer?.declarations ?? []) {
       if (!ts.isIdentifier(declaration.name) || !declaration.initializer) throw this.t.fail(declaration, "a `for` loop needs plain declarations");
       const symbol = this.symbol(declaration.name);
       const value = this.convert(declaration.initializer, this.declaredType(symbol, declaration.name), start, lines);
       lines.push(`let ${this.rebind(symbol, start)} ← Result.ok (${value})`);
     }
     // The counters live in the loop's state, but nothing after the loop sees them.
-    const counters = this.declaredBy(initializer).filter(symbol => this.isWrittenIn(symbol, statement));
+    const counters = initializer ? this.declaredBy(initializer).filter(symbol => this.isWrittenIn(symbol, statement)) : [];
     const outer = this.assignedIn([statement]);
     const code = this.emitLoop(statement, [...counters, ...outer], rest, flow, start, (body, inside, leave, again) => {
       const head = [];
@@ -3748,6 +3872,11 @@ export class Scope {
   // branch where it is present sees the plain value.
   narrowing(test, env) {
     test = unwrap(test);
+    // A test on an `unknown` parameter narrows nothing the model keeps: it is a plain condition.
+    if (this.unknownSubject(test) || (ts.isBinaryExpression(test) && [test.left, test.right].some(side => {
+      side = unwrap(side);
+      return this.unknownSubject(side) || (ts.isTypeOfExpression(side) && this.unknownSubject(side.expression));
+    }))) return undefined;
     if (ts.isPrefixUnaryExpression(test) && test.operator === ts.SyntaxKind.ExclamationToken) {
       const inner = this.testNarrowing(test.operand, env);
       return inner && (arm => inner((onPath, branchEnv) => arm(!onPath, branchEnv)));
@@ -4033,7 +4162,14 @@ export class Scope {
   // nullable slot. Two different named types are never treated as compatible,
   // because TypeScript's structural typing would let extra fields through.
   convert(node, target, env, lines) {
+    // `x as unknown as T` keeps the refusal type assertions get below.
+    const asserted = node.parent && (ts.isAsExpression(node.parent) || ts.isTypeAssertionExpression(node.parent)) && node.parent.expression === node;
     node = unwrap(node);
+    if (target.flags & ts.TypeFlags.Unknown && !asserted) {
+      const subject = this.unknownSubject(node);
+      if (!subject) throw this.t.fail(node, "only an `unknown` parameter can be passed where `unknown` is expected");
+      return this.current(subject, env);
+    }
     // An `Effect` is not a value the model has: it can only be run (`yield*`, `return`,
     // `pipe`) — never passed where a plain value is read, where binding it would run it.
     if (this.effMode && this.t.effectOf(this.typeOf(node), node)) {
@@ -4628,6 +4764,10 @@ export class Scope {
     const symbol = this.symbol(node);
     const declaration = symbol?.valueDeclaration;
     if (!declaration) throw this.t.fail(node, `\`${node.text}\` is not declared in the translated code`);
+    if (ts.isEnumDeclaration(declaration)) throw this.t.fail(node, "an `enum` is only supported through its members (`E.Member`), not as an object");
+    if (this.t.unknownParams.has(symbol)) {
+      throw this.t.fail(node, "an `unknown` value is only read by `typeof`, `instanceof` a built-in class, a `null`/`undefined` test, or passed on as `unknown`");
+    }
     if (this.isModuleLevel(declaration)) {
       const constant = this.t.declareConstant(declaration);
       if (constant.dbl !== undefined && Boolean(constant.dbl) !== Boolean(this.t.doubles)) {
@@ -4661,6 +4801,32 @@ export class Scope {
     return this.current(symbol, env);
   }
 
+  // `E.Member` of a numeric `enum` declared in the translated code is the number
+  // the compiler gives that member: TypeScript refuses writes to it, and the
+  // translator refuses code with compiler errors, so it is a constant. A string
+  // member, a computed one or an enum from outside the package is refused.
+  enumMember(node) {
+    const object = unwrap(node.expression);
+    if (!ts.isIdentifier(object)) return undefined;
+    let symbol = this.checker.getSymbolAtLocation(object);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = this.checker.getAliasedSymbol(symbol);
+    if (!symbol || !(symbol.flags & ts.SymbolFlags.Enum)) return undefined;
+    const declarations = (symbol.declarations ?? []).filter(ts.isEnumDeclaration);
+    for (const declaration of declarations) {
+      this.t.checkFile(declaration.getSourceFile());
+      if (declaration.getSourceFile().isDeclarationFile || ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Ambient) {
+        throw this.t.fail(node, "an `enum` declared with `declare` has no values the translator can read");
+      }
+    }
+    const memberSymbol = this.checker.getSymbolAtLocation(node.name);
+    const memberDeclaration = memberSymbol?.valueDeclaration;
+    if (!memberDeclaration || !ts.isEnumMember(memberDeclaration)) throw this.t.fail(node, `\`${node.name.text}\` is not a member of this \`enum\``);
+    const value = this.checker.getConstantValue(memberDeclaration);
+    if (typeof value === "string") throw this.t.fail(node, "string `enum` members are not supported yet");
+    if (typeof value !== "number") throw this.t.fail(node, "an `enum` member whose value is computed is not supported");
+    return this.t.number(value, node);
+  }
+
   isModuleLevel(declaration) {
     let node = declaration;
     while (node && !ts.isFunctionLike(node) && !ts.isSourceFile(node)) node = node.parent;
@@ -4670,6 +4836,8 @@ export class Scope {
   property(node, env, lines) {
     const object = unwrap(node.expression);
     this.refuseCut(node, object);
+    const member = this.enumMember(node);
+    if (member !== undefined) return member;
     const known = env.get(this.fieldKey(node));
     if (known) return known.lean;
     const caught = this.caughtVariable(object);
@@ -4806,6 +4974,70 @@ export class Scope {
     return fresh;
   }
 
+  // The `unknown` parameter `node` reads, if it is one.
+  unknownSubject(node) {
+    node = unwrap(node);
+    if (!ts.isIdentifier(node)) return undefined;
+    const symbol = this.symbol(node);
+    return symbol && this.t.unknownParams.has(symbol) ? symbol : undefined;
+  }
+
+  // The built-in class `C` or `globalThis.C` names, if it is one of the classes
+  // `Js.Unknown` records — and not a local or package binding of the same name.
+  builtinClass(node) {
+    node = unwrap(node);
+    let named = node;
+    if (ts.isPropertyAccessExpression(node)) {
+      const object = unwrap(node.expression);
+      if (!ts.isIdentifier(object) || object.text !== "globalThis") return undefined;
+      const holder = this.checker.getSymbolAtLocation(object);
+      if (holder?.valueDeclaration && !this.t.program.isSourceFileDefaultLibrary(holder.valueDeclaration.getSourceFile())) return undefined;
+      named = node.name;
+    } else if (!ts.isIdentifier(node)) return undefined;
+    if (!UNKNOWN_CLASSES.includes(named.text)) return undefined;
+    const declaration = this.checker.getSymbolAtLocation(named)?.valueDeclaration;
+    if (!declaration || !this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) return undefined;
+    return named.text;
+  }
+
+  // A type test on an `unknown` parameter: `typeof v === "…"`, `v instanceof C`
+  // for a built-in class, `v === null`, `v === undefined`, `v == null`, and their
+  // negations. Anything else that reads the parameter is refused by `identifier`.
+  unknownTest(node, env) {
+    const op = node.operatorToken.kind, K = ts.SyntaxKind;
+    const left = unwrap(node.left), right = unwrap(node.right);
+    if (op === K.InstanceOfKeyword) {
+      const subject = this.unknownSubject(left);
+      if (!subject) return undefined;
+      const cls = this.builtinClass(right);
+      if (!cls) throw this.t.fail(node, `\`instanceof\` on an \`unknown\` value is only supported with a built-in class (${UNKNOWN_CLASSES.slice(0, 4).map(c => `\`${c}\``).join(", ")}, …)`);
+      return `Js.Unknown.instOf ${this.current(subject, env)} ${JSON.stringify(cls)} = true`;
+    }
+    const strict = op === K.EqualsEqualsEqualsToken || op === K.ExclamationEqualsEqualsToken;
+    const loose = op === K.EqualsEqualsToken || op === K.ExclamationEqualsToken;
+    if (!strict && !loose) return undefined;
+    const negate = op === K.ExclamationEqualsEqualsToken || op === K.ExclamationEqualsToken;
+    const wrap = test => negate ? `¬(${test})` : test;
+    const typeOf = ts.isTypeOfExpression(left) ? left : ts.isTypeOfExpression(right) ? right : undefined;
+    if (typeOf) {
+      const subject = this.unknownSubject(typeOf.expression);
+      if (!subject) return undefined;
+      const literal = typeOf === left ? right : left;
+      if (!strict || !ts.isStringLiteralLike(literal)) {
+        throw this.t.fail(node, "`typeof` on an `unknown` value is only supported compared with `===` or `!==` to a string literal");
+      }
+      return wrap(`Js.Unknown.typeOf ${this.current(subject, env)} = ${this.text(literal.text)}`);
+    }
+    const subject = this.unknownSubject(left) ?? this.unknownSubject(right);
+    if (!subject) return undefined;
+    const other = this.unknownSubject(left) ? right : left;
+    const isNull = other.kind === K.NullKeyword;
+    const isUndefined = this.isUndefined(other);
+    if (!isNull && !isUndefined) throw this.t.fail(node, "an `unknown` value is only compared with `null` or `undefined`");
+    const value = this.current(subject, env);
+    return wrap(loose ? `Js.Unknown.isNullish ${value} = true` : `Js.Unknown.${isNull ? "isNull" : "isUndef"} ${value} = true`);
+  }
+
   isLocal(node) {
     const declaration = this.symbol(node)?.valueDeclaration;
     return Boolean(declaration) && !this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile());
@@ -4846,7 +5078,20 @@ export class Scope {
       const term = this.eff(node, env, lines);
       return wantApp ? term : this.bind(term, lines);
     }
+    // `Schema.decodeUnknownEffect(S)(input)`: a declared `decode:`/`encode:` operation.
+    const schemaOp = ts.isCallExpression(callee) ? effectPackageMember(ts, this.checker, unwrap(callee.expression)) : undefined;
+    if (schemaOp?.ns === "Schema" && SCHEMA_REFUSED[schemaOp.member]) throw this.t.fail(node, refuseSchemaMember(schemaOp.member));
+    if (schemaOp?.ns === "Schema" && SCHEMA_OPS[schemaOp.member]) {
+      if (awaited) throw this.t.fail(node, `\`await\` on an \`Effect\` — \`yield*\` \`Schema.${schemaOp.member}\` inside \`Effect\` code`);
+      const term = this.schemaCall(schemaOp.member, callee, node, env, lines);
+      return wantApp ? term : this.bind(term, lines);
+    }
     const pkgMember = effectPackageMember(ts, this.checker, callee);
+    if (pkgMember?.ns === "Option" && OPTION_MEMBERS.has(pkgMember.member)) return this.optionCall(pkgMember.member, node, env, lines);
+    if (pkgMember?.ns === "Schema" && SCHEMA_REFUSED[pkgMember.member]) throw this.t.fail(node, refuseSchemaMember(pkgMember.member));
+    if (pkgMember?.ns === "Schema" && SCHEMA_OPS[pkgMember.member]) {
+      throw this.t.fail(node, `\`Schema.${pkgMember.member}(schema)\` must be applied to its input where it is written — \`Schema.${pkgMember.member}(schema)(input)\``);
+    }
     if (pkgMember) throw this.t.fail(node, refusePackageMember(pkgMember));
     if (!wantApp && ts.isPropertyAccessExpression(callee) && callee.name.text === "pipe" && this.effMode && this.t.effectOf(this.typeOf(callee.expression), callee.expression)) {
       return this.bind(this.pipeFold(callee.expression, [...node.arguments], env, lines), lines);
@@ -4953,6 +5198,11 @@ export class Scope {
       throw this.t.fail(node, `\`${signature.declaration.name.text}\` is overloaded and this call resolves to its implementation signature, not a declared overload`);
     }
     let lean = this.t.declareFunction(declaration);
+    for (const resolved of [signature?.declaration, ts.isCallExpression(callee) ? this.checker.getResolvedSignature(callee)?.declaration : undefined]) {
+      if (resolved && this.t.unmodelledOverloads.has(resolved)) {
+        throw this.t.fail(node, `this call resolves to an overload of \`${resolved.name.text}\` whose types aren't its implementation's, so the model doesn't cover it`);
+      }
+    }
     // A call the compiler resolved to a declared overload uses that overload's
     // name (`f` data-first, `f.last` data-last), not the implementation's.
     lean = this.t.overloadNames.get(signature?.declaration) ?? lean;
@@ -5579,6 +5829,7 @@ export class Scope {
         return `(Js.Eff.pure ⟨${serviceHandle(tagged.entry.id)}⟩ : Proofci.Effects.Eff Js.Handle)`;
       }
       case "try": return this.effectTry(args, node, env, lines);
+      case "fromNullishOr": case "fromOption": return this.effectFromAbsent(member, args, node, env, lines);
       case "promise": {
         if (args.length !== 1) throw this.t.fail(node, "`Effect.promise` takes one zero-argument thunk");
         const operation = this.promiseOperation(args[0], node, env, lines, "promise");
@@ -5625,6 +5876,109 @@ export class Scope {
       default:
         throw this.t.fail(node, `\`Effect.${member}\` is not supported yet`);
     }
+  }
+
+  // A value-level `Option.<member>(…)` call of the `effect` package. The model's `Option A`
+  // is the Lean `Option A`, so these are its constructors and tests.
+  optionCall(member, node, env, lines) {
+    const args = [...node.arguments];
+    const optionType = effectOptionOf(ts, this.checker, this.typeOf(node));
+    const argType = args[0] && this.typeOf(args[0]);
+    const nullishArg = argType && ((argType.isUnion() && this.t.nullish(argType)) || argType.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined));
+    switch (member) {
+      case "some": {
+        if (args.length !== 1 || !optionType) throw this.t.fail(node, "`Option.some` takes one value");
+        return `(some ${this.convert(args[0], optionType, env, lines)})`;
+      }
+      case "none": {
+        const contextual = this.checker.getContextualType(node);
+        const inner = [optionType, contextual && effectOptionOf(ts, this.checker, contextual)].find(t => t && !(t.flags & ts.TypeFlags.Never));
+        if (args.length || !inner) throw this.t.fail(node, "`Option.none()` needs its value type — write `Option.none<T>()` or give the binding an `Option<T>` type");
+        return `(none : Option ${this.t.type(inner, node)})`;
+      }
+      case "fromNullishOr": case "fromUndefinedOr": {
+        if (args.length !== 1 || !optionType) throw this.t.fail(node, `\`Option.${member}\` takes one value`);
+        if (member === "fromUndefinedOr" && argType.isUnion() && argType.types.some(t => t.flags & ts.TypeFlags.Null)) {
+          throw this.t.fail(node, "`Option.fromUndefinedOr` of a value that can be `null` is not supported — the model's `Option` has one empty case; use `Option.fromNullishOr`");
+        }
+        const value = this.convert(args[0], argType, env, lines);
+        if (argType.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) return `(none : Option ${this.t.type(optionType, node)})`;
+        return nullishArg ? value : `(some ${value})`;
+      }
+      case "isSome": case "isNone": {
+        if (args.length !== 1 || !effectOptionOf(ts, this.checker, argType)) throw this.t.fail(node, `\`Option.${member}\` takes one \`Option\``);
+        return `(Option.${member} ${this.convert(args[0], argType, env, lines)})`;
+      }
+      case "getOrUndefined": {
+        if (args.length !== 1 || !effectOptionOf(ts, this.checker, argType)) throw this.t.fail(node, "`Option.getOrUndefined` takes one `Option`");
+        return this.convert(args[0], argType, env, lines);
+      }
+    }
+    throw this.t.fail(node, `\`Option.${member}\` is not supported yet`);
+  }
+
+  // `Schema.decodeUnknownEffect(S)(input)` and its `decodeEffect`/`encodeEffect`/
+  // `encodeUnknownEffect` siblings, for a schema a `decode:`/`encode:` effects entry
+  // names: one oracle step, recorded in the history with its input, whose answer is
+  // a value of the schema's type or a typed `SchemaError`. The schema itself is not
+  // modelled — see docs/research/effect.md §5 for what that does and doesn't promise.
+  schemaCall(member, inner, node, env, lines) {
+    if (!this.effMode) throw this.t.fail(node, `\`Schema.${member}\` is only supported inside a function that returns an \`Effect\``);
+    const direction = SCHEMA_OPS[member];
+    const schema = inner.arguments[0] && unwrap(inner.arguments[0]);
+    if (!schema || !ts.isIdentifier(schema)) {
+      throw this.t.fail(node, `\`Schema.${member}\` takes a schema constant by name — declare it as a module-level \`const\` and list it under \`effects\` as \`${direction}: file.ts::Name\``);
+    }
+    let symbol = this.checker.getSymbolAtLocation(schema);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = this.checker.getAliasedSymbol(symbol);
+    const declaration = symbol?.valueDeclaration;
+    const list = declaration?.parent;
+    if (!declaration || !ts.isVariableDeclaration(declaration) || !ts.isIdentifier(declaration.name) || declaration.getSourceFile().isDeclarationFile
+        || !(list && ts.isVariableDeclarationList(list) && list.flags & ts.NodeFlags.Const) || !ts.isSourceFile(list.parent?.parent)) {
+      throw this.t.fail(node, `\`Schema.${member}\`'s schema must be a module-level \`const\` of the package, so an \`effects\` entry can name it`);
+    }
+    const file = relative(this.t.root, realpathSync(declaration.getSourceFile().fileName)).split(sep).join("/");
+    const key = `${file}::${declaration.name.text}`;
+    const entry = this.t.schemaEffects[direction].get(key);
+    if (!entry) {
+      throw this.t.fail(node, `\`Schema.${member}(${declaration.name.text})\` is an outside operation \`effects\` doesn't list — add a \`${direction}: ${key}\` entry`);
+    }
+    if (node.arguments.length < 1) throw this.t.fail(node, `\`Schema.${member}(${declaration.name.text})\` must be applied to the value it ${direction}s`);
+    const effT = this.t.effectOf(this.typeOf(node), node);
+    if (!effT) throw this.t.fail(node, `\`Schema.${member}\` must make an \`Effect\` here`);
+    const inputType = this.typeOf(node.arguments[0]);
+    const op = this.t.declareSchemaEffect(entry, direction, member, key, inputType, effT, node);
+    const arg = this.convert(node.arguments[0], inputType, env, lines);
+    this.t.noteEffects([entry.id]);
+    return `(Proofci.Effects.callSettled .${op.lean} ${arg} >>= Js.Eff.settle)`;
+  }
+
+  // `Effect.fromNullishOr(x)` / `Effect.fromOption(o)`: the value, or a typed
+  // `NoSuchElementError` failure when it is absent. Effect 4 no longer makes an `Option`
+  // yieldable (`yield* option` is a type error and a defect at run time), so these two
+  // are the boundary between an absent value and the failure channel. The model reads
+  // `null`, `undefined` and `Option.none()` as the same `none`; `fromNullishOr` fails on
+  // all three and only on them (`0`, `""` and `false` succeed), as the pinned runtime does.
+  effectFromAbsent(member, args, node, env, lines) {
+    if (args.length !== 1) {
+      throw this.t.fail(node, member === "fromOption"
+        ? "`Effect.fromOption` with an `onNone` thunk is not supported yet — use `Effect.fromOption(option)` and `Effect.mapError`/`catchTag(\"NoSuchElementError\", …)`"
+        : "`Effect.fromNullishOr` takes one value");
+    }
+    const argType = this.typeOf(args[0]);
+    if (member === "fromOption" && !effectOptionOf(ts, this.checker, argType)) {
+      throw this.t.fail(node, "`Effect.fromOption` here takes an `Option` value — the lazy `fromOption(() => error)` form is not supported yet");
+    }
+    const effT = this.t.effectOf(this.typeOf(node), node);
+    const [failure] = this.t.failureEntries(effT?.e, node);
+    if (!failure) throw this.t.fail(node, `\`Effect.${member}\`'s failure type is not \`NoSuchElementError\``);
+    const fail = `Js.Eff.fail (Proofci.Effects.Failure.${failure.ctor} ⟨${leanString(failure.tag)}⟩)`;
+    const value = this.convert(args[0], argType, env, lines);
+    const absent = member === "fromOption" || (argType.isUnion() && this.t.nullish(argType)) || argType.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined);
+    if (!absent) return `(Js.Eff.pure ${value})`;
+    if (argType.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) return `(${fail})`;
+    const v = this.fresh();
+    return `(match ${value} with | some ${v} => Js.Eff.pure ${v} | none => ${fail})`;
   }
 
   // A `pipe` stage: `Effect.X(…)` standing for the `Eff → Eff` it becomes. `Effect.orDie`
@@ -6766,6 +7120,8 @@ export class Scope {
     }
     if (ts.isBinaryExpression(node)) {
       const op = node.operatorToken.kind;
+      const unknownTest = this.unknownTest(node, env);
+      if (unknownTest) return unknownTest;
       if (op === ts.SyntaxKind.InKeyword) {
         if (!this.isDict(node.right)) throw this.t.fail(node, "`in` is only supported on records of dynamic keys (`Record<string, V>`)");
         const key = this.dictKey(node.left, env, lines);
@@ -7226,7 +7582,7 @@ export function translate({ root, module, targets, paths, repository, policyRoot
   const records = () => translator.shaped.flatMap(({ type, node }) => {
     try { return [translator.describe(type, node)]; } catch { return []; }
   });
-  const effectList = [...translator.effectOps.values()].map(({ id, key, kind, narrowed, lean, params, returns, settled }) => ({ id, call: key, kind, ...(narrowed ? { narrowed } : {}), lean, params, returns, ...(settled ? { settled } : {}) }));
+  const effectList = [...translator.effectOps.values()].map(({ id, key, kind, narrowed, lean, params, returns, settled, schema }) => ({ id, call: key, kind, ...(narrowed ? { narrowed } : {}), lean, params, returns, ...(settled ? { settled } : {}), ...(schema ? { schema } : {}) }));
   // The `service:` entries the translation used — the Node stand-ins provide each tag.
   const serviceList = [...translator.serviceEntries.entries()].map(([tag, entry]) => ({ id: entry.id, service: entry.service, tag, handle: serviceHandle(entry.id) }));
   return { module, source: `${[...header, ...order.flatMap(d => [d, ""])].join("\n")}\n`, failures, names, fatal, signatures, ...(includeCalleeSignatures ? { calleeSignatures } : {}), assumed, effects: effectsUsed, argumentsRelied, constantsRelied, effectList, serviceList, packages, records: records(),
