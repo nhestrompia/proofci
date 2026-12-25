@@ -47,7 +47,7 @@ class CapabilityCliTests(unittest.TestCase):
         self.assertTrue(commands["doctor"]["json"])
         self.assertTrue(commands["capabilities"]["json"])
         self.assertTrue(commands["scan"]["json"])
-        self.assertFalse(commands["check"]["json"])
+        self.assertTrue(commands["check"]["json"])
         self.assertIn("typescript", data)
         self.assertIn("rust", data)
 
@@ -214,15 +214,14 @@ import('./typescript/effect.mjs').then((m) => {
     def test_runtime_images_and_python_package_carry_constructs_json(self):
         for relative in ("toolchain/Dockerfile", "toolchain/Release.Dockerfile"):
             text = (ROOT / relative).read_text()
-            self.assertIn(
-                "COPY docs/skills/proofci/constructs.json /opt/proofci/docs/skills/proofci/constructs.json",
-                text, relative)
+            # The whole skill directory (tests/test_skill.py checks the rest of it).
+            self.assertIn("COPY docs/skills/proofci /opt/proofci/docs/skills/proofci", text, relative)
         language = (ROOT / "toolchain" / "Language.Dockerfile").read_text()
         self.assertIn("COPY --from=source /opt/proofci/docs /opt/proofci/docs", language)
         dockerignore = (ROOT / ".dockerignore").read_text()
         self.assertIn("!docs/skills/proofci/constructs.json", dockerignore)
         pyproject = (ROOT / "pyproject.toml").read_text()
-        self.assertIn('"proofci-runtime/docs/skills/proofci" = ["docs/skills/proofci/constructs.json"]', pyproject)
+        self.assertIn('"proofci-runtime/docs/skills/proofci" = ["docs/skills/proofci/constructs.json", ', pyproject)
         userbase = Path(site.getuserbase())
         self.assertIn(userbase / "proofci-runtime" / "docs" / "skills" / "proofci" / "constructs.json",
                       capabilities.CONSTRUCTS_CANDIDATES)
