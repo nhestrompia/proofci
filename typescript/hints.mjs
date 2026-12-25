@@ -280,7 +280,14 @@ export const HINTS = [
   [/`for await`/, "`await` inside a plain `for...of` loop"],
   [/`for\.\.\.of` is only supported on arrays and sets/, "loop over an array or a `Set`; a `Map` can't be iterated yet, so keep its keys in an array"],
   [/`for\.\.\.of` needs a plain variable/, "loop with a plain name (`for (const entry of xs)`) and read its fields inside"],
-  [/a `for` loop needs|this `for` update/, "write `for (let i = 0; i < n; i++)` (the update can be `i++`, `i--`, `i += k` or `i = ...`)"],
+  [/a `for` loop needs|this `for` update/, "write `for (let i = 0; i < n; i++)`, or `for (; i < n; i++)` over a `let` declared before the loop (the update can be `i++`, `i--`, `i += k` or `i = ...`)"],
+
+  // enums
+  [/string `enum` members are not supported/, "replace the `enum` with a string-literal union (`type T = \"a\" | \"b\"`) and compare with the strings"],
+  [/an `enum` member whose value is computed/, "give each member a number literal (`A = 1`) or leave it to count up from the one before"],
+  [/an `enum` declared with `declare`/, "declare the `enum` in the package with its values, or use the numbers it stands for"],
+  [/an `enum` is only supported through its members/, "read the members by name (`E.A`); the enum object itself (`Object.values(E)`, `E[n]`) has no model, so keep the values you iterate in an array"],
+  [/is not a member of this `enum`/, "read a member the `enum` declares"],
 
   // null checks and conditions
   [/only a variable or field can be tested against null/, "store the value in a `const` and test that"],
@@ -550,6 +557,10 @@ const FIXED_STRING_CODES = [
   [/`null` argument where the parameter has a default/, "default-null-argument"],
   [/rest parameters are not supported/, "rest-parameters"],
   [/reading a module-level `let` or `var`/, "module-level-mutable"],
+  [/string `enum` members are not supported/, "enum-string-member"],
+  [/an `enum` member whose value is computed|is not a member of this `enum`/, "enum-computed-member"],
+  [/an `enum` declared with `declare`/, "enum-ambient"],
+  [/an `enum` is only supported through its members/, "enum-object"],
   [/`\[\]` is only supported on arrays/, "index-non-array"],
   [/has no Lean spelling yet/, "no-lean-spelling"],
   [/is not a plain field/, "not-plain-field"],

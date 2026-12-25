@@ -218,6 +218,14 @@
     {
       "construct": "MathBN totals wrappers, where its class source is in the project",
       "source": "import BigNumber from \"bignumber.js\"\nclass MathBN { static add(...xs: BigNumber[]) { let r = xs[0]; for (let i = 1; i < xs.length; i++) r = r.plus(xs[i]); return r; } static gt(a: BigNumber, b: BigNumber) { return a.gt(b); } }\nexport function f(a: BigNumber, b: BigNumber): boolean { return MathBN.gt(MathBN.add(a, b), a); }"
+    },
+    {
+      "construct": "numeric enum members, read as the constants the compiler gives them, and numeric enum types as numbers",
+      "source": "enum Color { Red, Blue = 5 } export function f(c: Color): number { return c === Color.Red ? 1 : Color.Blue; }"
+    },
+    {
+      "construct": "`for (; test; update)` over a `let` declared before the loop, read after it",
+      "source": "export function f(s: string): number { let i = 0; for (; i < s.length; i++) { if (s.charCodeAt(i) === 32) break; } return i; }"
     }
   ],
   "refused": [
@@ -306,11 +314,18 @@
       "code": "type-date"
     },
     {
-      "construct": "enum type (e.g. a Prisma enum import)",
+      "construct": "string enum member (e.g. a Prisma enum import)",
       "workaround": "replace the enum with a string-literal union (`type T = \"a\" | \"b\"`) and compare with the strings",
-      "source": "enum Color { Red, Blue } export function f(c: Color): number { return c === Color.Red ? 1 : 0; }",
-      "reason": "module-level `let` or `var`",
-      "code": "module-level-mutable"
+      "source": "enum Color { Red = \"red\", Blue = \"blue\" } export function f(): string { return Color.Red; }",
+      "reason": "string `enum` members are not supported",
+      "code": "enum-string-member"
+    },
+    {
+      "construct": "an enum object used as a value (reverse lookup, `Object.values(E)`)",
+      "workaround": "read members by name (`E.A`); keep the values you iterate in an array",
+      "source": "enum Color { Red, Blue } export function f(): number { const all = Color; return all.Red; }",
+      "reason": "an `enum` is only supported through its members",
+      "code": "enum-object"
     },
     {
       "construct": "missing parameter type (implicit `any`)",

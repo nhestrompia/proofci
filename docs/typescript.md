@@ -342,10 +342,10 @@ and the report says so.
 
 | Supported | Details |
 |---|---|
-| Values | `number`, `bigint`, `boolean`, `string`, `T \| null`, `T \| undefined` |
+| Values | `number`, `bigint`, `boolean`, `string`, `T \| null`, `T \| undefined`, numeric `enum` members (`E.A` is the number the compiler gives it) |
 | Types | Interfaces, string-literal unions, unions tagged by `kind`, arrays (with `null` or `undefined` in them when their elements allow it), `Map`, `Set` |
 | Functions | Module-level functions and arrow functions across files, self-recursion, inline callbacks |
-| Control flow | `if`, `switch`, `for`, `while`, `for...of`, `break`, `continue`, `throw`, `try`/`catch` |
+| Control flow | `if`, `switch`, `for` (also `for (; test; update)` over a `let` declared before it), `while`, `for...of`, `break`, `continue`, `throw`, `try`/`catch` |
 | Local changes | Reassignment, `+=`, `++`, `let x;` assigned on every path before it is read, and in-place changes to a value only one name can see |
 | Arrays | `length`, `[i]`, `push`, `map`, `filter`, `reduce`, `find`, `some`, `every`, `slice`, `includes`, `join` and more |
 | Strings | `length`, `[i]`, `slice`, `startsWith`, `includes`, `split`, `trim`, `replace` with a string, the regular expressions above, templates, ASCII case changes |

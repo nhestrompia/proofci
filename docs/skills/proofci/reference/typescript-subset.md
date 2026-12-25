@@ -17,7 +17,11 @@ Design around them when a guarantee must reach `verified`.
   unions; unions tagged by `kind`; arrays; `Map`/`Set` (limited method sets);
   `Record<string, V>` as a dynamic-key record (`r[k]`, `k in r`, `Object.keys`).
   ⚠ bridge: record parameters often STUCK — pass the plain fields instead.
-- `if`/early return, `switch`, `for`, `for...of`, `while`, `break`, `continue`,
+- Numeric `enum` members (`E.A` reads the number the compiler gives it; an
+  `enum`-typed parameter is a `number`). String members and the enum object
+  itself are refused.
+- `if`/early return, `switch`, `for` (including `for (; test; update)` over a
+  `let` declared before the loop), `for...of`, `while`, `break`, `continue`,
   `throw`, `try`/`catch`. For a built-in error, `throw new Error(...)` accepts a
   message built from templates, arithmetic and built-in pure calls (`String`,
   `Math`, `JSON.stringify`, string/number methods) — since the thrown value
@@ -192,7 +196,8 @@ named class/interface; `other` means the reason text carries the detail.
 | `throw-error-class` | `throw new MyErr(...)` where the constructor runs unmodelled code | Built-in error (`new Error(m)`, `new RangeError(m)`), or primitive initialization of the fresh error instance. |
 | `type-any`, `type-unknown` | `any`, `unknown` | Write the real type (or `narrowed` on an `effects` entry). |
 | `type-date` | `Date` param/field | Split at the boundary: pass the `string`/`number` the pure core needs; `.toISOString()` in a thin wrapper. |
-| `module-level-mutable` | `enum` / Prisma enum import (`Type as ActivityType`) | String-literal union `type T = "a" \| "b"`, compare strings. |
+| `module-level-mutable` | A module-level `let`/`var` | Declare it `const`, or pass the value as a parameter. |
+| `enum-string-member`, `enum-object` | String `enum` member / Prisma enum import (`Type as ActivityType`); an `enum` object used as a value (`Object.values(E)`, `E[n]`) | String-literal union `type T = "a" \| "b"`, compare strings; numeric `enum` members (`E.A`) are supported. |
 | `compile-error`, `missing-types` | Missing parameter/return type (implicit `any`) | Annotate everything a guarantee reaches — the manifest requires written types. |
 | `index-non-array` | `?.[key]` optional indexing | `v !== undefined ? v[key] : fallback`. |
 | `in` | `'k' in obj` on an interface | `obj.k !== undefined` (only when the field is set when defined). |

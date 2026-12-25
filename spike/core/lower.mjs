@@ -696,6 +696,13 @@ export function lower(root, targets, { paths, eff } = {}) {
         if (d && ts.isVariableDeclaration(d) && d.initializer) return E(d.initializer); // module constant
         throw new Error(`unknown name ${e.text}`);
       }
+      if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && resolve(e.expression)?.flags & ts.SymbolFlags.Enum) {
+        // A numeric `enum` member is the constant the compiler gives it, as in the typed view.
+        const member = checker.getSymbolAtLocation(e.name)?.valueDeclaration;
+        const value = member && ts.isEnumMember(member) ? checker.getConstantValue(member) : undefined;
+        if (typeof value !== "number") throw new Error("an `enum` member that isn't a numeric constant");
+        return `.lit (.num ${num(value)})`;
+      }
       if (ts.isPropertyAccessExpression(e)) {
         const continues = ts.isOptionalChain(e) && !e.questionDotToken;
         if (continues) throw new Error("an optional chain that continues past `?.`");

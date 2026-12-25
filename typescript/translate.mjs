@@ -3653,19 +3653,22 @@ export class Scope {
 
   forLoop(statement, rest, flow, env) {
     const initializer = statement.initializer;
-    if (!initializer || !ts.isVariableDeclarationList(initializer)) throw this.t.fail(statement, "a `for` loop needs a declaration");
-    if (!(initializer.flags & ts.NodeFlags.BlockScoped)) throw this.t.fail(statement, "`var` is not supported");
+    // `for (; test; update)` keeps its counter in a variable declared before the
+    // loop: it is loop state like any other outer variable the loop writes, and
+    // the code after the loop sees its last value.
+    if (initializer && !ts.isVariableDeclarationList(initializer)) throw this.t.fail(statement, "a `for` loop needs a declaration");
+    if (initializer && !(initializer.flags & ts.NodeFlags.BlockScoped)) throw this.t.fail(statement, "`var` is not supported");
     if (!statement.condition || !statement.incrementor) throw this.t.fail(statement, "a `for` loop needs a condition and an update");
     const lines = [];
     const start = new Map(env);
-    for (const declaration of initializer.declarations) {
+    for (const declaration of initializer?.declarations ?? []) {
       if (!ts.isIdentifier(declaration.name) || !declaration.initializer) throw this.t.fail(declaration, "a `for` loop needs plain declarations");
       const symbol = this.symbol(declaration.name);
       const value = this.convert(declaration.initializer, this.declaredType(symbol, declaration.name), start, lines);
       lines.push(`let ${this.rebind(symbol, start)} ← Result.ok (${value})`);
     }
     // The counters live in the loop's state, but nothing after the loop sees them.
-    const counters = this.declaredBy(initializer).filter(symbol => this.isWrittenIn(symbol, statement));
+    const counters = initializer ? this.declaredBy(initializer).filter(symbol => this.isWrittenIn(symbol, statement)) : [];
     const outer = this.assignedIn([statement]);
     const code = this.emitLoop(statement, [...counters, ...outer], rest, flow, start, (body, inside, leave, again) => {
       const head = [];
@@ -4628,6 +4631,7 @@ export class Scope {
     const symbol = this.symbol(node);
     const declaration = symbol?.valueDeclaration;
     if (!declaration) throw this.t.fail(node, `\`${node.text}\` is not declared in the translated code`);
+    if (ts.isEnumDeclaration(declaration)) throw this.t.fail(node, "an `enum` is only supported through its members (`E.Member`), not as an object");
     if (this.isModuleLevel(declaration)) {
       const constant = this.t.declareConstant(declaration);
       if (constant.dbl !== undefined && Boolean(constant.dbl) !== Boolean(this.t.doubles)) {
@@ -4661,6 +4665,32 @@ export class Scope {
     return this.current(symbol, env);
   }
 
+  // `E.Member` of a numeric `enum` declared in the translated code is the number
+  // the compiler gives that member: TypeScript refuses writes to it, and the
+  // translator refuses code with compiler errors, so it is a constant. A string
+  // member, a computed one or an enum from outside the package is refused.
+  enumMember(node) {
+    const object = unwrap(node.expression);
+    if (!ts.isIdentifier(object)) return undefined;
+    let symbol = this.checker.getSymbolAtLocation(object);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = this.checker.getAliasedSymbol(symbol);
+    if (!symbol || !(symbol.flags & ts.SymbolFlags.Enum)) return undefined;
+    const declarations = (symbol.declarations ?? []).filter(ts.isEnumDeclaration);
+    for (const declaration of declarations) {
+      this.t.checkFile(declaration.getSourceFile());
+      if (declaration.getSourceFile().isDeclarationFile || ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Ambient) {
+        throw this.t.fail(node, "an `enum` declared with `declare` has no values the translator can read");
+      }
+    }
+    const memberSymbol = this.checker.getSymbolAtLocation(node.name);
+    const memberDeclaration = memberSymbol?.valueDeclaration;
+    if (!memberDeclaration || !ts.isEnumMember(memberDeclaration)) throw this.t.fail(node, `\`${node.name.text}\` is not a member of this \`enum\``);
+    const value = this.checker.getConstantValue(memberDeclaration);
+    if (typeof value === "string") throw this.t.fail(node, "string `enum` members are not supported yet");
+    if (typeof value !== "number") throw this.t.fail(node, "an `enum` member whose value is computed is not supported");
+    return this.t.number(value, node);
+  }
+
   isModuleLevel(declaration) {
     let node = declaration;
     while (node && !ts.isFunctionLike(node) && !ts.isSourceFile(node)) node = node.parent;
@@ -4670,6 +4700,8 @@ export class Scope {
   property(node, env, lines) {
     const object = unwrap(node.expression);
     this.refuseCut(node, object);
+    const member = this.enumMember(node);
+    if (member !== undefined) return member;
     const known = env.get(this.fieldKey(node));
     if (known) return known.lean;
     const caught = this.caughtVariable(object);

@@ -2893,3 +2893,38 @@ test("tuple `.length` still evaluates its receiver expression", () => {
   assert.deepEqual(result.failures, {});
   assert.match(result.source, /makePair n/);
 });
+
+test("`for (; test; update)` carries a counter declared before the loop, and the code after sees it", () => {
+  const { failures, source } = run(`export function f(s: string): number {
+  let i = 0;
+  let spaces = 0;
+  for (; i < s.length; i++) {
+    if (s.charCodeAt(i) === 32) { spaces++; continue; }
+    if (s.charCodeAt(i) === 46) break;
+  }
+  return i * 100 + spaces;
+}`);
+  assert.deepEqual(failures, {});
+  // The counter is loop state and the loop's result: one tuple goes in and out.
+  assert.match(source, /\) \(i, spaces\) : Result \(Js\.Num × Js\.Num\)\)/);
+  // `continue` still runs the update before the next turn.
+  assert.ok((source.match(/Js\.add i_\w+ \(Js\.lit \(1\)\)/g) ?? []).length >= 2, source);
+  assert.match(failure(`export function f(n: number): number { let i = 0; for (i = 0; i < n; i++) {} return i; }`), /a `for` loop needs a declaration/);
+  assert.match(failure(`export function f(n: number): number { let i = 0; for (; i < n;) { i++; } return i; }`), /a `for` loop needs a condition and an update/);
+});
+
+test("a numeric `enum` member is the constant the compiler gives it, across files and aliases", () => {
+  const { failures, source } = run(`import { Chain as C } from "./chains";
+export function f(c: C, n: number): number { return c === C.Base ? n + C.Base : C.Mainnet; }`,
+  { "chains.ts": `export enum Chain { Mainnet = 1, Base = 8453, Next }` });
+  assert.deepEqual(failures, {});
+  assert.match(source, /\(c : Js\.Num\) \(n : Js\.Num\)/);
+  assert.match(source, /Js\.lit \(8453\)/);
+  assert.match(source, /Js\.lit \(1\)/);
+  // An implicit member counts on from the one before.
+  assert.match(run(`enum E { A = 7, B } export function f(): number { return E.B; }`).source, /Js\.lit \(8\)/);
+  assert.match(failure(`enum E { A = "a" } export function f(): string { return E.A; }`), /string `enum` members are not supported/);
+  assert.match(failure(`enum E { A = "ab".length } export function f(): number { return E.A; }`), /whose value is computed/);
+  assert.match(failure(`enum E { A } export function f(): number { const e = E; return e.A; }`), /only supported through its members/);
+  assert.match(failure(`declare enum E { A = 1 } export function f(): number { return E.A; }`), /declared with `declare`/);
+});
