@@ -19,6 +19,7 @@ MODEL_TESTS = (
     "tests.test_js_numbers.Numbers.test_asserted_undefined_leaves_the_model",
     "tests.test_effect_defects.EffectDefects.test_model_limit_before_a_node_defect_is_not_agreement",
     "tests.test_effect_promise_semantics.EffectPromiseSemantics.test_pinned_runtime_and_generated_lean_agree_on_scripted_worlds",
+    "tests.test_effect_boundary.EffectBoundarySemantics.test_pinned_runtime_and_generated_lean_agree_on_the_boundary",
     "tests.test_replay_effect_errors.EffectErrorReplayTests.test_rejection_error_data_and_a_synchronous_throw_replay_exactly",
 )
 

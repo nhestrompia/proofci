@@ -344,6 +344,8 @@ export function term(type, value, defs = new Map()) {
       // An `effect` `Option` from Node (a result, or an argument the program passed) reads
       // as the generated `undefined`/value it was materialized from.
       if (type.effectOption && isEffectOption(value)) value = value._tag === "None" ? undefined : value.value;
+      // A scripted `Option` input written as `null` (JSON has no `undefined`) is `Option.none()` too.
+      if (type.effectOption && value === null) value = undefined;
       if (value === (type.nothing === "null" ? null : undefined) || (type.both && value == null)) return "none";
       const inner = at(type.inner, value);
       return inner === undefined ? undefined : `(some ${inner})`;
@@ -2225,7 +2227,8 @@ end ProofciDifferential
       }
       let unmodelled = 0;
       const encodedScript = (inputCases[target] ?? []).filter(entry => entry.overload === undefined || entry.overload === null);
-      const scripted = effectCases[target] ?? (encodedScript.length ? encodedScript.map(entry => ({
+      // Scripted inputs use the replay encoding (`{"__proofciValue": "undefined"}`, bigints).
+      const scripted = effectCases[target]?.map(entry => ({ ...entry, inputs: entry.inputs.map(decodeValue) })) ?? (encodedScript.length ? encodedScript.map(entry => ({
         inputs: entry.inputs.map(decodeValue),
         trace: entry.trace === undefined ? null : entry.trace,
       })) : undefined);
