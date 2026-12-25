@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "seed": "proofci-typescript-scorecard-v1",
+  "sample_size": 32,
+  "batch_size": 8,
+  "bridge_timeout": 120,
+  "bridge_budget": 900,
+  "bridge_jobs": 4,
+  "node_cases": null,
+  "node_timeout": 300,
+  "host_timeout": 7200,
+  "proofci": {
+    "revision": "46d45088b3f3789d004cf519d66ba307172facbb",
+    "image": "proofci-6c:base-46d4508",
+    "image_digest": "sha256:6b60d712e2d1e16274f89d9baa261d85e0a959146949422ad1df6f2f079185f9"
+  },
+  "workloads": [
+    {
+      "id": "upstream-colord",
+      "label": "colord upstream exported color utilities (fresh, not used for ranking)",
+      "kind": "upstream",
+      "adoption": "none",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/omgovich/colord.git",
+        "revision": "6f98b8080c421828d787cb781ba92168c27fc295",
+        "package": ".",
+        "exclude": [],
+        "license": "MIT",
+        "provenance": "v2.14.1 tag commit; chosen after the blocker ranking as a held-out workload"
+      },
+      "lockfile": {
+        "path": "package-lock.json",
+        "manager": "npm",
+        "scripts": "disabled",
+        "sha256": "da61b96be33a207af9c16ef772351370130fe323d2737dc46ebda2db54b775f7"
+      },
+      "sample_size": 32,
+      "inventory": {
+        "denominator": 106,
+        "sha256": "757b82c00ecf9634a26a39ad965189f20ec591423c7e95384575145b8b7bbea3",
+        "files": 48
+      },
+      "package_tree_sha256": "a806e75ff6404a26db54e46d3667a4d8153d06ac80f91e7559f8c7c475fc9421",
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000upstream-colord",
+      "sample": [
+        "src/colorModels/cmyk.ts::cmykaToRgba",
+        "src/colorModels/cmyk.ts::parseCmyka",
+        "src/colorModels/cmyk.ts::rgbaToCmyka",
+        "src/colorModels/cmyk.ts::roundCmyka",
+        "src/colorModels/hex.ts::parseHex",
+        "src/colorModels/hex.ts::rgbaToHex",
+        "src/colorModels/hsl.ts::hsvaToHsla",
+        "src/colorModels/hsl.ts::parseHsla",
+        "src/colorModels/hslString.ts::rgbaToHslaString",
+        "src/colorModels/hsv.ts::hsvaToRgba",
+        "src/colorModels/hwbString.ts::rgbaToHwbaString",
+        "src/colorModels/lab.ts::clampLaba",
+        "src/colorModels/lab.ts::labaToRgba",
+        "src/colorModels/lab.ts::roundLaba",
+        "src/colorModels/labString.ts::parseLabaString",
+        "src/colorModels/lch.ts::rgbaToLcha",
+        "src/colorModels/oklab.ts::parseOklaba",
+        "src/colorModels/oklab.ts::rgbaToOklaba",
+        "src/colorModels/oklabString.ts::parseOklabaString",
+        "src/colorModels/oklabString.ts::rgbaToOklabaString",
+        "src/colorModels/oklchString.ts::rgbaToOklchaString",
+        "src/colorModels/rgb.ts::roundRgba",
+        "src/colorModels/rgbString.ts::parseRgbaString",
+        "src/colorModels/xyz.ts::clampXyza",
+        "src/colorModels/xyz.ts::parseXyza",
+        "src/get/getBrightness.ts::getBrightness",
+        "src/get/getPerceivedDifference.ts::getDeltaE00",
+        "src/helpers.ts::clamp",
+        "src/helpers.ts::parseHue",
+        "src/parse.ts::parse",
+        "src/plugins/names.ts::namesPlugin",
+        "src/plugins/oklch.ts::oklchPlugin"
+      ],
+      "sample_coverage": 0.3018867924528302
+    }
+  ],
+  "created_at": "2026-12-25T05:05:58Z",
+  "lock_sha256": "fb2f3e2ad732bb74bb023442f814e32b98078fe8147456fe00ee0f8b18175eb0"
+}

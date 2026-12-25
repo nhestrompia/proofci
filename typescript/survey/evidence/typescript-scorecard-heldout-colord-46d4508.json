@@ -1,0 +1,1354 @@
+{
+  "schema": 1,
+  "metadata": {
+    "generated_at": "2026-12-25T05:50:42Z",
+    "proofci_revision": "46d45088b3f3789d004cf519d66ba307172facbb",
+    "image": "proofci-6c:base-46d4508",
+    "image_digest": "sha256:6b60d712e2d1e16274f89d9baa261d85e0a959146949422ad1df6f2f079185f9",
+    "lock_sha256": "fb2f3e2ad732bb74bb023442f814e32b98078fe8147456fe00ee0f8b18175eb0",
+    "host": {
+      "platform": "macOS-26.6-arm64-arm-64bit-Mach-O",
+      "machine": "arm64",
+      "python": "3.14.7"
+    },
+    "historical_numbers": "82/1457 is historical only and is not comparable with this denominator or stage accounting"
+  },
+  "selection": {
+    "seed": "proofci-typescript-scorecard-v1",
+    "method": "sort by sha256(seed, workload id, target); fixed sample in scorecard.lock.json before classification"
+  },
+  "workloads": [
+    {
+      "id": "upstream-colord",
+      "label": "colord upstream exported color utilities (fresh, not used for ranking)",
+      "kind": "upstream",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/omgovich/colord.git",
+        "revision": "6f98b8080c421828d787cb781ba92168c27fc295",
+        "package": ".",
+        "exclude": [],
+        "license": "MIT",
+        "provenance": "v2.14.1 tag commit; chosen after the blocker ranking as a held-out workload"
+      },
+      "inventory": {
+        "denominator": 106,
+        "sha256": "757b82c00ecf9634a26a39ad965189f20ec591423c7e95384575145b8b7bbea3",
+        "files": 48
+      },
+      "sample": [
+        "src/colorModels/cmyk.ts::cmykaToRgba",
+        "src/colorModels/cmyk.ts::parseCmyka",
+        "src/colorModels/cmyk.ts::rgbaToCmyka",
+        "src/colorModels/cmyk.ts::roundCmyka",
+        "src/colorModels/hex.ts::parseHex",
+        "src/colorModels/hex.ts::rgbaToHex",
+        "src/colorModels/hsl.ts::hsvaToHsla",
+        "src/colorModels/hsl.ts::parseHsla",
+        "src/colorModels/hslString.ts::rgbaToHslaString",
+        "src/colorModels/hsv.ts::hsvaToRgba",
+        "src/colorModels/hwbString.ts::rgbaToHwbaString",
+        "src/colorModels/lab.ts::clampLaba",
+        "src/colorModels/lab.ts::labaToRgba",
+        "src/colorModels/lab.ts::roundLaba",
+        "src/colorModels/labString.ts::parseLabaString",
+        "src/colorModels/lch.ts::rgbaToLcha",
+        "src/colorModels/oklab.ts::parseOklaba",
+        "src/colorModels/oklab.ts::rgbaToOklaba",
+        "src/colorModels/oklabString.ts::parseOklabaString",
+        "src/colorModels/oklabString.ts::rgbaToOklabaString",
+        "src/colorModels/oklchString.ts::rgbaToOklchaString",
+        "src/colorModels/rgb.ts::roundRgba",
+        "src/colorModels/rgbString.ts::parseRgbaString",
+        "src/colorModels/xyz.ts::clampXyza",
+        "src/colorModels/xyz.ts::parseXyza",
+        "src/get/getBrightness.ts::getBrightness",
+        "src/get/getPerceivedDifference.ts::getDeltaE00",
+        "src/helpers.ts::clamp",
+        "src/helpers.ts::parseHue",
+        "src/parse.ts::parse",
+        "src/plugins/names.ts::namesPlugin",
+        "src/plugins/oklch.ts::oklchPlugin"
+      ],
+      "sample_coverage": 0.3018867924528302,
+      "package_tree_sha256": "a806e75ff6404a26db54e46d3667a4d8153d06ac80f91e7559f8c7c475fc9421",
+      "lockfile": {
+        "path": "package-lock.json",
+        "manager": "npm",
+        "scripts": "disabled",
+        "sha256": "da61b96be33a207af9c16ef772351370130fe323d2737dc46ebda2db54b775f7"
+      },
+      "dependencies": {
+        "state": "installed",
+        "manager": "npm",
+        "installer_version": "11.17.0",
+        "scripts": "disabled",
+        "lockfile": "package-lock.json",
+        "lockfile_sha256": "da61b96be33a207af9c16ef772351370130fe323d2737dc46ebda2db54b775f7",
+        "modules": [
+          "."
+        ],
+        "seconds": 3.826,
+        "isolation": "private copied checkout; no lifecycle scripts"
+      },
+      "drift_checks": [
+        {
+          "name": "inventory denominator unchanged",
+          "passed": true,
+          "detail": "frozen 106, now 106"
+        },
+        {
+          "name": "inventory hash unchanged",
+          "passed": true,
+          "detail": "757b82c00ecf9634a26a39ad965189f20ec591423c7e95384575145b8b7bbea3"
+        },
+        {
+          "name": "sample selection unchanged",
+          "passed": true,
+          "detail": "32 deterministic targets"
+        },
+        {
+          "name": "package tree hash unchanged",
+          "passed": true,
+          "detail": "a806e75ff6404a26db54e46d3667a4d8153d06ac80f91e7559f8c7c475fc9421"
+        },
+        {
+          "name": "dependency lockfile unchanged",
+          "passed": true,
+          "detail": "da61b96be33a207af9c16ef772351370130fe323d2737dc46ebda2db54b775f7"
+        },
+        {
+          "name": "upstream has no adoption manifest",
+          "passed": true,
+          "detail": "proofci manifest absent"
+        }
+      ],
+      "rows": [
+        {
+          "function": "src/colorModels/cmyk.ts::cmykaToRgba",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:76: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/cmyk.ts::parseCmyka",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/colorModels/cmyk.ts:66: only plain destructuring is supported for now",
+              "hint": "destructure without defaults, nesting or `...rest` (`const { a, b } = x`), or read the fields (`x.a ?? 0`)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/cmyk.ts::rgbaToCmyka",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:67: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/cmyk.ts::roundCmyka",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:76: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/hex.ts::parseHex",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:67: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/hex.ts::rgbaToHex",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:67: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/hsl.ts::hsvaToHsla",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:69: a type that recurs through an inline object type is not supported yet",
+              "hint": "declare the inline object as a named `interface`, so the types that hold each other are all declared (`interface Node { kids: Edge[] } interface Edge { to: Node }`)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/hsl.ts::parseHsla",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/colorModels/hsl.ts:20: only plain destructuring is supported for now",
+              "hint": "destructure without defaults, nesting or `...rest` (`const { a, b } = x`), or read the fields (`x.a ?? 0`)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/hslString.ts::rgbaToHslaString",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:67: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/hsv.ts::hsvaToRgba",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:69: a type that recurs through an inline object type is not supported yet",
+              "hint": "declare the inline object as a named `interface`, so the types that hold each other are all declared (`interface Node { kids: Edge[] } interface Edge { to: Node }`)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/hwbString.ts::rgbaToHwbaString",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:67: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/lab.ts::clampLaba",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:72: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/lab.ts::labaToRgba",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/colorModels/lab.ts:81: `rgba` is changed in place, so it must start as a new array or object",
+              "hint": "start it as a literal or a copy: change a copy (`const next = [...xs]` or `{ ...obj }`) and return it"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/lab.ts::roundLaba",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:72: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/labString.ts::parseLabaString",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:67: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/lch.ts::rgbaToLcha",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:67: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/oklab.ts::parseOklaba",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/colorModels/oklab.ts:31: only plain destructuring is supported for now",
+              "hint": "destructure without defaults, nesting or `...rest` (`const { a, b } = x`), or read the fields (`x.a ?? 0`)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/oklab.ts::rgbaToOklaba",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:67: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/oklabString.ts::parseOklabaString",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:67: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/oklabString.ts::rgbaToOklabaString",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:67: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/oklchString.ts::rgbaToOklchaString",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:67: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/rgb.ts::roundRgba",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:67: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/rgbString.ts::parseRgbaString",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:67: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/xyz.ts::clampXyza",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:71: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/colorModels/xyz.ts::parseXyza",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/colorModels/xyz.ts:30: only plain destructuring is supported for now",
+              "hint": "destructure without defaults, nesting or `...rest` (`const { a, b } = x`), or read the fields (`x.a ?? 0`)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/get/getBrightness.ts::getBrightness",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:67: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/get/getPerceivedDifference.ts::getDeltaE00",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:72: this type is not supported yet",
+              "hint": "use `number`, `bigint`, `boolean`, `string`, `T | null`, `T | undefined`, an interface, a string-literal union, a union tagged by `kind`, an array, `Map` or `Set`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/helpers.ts::clamp",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/helpers.ts:39: add `min: number` and `max: number`: functions a guarantee reaches must write out their types",
+              "hint": "write them into the function's signature"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/helpers.ts::parseHue",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/helpers.ts:77: add `unit: string`: functions a guarantee reaches must write out their types",
+              "hint": "write them into the function's signature"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/parse.ts::parse",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/types.ts:118: unions must be tagged records",
+              "hint": "declare the union as a named `type` whose members each have a string literal field named `kind` (`type Shape = { kind: \"circle\"; r: number } | { kind: \"square\"; side: number }`), and read members inside `switch (x.kind)`"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/plugins/names.ts::namesPlugin",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/plugins/names.ts:190: this code replaces a built-in, which changes what translated code means",
+              "hint": "move the function into a file that doesn't change built-ins (no `prototype`, `globalThis` or `Object.defineProperty` on a built-in)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        },
+        {
+          "function": "src/plugins/oklch.ts::oklchPlugin",
+          "stages": {
+            "attempted": {
+              "state": "yes"
+            },
+            "translated": {
+              "state": "no",
+              "reason": "src/plugins/oklch.ts:28: this code replaces a built-in, which changes what translated code means",
+              "hint": "move the function into a file that doesn't change built-ins (no `prototype`, `globalThis` or `Object.defineProperty` on a built-in)"
+            },
+            "compiled": {
+              "state": "skipped",
+              "reason": "translation did not succeed"
+            },
+            "bridge_proved": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "node_compared": {
+              "state": "skipped",
+              "reason": "compilation did not succeed"
+            },
+            "protected_required": {
+              "state": "unadopted",
+              "reason": "the pinned upstream revision has no proofci.yaml"
+            }
+          }
+        }
+      ],
+      "batches": [
+        {
+          "batch": 1,
+          "targets": [
+            "src/colorModels/cmyk.ts::cmykaToRgba",
+            "src/colorModels/cmyk.ts::parseCmyka",
+            "src/colorModels/cmyk.ts::rgbaToCmyka",
+            "src/colorModels/cmyk.ts::roundCmyka",
+            "src/colorModels/hex.ts::parseHex",
+            "src/colorModels/hex.ts::rgbaToHex",
+            "src/colorModels/hsl.ts::hsvaToHsla",
+            "src/colorModels/hsl.ts::parseHsla"
+          ],
+          "translation_seconds": 0.938
+        },
+        {
+          "batch": 2,
+          "targets": [
+            "src/colorModels/hslString.ts::rgbaToHslaString",
+            "src/colorModels/hsv.ts::hsvaToRgba",
+            "src/colorModels/hwbString.ts::rgbaToHwbaString",
+            "src/colorModels/lab.ts::clampLaba",
+            "src/colorModels/lab.ts::labaToRgba",
+            "src/colorModels/lab.ts::roundLaba",
+            "src/colorModels/labString.ts::parseLabaString",
+            "src/colorModels/lch.ts::rgbaToLcha"
+          ],
+          "translation_seconds": 0.719
+        },
+        {
+          "batch": 3,
+          "targets": [
+            "src/colorModels/oklab.ts::parseOklaba",
+            "src/colorModels/oklab.ts::rgbaToOklaba",
+            "src/colorModels/oklabString.ts::parseOklabaString",
+            "src/colorModels/oklabString.ts::rgbaToOklabaString",
+            "src/colorModels/oklchString.ts::rgbaToOklchaString",
+            "src/colorModels/rgb.ts::roundRgba",
+            "src/colorModels/rgbString.ts::parseRgbaString",
+            "src/colorModels/xyz.ts::clampXyza"
+          ],
+          "translation_seconds": 0.607
+        },
+        {
+          "batch": 4,
+          "targets": [
+            "src/colorModels/xyz.ts::parseXyza",
+            "src/get/getBrightness.ts::getBrightness",
+            "src/get/getPerceivedDifference.ts::getDeltaE00",
+            "src/helpers.ts::clamp",
+            "src/helpers.ts::parseHue",
+            "src/parse.ts::parse",
+            "src/plugins/names.ts::namesPlugin",
+            "src/plugins/oklch.ts::oklchPlugin"
+          ],
+          "translation_seconds": 0.559
+        }
+      ],
+      "container": {
+        "exit_code": 0,
+        "wall_seconds": 3.324,
+        "stderr_tail": "",
+        "limits": {
+          "memory": "3g",
+          "cpus": "2"
+        }
+      },
+      "protection": {
+        "state": "unadopted",
+        "reason": "no ProofCI adoption exists upstream"
+      },
+      "protection_report": null,
+      "score": {
+        "denominator": 32,
+        "stages": {
+          "attempted": {
+            "yes": 32,
+            "denominator": 32,
+            "states": {
+              "yes": 32,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 1.0
+          },
+          "translated": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 32,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0
+          },
+          "compiled": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0
+          },
+          "bridge_proved": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0
+          },
+          "node_compared": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 32,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 0
+            },
+            "fraction": 0.0,
+            "comparison_coverage": {
+              "rows": 0,
+              "denominator": 32,
+              "fraction": 0.0
+            },
+            "comparison_parity": {
+              "matched": 0,
+              "differed": 0,
+              "denominator": 0,
+              "fraction": null
+            },
+            "input_accounting": {
+              "totals": {
+                "agree": 0,
+                "differ": 0,
+                "failed": 0,
+                "skipped": 0,
+                "total": 0
+              },
+              "measured_coverage": {
+                "measured": 0,
+                "counted_inputs": 0,
+                "fraction": null,
+                "rows_with_counts": 0,
+                "rows_without_counts": 32,
+                "rows_with_invalid_counts": 0
+              },
+              "exclusions": {
+                "total": 0,
+                "by_cause": [
+                  {
+                    "kind": "failed",
+                    "cause": "model could not evaluate the case",
+                    "count": 0
+                  },
+                  {
+                    "kind": "skipped",
+                    "cause": "Node outcome was unmodelled",
+                    "count": 0
+                  }
+                ],
+                "per_function": []
+              },
+              "infrastructure": {
+                "rows": 0,
+                "functions": []
+              }
+            }
+          },
+          "protected_required": {
+            "yes": 0,
+            "denominator": 32,
+            "states": {
+              "yes": 0,
+              "no": 0,
+              "skipped": 0,
+              "timeout": 0,
+              "unavailable": 0,
+              "unadopted": 32
+            },
+            "fraction": 0.0
+          }
+        },
+        "refusal_reasons": [
+          {
+            "reason": "src/types.ts:N: this type is not supported yet",
+            "count": 20
+          },
+          {
+            "reason": "src/types.ts:N: a type that recurs through an inline object type is not supported yet",
+            "count": 2
+          },
+          {
+            "reason": "src/colorModels/cmyk.ts:N: only plain destructuring is supported for now",
+            "count": 1
+          },
+          {
+            "reason": "src/colorModels/hsl.ts:N: only plain destructuring is supported for now",
+            "count": 1
+          },
+          {
+            "reason": "src/colorModels/lab.ts:N: `_` is changed in place, so it must start as a new array or object",
+            "count": 1
+          },
+          {
+            "reason": "src/colorModels/oklab.ts:N: only plain destructuring is supported for now",
+            "count": 1
+          },
+          {
+            "reason": "src/colorModels/xyz.ts:N: only plain destructuring is supported for now",
+            "count": 1
+          },
+          {
+            "reason": "src/helpers.ts:N: add `_` and `_`: functions a guarantee reaches must write out their types",
+            "count": 1
+          },
+          {
+            "reason": "src/helpers.ts:N: add `_`: functions a guarantee reaches must write out their types",
+            "count": 1
+          },
+          {
+            "reason": "src/types.ts:N: unions must be tagged records",
+            "count": 1
+          },
+          {
+            "reason": "src/plugins/names.ts:N: this code replaces a built-in, which changes what translated code means",
+            "count": 1
+          },
+          {
+            "reason": "src/plugins/oklch.ts:N: this code replaces a built-in, which changes what translated code means",
+            "count": 1
+          }
+        ]
+      },
+      "latency": {
+        "bridge_proved_per_function": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        },
+        "translation_batch_wall": {
+          "n": 4,
+          "median": 0.663,
+          "p90": 0.938,
+          "max": 0.938
+        },
+        "compile_batch_wall": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        },
+        "bridge_batch_wall": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        },
+        "node_batch_wall": {
+          "n": 0,
+          "median": null,
+          "p90": null,
+          "max": null
+        }
+      }
+    }
+  ],
+  "latency": {
+    "bridge_proved_per_function": {
+      "n": 0,
+      "median": null,
+      "p90": null,
+      "max": null
+    }
+  },
+  "reproduce": {
+    "commands": "python3 typescript/survey/scorecard.py run --lock typescript/survey/scorecard.lock.json --work-dir .scratch/scorecard-run --out-dir typescript/survey/evidence --repo-root . --skip-protection\npython3 typescript/survey/scorecard.py protect --lock typescript/survey/scorecard.lock.json --evidence typescript/survey/evidence/typescript-scorecard.json --work-dir .scratch/scorecard-protection --repo-root .\npython3 typescript/survey/scorecard.py check --lock typescript/survey/scorecard.lock.json --evidence typescript/survey/evidence/typescript-scorecard.json"
+  }
+}
