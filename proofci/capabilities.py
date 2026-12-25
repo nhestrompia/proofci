@@ -95,7 +95,7 @@ def load_constructs(path=None):
         if not isinstance(entries, list):
             raise CapabilitiesError(f"constructs.json is malformed: {key} is not a list")
         required = ("construct", "source") if key == "supported" else ("construct", "reason", "code", "source")
-        optional = ("bridge",) if key == "supported" else ("workaround", "files")
+        optional = ("bridge", "files") if key == "supported" else ("workaround", "files")
         result[key] = [_entry(entry, required, optional, f"{key}[{index}]") for index, entry in enumerate(entries)]
     return result
 

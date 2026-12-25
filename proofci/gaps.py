@@ -67,7 +67,7 @@ REFUSAL_CODES = frozenset({
     "schema-literals", "pipe",
     "yield", "effect-fn",
     # Overloads and remeda's `purry` dispatch
-    "ambiguous-overload", "lazy-dispatch", "purry-dispatch",
+    "ambiguous-overload", "lazy-dispatch", "purry-dispatch", "unmodelled-overload",
     # `bignumber.js` / `MathBN` (Js.Dec)
     "bignumber-version", "bignumber-config", "bignumber-pow", "bignumber-method",
     # Fixed-length tuples and array destructuring

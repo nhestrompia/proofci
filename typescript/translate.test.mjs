@@ -2928,3 +2928,35 @@ export function f(c: C, n: number): number { return c === C.Base ? n + C.Base : 
   assert.match(failure(`enum E { A } export function f(): number { const e = E; return e.A; }`), /only supported through its members/);
   assert.match(failure(`declare enum E { A = 1 } export function f(): number { return E.A; }`), /declared with `declare`/);
 });
+
+test("a `purry` dispatch with type-only overload variants models the one whose types are the implementation's", () => {
+  const internal = file => readFileSync(new URL(`../examples/ts-remeda/src/internal/${file}`, import.meta.url), "utf8");
+  const files = { "internal/purryByArity.ts": internal("purryByArity.ts"), "internal/dataLastImplementation.ts": internal("dataLastImplementation.ts") };
+  const add = `import { purry2 } from "./internal/purryByArity";
+export function add(value: bigint, addend: bigint): bigint;
+export function add(value: number, addend: number): number;
+export function add(addend: bigint): (value: bigint) => bigint;
+export function add(addend: number): (value: number) => number;
+export function add(valueOrAddend: bigint | number, addend?: bigint | number): unknown {
+  return purry2(addImplementation, arguments.length, valueOrAddend, addend);
+}
+const addImplementation = (value: number, addend: number): number => value + addend;
+`;
+  const first = run(add, files, "add");
+  assert.deepEqual(first.failures, {});
+  assert.match(first.source, /def a\.add \(value : Js\.Num\) \(addend : Js\.Num\) : Result Js\.Num/);
+  assert.match(first.source, /def a\.add\.last \(addend : Js\.Num\) \(value : Js\.Num\)/);
+  // Calls through the modelled forms use them; a call the compiler resolves to
+  // the `bigint` variant is refused instead of reaching the `number` model.
+  const callers = `${add}
+export function g(n: number): number { return add(n, 2) + add(3)(n); }
+export function h(n: bigint): bigint { return add(n, 2n); }
+export function k(n: bigint): bigint { return add(2n)(n); }`;
+  assert.deepEqual(run(callers, files, "g").failures, {});
+  assert.match(failure(callers, files, "h"), /resolves to an overload of `add` whose types aren't its implementation's/);
+  assert.match(failure(callers, files, "k"), /resolves to an overload of `add` whose types aren't its implementation's/);
+  // Two variants that both match, or none that does, still pick no call form.
+  const none = add.replace("const addImplementation = (value: number, addend: number): number => value + addend;",
+    "const addImplementation = (value: string, addend: string): string => value + addend;");
+  assert.match(failure(none, files, "add"), /don't pick one data-first and at most one data-last call form/);
+});

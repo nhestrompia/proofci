@@ -90,8 +90,11 @@ class CapabilityCliTests(unittest.TestCase):
         self.assertEqual(status, 0)
         supported = bigint["typescript"]["supported"]
         # BigInt semantic bridges and readonly BigInt tuples are both in the
-        # combined construct catalog and both match this case-insensitive query.
-        self.assertEqual(len(supported), 2)
+        # combined construct catalog and both match this case-insensitive query;
+        # so does an entry whose helper files mention `bigint`. Every match must
+        # really contain the word.
+        self.assertGreaterEqual(len(supported), 2)
+        self.assertTrue(all("bigint" in json.dumps(entry).lower() for entry in supported))
         self.assertTrue(any("BigInt(a)" in entry["construct"] for entry in supported))
         self.assertTrue(any(entry["construct"] == "bigint tuple return" for entry in supported))
         self.assertEqual(bigint["typescript"]["refused"], [])

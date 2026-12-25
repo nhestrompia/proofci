@@ -289,6 +289,7 @@ export class Translator {
     this.promiseWrites = null;         // writes and object aliases across the program files promise callbacks can reach
     this.purryInfo = new Map();    // implementation declaration -> its modelled `purry` dispatch
     this.overloadNames = new Map(); // a declared overload signature -> the Lean name a call to it uses
+    this.unmodelledOverloads = new Set(); // same-arity overloads whose types aren't the implementation's
   }
 
   fail(node, message) {
@@ -1695,11 +1696,18 @@ export class Translator {
   // is data-last (`data => impl(data, ...args)`), emitted as `<f>.last`.
   declarePurry(declaration, { worker, arity }) {
     const overloads = this.overloadsOf(declaration);
-    const firsts = overloads.filter(d => d.parameters.length === arity);
-    const lasts = overloads.filter(d => d.parameters.length === arity - 1);
-    if (overloads.length !== firsts.length + lasts.length || firsts.length > 1 || lasts.length > 1) {
+    let firsts = overloads.filter(d => d.parameters.length === arity);
+    let lasts = overloads.filter(d => d.parameters.length === arity - 1);
+    if (overloads.length !== firsts.length + lasts.length) {
       throw this.fail(declaration, `\`${declaration.name.text}\` is overloaded and its declared signatures don't pick one data-first and at most one data-last call form`);
     }
+    // The dispatch runs on `arguments.length` alone, so overloads of one arity
+    // differ only in their types (`add(bigint, bigint)` beside `add(number,
+    // number)`). The model is the implementation, so it covers the one overload
+    // whose types are the implementation's; a call the compiler resolves to
+    // another is refused at the call site.
+    if (firsts.length > 1) firsts = this.purryMatching(declaration, worker, firsts, false);
+    if (lasts.length > 1) lasts = this.purryMatching(declaration, worker, lasts, true);
     if (!firsts.length && !overloads.length) {
       // Not overloaded at all: the implementation's own signature is the
       // data-first form.
@@ -1757,6 +1765,41 @@ export class Translator {
     }
     this.purryInfo.set(declaration, { first: firsts[0] ?? null, last: lasts[0] ?? null, worker, arity, lean });
     return lean;
+  }
+
+  // Of several same-arity overloads, the one whose parameter and result types
+  // translate to the implementation's (for a data-last overload: its extra
+  // arguments, then the data its returned function takes). Probing a type may
+  // declare it, so every probe is rolled back; only an exact match is kept.
+  purryMatching(declaration, worker, overloads, last) {
+    const workerFn = this.bodyOf(worker);
+    const probe = (types, node) => {
+      const state = this.typeState();
+      try { return types.map(t => this.type(t, node)).join(" → "); } catch (error) {
+        if (!(error instanceof Unsupported)) throw error;
+        return undefined;
+      } finally { this.restoreTypeState(state); }
+    };
+    const workerSignature = this.checker.getSignatureFromDeclaration(workerFn);
+    const wanted = probe([...workerFn.parameters.map(p => this.checker.getTypeAtLocation(p)), workerSignature.getReturnType()], workerFn);
+    const matching = wanted === undefined ? [] : overloads.filter(over => {
+      const signature = this.checker.getSignatureFromDeclaration(over);
+      let params = signature.getParameters();
+      let result = signature.getReturnType();
+      if (last) {
+        const inner = result.getCallSignatures()[0];
+        if (!inner || inner.getParameters().length !== 1) return false;
+        params = [inner.getParameters()[0], ...params];
+        result = inner.getReturnType();
+      }
+      if (params.length !== workerFn.parameters.length) return false;
+      return probe([...params.map(p => this.checker.getTypeOfSymbolAtLocation(p, over)), result], over) === wanted;
+    });
+    if (matching.length !== 1) {
+      throw this.fail(declaration, `\`${declaration.name.text}\` is overloaded and its declared signatures don't pick one data-first and at most one data-last call form`);
+    }
+    for (const over of overloads) if (over !== matching[0]) this.unmodelledOverloads.add(over);
+    return matching;
   }
 
   // A call argument for a purry worker whose parameter at `index` is optional
@@ -4985,6 +5028,11 @@ export class Scope {
       throw this.t.fail(node, `\`${signature.declaration.name.text}\` is overloaded and this call resolves to its implementation signature, not a declared overload`);
     }
     let lean = this.t.declareFunction(declaration);
+    for (const resolved of [signature?.declaration, ts.isCallExpression(callee) ? this.checker.getResolvedSignature(callee)?.declaration : undefined]) {
+      if (resolved && this.t.unmodelledOverloads.has(resolved)) {
+        throw this.t.fail(node, `this call resolves to an overload of \`${resolved.name.text}\` whose types aren't its implementation's, so the model doesn't cover it`);
+      }
+    }
     // A call the compiler resolved to a declared overload uses that overload's
     // name (`f` data-first, `f.last` data-last), not the implementation's.
     lean = this.t.overloadNames.get(signature?.declaration) ?? lean;

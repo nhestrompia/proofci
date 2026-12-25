@@ -37,7 +37,7 @@ function outcome(source, files = {}) {
 
 for (const entry of table.supported) {
   test(`skill table: "${entry.construct}" translates`, () => {
-    const result = outcome(entry.source);
+    const result = outcome(entry.source, entry.files);
     const reason = result.failures["a.ts::f"] ?? result.fatal;
     assert.ok(!reason, `refused:\n${reason}\nin\n${entry.source}`);
     // Translating is not enough: the function must actually be emitted, not
