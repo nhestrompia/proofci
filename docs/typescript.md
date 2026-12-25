@@ -304,7 +304,7 @@ limit or capturing groups in `split`, and `test` on a named regular expression w
 depends on `lastIndex`) are refused.
 
 **What it can't do yet.** Most regular expressions, `Date`, concurrency (`Promise.all`, races,
-timers), classes and methods, and `any` or `unknown`. `number` is a safe integer, so fractions are
+timers), classes and methods, `any`, and `unknown` except as a parameter that only type tests read. `number` is a safe integer, so fractions are
 out. Reading a member only an index signature allows, and a variable that might be read
 before it is assigned, are also `unsupported`. The check's proofs about your guarantees can
 use `%` (`Js.rem` has a step lemma). `%` and `Math.floor/ceil/trunc(a / b)` also bridge to
@@ -342,7 +342,7 @@ and the report says so.
 
 | Supported | Details |
 |---|---|
-| Values | `number`, `bigint`, `boolean`, `string`, `T \| null`, `T \| undefined`, numeric `enum` members (`E.A` is the number the compiler gives it) |
+| Values | `number`, `bigint`, `boolean`, `string`, `T \| null`, `T \| undefined`, numeric `enum` members (`E.A` is the number the compiler gives it), an `unknown` parameter read only by `typeof`, `instanceof` a built-in class and `null`/`undefined` tests (Lean's `Js.Unknown` keeps just those; not bridged) |
 | Types | Interfaces, string-literal unions, unions tagged by `kind`, arrays (with `null` or `undefined` in them when their elements allow it), `Map`, `Set` |
 | Functions | Module-level functions and arrow functions across files, self-recursion, inline callbacks |
 | Control flow | `if`, `switch`, `for` (also `for (; test; update)` over a `let` declared before it), `while`, `for...of`, `break`, `continue`, `throw`, `try`/`catch` |

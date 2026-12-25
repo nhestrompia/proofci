@@ -33,9 +33,9 @@ reports each one as translated or refused:
   "functions": [
     { "function": "src/checkout.ts::total", "translated": true },
     { "function": "src/util.ts::kindOf", "translated": false,
-      "reason": "src/util.ts:1: the type `unknown` is not supported yet",
+      "reason": "src/util.ts:1: `unknown` is only supported as the type of a function's own parameter, read by `typeof`, `instanceof` and `null`/`undefined` tests",
       "code": "type-unknown",
-      "hint": "write the type the value really has; `any` and `unknown` can only be narrowed by an `effects` entry's `narrowed` signature for awaited calls" }
+      "hint": "take the value as a required parameter typed `unknown` and only test it; return, store or collect values of a concrete type" }
   ],
   "summary": { "total": 2, "translated": 1, "refused": 1,
                "by_code": { "type-unknown": 1 } }

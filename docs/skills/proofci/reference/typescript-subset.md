@@ -20,6 +20,13 @@ Design around them when a guarantee must reach `verified`.
 - Numeric `enum` members (`E.A` reads the number the compiler gives it; an
   `enum`-typed parameter is a `number`). String members and the enum object
   itself are refused.
+- A parameter typed `unknown` that only type tests read: `typeof v === "…"`,
+  `v instanceof C` for a built-in class (`Date`, `Map`, `Uint8Array`, … or
+  `globalThis.C`), `v === null` / `undefined`, `v == null`, and passing it on
+  to another `unknown` parameter. Lean sees a `Js.Unknown`: its `typeof` and
+  built-in classes, nothing more. So using the narrowed value, truthiness,
+  `===` against another value, and `unknown` anywhere else (a return, a field, `unknown[]`)
+  are refused. ⚠ bridge: not bridged (Core has no `instanceof`), so these stay `tested`.
 - `if`/early return, `switch`, `for` (including `for (; test; update)` over a
   `let` declared before the loop), `for...of`, `while`, `break`, `continue`,
   `throw`, `try`/`catch`. For a built-in error, `throw new Error(...)` accepts a
@@ -194,7 +201,8 @@ named class/interface; `other` means the reason text carries the detail.
 | `assignment-in-array-callback` | Assignment to an outer variable inside `every`/`some`/`map` callbacks | `const bad = !xs.every(x => …)`, a `for...of` loop, `forEach`, or `reduce` to carry the running value. |
 | `throw-argument-call`, `throw-argument-write`, `throw-argument-coercion` | Call, write or object coercion inside `throw new ...` arguments | Compute the message first (`const m = f(xs)`), then `throw new Error(m)`. |
 | `throw-error-class` | `throw new MyErr(...)` where the constructor runs unmodelled code | Built-in error (`new Error(m)`, `new RangeError(m)`), or primitive initialization of the fresh error instance. |
-| `type-any`, `type-unknown` | `any`, `unknown` | Write the real type (or `narrowed` on an `effects` entry). |
+| `type-any`, `type-unknown` | `any`; `unknown` other than as a required parameter (a return, a field, `unknown[]`, an optional parameter) | Write the real type (or `narrowed` on an `effects` entry). |
+| `unknown-read`, `unknown-test` | An `unknown` parameter read by anything but `typeof` / `instanceof` a built-in class / a `null`/`undefined` test (`v.length` after `typeof v === "string"`, `v === w`, `v instanceof MyClass`) | Give the parameter a concrete type when the function uses the value. Keep `unknown` for pure type guards. |
 | `type-date` | `Date` param/field | Split at the boundary: pass the `string`/`number` the pure core needs; `.toISOString()` in a thin wrapper. |
 | `module-level-mutable` | A module-level `let`/`var` | Declare it `const`, or pass the value as a parameter. |
 | `enum-string-member`, `enum-object` | String `enum` member / Prisma enum import (`Type as ActivityType`); an `enum` object used as a value (`Object.values(E)`, `E[n]`) | String-literal union `type T = "a" \| "b"`, compare strings; numeric `enum` members (`E.A`) are supported. |

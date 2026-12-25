@@ -12,8 +12,8 @@ test("a reason counts as single-blocker reach only when it is all a function nee
   const root = join(dir, "p");
   mkdirSync(join(root, "src"), { recursive: true });
   writeFileSync(join(root, "src/m.ts"), `export function ok(a: number): number { return a + 1; }
-export function one(a: unknown): number { return 1; }
-export function two(a: unknown, b: any): number { return 1; }
+export function one(a: symbol): number { return 1; }
+export function two(a: symbol, b: any): number { return 1; }
 export function untyped(a: number) { return a; }
 `);
   const result = await reach({ repository: root, sample: ["src/m.ts::one", "src/m.ts::two"] });
@@ -22,9 +22,9 @@ export function untyped(a: number) { return a; }
   assert.deepEqual(byTarget["src/m.ts::ok"].blockers, []);
   assert.deepEqual(byTarget["src/m.ts::untyped"].blockers, [POLICY]);
   assert.equal(result.all.policyOnly, 1);
-  const unknown = result.all.ranking.find(r => r.blocker === "the type `unknown` is not supported yet");
-  assert.equal(unknown.single, 1, JSON.stringify(result.all.ranking));
-  assert.equal(unknown.present, 2);
+  const symbol = result.all.ranking.find(r => r.blocker === "the type `symbol` is not supported yet");
+  assert.equal(symbol.single, 1, JSON.stringify(result.all.ranking));
+  assert.equal(symbol.present, 2);
   assert.equal(result.sample.functions, 2);
   assert.equal(result.sample.translated, 0);
 });

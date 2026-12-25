@@ -50,6 +50,7 @@ REFUSAL_CODES = frozenset({
     "unassigned-on-path", "returns-nothing", "type-named",
     "rest-parameters", "module-level-mutable", "index-non-array",
     "enum-string-member", "enum-computed-member", "enum-ambient", "enum-object",
+    "unknown-read", "unknown-test",
     "no-lean-spelling", "not-plain-field", "unknown-callee", "union-callee", "math-member",
     "record-literal", "translator-crash",
     "assignment-in-array-callback", "throw-argument-write", "throw-argument-call",

@@ -2960,3 +2960,30 @@ export function k(n: bigint): bigint { return add(2n)(n); }`;
     "const addImplementation = (value: string, addend: string): string => value + addend;");
   assert.match(failure(none, files, "add"), /don't pick one data-first and at most one data-last call form/);
 });
+
+test("an `unknown` parameter is read only by type tests, which see its `typeof` and built-in classes", () => {
+  emits(`export function f(v: unknown): boolean { return typeof v === "string"; }`,
+    "(v : Js.Unknown)", `Js.Unknown.typeOf v = (js!"string")`);
+  emits(`export function f(v: unknown): boolean { return v !== null && typeof v === "object"; }`,
+    "¬(Js.Unknown.isNull v = true)", `Js.Unknown.typeOf v = (js!"object")`);
+  emits(`export function f(v: unknown): boolean { return v instanceof globalThis.Uint16Array; }`, `Js.Unknown.instOf v "Uint16Array" = true`);
+  emits(`export function f(v: unknown): boolean { return v instanceof Date; }`, `Js.Unknown.instOf v "Date" = true`);
+  emits(`export function f(v: unknown): boolean { return v == null; }`, "Js.Unknown.isNullish v = true");
+  emits(`export function f(v: unknown): number { if (v === undefined) return 1; if (typeof v !== "function") return 2; return 3; }`,
+    "Js.Unknown.isUndef v = true", `¬(Js.Unknown.typeOf v = (js!"function"))`);
+  // Passed on to another `unknown` parameter as it is.
+  emits(`function g(w: unknown): boolean { return w === null; }
+export function f(v: unknown): boolean { return g(v); }`, "_root_.a.g v");
+  // Everything else needs the payload the model drops.
+  rejects(`export function f(v: unknown): number { return typeof v === "string" ? v.length : 0; }`, /an `unknown` value is only read by/);
+  rejects(`export function f(v: unknown, w: unknown): boolean { return v === w; }`, /only compared with `null` or `undefined`/);
+  rejects(`export function f(v: unknown): boolean { return v === 1; }`, /only compared with `null` or `undefined`/);
+  rejects(`export function f(v: unknown): boolean { return typeof v == "string"; }`, /`typeof` on an `unknown` value is only supported compared with `===`/);
+  rejects(`class K {}\nexport function f(v: unknown): boolean { return v instanceof K; }`, /only supported with a built-in class/);
+  rejects(`const Date = class {};\nexport function f(v: unknown): boolean { return v instanceof Date; }`, /only supported with a built-in class/);
+  rejects(`export function f(v: unknown): unknown { return null; }`, /only supported as the type of a function's own parameter/);
+  rejects(`export function f(v: unknown[]): boolean { return v.length > 0; }`, /only supported as the type of a function's own parameter/);
+  rejects(`export function f(v?: unknown): boolean { return v === undefined; }`, /optional or defaulted `unknown` parameter/);
+  rejects(`function g(w: unknown): boolean { return w === null; }
+export function f(v: number): boolean { return g(v); }`, /only an `unknown` parameter can be passed/);
+});

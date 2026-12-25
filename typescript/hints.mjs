@@ -290,6 +290,15 @@ export const HINTS = [
   [/an `enum` is only supported through its members/, "read the members by name (`E.A`); the enum object itself (`Object.values(E)`, `E[n]`) has no model, so keep the values you iterate in an array"],
   [/is not a member of this `enum`/, "read a member the `enum` declares"],
 
+  // `unknown` parameters read by type tests
+  [/`unknown` is only supported as the type of a function's own parameter/, "take the value as a required parameter typed `unknown` and only test it; return, store or collect values of a concrete type"],
+  [/an `unknown` value is only read by/, "test the value with `typeof v === \"string\"`, `v instanceof Date` or `v == null`; a function that uses the value itself should take it with a concrete type (`string | number`)"],
+  [/an `unknown` value is only compared with `null` or `undefined`/, "compare it only with `null` or `undefined`; compare values once they have a concrete type"],
+  [/`instanceof` on an `unknown` value is only supported with a built-in class/, "test against a built-in class (`Date`, `Map`, `Uint8Array`, …) named directly or as `globalThis.C`; for a class of your own, give the parameter that class's type"],
+  [/`typeof` on an `unknown` value is only supported compared/, "write `typeof v === \"string\"` (or `!==`) against a string literal"],
+  [/an optional or defaulted `unknown` parameter/, "make the parameter required: `unknown` already admits `undefined`, so a caller passes it explicitly"],
+  [/only an `unknown` parameter can be passed where `unknown` is expected/, "pass the `unknown` parameter itself, or give the callee's parameter a concrete type"],
+
   // null checks and conditions
   [/only a variable or field can be tested against null/, "store the value in a `const` and test that"],
   [/this null check is always false|can't tell `null` from `undefined`/, "use `== null` or `!= null`, which cover both"],
@@ -562,6 +571,9 @@ const FIXED_STRING_CODES = [
   [/an `enum` member whose value is computed|is not a member of this `enum`/, "enum-computed-member"],
   [/an `enum` declared with `declare`/, "enum-ambient"],
   [/an `enum` is only supported through its members/, "enum-object"],
+  [/`unknown` is only supported as the type of a function's own parameter|an optional or defaulted `unknown` parameter/, "type-unknown"],
+  [/an `unknown` value is only read by|an `unknown` value is only compared with|only an `unknown` parameter can be passed/, "unknown-read"],
+  [/`instanceof` on an `unknown` value|`typeof` on an `unknown` value/, "unknown-test"],
   [/`\[\]` is only supported on arrays/, "index-non-array"],
   [/has no Lean spelling yet/, "no-lean-spelling"],
   [/is not a plain field/, "not-plain-field"],

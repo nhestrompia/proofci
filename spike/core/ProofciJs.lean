@@ -2224,4 +2224,64 @@ theorem dp2_halfUp_close (x : Dec) :
 
 end Dec
 
+/-! ## `unknown`
+
+A parameter typed `unknown` holds any JavaScript value. The translator reads one only
+through `typeof v === "…"`, `v instanceof C` for a built-in class `C`, and comparisons
+with `null` or `undefined`. The model keeps exactly what those tests can see and
+nothing else: two different strings are the same `Unknown.str`. That is why the
+translator never compares two `unknown` values, never returns one, and never reads
+one after a test narrows it: each of those would need the payload this model drops. -/
+inductive Unknown where
+  | undef
+  | null
+  | bool
+  | num
+  | big
+  | str
+  | sym
+  /-- A function; `classes` names the built-in classes it is an `instanceof`. -/
+  | fn (classes : List String)
+  /-- Any other object; `classes` as for `fn`. -/
+  | obj (classes : List String)
+  deriving Repr, Inhabited
+
+namespace Unknown
+
+/-- `typeof v`. -/
+def typeOf : Unknown → Str
+  | undef => js!"undefined"
+  | null => js!"object"
+  | bool => js!"boolean"
+  | num => js!"number"
+  | big => js!"bigint"
+  | str => js!"string"
+  | sym => js!"symbol"
+  | fn _ => js!"function"
+  | obj _ => js!"object"
+
+/-- The built-in classes `v` is an `instanceof`; none for a primitive. -/
+def classes : Unknown → List String
+  | fn cs => cs
+  | obj cs => cs
+  | _ => []
+
+/-- `v instanceof C` for the built-in class named `c`. -/
+def instOf (v : Unknown) (c : String) : Bool := v.classes.contains c
+
+/-- `v === null`. -/
+def isNull : Unknown → Bool
+  | null => true
+  | _ => false
+
+/-- `v === undefined`. -/
+def isUndef : Unknown → Bool
+  | undef => true
+  | _ => false
+
+/-- `v == null`, which is also true for `undefined`. -/
+def isNullish (v : Unknown) : Bool := v.isNull || v.isUndef
+
+end Unknown
+
 end Js

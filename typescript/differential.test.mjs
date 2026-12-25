@@ -3059,3 +3059,25 @@ test("equivalence: dangling and escaping symlinks are skipped conservatively", a
   assert.deepEqual(result.equivalence, {});
   assert.equal(result.broad.exports, 0);
 });
+
+test("an `unknown` input meets every `typeof` result and built-in class, and replays by name", async () => {
+  const { UNKNOWN_POOL, cloneInput, decodeValue, encodeValue, unknownTerm } = await import("./shrink-core.mjs");
+  const { term } = await import("./differential.mjs");
+  const made = UNKNOWN_POOL.map((_, index) => generator(1000 + index)({ kind: "unknown" }));
+  assert.deepEqual(new Set(made.map(v => v === null ? "null" : typeof v)),
+    new Set(["undefined", "null", "boolean", "number", "string", "bigint", "symbol", "function", "object"]));
+  const terms = made.map(v => term({ kind: "unknown" }, v));
+  assert.ok(terms.includes("Js.Unknown.null") && terms.includes("Js.Unknown.sym"));
+  assert.ok(terms.includes('(Js.Unknown.obj ["Object", "Uint16Array"])'), terms.join("\n"));
+  assert.ok(terms.includes("(Js.Unknown.obj [])"), "a null-prototype object is an instance of nothing");
+  assert.ok(terms.includes('(Js.Unknown.obj ["Object", "Function"])'), "an object can inherit from Function.prototype and still be typeof object");
+  assert.ok(terms.includes('(Js.Unknown.fn ["Object", "Function"])'));
+  for (const value of made) {
+    // A value JSON can't carry round-trips by pool name, and each call gets a fresh one.
+    const back = decodeValue(JSON.parse(JSON.stringify(encodeValue(value))));
+    assert.equal(unknownTerm(back), unknownTerm(value));
+    const copy = cloneInput(value);
+    assert.equal(unknownTerm(copy), unknownTerm(value));
+    if (value !== null && (typeof value === "object" || typeof value === "function")) assert.notEqual(copy, value);
+  }
+});

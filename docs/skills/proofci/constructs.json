@@ -234,6 +234,11 @@
         "internal/purryByArity.ts": "import {\n  dataLastImplementation1,\n  dataLastImplementation2,\n  type DataFirst,\n  type UnaryFunction,\n} from \"./dataLastImplementation\";\n\n/**\n * `purry` for a data-first implementation that takes only the data. The data\n * reaches `dataFirst` as a parameter, with no array built or spread, and\n * `arguments.length` picks the call style because `undefined` is valid data.\n * The data-last function is `dataFirst` itself, so `dataFirst` has to ignore\n * any arguments after the data (`map` passes the index and the array).\n *\n * @param argumentsLength - The utility's `arguments.length`.\n * @example\n *    export function reverse(data?: readonly unknown[]): unknown {\n *      return purry1(reverseImplementation, arguments.length, data);\n *    }\n * @see purryWithLazy1\n */\nexport const purry1 = <\n  T,\n  // Always empty, but only a type parameter here lets TypeScript infer a\n  // generic implementation's data type from its constraint\n  // (`<T extends string>(data: T)` gives `string`); `(data: T) => R` infers\n  // `unknown`, which such an implementation rejects.\n  P extends readonly [],\n  R,\n>(\n  // The intersection rejects an optional parameter after the data, which a\n  // point-free caller's extra arguments would fill.\n  dataFirst: DataFirst<T, P, R> &\n    ((data: never, ...extraArguments: readonly unknown[]) => unknown),\n  argumentsLength: number,\n  data: unknown,\n): R | UnaryFunction<T, R> =>\n  argumentsLength >= 1\n    ? dataFirst(\n        // @ts-expect-error [ts2769] -- `arguments.length` picks the call style at runtime, which TypeScript can't narrow the parameters from; the overloads guarantee their types.\n        data,\n      )\n    : // A closure around `dataFirst` would only add a call to every data-last\n      // invocation.\n      // @ts-expect-error [ts2322] -- `P` is always empty, which TypeScript can't use to drop the rest parameter from `dataFirst`'s type.\n      dataFirst;\n\n/**\n * `purry` for a data-first implementation that takes one argument after the\n * data. The arguments reach `dataFirst` as parameters, with no array built or\n * spread, and `arguments.length` picks the call style because `undefined` is\n * a valid argument.\n *\n * @param argumentsLength - The utility's `arguments.length`.\n * @example\n *    export function add(\n *      valueOrAddend: bigint | number,\n *      addend?: bigint | number,\n *    ): unknown {\n *      return purry2(addImplementation, arguments.length, valueOrAddend, addend);\n *    }\n * @see purryWithLazy2\n */\nexport const purry2 = <T, P extends readonly [unknown], R>(\n  dataFirst: DataFirst<T, P, R>,\n  argumentsLength: number,\n  dataOrArgument: unknown,\n  argument: unknown,\n): R | UnaryFunction<T, R> =>\n  argumentsLength >= 2\n    ? dataFirst(\n        // @ts-expect-error [ts2345] -- `arguments.length` picks the call style at runtime, which TypeScript can't narrow the parameters from; the overloads guarantee their types.\n        dataOrArgument,\n        argument,\n      )\n    : dataLastImplementation1(dataFirst, dataOrArgument);\n\n/**\n * `purry` for a data-first implementation that takes two arguments after the\n * data. The arguments reach `dataFirst` as parameters, with no array built or\n * spread, and `arguments.length` picks the call style because `undefined` is\n * a valid argument.\n *\n * @param argumentsLength - The utility's `arguments.length`.\n * @example\n *    export function swapIndices(\n *      dataOrIndex1: IterableContainer | string | number,\n *      index1OrIndex2?: number,\n *      index2?: number,\n *    ): unknown {\n *      return purry3(\n *        swapIndicesImplementation,\n *        arguments.length,\n *        dataOrIndex1,\n *        index1OrIndex2,\n *        index2,\n *      );\n *    }\n * @see purryWithLazy3\n */\nexport const purry3 = <T, P extends readonly [unknown, unknown], R>(\n  dataFirst: DataFirst<T, P, R>,\n  argumentsLength: number,\n  dataOrFirst: unknown,\n  firstOrSecond: unknown,\n  second: unknown,\n): R | UnaryFunction<T, R> =>\n  argumentsLength >= 3\n    ? dataFirst(\n        // @ts-expect-error [ts2345] -- `arguments.length` picks the call style at runtime, which TypeScript can't narrow the parameters from; the overloads guarantee their types.\n        dataOrFirst,\n        firstOrSecond,\n        second,\n      )\n    : dataLastImplementation2(dataFirst, dataOrFirst, firstOrSecond);\n",
         "internal/dataLastImplementation.ts": "export type DataFirst<T, P extends readonly unknown[], R> = (\n  data: T,\n  ...args: P\n) => R;\n\nexport type UnaryFunction<T = unknown, R = unknown> = (data: T) => R;\n\n/**\n * Builds the data-last function for a `dataFirst` implementation that takes\n * one argument after the data.\n */\nexport const dataLastImplementation1 =\n  <T, P extends readonly [unknown], R>(\n    dataFirst: DataFirst<T, P, R>,\n    argument: P[0],\n  ): UnaryFunction<T, R> =>\n  (data) =>\n    dataFirst(\n      data,\n      // @ts-expect-error [ts2345] -- The arguments are the elements of `P`, which TypeScript can't match to a generic tuple one by one.\n      argument,\n    );\n\n/**\n * Builds the data-last function for a `dataFirst` implementation that takes\n * two arguments after the data.\n */\nexport const dataLastImplementation2 =\n  <T, P extends readonly [unknown, unknown], R>(\n    dataFirst: DataFirst<T, P, R>,\n    first: P[0],\n    second: P[1],\n  ): UnaryFunction<T, R> =>\n  (data) =>\n    dataFirst(\n      data,\n      // @ts-expect-error [ts2345] -- The arguments are the elements of `P`, which TypeScript can't match to a generic tuple one by one.\n      first,\n      second,\n    );\n"
       }
+    },
+    {
+      "construct": "an `unknown` parameter read by type tests: `typeof v === \"…\"`, `v instanceof C` for a built-in class (`Date`, `Map`, `Uint8Array`, … or `globalThis.C`), `v === null`/`undefined`, `v == null`, and passing it on to another `unknown` parameter",
+      "source": "export function isObject(value: unknown): value is object {\n  return value !== null && typeof value === \"object\";\n}\nexport function f(value: unknown): boolean {\n  return isObject(value) && !(value instanceof globalThis.Date) && typeof value !== \"function\";\n}\n",
+      "bridge": "not bridged: the Core model has no `instanceof` and no value for `unknown`, so these functions stay `tested`"
     }
   ],
   "refused": [
@@ -308,11 +313,25 @@
       "code": "type-any"
     },
     {
-      "construct": "`unknown` in a signature",
-      "workaround": "write the real type",
-      "source": "export function f(a: unknown): number { return 1; }",
-      "reason": "the type `unknown` is not supported",
+      "construct": "`unknown` as a return, field, element or local type",
+      "workaround": "write the real type; `unknown` is only for a function's own parameter that type tests read",
+      "source": "export function f(a: number): unknown { return a; }",
+      "reason": "`unknown` is only supported as the type of a function's own parameter",
       "code": "type-unknown"
+    },
+    {
+      "construct": "reading an `unknown` parameter other than by a type test (its narrowed value, truthiness, arithmetic)",
+      "workaround": "give the parameter a concrete type (`string | number`) when the function uses the value itself",
+      "source": "export function f(a: unknown): number { return typeof a === \"string\" ? a.length : 0; }",
+      "reason": "an `unknown` value is only read by",
+      "code": "unknown-read"
+    },
+    {
+      "construct": "`instanceof` a class of your own on an `unknown` parameter",
+      "workaround": "test against a built-in class, or give the parameter the class's type",
+      "source": "class Local {}\nexport function f(a: unknown): boolean { return a instanceof Local; }",
+      "reason": "`instanceof` on an `unknown` value is only supported with a built-in class",
+      "code": "unknown-test"
     },
     {
       "construct": "Date parameter or field",

@@ -18,6 +18,7 @@ import { createHazards } from "./hazard.mjs";
 import { narrowedSources, narrowingProblem, withSources } from "./narrow.mjs";
 import { withHint } from "./hints.mjs";
 import { parseRegex } from "./regex.mjs";
+import { UNKNOWN_CLASSES } from "./shrink-core.mjs";
 import { REFUSED as EFFECT_REFUSED, COMBINATORS as EFFECT_COMBINATORS, refuseEffect, effectMember, effectFnOf, effectTypeOf, taggedErrorOf, SCHEMA_FIELDS, effectPackageMember, refusePackageMember, effectIntegrity, serviceHandle, serviceTagOf, serviceTagOfType, serviceTypeOf } from "./effect.mjs";
 import { remedaHelperFile } from "./remeda.mjs";
 import { bignumberTypeOf, bignumberCtorOf, mathbnClassOf, mathbnSemantics, bignumberIntegrity, bignumberMethod, STATICS as BN_STATICS, RMODE_VALUES, rmodeOf, refuseBignumber } from "./bignumber.mjs";
@@ -290,6 +291,7 @@ export class Translator {
     this.purryInfo = new Map();    // implementation declaration -> its modelled `purry` dispatch
     this.overloadNames = new Map(); // a declared overload signature -> the Lean name a call to it uses
     this.unmodelledOverloads = new Set(); // same-arity overloads whose types aren't the implementation's
+    this.unknownParams = new Set(); // parameters typed `unknown`, which only type tests read
   }
 
   fail(node, message) {
@@ -489,6 +491,9 @@ export class Translator {
   // Returns a Lean type, as text.
   type(type, node) {
     const { TypeFlags } = ts;
+    if (type.flags & TypeFlags.Unknown) {
+      throw this.fail(node, "`unknown` is only supported as the type of a function's own parameter, read by `typeof`, `instanceof` and `null`/`undefined` tests");
+    }
     if (type.flags & TypeFlags.NumberLike) return this.doubles ? "Js.Dbl" : "Js.Num";
     if (type.flags & TypeFlags.BooleanLike) return "Bool";
     if (type.flags & TypeFlags.BigIntLike) return "Int";
@@ -1062,6 +1067,7 @@ export class Translator {
   }
 
   describe(type, node) {
+    if (type.flags & ts.TypeFlags.Unknown && ts.isParameter(node)) return { kind: "unknown" };
     const lean = this.type(type, node);
     // A tuple is a source-level array even when its Lean product erases a
     // degenerate wrapper (`Unit` for `[]`, the element for `[A]`). Input
@@ -2482,6 +2488,12 @@ export class Scope {
     if (ts.isIdentifier(p.name)) {
       const symbol = this.symbol(p.name);
       local(p.name.text);
+      if (declared.flags & ts.TypeFlags.Unknown) {
+        if (p.initializer || p.questionToken) throw this.t.fail(p, "an optional or defaulted `unknown` parameter is not supported yet");
+        this.t.unknownParams.add(symbol);
+        this.taken.add(this.rebind(symbol, env));
+        return `(${this.current(symbol, env)} : Js.Unknown)`;
+      }
       if (!p.initializer) {
         this.taken.add(this.rebind(symbol, env));
         return `(${this.current(symbol, env)} : ${this.t.type(type, p)})`;
@@ -3794,6 +3806,11 @@ export class Scope {
   // branch where it is present sees the plain value.
   narrowing(test, env) {
     test = unwrap(test);
+    // A test on an `unknown` parameter narrows nothing the model keeps: it is a plain condition.
+    if (this.unknownSubject(test) || (ts.isBinaryExpression(test) && [test.left, test.right].some(side => {
+      side = unwrap(side);
+      return this.unknownSubject(side) || (ts.isTypeOfExpression(side) && this.unknownSubject(side.expression));
+    }))) return undefined;
     if (ts.isPrefixUnaryExpression(test) && test.operator === ts.SyntaxKind.ExclamationToken) {
       const inner = this.testNarrowing(test.operand, env);
       return inner && (arm => inner((onPath, branchEnv) => arm(!onPath, branchEnv)));
@@ -4079,7 +4096,14 @@ export class Scope {
   // nullable slot. Two different named types are never treated as compatible,
   // because TypeScript's structural typing would let extra fields through.
   convert(node, target, env, lines) {
+    // `x as unknown as T` keeps the refusal type assertions get below.
+    const asserted = node.parent && (ts.isAsExpression(node.parent) || ts.isTypeAssertionExpression(node.parent)) && node.parent.expression === node;
     node = unwrap(node);
+    if (target.flags & ts.TypeFlags.Unknown && !asserted) {
+      const subject = this.unknownSubject(node);
+      if (!subject) throw this.t.fail(node, "only an `unknown` parameter can be passed where `unknown` is expected");
+      return this.current(subject, env);
+    }
     // An `Effect` is not a value the model has: it can only be run (`yield*`, `return`,
     // `pipe`) — never passed where a plain value is read, where binding it would run it.
     if (this.effMode && this.t.effectOf(this.typeOf(node), node)) {
@@ -4675,6 +4699,9 @@ export class Scope {
     const declaration = symbol?.valueDeclaration;
     if (!declaration) throw this.t.fail(node, `\`${node.text}\` is not declared in the translated code`);
     if (ts.isEnumDeclaration(declaration)) throw this.t.fail(node, "an `enum` is only supported through its members (`E.Member`), not as an object");
+    if (this.t.unknownParams.has(symbol)) {
+      throw this.t.fail(node, "an `unknown` value is only read by `typeof`, `instanceof` a built-in class, a `null`/`undefined` test, or passed on as `unknown`");
+    }
     if (this.isModuleLevel(declaration)) {
       const constant = this.t.declareConstant(declaration);
       if (constant.dbl !== undefined && Boolean(constant.dbl) !== Boolean(this.t.doubles)) {
@@ -4879,6 +4906,70 @@ export class Scope {
     lines.push(`let ${fresh} ← match ${left} with`, `  | some value => Result.ok (${present})`, "  | none => do",
       ...inner.map(l => `    ${l}`), `    Result.ok ${fallback}`);
     return fresh;
+  }
+
+  // The `unknown` parameter `node` reads, if it is one.
+  unknownSubject(node) {
+    node = unwrap(node);
+    if (!ts.isIdentifier(node)) return undefined;
+    const symbol = this.symbol(node);
+    return symbol && this.t.unknownParams.has(symbol) ? symbol : undefined;
+  }
+
+  // The built-in class `C` or `globalThis.C` names, if it is one of the classes
+  // `Js.Unknown` records — and not a local or package binding of the same name.
+  builtinClass(node) {
+    node = unwrap(node);
+    let named = node;
+    if (ts.isPropertyAccessExpression(node)) {
+      const object = unwrap(node.expression);
+      if (!ts.isIdentifier(object) || object.text !== "globalThis") return undefined;
+      const holder = this.checker.getSymbolAtLocation(object);
+      if (holder?.valueDeclaration && !this.t.program.isSourceFileDefaultLibrary(holder.valueDeclaration.getSourceFile())) return undefined;
+      named = node.name;
+    } else if (!ts.isIdentifier(node)) return undefined;
+    if (!UNKNOWN_CLASSES.includes(named.text)) return undefined;
+    const declaration = this.checker.getSymbolAtLocation(named)?.valueDeclaration;
+    if (!declaration || !this.t.program.isSourceFileDefaultLibrary(declaration.getSourceFile())) return undefined;
+    return named.text;
+  }
+
+  // A type test on an `unknown` parameter: `typeof v === "…"`, `v instanceof C`
+  // for a built-in class, `v === null`, `v === undefined`, `v == null`, and their
+  // negations. Anything else that reads the parameter is refused by `identifier`.
+  unknownTest(node, env) {
+    const op = node.operatorToken.kind, K = ts.SyntaxKind;
+    const left = unwrap(node.left), right = unwrap(node.right);
+    if (op === K.InstanceOfKeyword) {
+      const subject = this.unknownSubject(left);
+      if (!subject) return undefined;
+      const cls = this.builtinClass(right);
+      if (!cls) throw this.t.fail(node, `\`instanceof\` on an \`unknown\` value is only supported with a built-in class (${UNKNOWN_CLASSES.slice(0, 4).map(c => `\`${c}\``).join(", ")}, …)`);
+      return `Js.Unknown.instOf ${this.current(subject, env)} ${JSON.stringify(cls)} = true`;
+    }
+    const strict = op === K.EqualsEqualsEqualsToken || op === K.ExclamationEqualsEqualsToken;
+    const loose = op === K.EqualsEqualsToken || op === K.ExclamationEqualsToken;
+    if (!strict && !loose) return undefined;
+    const negate = op === K.ExclamationEqualsEqualsToken || op === K.ExclamationEqualsToken;
+    const wrap = test => negate ? `¬(${test})` : test;
+    const typeOf = ts.isTypeOfExpression(left) ? left : ts.isTypeOfExpression(right) ? right : undefined;
+    if (typeOf) {
+      const subject = this.unknownSubject(typeOf.expression);
+      if (!subject) return undefined;
+      const literal = typeOf === left ? right : left;
+      if (!strict || !ts.isStringLiteralLike(literal)) {
+        throw this.t.fail(node, "`typeof` on an `unknown` value is only supported compared with `===` or `!==` to a string literal");
+      }
+      return wrap(`Js.Unknown.typeOf ${this.current(subject, env)} = ${this.text(literal.text)}`);
+    }
+    const subject = this.unknownSubject(left) ?? this.unknownSubject(right);
+    if (!subject) return undefined;
+    const other = this.unknownSubject(left) ? right : left;
+    const isNull = other.kind === K.NullKeyword;
+    const isUndefined = this.isUndefined(other);
+    if (!isNull && !isUndefined) throw this.t.fail(node, "an `unknown` value is only compared with `null` or `undefined`");
+    const value = this.current(subject, env);
+    return wrap(loose ? `Js.Unknown.isNullish ${value} = true` : `Js.Unknown.${isNull ? "isNull" : "isUndef"} ${value} = true`);
   }
 
   isLocal(node) {
@@ -6846,6 +6937,8 @@ export class Scope {
     }
     if (ts.isBinaryExpression(node)) {
       const op = node.operatorToken.kind;
+      const unknownTest = this.unknownTest(node, env);
+      if (unknownTest) return unknownTest;
       if (op === ts.SyntaxKind.InKeyword) {
         if (!this.isDict(node.right)) throw this.t.fail(node, "`in` is only supported on records of dynamic keys (`Record<string, V>`)");
         const key = this.dictKey(node.left, env, lines);
