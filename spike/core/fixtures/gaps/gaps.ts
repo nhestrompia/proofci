@@ -622,3 +622,33 @@ export function countDistinct(xs: string[]): number {
   }
   return n;
 }
+
+export enum Rounding {
+  Down,
+  HalfUp = 4,
+  Up,
+}
+
+export function roundingStep(mode: Rounding): number {
+  if (mode === Rounding.Down) return 0;
+  if (mode === Rounding.HalfUp) return 5;
+  return Rounding.Up * 2;
+}
+
+export function drainSteps(n: number): number {
+  let i = n;
+  let steps = 0;
+  for (; i > 0; i--) {
+    steps = steps + 1;
+  }
+  return steps;
+}
+
+export function firstAbove(xs: number[], limit: number): number {
+  let i = 0;
+  for (; i < xs.length; i++) {
+    const x = xs[i];
+    if (x !== undefined && x > limit) break;
+  }
+  return i;
+}
