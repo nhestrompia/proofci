@@ -463,12 +463,16 @@ export const OPTION_MEMBERS = new Set(["some", "none", "fromNullishOr", "fromUnd
 // The `effect` package's `Option<A>` type, and its `A`, or undefined.
 export function effectOptionOf(ts, checker, type) {
   if (!type) return undefined;
+  const inOption = symbol => {
+    const declaration = symbol?.declarations?.[0];
+    return Boolean(declaration) && /[/\\]effect[/\\]dist[/\\]Option\.d\.ts$/.test(declaration.getSourceFile().fileName);
+  };
   const alias = type.aliasSymbol;
-  if (alias?.name === "Option" && type.aliasTypeArguments?.length === 1) {
-    const declaration = alias.declarations?.[0];
-    if (declaration && /[/\\]effect[/\\]dist[/\\]Option\.d\.ts$/.test(declaration.getSourceFile().fileName)) {
-      return type.aliasTypeArguments[0];
-    }
+  if (alias?.name === "Option" && type.aliasTypeArguments?.length === 1 && inOption(alias)) return type.aliasTypeArguments[0];
+  // A narrowed `Option` (`Option.isSome(o) ? o : …`) is its `Some<A>`/`None<A>` member.
+  if ((type.symbol?.name === "Some" || type.symbol?.name === "None") && inOption(type.symbol)) {
+    const args = checker.getTypeArguments?.(type) ?? [];
+    if (args.length === 1) return args[0];
   }
   return undefined;
 }

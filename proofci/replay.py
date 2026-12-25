@@ -24,6 +24,9 @@ _NAME = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$")
 _ENCODING = "__proofciValue"
 _ENCODING_TAGS = {"undefined", "bigint", "number", "decimal", "map", "set", "object", "error"}
 _EFFECT_ID = re.compile(r"^[a-z][A-Za-z0-9_]{0,63}$")
+# A `decode:`/`encode:` entry's schema constant, and the `Schema` members that use one.
+_SCHEMA_NAME = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]{0,127}$")
+_SCHEMA_MEMBERS = ("decodeUnknownEffect", "decodeEffect", "encodeUnknownEffect", "encodeEffect")
 _TOP_LEVEL = {
     "version", "target", "package", "basePackage", "input", "inputText", "baseOutcome",
     "headOutcome", "signature", "baseTrace", "headTrace", "files", "imports", "effects",
@@ -407,7 +410,7 @@ def validate(payload: dict):
     for effect in effects:
         if (not isinstance(effect, dict)
                 or not {"id", "call", "kind", "params", "returns"} <= set(effect)
-                or set(effect) - {"id", "call", "kind", "narrowed", "lean", "params", "returns", "settled"}):
+                or set(effect) - {"id", "call", "kind", "narrowed", "lean", "params", "returns", "settled", "schema"}):
             raise ReplayError("the replay evidence has invalid effect metadata")
         if not isinstance(effect["id"], str) or not _EFFECT_ID.fullmatch(effect["id"]):
             raise ReplayError("the replay evidence has an invalid effect id")
@@ -426,6 +429,15 @@ def validate(payload: dict):
                 raise ReplayError("the replay evidence has invalid effect metadata")
         if "settled" in effect and not isinstance(effect["settled"], bool):
             raise ReplayError("the replay evidence has invalid effect metadata")
+        if "schema" in effect:
+            schema = effect["schema"]
+            if (not isinstance(schema, dict) or set(schema) != {"file", "name", "direction", "member"}
+                    or schema.get("direction") not in ("decode", "encode")
+                    or schema.get("member") not in _SCHEMA_MEMBERS
+                    or not isinstance(schema.get("name"), str) or not _SCHEMA_NAME.fullmatch(schema["name"])
+                    or not isinstance(schema.get("file"), str) or len(schema["file"]) > 500):
+                raise ReplayError("the replay evidence has invalid effect metadata")
+            _relative(schema["file"], "schema source path", dot=False)
     for service in services:
         if (not isinstance(service, dict) or set(service) != {"id", "service", "tag", "handle"}
                 or not isinstance(service["id"], str) or not _EFFECT_ID.fullmatch(service["id"])):

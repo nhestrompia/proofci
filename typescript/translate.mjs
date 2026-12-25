@@ -440,6 +440,14 @@ export class Translator {
     if (problems.length) {
       const first = problems[0];
       const line = file.getLineAndCharacterOfPosition(first.start).line + 1;
+      // effect 3 made `Option`/`Either` yieldable inside `Effect.gen`; effect 4 does not —
+      // the compiler rejects it, and the pinned runtime dies with "Not a valid effect".
+      const yielded = problems.find(d => /Type '(?:Option|Some|None|Result|Success|Failure)<[^']*>' is not assignable to type 'Effect<any, any, any>'/
+        .test(ts.flattenDiagnosticMessageText(d.messageText, " ")));
+      if (yielded) {
+        const at = file.getLineAndCharacterOfPosition(yielded.start).line + 1;
+        throw new Unsupported(`${relative(this.root, realpathSync(file.fileName))}:${at}: \`yield*\` on an \`Option\` or \`Result\` — effect 4 no longer makes them yieldable (a type error, and a defect at run time)`);
+      }
       throw new Unsupported(`${relative(this.root, realpathSync(file.fileName))}:${line}: TypeScript error: `
         + ts.flattenDiagnosticMessageText(first.messageText, " "));
     }
@@ -4891,6 +4899,7 @@ export class Scope {
     }
     // `Schema.decodeUnknownEffect(S)(input)`: a declared `decode:`/`encode:` operation.
     const schemaOp = ts.isCallExpression(callee) ? effectPackageMember(ts, this.checker, unwrap(callee.expression)) : undefined;
+    if (schemaOp?.ns === "Schema" && SCHEMA_REFUSED[schemaOp.member]) throw this.t.fail(node, refuseSchemaMember(schemaOp.member));
     if (schemaOp?.ns === "Schema" && SCHEMA_OPS[schemaOp.member]) {
       if (awaited) throw this.t.fail(node, `\`await\` on an \`Effect\` — \`yield*\` \`Schema.${schemaOp.member}\` inside \`Effect\` code`);
       const term = this.schemaCall(schemaOp.member, callee, node, env, lines);
