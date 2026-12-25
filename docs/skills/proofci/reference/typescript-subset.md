@@ -173,8 +173,17 @@ Design around them when a guarantee must reach `verified`.
 
   The pinned-image bridge proves simple `succeed`/`map`, `flatMap` chains, and
   a `flatMap` → `catchTag` recovery → `map` chain, including propagation of a
-  different tagged failure chosen by a plain boolean. A branch on a computed
-  condition (a comparison or a call) around a failure has no bridge yet. Other
+  different tagged failure chosen by a plain boolean. It also proves branches on
+  a computed condition around `Effect.fail`/`Effect.succeed`: a comparison
+  (`n > 0 ? Effect.fail(…) : Effect.succeed(5)` inside `flatMap`, then
+  `catchTag`), nested `x !== undefined` tests (on a parameter or a field such as
+  `context.caller`) whose arms return `Effect.succeed`/`Effect.fail` with no
+  `catchTag` around them, and `&&`/`===` tests on a value a ternary narrowed from
+  one string union to another (`requested === undefined || requested === "inherit"
+  ? parent : requested`). An Effect function whose Core calls another function of
+  the package (`interactionModeRank(resolved) > …`) is refused up front ("an
+  Effect pipeline that calls a function of the package has no bridge yet"): the
+  async bridge has no theorem for a plain call yet. Other
   accepted Effect combinations still report
   `tested` until their generated bridge theorem checks with only permitted
   axioms; translation support alone does not mean `proved`.

@@ -942,6 +942,60 @@ set_option hygiene false in
 macro_rules | `(tactic| a_lift) => `(tactic| first
   | (rcases Js.Eff.bind_lift hr with ⟨_, hm, hr⟩; vsplit hm; try a_simp)
   | (rcases Js.Eff.lift_tail hr with ⟨_, hm, rfl, rfl⟩; vsplit hm))
+open Lean Meta Elab Tactic in
+/-- The view's branch as a case split on its `match` discriminant: `split` can't find the
+discriminants of a `match` on a field that is applied to the oracle and history. -/
+elab "a_match_cases" : tactic => withMainContext do
+  let some d := (← getLCtx).findFromUserName? `hr | throwError "no view run"
+  let t ← instantiateMVars d.type
+  let env ← getEnv
+  let some e := t.find? (fun e => isMatcherAppCore env e) | throwError "no match in the view run"
+  let some m ← matchMatcherApp? e | throwError "no match in the view run"
+  let some x := m.discrs[0]? | throwError "a match without discriminants"
+  if x.isFVar then throwError "a match on a variable: `split` reads it"
+  let stx ← Term.exprToSyntax x
+  let hc := mkIdent `hcnd
+  let hr := mkIdent `hr
+  evalTactic (← `(tactic| (cases $hc:ident : $stx <;> simp only [$hc:ident] at $hr:ident)))
+
+open Lean Meta Elab Tactic in
+/-- Core's test, from a case hypothesis the view's split left (unnamed, or `hcnd`), up to `simp`:
+the view has already simplified its copy (`True ∧ p = .plan` for `.default = .default ∧ …`).
+The view's run and its `= ok _` equations are skipped. -/
+elab "a_case" : tactic => withMainContext do
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    unless d.userName.hasMacroScopes || d.userName == `hcnd do continue
+    let t ← instantiateMVars d.type
+    unless ← isProp t do continue
+    if let some (_, _, rhs) := t.eq? then
+      if rhs.isAppOf ``Aeneas.Std.Result.ok then continue
+    let saved ← saveState
+    try
+      let h ← Term.exprToSyntax d.toExpr
+      evalTactic (← `(tactic| (simpa using $h)))
+      if (← getUnsolvedGoals).isEmpty then return
+      saved.restore
+    catch _ => saved.restore
+  throwError "no case hypothesis states the test"
+
+open Lean Meta Elab Tactic in
+/-- Fails while the outcome the goal's `ARes` states is still a variable: the view's run hasn't
+fixed it yet. -/
+elab "a_outcome_known" : tactic => withMainContext do
+  let t ← instantiateMVars (← getMainTarget)
+  let some q := t.getAppArgs.back? | throwError "not a run goal"
+  for x in q.getAppArgs do
+    if x.isFVar && (← whnfR (← inferType x)).isAppOf ``Js.Settled then
+      throwError "the view's outcome is still open"
+
+syntax "a_pure" : tactic
+-- A branch of the view that is `Effect.succeed v`: its run fixes the outcome to `v` (or
+-- contradicts a failed or rejected one), so the value is known before Core reaches the join.
+set_option hygiene false in
+macro_rules | `(tactic| a_pure) => `(tactic| first
+  | (simp only [Js.Eff.pure_run, ok.injEq, Prod.mk.injEq, Js.Settled.fulfilled.injEq] at hr; obtain ⟨rfl, rfl⟩ := hr)
+  | (simp [Js.Eff.pure_run] at hr; done))
 set_option hygiene false in
 macro_rules | `(tactic| a_view) => `(tactic| ((try a_simp); repeat a_lift))
 
@@ -958,7 +1012,14 @@ macro_rules | `(tactic| a_ret) => `(tactic| first
      exact AW.ret_top opName ArgOK hH (by assumption) (by sim))
   | (rcases Js.Eff.lift_tail hr with ⟨_, _, rfl, rfl⟩
      exact AW.ret_top opName ArgOK hH (by assumption) (by sim))
-  | exact AW.ret_top opName ArgOK hH (by assumption) (by sim))
+  -- A branch of the view that is `Effect.succeed v`, returned as the function's result.
+  | (simp only [Js.Eff.pure_run, ok.injEq, Prod.mk.injEq] at hr; obtain ⟨rfl, rfl⟩ := hr
+     exact AW.ret_top opName ArgOK hH (by assumption) (by sim))
+  -- Only once the view's outcome is known to be a value: with it still open (a view that
+  -- failed where Core returns), `sim` would search for a value of an unknown type until it
+  -- ran out of memory.
+  | (a_outcome_known
+     exact AW.ret_top opName ArgOK hH (by assumption) (by sim)))
 
 set_option hygiene false in
 macro_rules | `(tactic| astep) => `(tactic| first
@@ -1009,7 +1070,16 @@ macro_rules | `(tactic| astep) => `(tactic| first
               a_view)
            | (apply Cont.toSkipTag (by a_tagskip)
               repeat (apply Cont.toSkip (by trivial))
-              exact Cont.thrown_top ⟨hrep, hH, hB⟩ _ trivial))))
+              exact Cont.thrown_top ⟨hrep, hH, hB⟩ _ trivial)))
+     -- A failure no `catchTag` encloses: it is the function's outcome.
+     | (simp only [Js.Eff.fail_run, ok.injEq, Prod.mk.injEq] at hr; obtain ⟨rfl, rfl⟩ := hr
+        exact AW.effFail_top opName ArgOK hH hB (by a_failsim) trivial))
+  -- Core sets a variable from a conditional expression the view reaches only by branching
+  -- (`inherited ? parentMode : requested`, narrowed from one union to another): split the view
+  -- first, so each case knows which side the value comes from. Without it `sim` must find the
+  -- value of an `if` it cannot yet decide, and searches until the time limit.
+  | (show AW _ _ _ _ (.block (.stmt (.set _ (.cond _ _ _)) :: _) :: _) _
+     split at hr <;> a_view)
   | (show AW _ _ _ _ (.block (.stmt (.set _ _) :: _) :: _) _
      apply AW.set' opName ArgOK hH (by sim)
      intro s' hu hV hH; carry hu; clear hu)
@@ -1023,6 +1093,18 @@ macro_rules | `(tactic| astep) => `(tactic| first
      | (show AW _ _ _ _ (.block (.ite (.lit (.bool true)) _ _ :: _) :: _) _
         apply AW.ite_pos opName ArgOK hH SimB.lit_true trivial
         intro s' hu hH; carry hu; clear hu)
+     -- Core's test is read first, with its proposition left open: the view's own condition
+     -- (`n.val > 0`) is only definitionally equal to what the comparison rules state
+     -- (`n.val > (lit 0).val`), and asking them for it up front makes every rule fail slowly.
+     | ((first | (split at hr <;> rename_i hcnd) | a_match_cases) <;> first
+        | (apply AW.ite_pos opName ArgOK hH
+           (case hb => first | simb | exact SimB.ofC (by simc) | exact SimB.ofC (SimC.eq_str (by sim) (by sim)))
+           (case hP => first | exact hcnd | (simp [hcnd]; done) | simpa using hcnd)
+           intro s' hu hH; carry hu; clear hu; a_view; try a_pure)
+        | (apply AW.ite_neg opName ArgOK hH
+           (case hb => first | simb | exact SimB.ofC (by simc) | exact SimB.ofC (SimC.eq_str (by sim) (by sim)))
+           (case hP => first | exact hcnd | (simp [hcnd]; done) | simpa using hcnd)
+           intro s' hu hH; carry hu; clear hu; a_view; try a_pure))
      | (split at hr
         rename_i hP
         apply AW.ite_pos opName ArgOK hH (by first | simb | exact SimB.ofC (by simc) | exact SimB.ofC (SimC.eq_str (by sim) (by sim))) hP
@@ -1036,7 +1118,17 @@ macro_rules | `(tactic| astep) => `(tactic| first
         | (apply AW.ite_neg opName ArgOK hH; simb; simp; intro s' hu hH; carry hu; clear hu; a_view)
         | (split at hr <;> (rename_i hc; first
            | (apply AW.ite_pos opName ArgOK hH; simb; simp [hc]; intro s' hu hH; carry hu; clear hu; a_view)
-           | (apply AW.ite_neg opName ArgOK hH; simb; simp [hc]; intro s' hu hH; carry hu; clear hu; a_view)))))
+           | (apply AW.ite_neg opName ArgOK hH; simb; simp [hc]; intro s' hu hH; carry hu; clear hu; a_view))))
+     -- The view split on this test already (while Core set a variable from a conditional
+     -- expression): its case is a hypothesis.
+     | (apply AW.ite_pos opName ArgOK hH
+        (case hb => first | simb | exact SimB.ofC (by simc))
+        (case hP => first | assumption | a_case)
+        intro s' hu hH; carry hu; clear hu; a_view; try a_pure)
+     | (apply AW.ite_neg opName ArgOK hH
+        (case hb => first | simb | exact SimB.ofC (by simc))
+        (case hP => first | assumption | a_case)
+        intro s' hu hH; carry hu; clear hu; a_view; try a_pure))
   | (show AW _ _ _ _ (.block (.awaitFn _ _ _ :: _) :: _) _
      first
      | (rcases Js.Eff.bind_eff hr with ⟨X, hv₁, heq, hr⟩ | ⟨e, hv₁, heq, rfl, rfl⟩ <;> first

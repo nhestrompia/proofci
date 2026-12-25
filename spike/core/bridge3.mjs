@@ -189,6 +189,18 @@ ${e.tags.map(t => `theorem ${n}_lit_${short(t.tag)} {p s} : SimE p s (.lit (.str
 macro_rules | \`(tactic| s_lit) => \`(tactic| exact ${n}_lit_${short(t.tag)})`).join("\n")}`;
 }
 
+// A value of one enum read where another is expected: TypeScript narrows a union to a type that
+// shares some of its strings (`requested` once `"inherit"` is ruled out). Both encode a member as
+// its string, so the value carries over when the two tags agree.
+export function enumCasts(enums) {
+  return enums.flatMap(a => enums.filter(b => b !== a && b.tags.some(t => a.tags.some(u => u.tag === t.tag))).map(b => {
+    const [n, m] = [short(a.lean), short(b.lean)];
+    return `theorem ${n}_as_${m} {p s x} {a : ${a.lean}} {b : ${b.lean}} (h : SimE p s x a) (hab : ${n}_tag a = ${m}_tag b) : SimE p s x b :=
+  fun s₁ h₁ => let ⟨v, s₂, ev, ext, hr⟩ := h s₁ h₁; ⟨v, s₂, ev, ext, (show v = .str (${n}_tag a) from hr).trans (congrArg Val.str hab)⟩
+macro_rules | \`(tactic| s_var) => \`(tactic| (refine ${n}_as_${m} ?_ ?_; (first | (apply SimE.some_inv; apply SimE.var; assumption) | (apply SimE.var; assumption)); decide))`;
+  })).join("\n");
+}
+
 // A record that holds itself, through `T | null`, `T | undefined` or `T[]`. Its encoding can't be
 // written with `rep` of its field types, which would need its own instance, so it is defined by
 // structural recursion (with a helper for a list of it). `_rep_iff` gives it the shape of any other

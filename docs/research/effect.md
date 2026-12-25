@@ -401,13 +401,88 @@ mutations that return the wrong recovery value or match the wrong error tag
 are rejected by the bridge proof.
 
 A branch on a computed condition (a comparison or a call) around a typed
-failure does not fit. The `conditional` fixture was killed for memory in a
-container capped at 7.75 GiB. The example's `resolveProjectId` and
+failure did not fit at first. The `conditional` fixture was killed for memory
+in a container capped at 7.75 GiB. The example's `resolveProjectId` and
 `resolveThreadId` ran past the 120-second bridge limit in CI. The generator
-now refuses an Effect function whose Core body has `.cond` or an `.ite` on
-anything but a plain variable, so it reports "a branch in an Effect pipeline
-has no bridge yet" and the function stays tested. The fixture and the
-regression check are in `tests/test_effect_bridges.py`.
+refused them ("a branch in an Effect pipeline has no bridge yet").
+
+### Formal bridge progress (Batch 6A)
+
+Branching Effect pipelines now prove. Each case takes seconds of CPU in the
+pinned image, measured with `lake env lean` on the generated file, on a VM
+shared with other runs. Each reports only `[propext, Classical.choice, Quot.sound]`:
+
+| case | before | now (CPU) |
+| --- | --- | --- |
+| fixture `conditional` (`n > 0 ? fail : succeed`, `catchTag`, `map`) | > 240 s / OOM | 4.1 s |
+| fixture `narrowed` (ternary narrowing across unions, `&&` test) | — | 8.9 s |
+| `threadAccess.ts::resolveProjectId` | > 200 s / OOM | 3.2 s |
+| `threadAccess.ts::resolveThreadId` | > 200 s / OOM | 1.9 s |
+| fixtures `simple`, `flat`, `caught`, `uncaught` (regression check) | proved | 1.2–2.9 s |
+
+The causes were in `Spike/ASim.lean`'s `astep`, and the last one in `abridge.mjs`, not in the size of the terms:
+
+- **The `.ite` step stated the view's condition up front** (`n.val > 0`). The
+  comparison rules state it as `n.val > (lit 0).val`, so every `simc` rule tried
+  to unify `?b.val =?= 0` and failed slowly: about 10 s per rule, and four goals
+  re-tried the step. The step now reads Core's test with its proposition left
+  open and closes it from the view's branch hypothesis (`exact`, `simp [hcnd]`,
+  then `simpa using hcnd`, which matters for a negated test: `¬¬(n > 0)`). When
+  none of these closes it, the older rules, which state the condition up front,
+  are still tried. A mutated view that reached them ran out of memory instead
+  of failing.
+- **`split` can't find the discriminant of a `match` on a field** that is
+  applied to the oracle and history (`match context.caller with …`).
+  `a_match_cases` cases on the discriminant instead.
+- **A `return` whose outcome was still open ran `sim` on an unknown type.** The
+  bare `AW.ret_top` alternative was tried before anything fixed `r` for an
+  `Effect.succeed` branch. Its `sim` then searched for a value of a type it
+  didn't know until memory ran out, which was the OOM. The `Effect.succeed`
+  rule (`Js.Eff.pure_run`) now comes first, and a branch that ends in
+  `Effect.succeed` fixes the outcome as soon as it is entered (`a_pure`).
+- **A failure with no enclosing `catchTag`** had no step at all. It now ends
+  the function through `AW.effFail_top`.
+- **Core sets a variable from a ternary the view only reaches by branching**
+  (`inherited ? parentMode : requested`). `sim` had to find the value of an
+  `if` it couldn't decide. The view is now split first (only when Core's
+  statement is `set _ (.cond …)`), and a test the view already split on is closed
+  from its case hypothesis up to `simp` (`a_case`). Each pair of enums that share
+  a string gets a cast rule (`E1_as_E2`), so `requested`, narrowed to the
+  result's union, reads at the result type.
+- **A module whose world holds a service method** (the example's
+  `consumeProofJti` calls `ReplayStore#seen`) stopped every async bridge in it.
+  The method's arguments include the service handle, which has no encoding, so
+  `ArgOK`'s `rep` of it didn't elaborate. An operation the function doesn't
+  call, whose arguments hold a handle, now relates to nothing, as its answers
+  already did (`resRep`).
+
+Mutated typed views fail the bridge while Core, lowered again from the
+unchanged source, stays the same. The mutations are: `conditional` with `5`
+changed to `6` in one branch, or its test negated (branches swapped);
+`resolveProjectId` returning `caller.id` for `caller.projectId`, or with its
+inner arms swapped. The guarantee mutator's `catchTag-wrong-tag` and
+`drop-flatMap` mutants still fail. All of it is in `tests/test_effect_bridges.py`.
+
+`delegatedTaskModes.ts::resolveInteractionMode` is still refused, now for a
+narrower reason: "an Effect pipeline that calls a function of the package has no
+bridge yet". Its test `interactionModeRank(resolved) > interactionModeRank(parentMode)`
+is a plain `.call` in Core. The sync bridge writes a `_sim` theorem for each
+function it proves, but the async bridge doesn't include one for callees.
+Without it the proof stops at the test with goals open (about 34 s CPU, measured
+before the guard). The narrowing ternary before it proves (the `narrowed`
+fixture). Bringing the callee's sync theorem into the async file is the next step.
+
+In the end-to-end scenarios (`ts-effect*`, run in the image with `--jobs 1`),
+`resolveProjectId` and `resolveThreadId` now report `proved` (4.9–8.3 s each,
+including the run's overhead). The bridge stage takes 13–16 s per scenario.
+No expectation changed, since the scenarios check only guarantee statuses.
+
+The async example's `canViewLink` still doesn't prove, as before. Under main's
+tactics and under these, the same generated file is killed for memory at about
+4.45 GB RSS: after 51 s CPU on main, after 79 s here, since the added
+alternatives are tried before it gives up. Whether a scenario reports "ran out
+of memory" or "did not finish in 120 seconds" depends on which limit it hits
+first on a loaded VM. Its status, `tested`, is the same either way.
 
 ### Boundary progress (Batch 6B)
 
