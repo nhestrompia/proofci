@@ -1,0 +1,58 @@
+# ProofCI
+
+> ProofCI is a GitHub Action and CLI that blocks a pull request unless every guarantee declared in `proofci.yaml` is proved in Lean about a Lean view of the code (Rust via Charon/Aeneas; TypeScript, experimental, via ProofCI's own translator). Coding agents write the code, the Lean guarantees (`proofci/Contract.lean`) and the proofs (`proofci/Proofs.lean`); a maintainer approves the protected statements.
+
+## Trust model
+
+- `verified`/proved: Lean's kernel and an independent checker accepted a proof of the exact protected statement; for TypeScript the function's Lean view is also proved equal to a model of JavaScript.
+- `tested, not proved`: the TypeScript view was only compared with Node on generated inputs and agreed; it blocks only under `require_bridge`.
+- `not compared`: no evidence that the Lean view matches the runtime; never read it as a pass.
+- The guarantees, `proofci.yaml` and the mutants are always read from the protected base branch, so a pull request cannot weaken its own rules.
+- Any policy change (removed guarantee, edited contract, changed `targets`/`assumes`/`effects`/`require_*`) blocks until an approver listed in `policy.approvers` approves that exact commit. Never weaken a guarantee or the policy to make a check pass.
+
+## Install
+
+- CLI (Python >= 3.10): `pip install "git+https://github.com/nhestrompia/proofci@v0.3.2"` (or `pip install /path/to/proofci-checkout`).
+- Toolchain (Lean, Aeneas, Charon, Node; needed by `check`, `dev`, `scan`, `replay`): `docker pull ghcr.io/nhestrompia/proofci-toolchain:v0.3.2`. On a host, `proofci local` runs the check inside it.
+- Agent skill: `proofci skill --install .claude/skills` (or `.agents/skills`); `proofci skill` prints it.
+- MCP server: `claude mcp add proofci -- proofci mcp` on a host with Docker (`local`, `doctor`, `explain`, ...); for `dev`/`check`/`scan`, run it inside the image (see docs/agents.md#mcp-server).
+- CI: add `uses: nhestrompia/proofci@v0.3.2` to a `pull_request_target` workflow (`proofci init` writes it) and make `ProofCI / proofci` a required check.
+
+## Agent workflow
+
+1. `proofci doctor --repo . --json`, then `proofci init --repo . --json` (TypeScript: `--package <dir>`, targets ranked by default; Rust: `--crate <dir> --targets crate::fn`).
+2. Write `proofci/Contract.lean`: one `/-- plain-English claim -/` theorem per guarantee, paired (true-when and false-when), stated before touching the implementation. `proofci scan`/`proofci suggest` give the translated signatures and candidate statements.
+3. Dev loop: edit `proofci/Proofs.lean`, run `proofci dev --repo . --json` (or the MCP `dev` tool, which keeps the translation warm) until Lean reports no errors; then `--judge` for each guarantee's CI verdict.
+4. Check: `proofci local --repo . --json` on a host (or `proofci check --base <dir> --head <dir> --json` in the image). Exit 0 passed, 1 not verified or unapproved policy change, 2 error.
+5. Explain failures: `proofci explain --report report.json --json` (or `explain --repo .` for a static review of the guarantees).
+6. Replay mismatches: a TypeScript behaviour difference in the report carries a payload; `proofci local --repo . --replay <payload> --base <sha> --head <sha>` reproduces it exactly.
+7. Record what the skill missed in `proofci/gaps.jsonl`; `proofci gaps` ranks it.
+
+## Commands
+
+- `proofci check`: the CI check: verify a candidate checkout against the base checkout's protected policy (`--json` prints the report).
+- `proofci fetch`: download the candidate's dependencies (needs network) for an offline `check` (`--json`).
+- `proofci dev`: rebuild the proofs quickly, reusing the translated workspace; Lean errors with file/line (`--json`, `--judge`).
+- `proofci scan`: TypeScript: which exported functions translate, and a fix-it hint for each refusal (`--json`).
+- `proofci replay`: replay one embedded TypeScript behaviour difference exactly at pinned revisions (`--json`).
+- `proofci local`: run `check`, `scan` or `replay` on a git working tree inside the toolchain image with Docker (`--json`).
+- `proofci init`: scaffold `proofci.yaml`, `Contract.lean`, `Proofs.lean` and the workflow; never overwrites (`--preview`, `--json`).
+- `proofci suggest`: ranked advisory guarantee candidates from translated TypeScript signatures (`--json`).
+- `proofci explain`: explain a check report, or statically explain a repository's guarantees and policy (`--json`).
+- `proofci gaps`: aggregate `proofci/gaps.jsonl` logs into a table ranked by time lost (`--json`).
+- `proofci doctor`: read-only readiness diagnostics for host, Docker sandbox, image and repository (`--json`).
+- `proofci capabilities`: supported/refused language constructs and the CLI's commands, offline (`--json`).
+- `proofci skill`: print the packaged SKILL.md, one `--reference`, or `--install DIR` the whole skill (`--json`).
+- `proofci mcp`: serve these commands as MCP tools over stdio (check, local, dev, explain, replay, suggest, scan, gaps, doctor, capabilities, skill, init).
+
+## Docs
+
+- [SKILL.md](https://github.com/nhestrompia/proofci/blob/main/docs/skills/proofci/SKILL.md): the agent skill (also `proofci skill`)
+- [reference/commands.md](https://github.com/nhestrompia/proofci/blob/main/docs/skills/proofci/reference/commands.md): exact commands and the adoption loop
+- [reference/typescript-subset.md](https://github.com/nhestrompia/proofci/blob/main/docs/skills/proofci/reference/typescript-subset.md): what the translator accepts, refusals and rewrites
+- [reference/contracts.md](https://github.com/nhestrompia/proofci/blob/main/docs/skills/proofci/reference/contracts.md): statement shapes the contract checker accepts
+- [reference/proving.md](https://github.com/nhestrompia/proofci/blob/main/docs/skills/proofci/reference/proving.md): Lean proof patterns and gotchas
+- [reference/report.md](https://github.com/nhestrompia/proofci/blob/main/docs/skills/proofci/reference/report.md): what each report status means
+- [constructs.json](https://github.com/nhestrompia/proofci/blob/main/docs/skills/proofci/constructs.json): the tested construct table (also `proofci capabilities --json`)
+- [docs/agents.md](https://github.com/nhestrompia/proofci/blob/main/docs/agents.md): local runs, JSON output, the MCP server
+- [SECURITY.md](https://github.com/nhestrompia/proofci/blob/main/SECURITY.md): what is trusted and defended

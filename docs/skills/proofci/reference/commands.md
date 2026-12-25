@@ -68,8 +68,14 @@ proofci explain [target-or-theorem] [--repo <dir> | --report report.json] [--jso
 # Fast iteration: translate + typecheck the contract, print Lean errors.
 # The emitted Lean view is also copied to <repo>/proofci/views/ when the repo
 # is writable.
-proofci dev --repo <dir> --json      # errors may be truncated
+proofci dev --repo <dir> --json      # errors may be truncated; `cache.translation`
+                                     # says whether the translation was reused
 proofci dev --repo <dir> --show      # full Lean errors + the view
+
+# The CI check itself, inside the toolchain image. --json prints the report
+# document on stdout (the Markdown summary moves to stderr); exit 0 passed,
+# 1 not verified / unapproved policy change, 2 error.
+proofci check --base <dir> --head <dir> [--policy base|head] --json
 
 # The real CI check, in the toolchain image. Runs on the host from anywhere
 # (it shells out to docker); scan/dev still need bwrap on the host — without
@@ -80,7 +86,28 @@ proofci dev --repo <dir> --show      # full Lean errors + the view
 proofci local --repo <dir> [--image proofci-toolchain:dev] [--scan [--package <subdir>]] [--json] [--fetch]
 # Replay one report-embedded TypeScript mismatch against clean pinned revisions.
 proofci local --repo <dir> --replay <payload> --base <sha> --head <sha> [--image <tag>] [--fetch]
+
+# This skill, as shipped with the installed CLI (always matches its version).
+proofci skill [--reference commands|contracts|proving|report|typescript-subset] [--json]
+proofci skill --install .claude/skills [--force]   # writes .claude/skills/proofci/
+
+# Every command above as an MCP tool over stdio, with a warm `dev` workspace.
+proofci mcp [--root <dir> ...] [--cache-dir <dir>]
 ```
+
+**MCP.** `claude mcp add proofci -- proofci mcp` (any other client:
+`{"command": "proofci", "args": ["mcp"]}`). Tools: `check`, `local`, `dev`,
+`explain`, `replay`, `suggest`, `scan`, `init`, `gaps`, `doctor`,
+`capabilities`, `skill`. Each returns `{command, exit_code, document, stderr}`
+where `document` is the command's own `--json` output — the same verdicts and
+exit codes as the CLI. Paths must stay inside the server's `--root`s; the server
+picks every work directory itself. For `dev`/`check`/`scan`, run the server in
+the toolchain image (`docker run -i --rm ... <image> mcp --root /repo`, see
+`docs/agents.md#mcp-server`). The `dev` tool keeps the translated workspace warm
+between calls: after editing only `Proofs.lean`, the next call reports
+`workspace.translation: "reused"` and rebuilds just the proofs; a change to the
+code, `proofci.yaml`, dependencies or the toolchain rebuilds it. Cancel a long
+call with `notifications/cancelled`.
 
 **First adoption**: when the base ref has no `proofci.yaml` at all, the run is
 a first adoption — the candidate's manifest is used, every guarantee counts as

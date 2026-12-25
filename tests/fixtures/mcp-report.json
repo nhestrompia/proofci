@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "passed": false,
+  "language": "typescript",
+  "require_bridge": [
+    "src/ledger.ts::calculateFee"
+  ],
+  "guarantees": [
+    {
+      "target": "fees",
+      "guarantee": "capped",
+      "function": "src/ledger.ts::calculateFee",
+      "theorem": "fee_capped",
+      "required": true,
+      "status": "unproven",
+      "scope": "general",
+      "statement": "theorem fee_capped (amount : Js.Num) : calculateFee amount ⦃ r => 0 ≤ r.val ⦄",
+      "bridge": "proved",
+      "hypotheses": [
+        "hdomain : 0 ≤ amount.val"
+      ],
+      "assumes": [
+        "Js.total"
+      ],
+      "assumed": [],
+      "effects": [],
+      "reason": "the proof does not check:\nerror: Proofs.lean:4:2: type mismatch",
+      "errors": [
+        {
+          "file": "Proofs.lean",
+          "line": 4,
+          "column": 2,
+          "message": "type mismatch"
+        }
+      ]
+    }
+  ],
+  "functions": [
+    {
+      "function": "src/ledger.ts::calculateFee",
+      "status": "proved",
+      "node_cases": 0
+    }
+  ],
+  "mutants": [],
+  "escapes": [],
+  "behavior": [],
+  "disagreements": [],
+  "reproductions": [],
+  "next_actions": [
+    {
+      "code": "proof-failed",
+      "function": "src/ledger.ts::calculateFee",
+      "action": "run proofci dev --repo . --json"
+    }
+  ]
+}
