@@ -1,0 +1,371 @@
+{
+  "version": 1,
+  "seed": "proofci-typescript-scorecard-v1",
+  "sample_size": 32,
+  "batch_size": 8,
+  "bridge_timeout": 120,
+  "bridge_budget": 900,
+  "bridge_jobs": 4,
+  "node_cases": null,
+  "node_timeout": 300,
+  "host_timeout": 7200,
+  "proofci": {
+    "revision": "46d45088b3f3789d004cf519d66ba307172facbb",
+    "image": "proofci-6c:base-46d4508",
+    "image_digest": "sha256:6b60d712e2d1e16274f89d9baa261d85e0a959146949422ad1df6f2f079185f9"
+  },
+  "workloads": [
+    {
+      "id": "upstream-uniswap-liquidity-launcher",
+      "label": "Uniswap liquidity-launcher-sdk upstream",
+      "kind": "upstream",
+      "adoption": "none",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/Uniswap/sdks.git",
+        "revision": "187a6218bc100f25d16905a5d6b3df9ca91fd8f6",
+        "package": "sdks/liquidity-launcher-sdk",
+        "exclude": [],
+        "license": "MIT",
+        "provenance": "public upstream revision used by examples/ts-real; no fork"
+      },
+      "lockfile": {
+        "path": "bun.lock",
+        "manager": "bun",
+        "scripts": "disabled",
+        "sha256": "91f0dece569c17732c5b7771242d28d651905776f928cef2f46ea718fade5645"
+      },
+      "sample_size": 32,
+      "inventory": {
+        "denominator": 105,
+        "sha256": "280baa947125e5992f456e998a96212519fa70158e7dd13656cd6cafc787053c",
+        "files": 25
+      },
+      "package_tree_sha256": "f1d7c8a7f2022067ff417ed9b99f41ee9ff19843524cae27a86be6366bdb55f5",
+      "sample": [
+        "src/addresses.ts::getCreatorFeesPositionRecipient",
+        "src/addresses.ts::getInstantLaunchContracts",
+        "src/addresses.ts::getInstantLaunchStrategy",
+        "src/addresses.ts::getLauncherAddresses",
+        "src/addresses.ts::selectTokenFactory",
+        "src/build.ts::buildPermit2ApproveLauncherTx",
+        "src/config/blocks.ts::hasKnownBlockTime",
+        "src/config/positions.ts::percentToTickOffset",
+        "src/encode.ts::encodeAuctionParams",
+        "src/encode.ts::encodeConfigData",
+        "src/encode.ts::encodeCreateToken",
+        "src/encode.ts::encodeErc20Approve",
+        "src/encode.ts::encodeMigrate",
+        "src/encode.ts::encodePermit2Approve",
+        "src/encode.ts::encodeTokenSplitterConfig",
+        "src/format.ts::formatFeePercent",
+        "src/instantLaunch.ts::getInstantLaunchPoolKeys",
+        "src/instantLaunch.ts::quoteInstantLaunchBuy",
+        "src/instantLaunchFees.ts::creatorFeesAccumulated",
+        "src/lock.ts::buildLockRecipient",
+        "src/poolId.ts::computeGraffiti",
+        "src/quickLaunch.ts::isPermanentTimelock",
+        "src/reads.ts::erc20AllowanceCall",
+        "src/reads.ts::erc20BalanceCall",
+        "src/reads.ts::getErc20Decimals",
+        "src/reads.ts::getRegisteredInitializer",
+        "src/reads.ts::permit2AllowanceCall",
+        "src/reads.ts::predictTokenAddressCall",
+        "src/reads.ts::readContract",
+        "src/reads.ts::remainingSupplyCall",
+        "src/salts.ts::computeInitializerSalt",
+        "src/salts.ts::computeLauncherSalt"
+      ],
+      "sample_coverage": 0.3047619047619048,
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000upstream-uniswap-liquidity-launcher"
+    },
+    {
+      "id": "upstream-remeda",
+      "label": "Remeda upstream exported callable utilities",
+      "kind": "upstream",
+      "adoption": "none",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/remeda/remeda.git",
+        "revision": "b7d47c0acee6a7ae55f1e2312d275e50a0612e73",
+        "package": "packages/remeda",
+        "exclude": [
+          "^src/internal/"
+        ],
+        "license": "MIT",
+        "provenance": "v2.62.4 tag commit; internal helpers are excluded from the scoped exported-callable denominator"
+      },
+      "lockfile": {
+        "path": "package-lock.json",
+        "manager": "npm",
+        "scripts": "disabled",
+        "sha256": "b7019cf92bfc929ec33d7c4d01bc98d5fa2f9c6e25258372bd2d46839bf7f40b"
+      },
+      "sample_size": 32,
+      "inventory": {
+        "denominator": 163,
+        "sha256": "c6e194db00b00ad6400bad51a496f593985cb9f3d3967c8681809386e10c7f7b",
+        "files": 164
+      },
+      "package_tree_sha256": "4db3f58fae8881d220b99f2effc8a35f5b9aa3591abc2a062b67488fb84ad8a6",
+      "sample": [
+        "src/allPass.ts::allPass",
+        "src/anyPass.ts::anyPass",
+        "src/clone.ts::clone",
+        "src/conditional.ts::conditional",
+        "src/dropLast.ts::dropLast",
+        "src/dropWhile.ts::dropWhile",
+        "src/flat.ts::flat",
+        "src/fromKeys.ts::fromKeys",
+        "src/hasSubObject.ts::hasSubObject",
+        "src/intersection.ts::intersection",
+        "src/isDate.ts::isDate",
+        "src/isDeepEqual.ts::isDeepEqual",
+        "src/isEmptyish.ts::isEmptyish",
+        "src/isNonNull.ts::isNonNull",
+        "src/isNot.ts::isNot",
+        "src/isNullish.ts::isNullish",
+        "src/isStrictEqual.ts::isStrictEqual",
+        "src/isSymbol.ts::isSymbol",
+        "src/mapToObj.ts::mapToObj",
+        "src/median.ts::median",
+        "src/nthBy.ts::nthBy",
+        "src/objOf.ts::objOf",
+        "src/partialBind.ts::partialBind",
+        "src/partialLastBind.ts::partialLastBind",
+        "src/prop.ts::prop",
+        "src/purry.ts::purry",
+        "src/set.ts::set",
+        "src/sortBy.ts::sortBy",
+        "src/sortedIndexBy.ts::sortedIndexBy",
+        "src/sum.ts::sum",
+        "src/swapProps.ts::swapProps",
+        "src/takeLastWhile.ts::takeLastWhile"
+      ],
+      "sample_coverage": 0.19631901840490798,
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000upstream-remeda"
+    },
+    {
+      "id": "overlay-uniswap-sdk",
+      "label": "ProofCI ts-real overlay: Uniswap SDK pricing",
+      "kind": "overlay-fixture",
+      "adoption": "overlay",
+      "source": {
+        "type": "proofci-example",
+        "revision": "e3779c7ce0f990b12d6267465bba2d6fd4626ce0",
+        "path": "examples/ts-real",
+        "package": ".",
+        "exclude": [],
+        "upstream": "Uniswap/sdks@187a6218bc100f25d16905a5d6b3df9ca91fd8f6 plus actualbudget/actual@a3a1c7fc41f891dc91936a488ef08f695c982580"
+      },
+      "lockfile": {},
+      "sample_size": 32,
+      "inventory": {
+        "denominator": 3,
+        "sha256": "e9ec87fad49024c32c876c666a72a6d41b584040b32cca1b742c320550ac5708",
+        "files": 3
+      },
+      "package_tree_sha256": "7448b64521ec275954f7f69d1363c96292a7df8d59b391db1ef65f24dc1ee6aa",
+      "sample": [
+        "src/config/price.ts::deriveAuctionPricing",
+        "src/config/price.ts::deriveAuctionTickSpacing",
+        "src/phases.ts::getActiveSpendingPhase"
+      ],
+      "sample_coverage": 1.0,
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000overlay-uniswap-sdk"
+    },
+    {
+      "id": "overlay-remeda-purry",
+      "label": "ProofCI ts-remeda overlay: purry dispatch",
+      "kind": "overlay-fixture",
+      "adoption": "overlay",
+      "source": {
+        "type": "proofci-example",
+        "revision": "e3779c7ce0f990b12d6267465bba2d6fd4626ce0",
+        "path": "examples/ts-remeda",
+        "package": ".",
+        "exclude": [
+          "^src/internal/"
+        ],
+        "upstream": "remeda/remeda@v2.62.4 helper files, with adapted public functions"
+      },
+      "lockfile": {},
+      "sample_size": 32,
+      "inventory": {
+        "denominator": 3,
+        "sha256": "d3bd4a43a00d0fb1e3dbc077d058fc127cd84994c7377a3862423e75961e3a4b",
+        "files": 3
+      },
+      "package_tree_sha256": "df3d7936bb514bf4986e917d7d338db7e6fd972c8c4cfbd403fa55a83154ca17",
+      "sample": [
+        "src/clamp.ts::clamp",
+        "src/divide.ts::divide",
+        "src/join.ts::join"
+      ],
+      "sample_coverage": 1.0,
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000overlay-remeda-purry"
+    },
+    {
+      "id": "synthetic-ledger-control",
+      "label": "ProofCI ts-bank synthetic control",
+      "kind": "synthetic",
+      "adoption": "synthetic-fixture",
+      "source": {
+        "type": "proofci-example",
+        "revision": "e3779c7ce0f990b12d6267465bba2d6fd4626ce0",
+        "path": "examples/ts-bank",
+        "package": ".",
+        "exclude": []
+      },
+      "lockfile": {},
+      "sample_size": 32,
+      "inventory": {
+        "denominator": 3,
+        "sha256": "f2d475d5dc2fbed4ba59b5632dfcc98af1e9846349901266aae03d34f4904925",
+        "files": 1
+      },
+      "package_tree_sha256": "7698affc4811591314e8cd9d89f303c07dc517047e9e8da1e0eae2dd7decbb34",
+      "sample": [
+        "src/ledger.ts::calculateFee",
+        "src/ledger.ts::sumAmounts",
+        "src/ledger.ts::transfer"
+      ],
+      "sample_coverage": 1.0,
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000synthetic-ledger-control"
+    },
+    {
+      "id": "upstream-typebox-validation",
+      "label": "TypeBox validation schema upstream",
+      "kind": "upstream",
+      "category": "validation",
+      "adoption": "none",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/sinclairzx81/typebox.git",
+        "revision": "e0ec98c9dbbf6f6b8777f121a2da38f2d09cf2ed",
+        "package": ".",
+        "exclude": [],
+        "license": "MIT",
+        "provenance": "0.34.41 tag commit; schema validation and type construction package"
+      },
+      "lockfile": {
+        "path": "package-lock.json",
+        "manager": "npm",
+        "scripts": "disabled",
+        "sha256": "7b9fbdf4ad124b549692c4244dce21483ddcd42f4080386cb04106e9ea173e4b"
+      },
+      "sample_size": 32,
+      "inventory": {
+        "denominator": 494,
+        "sha256": "050cb80bbb9d9443fc078ed26da443dc5bd4dd1c93c40c022ec5698aaf8c1e0e",
+        "files": 265
+      },
+      "package_tree_sha256": "8749245779a83d9c902031a5b9d7e0901ff0bf56f582d20b49dbb9585e080346",
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000upstream-typebox-validation",
+      "sample": [
+        "src/parser/runtime/types.ts::String",
+        "src/syntax/mapping.ts::KeywordBigIntMapping",
+        "src/syntax/mapping.ts::KeywordBooleanMapping",
+        "src/syntax/mapping.ts::LiteralBooleanMapping",
+        "src/syntax/mapping.ts::OptionalMapping",
+        "src/syntax/parser.ts::Constructor",
+        "src/syntax/parser.ts::GenericArgumentsList",
+        "src/syntax/parser.ts::Mapped",
+        "src/syntax/parser.ts::Parameter",
+        "src/syntax/parser.ts::ParameterList_0",
+        "src/syntax/parser.ts::Record",
+        "src/syntax/parser.ts::Uppercase",
+        "src/type/bigint/bigint.ts::BigInt",
+        "src/type/guard/kind.ts::IsLiteral",
+        "src/type/guard/type.ts::IsArgument",
+        "src/type/guard/type.ts::IsComputed",
+        "src/type/guard/type.ts::IsInteger",
+        "src/type/guard/type.ts::IsProperties",
+        "src/type/keyof/keyof-property-keys.ts::KeyOfPropertyKeys",
+        "src/type/recursive/recursive.ts::Recursive",
+        "src/type/registry/format.ts::Delete",
+        "src/type/registry/format.ts::Has",
+        "src/type/sets/set.ts::SetIntersectMany",
+        "src/type/sets/set.ts::SetIsSubset",
+        "src/type/sets/set.ts::SetUnionMany",
+        "src/value/delta/delta.ts::Patch",
+        "src/value/guard/guard.ts::IsAsyncIterator",
+        "src/value/guard/guard.ts::IsInstanceObject",
+        "src/value/guard/guard.ts::IsInt32Array",
+        "src/value/guard/guard.ts::IsObject",
+        "src/value/guard/guard.ts::IsString",
+        "src/value/guard/guard.ts::IsUint16Array"
+      ],
+      "sample_coverage": 0.06477732793522267
+    },
+    {
+      "id": "upstream-elysia-backend",
+      "label": "Elysia backend framework upstream",
+      "kind": "upstream",
+      "category": "backend",
+      "adoption": "none",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/elysiajs/elysia.git",
+        "revision": "e212071ad4197cadcb9d95027ba8b9d1dea9dd20",
+        "package": ".",
+        "exclude": [
+          "^build\\.ts$"
+        ],
+        "license": "MIT",
+        "provenance": "1.4.32 tag commit; the root build script is excluded from the runtime denominator"
+      },
+      "lockfile": {
+        "path": "bun.lock",
+        "manager": "bun",
+        "scripts": "disabled",
+        "sha256": "1e9ef9725947f7bd596aff14a34d388cfd938e052e03c3a9490b7596407acaff"
+      },
+      "sample_size": 32,
+      "inventory": {
+        "denominator": 129,
+        "sha256": "a4dbc098f81f04bfb4efba00fb4f5f8020288e73bd2fdbf21c48fc0562bb84ad",
+        "files": 40
+      },
+      "package_tree_sha256": "c15ecff585d355b1a25f75f37824b4c95675eea051057ba6b221311d5a02de6a",
+      "selection_seed": "proofci-typescript-scorecard-v1\u0000upstream-elysia-backend",
+      "sample": [
+        "src/adapter/bun/handler.ts::createStaticHandler",
+        "src/adapter/utils.ts::handleSet",
+        "src/adapter/utils.ts::mergeStatus",
+        "src/adapter/utils.ts::tee",
+        "src/adapter/web-standard/handler.ts::mapResponse",
+        "src/compose.ts::createHoc",
+        "src/schema.ts::getCookieValidator",
+        "src/schema.ts::getSchemaValidator",
+        "src/schema.ts::hasElysiaMeta",
+        "src/schema.ts::hasRef",
+        "src/schema.ts::mergeObjectSchemas",
+        "src/schema.ts::resolveSchema",
+        "src/sucrose.ts::bracketPairRange",
+        "src/sucrose.ts::bracketPairRangeReverse",
+        "src/sucrose.ts::findAlias",
+        "src/sucrose.ts::findParameterReference",
+        "src/sucrose.ts::isContextPassToFunction",
+        "src/sucrose.ts::mergeInference",
+        "src/sucrose.ts::sucrose",
+        "src/type-system/format.ts::parseDateTimeEmptySpace",
+        "src/type-system/utils.ts::compile",
+        "src/type-system/utils.ts::validateFile",
+        "src/universal/utils.ts::isCloudflareWorker",
+        "src/utils.ts::filterGlobalHook",
+        "src/utils.ts::form",
+        "src/utils.ts::injectChecksum",
+        "src/utils.ts::isSafeObjectKey",
+        "src/utils.ts::localHookToLifeCycleStore",
+        "src/utils.ts::mergeDeep",
+        "src/utils.ts::promoteEvent",
+        "src/utils.ts::safeAssign",
+        "src/ws/index.ts::createWSMessageParser"
+      ],
+      "sample_coverage": 0.24806201550387597
+    }
+  ],
+  "created_at": "2026-12-18T12:38:52Z",
+  "lock_sha256": "80a18fb8023fb0449000265979530b0cb676151010240a33ac1b64d664559664"
+}
