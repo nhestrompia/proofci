@@ -472,6 +472,18 @@ Without it the proof stops at the test with goals open (about 34 s CPU, measured
 before the guard). The narrowing ternary before it proves (the `narrowed`
 fixture). Bringing the callee's sync theorem into the async file is the next step.
 
+In the end-to-end scenarios (`ts-effect*`, run in the image with `--jobs 1`),
+`resolveProjectId` and `resolveThreadId` now report `proved` (4.9–8.3 s each,
+including the run's overhead). The bridge stage takes 13–16 s per scenario.
+No expectation changed, since the scenarios check only guarantee statuses.
+
+The async example's `canViewLink` still doesn't prove, as before. Under main's
+tactics and under these, the same generated file is killed for memory at about
+4.45 GB RSS: after 51 s CPU on main, after 79 s here, since the added
+alternatives are tried before it gives up. Whether a scenario reports "ran out
+of memory" or "did not finish in 120 seconds" depends on which limit it hits
+first on a loaded VM. Its status, `tested`, is the same either way.
+
 **Risks**
 
 - **`catchCause`/defect inspection is common (252 `catchCause` + Cause ops):**
