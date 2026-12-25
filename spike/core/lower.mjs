@@ -845,7 +845,9 @@ export function lower(root, targets, { paths, eff } = {}) {
       // dispatcher's own parameters: the model emits the worker under the
       // exported name, so `purryN(w, arguments.length, a…)` is the call `w(a…)`
       // and `purry(w, arguments)` is `w` applied to every parameter.
-      if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && /^purry\d*$/.test(e.expression.text)) {
+      // `purryWithLazyN(w, lazy, arguments.length, a…)` is `purryN` plus a
+      // `lazy` factory only `pipe` reads, so it is the same call `w(a…)`.
+      if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && /^(purry\d*|purryWithLazy\d)$/.test(e.expression.text)) {
         const d = resolve(e.expression)?.valueDeclaration;
         const file = d?.getSourceFile?.().fileName.split(sep).join("/") ?? "";
         // The same trusted-remeda check the translator makes: only the pinned
@@ -862,7 +864,7 @@ export function lower(root, targets, { paths, eff } = {}) {
           if (!done.has(fnKey(wf))) { done.set(fnKey(wf), null); queue.push(wf); }
           const args = e.expression.text === "purry"
             ? decl.parameters.map(p => `.var ${lean(p.name.text)}`)
-            : e.arguments.slice(2).map(E);
+            : e.arguments.slice(e.expression.text.startsWith("purryWithLazy") ? 3 : 2).map(E);
           const padded = [...args, ...wf.parameters.slice(args.length).map(() => ".lit .undef")];
           return `.call ${lean(fnKey(wf))} [${padded.join(", ")}]`;
         }

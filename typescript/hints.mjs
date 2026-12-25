@@ -214,10 +214,10 @@ export const HINTS = [
 
   // functions
   [/this function has no body to translate/, `translate a function with a body (not an overload or \`declare\`); for a package function, ${PACKAGE}`],
-  [/is a remeda `lazy`\/`purryOn`-style dispatch helper/, "dispatch with `purry`/`purryN` instead — lazy `pipe` fusion has no model, and the plain dispatcher's calls behave the same"],
+  [/is a remeda `lazy`\/`purryOn`-style dispatch helper/, "dispatch with `purryN` or `purryWithLazyN` instead — other lazy `pipe` fusion helpers have no model, and the plain dispatcher's calls behave the same"],
   [/is overloaded and this call resolves to its implementation signature/, "call one of the declared overloads; the implementation signature isn't callable"],
   [/whose types aren't its implementation's, so the model doesn't cover it/, "call it with the types its implementation takes (for remeda's `add`, `number` rather than `bigint`), or give the other types an implementation of their own"],
-  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its second argument is `arguments\.length`|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters)/, "keep the dispatcher a single `return purry(impl, args)` or `return purryN(impl, arguments.length, …)` over the dispatcher's own parameters"],
+  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its (second|third) argument is `arguments\.length`|is only modelled when its `lazy` argument is a name|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters)/, "keep the dispatcher a single `return purry(impl, args)`, `return purryN(impl, arguments.length, …)` or `return purryWithLazyN(impl, lazyImpl, arguments.length, …)` over the dispatcher's own parameters"],
   [/declared signatures don't pick|declares no data-first overload|data-last overload doesn't return/, "declare one data-first overload (`f(data, arg): R`) and at most one data-last overload (`f(arg): (data) => R`)"],
   [/must write out their types/, "write them into the function's signature"],
   [/async generators|generators are not supported/, "return an array instead of using `yield`"],
@@ -643,7 +643,7 @@ const FIXED_STRING_CODES = [
   [/is overloaded and this call resolves to its implementation signature/, "ambiguous-overload"],
   [/whose types aren't its implementation's, so the model doesn't cover it/, "unmodelled-overload"],
   [/is a remeda `lazy`\/`purryOn`-style dispatch helper/, "lazy-dispatch"],
-  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its second argument is `arguments\.length`|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters|declared signatures don't pick|declares no data-first overload|data-last overload doesn't return|is not the remeda .* helper|look-alike)/, "purry-dispatch"],
+  [/(call doesn't name an implementation function the translator can see|takes exactly|is only modelled when its (second|third) argument is `arguments\.length`|is only modelled when its `lazy` argument is a name|passes .* argument\(s\); the dispatch needs exactly|can only dispatch on the dispatcher's own parameters|declared signatures don't pick|declares no data-first overload|data-last overload doesn't return|is not the remeda .* helper|look-alike)/, "purry-dispatch"],
 ];
 
 export function refusalCode(reason) {

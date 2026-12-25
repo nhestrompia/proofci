@@ -416,9 +416,14 @@ modelled for the remeda shape: when the implementation body is a single
 arguments are the dispatcher's own parameters, the worker `impl` is emitted
 under the exported name `f`, and the data-last overload gets a `f.last`
 wrapper (`f.last n data = f data n`). Guarantees and the Node comparison cover
-both call forms — `f(data, arg)` and `f(arg)(data)`. Helpers that attach lazy
-`pipe`-fusion metadata (`purryWithLazy*` and the `lazy` family) are refused
-(`lazy-dispatch`): their metadata is invisible to the model.
+both call forms — `f(data, arg)` and `f(arg)(data)`. A
+`return purryWithLazyN(impl, lazyImpl, arguments.length, …)` dispatcher is
+modelled the same way: the `lazy` factory, which must be a name, is only
+written onto the data-last function for `pipe`, and called directly both forms
+run `impl` exactly as `purryN`'s do. `pipe` itself has no model, so nothing the
+model reaches can see the factory. Other helpers that attach lazy
+`pipe`-fusion metadata (`withLazyImplementation`, `lazy`, `makeStoppable`,
+`purryOn`) are refused (`lazy-dispatch`).
 
 The dispatch is trusted only for the pinned remeda release (2.62.4): the
 callee's declaration must be the release's helper file byte for byte, and so

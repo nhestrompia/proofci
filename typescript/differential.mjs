@@ -438,7 +438,7 @@ export default stub;
 // dispatch semantics under test. Node runs the real, hash-verified helper (and
 // its verified imports), transpiled to .mjs beside the rewritten modules, so
 // wrong-arity errors and every dispatch rule are remeda's own.
-const PURRY_FILE = /purry(ByArity)?\.tsx?$/;
+const PURRY_FILE = /purry(ByArity|WithLazyByArity)?\.tsx?$/;
 
 // `await import()` thenable-assimilates the namespace it resolves with: a module that
 // exports a callable `then` is invoked as the promise's resolver and never settles. A

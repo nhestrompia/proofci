@@ -1645,7 +1645,11 @@ export class Translator {
         reason: `${helper.reason} — the \`purry\` dispatch would be checked against a look-alike` };
     }
     if (!helper.trusted) return undefined;
-    const lazy = !/^purry\d*$/.test(text);
+    // `purryWithLazyN` is `purryN` plus a `lazy` factory it writes onto the
+    // data-last function for `pipe`; called directly, both call forms run the
+    // implementation exactly as `purryN`'s do, so only `pipe` (never modelled)
+    // could tell them apart.
+    const lazy = !/^(purry\d*|purryWithLazy\d)$/.test(text);
     return { name: text, lazy,
       reason: `\`${text}\` is a remeda \`lazy\`/\`purryOn\`-style dispatch helper: its \`pipe\` fusion metadata has no model yet` };
   }
@@ -1684,11 +1688,21 @@ export class Translator {
       if (rest.length !== 1) throw this.fail(call, "`purry(impl, args)` takes exactly the implementation and the argument array");
       arity = this.bodyOf(worker).parameters.filter(p => !p.initializer && !p.questionToken && !p.dotDotDotToken).length;
     } else {
-      arity = Number(helper.name.slice(5));
+      const withLazy = helper.name.startsWith("purryWithLazy");
+      arity = Number(helper.name.slice(withLazy ? 13 : 5));
+      if (withLazy) {
+        // The `lazy` factory is only stored on the data-last function. An
+        // identifier is evaluated with no effects, so the model can skip it.
+        const lazyArg = rest.shift();
+        if (!lazyArg || !ts.isIdentifier(unwrap(lazyArg))) throw this.fail(lazyArg ?? call, `\`${helper.name}\` is only modelled when its \`lazy\` argument is a name`);
+      }
       const [count, ...args] = rest;
       const lengthRead = count && ts.isPropertyAccessExpression(unwrap(count)) && unwrap(count).name.text === "length"
         && ts.isIdentifier(unwrap(count).expression) && unwrap(count).expression.text === "arguments";
-      if (!lengthRead) throw this.fail(call, `\`${helper.name}\` is only modelled when its second argument is \`arguments.length\``);
+      if (!lengthRead) {
+        throw this.fail(call, withLazy ? `\`${helper.name}\` is only modelled when its third argument is \`arguments.length\``
+          : `\`${helper.name}\` is only modelled when its second argument is \`arguments.length\``);
+      }
       if (args.length !== arity) throw this.fail(call, `\`${helper.name}\` passes ${args.length} argument(s); the dispatch needs exactly ${arity}`);
       if (!args.every(a => ts.isIdentifier(unwrap(a)))) throw this.fail(call, `\`${helper.name}\` can only dispatch on the dispatcher's own parameters`);
     }

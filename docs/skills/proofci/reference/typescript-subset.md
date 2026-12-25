@@ -111,7 +111,11 @@ Design around them when a guarantee must reach `verified`.
   the dispatcher's own parameters: `impl` is emitted under the exported name
   `f`, plus a `f.last` wrapper `= data => impl(data, ...args)` for the
   data-last overload, and guarantees can be written on either form.
-  `purryWithLazy*`/`lazy`-family dispatchers (lazy `pipe` fusion) are refused.
+  `return purryWithLazyN(impl, lazyImpl, arguments.length, …)` is modelled the
+  same way: its `lazy` factory (a name, never translated) only reaches `pipe`,
+  which has no model, and both call forms run `impl` as `purryN`'s do. Other
+  `lazy`-family helpers (`withLazyImplementation`, `lazy`, `makeStoppable`,
+  `purryOn`) are refused (`lazy-dispatch`).
   Only the pinned remeda 2.62.4 helper is trusted: the declaration (and every
   helper file it reaches through relative imports) must hash to the official
   source, as a vendored copy does; an installed `node_modules/remeda` or a
@@ -237,7 +241,7 @@ named class/interface; `other` means the reason text carries the detail.
 | `effect-member` | any other `Effect.*` member | Outside phase 1 — restructure around the supported members above. |
 | `ambiguous-overload` | a call the compiler resolves to an overloaded function's implementation signature | Call one of the declared overloads; the implementation signature isn't callable. |
 | `purry-dispatch` | a `purry`/`purryN` dispatcher that isn't a single `return purry(impl, args)` or `return purryN(impl, arguments.length, …)`, or declared overloads that aren't one data-first + at most one data-last | Keep the dispatcher a thin `return purryN(impl, arguments.length, …)` over its own parameters and declare the two overload shapes. |
-| `lazy-dispatch` | a `purryWithLazy*`/`lazy`-family dispatcher | Dispatch with `purry`/`purryN` instead — lazy `pipe` fusion has no model. |
+| `lazy-dispatch` | a `lazy`-family helper call (`withLazyImplementation`, `lazy`, `makeStoppable`, `purryOn`) | Dispatch with `purryN` or `purryWithLazyN` instead — other lazy `pipe` fusion has no model. |
 
 ## Picking worthwhile functions
 

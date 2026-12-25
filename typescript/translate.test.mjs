@@ -2961,6 +2961,45 @@ export function k(n: bigint): bigint { return add(2n)(n); }`;
   assert.match(failure(none, files, "add"), /don't pick one data-first and at most one data-last call form/);
 });
 
+test("a `purryWithLazyN` dispatch is modelled like `purryN`: the `lazy` factory only reaches `pipe`", () => {
+  const internal = file => readFileSync(new URL(`../examples/ts-remeda/src/internal/${file}`, import.meta.url), "utf8");
+  const pinned = file => readFileSync(new URL(`./fixtures/remeda-2.62.4/internal/${file}`, import.meta.url), "utf8");
+  const files = {
+    "internal/purryWithLazyByArity.ts": pinned("purryWithLazyByArity.ts"),
+    "internal/lazyDataLastImplementation.ts": pinned("lazyDataLastImplementation.ts"),
+    "internal/dataLastImplementation.ts": internal("dataLastImplementation.ts"),
+  };
+  const take = `import { purryWithLazy2 } from "./internal/purryWithLazyByArity";
+export function f(data: readonly number[], n: number): number[];
+export function f(n: number): (data: readonly number[]) => number[];
+export function f(dataOrN: readonly number[] | number, n?: number): unknown {
+  return purryWithLazy2(fImpl, lazyImpl, arguments.length, dataOrN, n);
+}
+const fImpl = (data: readonly number[], n: number): number[] => n > 0 ? data.slice(0, n) : [];
+function lazyImpl(n: number): (item: number) => number { return item => item + n; }
+`;
+  const out = run(take, files, "f");
+  assert.deepEqual(out.failures, {});
+  assert.match(out.source, /def a\.f \(data : \(List Js\.Num\)\) \(n : Js\.Num\)/);
+  assert.match(out.source, /def a\.f\.last \(n : Js\.Num\) \(data : \(List Js\.Num\)\) : Result \(List Js\.Num\) := a\.f data n/);
+  // The lazy factory is never translated: only `pipe` reads it.
+  assert.doesNotMatch(out.source, /lazyImpl/);
+  // Callers use both call forms.
+  const callers = `${take}
+export function g(xs: readonly number[]): number[] { return f(1)(f(xs, 3)); }`;
+  const called = run(callers, files, "g");
+  assert.deepEqual(called.failures, {});
+  assert.match(called.source, /a\.f\.last/);
+  // The `lazy` argument must be a name, so skipping it skips no effect.
+  assert.match(failure(take.replace("lazyImpl, arguments.length", "makeLazy(), arguments.length") + "function makeLazy(): (n: number) => (item: number) => number { return lazyImpl; }\n", files, "f"),
+    /is only modelled when its `lazy` argument is a name/);
+  assert.match(failure(take.replace("lazyImpl, arguments.length, dataOrN", "lazyImpl, 2, dataOrN"), files, "f"),
+    /is only modelled when its third argument is `arguments.length`/);
+  // A look-alike helper file is refused, not trusted.
+  const fake = { ...files, "internal/purryWithLazyByArity.ts": pinned("purryWithLazyByArity.ts").replace("argumentsLength >= 2", "argumentsLength >= 1") };
+  assert.match(failure(take, fake, "f"), /look-alike/);
+});
+
 test("an `unknown` parameter is read only by type tests, which see its `typeof` and built-in classes", () => {
   emits(`export function f(v: unknown): boolean { return typeof v === "string"; }`,
     "(v : Js.Unknown)", `Js.Unknown.typeOf v = (js!"string")`);
