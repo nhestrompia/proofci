@@ -19,7 +19,7 @@ import shutil
 import time
 from pathlib import Path
 
-from . import claims, extract, lean, typescript
+from . import __version__, claims, extract, lean, manifest as manifest_mod, typescript
 from .check import ConfigError, _contract_text, lean_function, load_manifest
 
 
@@ -35,6 +35,56 @@ def _digest(paths, exclude=()):
             if any(p.is_relative_to(e) for e in excluded):
                 continue  # generated output (the exported views), not an input
             h.update(str(p).encode() + b"\0" + p.read_bytes() + b"\0")
+    return h.hexdigest()
+
+
+def _hash_file(h, path: Path):
+    try:
+        h.update(str(path).encode() + b"\0" + path.read_bytes() + b"\0")
+    except OSError:
+        h.update(str(path).encode() + b"\0missing\0")
+
+
+def toolchain_fingerprint():
+    """What, besides the repository, decides the translation and the assembled
+    workspace: this ProofCI's code and Lean runtime, the TypeScript translator,
+    the Aeneas/Lean pins, and the translator binaries. A cached workspace built
+    by another toolchain is never reused."""
+    h = hashlib.sha256(__version__.encode() + b"\0")
+    here = Path(__file__).resolve().parent
+    for path in sorted(here.glob("*.py")) + sorted((here / "lean").glob("*.lean")):
+        _hash_file(h, path)
+    for path in (lean.F64_MODEL, typescript.translator()):
+        _hash_file(h, Path(path))
+    support = typescript.support_dir()
+    for path in sorted(support.glob("*.mjs")) + sorted(support.glob("*.json")):
+        _hash_file(h, path)
+    aeneas = lean.aeneas_lean_dir()
+    for name in ("lean-toolchain", "lake-manifest.json"):
+        _hash_file(h, aeneas / name)
+    for tool in ("lean", "lake", "charon", "aeneas", "node"):
+        found = shutil.which(tool)
+        try:
+            stat = os.stat(found) if found else None
+        except OSError:
+            stat = None
+        h.update(f"{tool}={found}:{stat.st_size if stat else 0}:{stat.st_mtime_ns if stat else 0}\0".encode())
+    return h.hexdigest()
+
+
+def translation_key(repo: Path, manifest, vendor=None):
+    """The cache key of `dev`'s translated, assembled workspace: the candidate's
+    code, the policy that selects and models it (proofci.yaml), the vendored
+    dependencies and the toolchain. Any change means a cold rebuild."""
+    functions = sorted({t.function for t in manifest.targets})
+    h = hashlib.sha256()
+    h.update(_digest([repo / manifest.crate], exclude=[repo / manifest.lean / "views"]).encode())
+    h.update(json.dumps(functions).encode())
+    h.update(json.dumps([manifest.assumes, [e.entry() for e in manifest.effects]]).encode())
+    _hash_file(h, repo / manifest_mod.MANIFEST_NAME)
+    if vendor and (Path(vendor) / typescript.INDEX).is_file():
+        h.update((Path(vendor) / typescript.INDEX).read_bytes())
+    h.update(toolchain_fingerprint().encode())
     return h.hexdigest()
 
 
@@ -133,24 +183,31 @@ def _run(repo: Path, work: Path, vendor=None, judge=False, show=False, as_json=F
     state = json.loads(state_file.read_text()) if state_file.exists() else {}
     functions = sorted({t.function for t in manifest.targets})
     result = {"unsupported": {}, "errors": [], "guarantees": []}
+    started = time.monotonic()
 
     say = (lambda *args: None) if as_json else out
 
     def done(status):
         result["ok"] = status == 0
+        result["seconds"] = round(time.monotonic() - started, 3)
         if as_json:
             out(json.dumps(result, indent=2))
         return status
 
     t0 = time.monotonic()
-    crate_key = (_digest([repo / manifest.crate], exclude=[repo / manifest.lean / "views"])
-                 + json.dumps(functions)
-                 + json.dumps([manifest.assumes, [e.entry() for e in manifest.effects]]))
-    if vendor and (Path(vendor) / typescript.INDEX).is_file():
-        crate_key += (Path(vendor) / typescript.INDEX).read_text()
+    crate_key = translation_key(repo, manifest, vendor)
     ws_root = work / "lean"
     # An emptied work dir (left by a run whose translation failed) is no cache hit.
-    if state.get("crate") != crate_key or not (ws_root / "lakefile.lean").is_file():
+    if state.get("crate") is None or not (ws_root / "lakefile.lean").is_file():
+        cache_reason = "no cached workspace"
+    elif state.get("crate") != crate_key:
+        cache_reason = "the code, proofci.yaml, dependencies or toolchain changed"
+    else:
+        cache_reason = None
+    result["cache"] = {"translation": "rebuilt" if cache_reason else "reused", "key": crate_key}
+    if cache_reason:
+        result["cache"]["reason"] = cache_reason
+    if cache_reason:
         for name in ("translate", "lean"):
             _fresh_dir(work / name)
         try:
@@ -187,6 +244,7 @@ def _run(repo: Path, work: Path, vendor=None, judge=False, show=False, as_json=F
                     stale.unlink()
             lean._copy_lean_tree(repo / manifest.lean, module, ws_root, required=module == "Contract")
     state_file.write_text(json.dumps(state))
+    result["cache"]["translate_seconds"] = round(time.monotonic() - t0, 3)
     _export_view(repo, manifest, ws_root, state["module"], say)
     if show:
         say((ws_root / f"{state['module']}.lean").read_text())

@@ -216,6 +216,12 @@ def build_parser():
                     help="write SKILL.md, constructs.json and reference/ into DIR/proofci (or DIR if it is named proofci)")
     sk.add_argument("--force", action="store_true", help="with --install: replace files whose content differs")
     sk.add_argument("--json", action="store_true", help="print a machine-readable document (the text, or what --install wrote)")
+    m = sub.add_parser("mcp", help="serve the commands as Model Context Protocol tools over stdio (for coding agents)")
+    m.add_argument("--root", action="append", type=Path, default=None, metavar="DIR",
+                   help="directory tool paths must stay inside; repeatable (default: the working directory)")
+    m.add_argument("--cache-dir", type=Path, default=None,
+                   help="private directory for warm `dev` workspaces and scratch (default $PROOFCI_MCP_CACHE "
+                        "or <tmp>/proofci-mcp-<uid>)")
     return parser
 
 
@@ -234,6 +240,10 @@ def main(argv=None):
         except capabilities.CapabilitiesError as error:
             print(f"proofci: {error}", file=sys.stderr)
             return 2
+
+    if args.command == "mcp":
+        from . import mcp
+        return mcp.serve_stdio(args.root, args.cache_dir)
 
     if args.command == "skill":
         from . import skill
