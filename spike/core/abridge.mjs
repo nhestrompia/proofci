@@ -142,12 +142,6 @@ export function generateAsync(root, target, paths, { viewSource, options } = {})
     if (!sig?.async) throw new Error("not an async function");
     for (const ty of [...sig.params, sig.result]) if (!encodable(ty)) throw new Error(`no async bridge for a ${ty.kind} value yet`);
     if (sig.params.length > 2 && sig !== view.signatures[target]) throw new Error(`an await of a function with ${sig.params.length} arguments has no bridge yet`);
-    // An Effect pipeline proves in seconds when it is straight-line or branches on a plain
-    // boolean variable. A branch on a computed condition (a comparison, a call) around a
-    // typed failure runs past the bridge time limit, so those functions stay tested rather
-    // than spending the bridge budget on a timeout.
-    if (sig.result.kind === "effect" && /\.cond |\.ite (?!\(\.var "[^"]*"\) \[)/.test(bodies.get(order[targets.indexOf(t)]) ?? ""))
-      throw new Error("a branch in an Effect pipeline has no bridge yet");
     return sig;
   });
   const source = (viewSource ?? view.source).replace(/^import.*\n/gm, "");
